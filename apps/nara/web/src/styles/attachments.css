@@ -788,6 +788,212 @@ a.nara-internal-link.is-custom-label,
   margin-top: 8px;
 }
 
+.nara-msg-audios-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nara-audio-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: min(100%, 420px);
+  padding: 9px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-card);
+  color: var(--nara-fg);
+}
+
+.nara-audio-card.is-error {
+  border-color: color-mix(in srgb, var(--nara-red, #dc2626) 45%, var(--nara-border));
+}
+
+.nara-audio-card.is-offline {
+  opacity: 0.72;
+}
+
+.nara-audio-play-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-border-strong);
+  background: var(--nara-surface);
+  color: var(--nara-fg);
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color 0.12s ease, opacity 0.12s ease;
+}
+
+.nara-audio-play-btn:hover:not(:disabled) {
+  border-color: var(--nara-fg-muted);
+}
+
+.nara-audio-play-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.nara-audio-play-btn:focus-visible,
+.nara-audio-dl-btn:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: 1px;
+}
+
+.nara-audio-play-btn.is-loading {
+  animation: nara-audio-breathe 1.3s ease-in-out infinite;
+}
+
+.nara-audio-play-glyph {
+  margin-left: 1.5px;
+}
+
+.nara-audio-main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.nara-audio-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nara-audio-name {
+  min-width: 0;
+  flex: 1;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nara-audio-time {
+  flex-shrink: 0;
+  font-size: 0.71875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+}
+
+.nara-audio-card.is-error .nara-audio-time {
+  color: var(--nara-red);
+}
+
+.nara-audio-scrubber {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  margin: 2px 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--nara-fg) 0%,
+    var(--nara-fg) var(--nara-audio-progress, 0%),
+    var(--nara-border-strong) var(--nara-audio-progress, 0%),
+    var(--nara-border-strong) 100%
+  );
+  cursor: pointer;
+}
+
+.nara-audio-scrubber:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.nara-audio-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: var(--nara-fg);
+  border: 0;
+}
+
+.nara-audio-scrubber::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: var(--nara-fg);
+  border: 0;
+}
+
+.nara-audio-dl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: color 0.12s ease;
+}
+
+.nara-audio-dl-btn:hover:not(:disabled) {
+  color: var(--nara-fg);
+}
+
+.nara-audio-dl-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.nara-audio-dl-btn.is-done {
+  color: var(--nara-green);
+}
+
+.nara-audio-dl-btn.is-error {
+  color: var(--nara-red);
+}
+
+.nara-audio-dl-btn.is-loading {
+  animation: nara-audio-breathe 1.3s ease-in-out infinite;
+}
+
+.nara-audio-el {
+  display: none;
+}
+
+@keyframes nara-audio-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-audio-play-btn.is-loading,
+  .nara-audio-dl-btn.is-loading {
+    animation: none;
+    opacity: 0.65;
+  }
+
+  .nara-audio-play-btn,
+  .nara-audio-dl-btn {
+    transition: none;
+  }
+}
+
 .nara-msg-videos-grid {
   display: flex;
   flex-wrap: wrap;

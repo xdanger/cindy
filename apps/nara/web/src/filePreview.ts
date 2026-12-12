@@ -23,6 +23,8 @@ export const FILE_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
 /** Standalone offline HTML files (e.g. bundled interactive pages) can be several megabytes. */
 export const HTML_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
 export const PDF_PREVIEW_MAX_BYTES = 30 * 1024 * 1024;
+export const XLSX_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
+export const MODEL_PREVIEW_MAX_BYTES = 50 * 1024 * 1024;
 /** Markdown beyond this opens as source: laying out a huge document would stall the page. */
 export const MARKDOWN_RENDER_MAX_CHARS = 400_000;
 
@@ -32,19 +34,54 @@ const PDF_HEADER_SNIFF_BYTES = 1_024;
 const MARKDOWN_EXTS: ReadonlySet<string> = new Set(['.md', '.markdown', '.mdx']);
 const HTML_EXTS: ReadonlySet<string> = new Set(['.html', '.htm']);
 const PDF_EXTS: ReadonlySet<string> = new Set(['.pdf']);
+const XLSX_EXTS: ReadonlySet<string> = new Set(['.xlsx']);
+const LEGACY_XLS_EXTS: ReadonlySet<string> = new Set(['.xls']);
+const MODEL_EXTS: ReadonlySet<string> = new Set(['.glb', '.gltf']);
+
+export function isDrawioFileName(fileName: string): boolean {
+  const lower = fileName.trim().toLowerCase();
+  return lower.endsWith('.drawio') || lower.endsWith('.drawio.xml') || lower.endsWith('.dio');
+}
+
+export function isLegacyXlsFileName(fileName: string): boolean {
+  return LEGACY_XLS_EXTS.has(extractFileExt(fileName));
+}
+
+export function isModelFileName(fileName: string): boolean {
+  return MODEL_EXTS.has(extractFileExt(fileName));
+}
+
+export function isTextualModelFileName(fileName: string): boolean {
+  return extractFileExt(fileName) === '.gltf';
+}
 
 /** Formats that are never previewed inline, so they skip the fetch and go straight to a download. */
 const BINARY_EXTS: ReadonlySet<string> = new Set([
   '.zip', '.gz', '.tgz', '.tar', '.tar.gz', '.bz2', '.xz', '.7z', '.rar',
-  '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.key', '.pages', '.numbers',
+  '.doc', '.docx', '.xls', '.ppt', '.pptx', '.key', '.pages', '.numbers',
   '.exe', '.dll', '.so', '.dylib', '.bin', '.wasm', '.class', '.jar', '.dmg', '.iso',
   '.woff', '.woff2', '.ttf', '.otf', '.eot', '.sqlite', '.db', '.psd', '.heic', '.tiff',
-  '.glb', '.usdz', '.fbx', '.stl',
+  '.usdz', '.fbx', '.stl',
 ]);
 
+export type FilePreviewKind = 'image' | 'text' | 'pdf' | 'xlsx' | 'drawio' | 'model' | 'binary';
+
+export function classifyFilePreviewKind(
+  fileName: string,
+  mediaKind: 'video' | 'audio' | 'file' = 'file',
+): Exclude<FilePreviewKind, 'image'> {
+  if (mediaKind !== 'file') return 'binary';
+  if (isDrawioFileName(fileName)) return 'drawio';
+  const ext = extractFileExt(fileName);
+  if (PDF_EXTS.has(ext)) return 'pdf';
+  if (XLSX_EXTS.has(ext)) return 'xlsx';
+  if (MODEL_EXTS.has(ext)) return 'model';
+  if (BINARY_EXTS.has(ext)) return 'binary';
+  return 'text';
+}
+
 export interface FilePreviewTarget {
-  /** `image` goes to the image viewer, `text` and `pdf` are read and drawn, `binary` can only be downloaded. */
-  kind: 'image' | 'text' | 'pdf' | 'binary';
+  kind: FilePreviewKind;
   /** Device media URL for the file, without a size limit. */
   fetchUrl: string;
   fileName: string;
@@ -61,7 +98,7 @@ const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
 
 function parentDir(absPath: string): string {
   const cut = Math.max(absPath.lastIndexOf('/'), absPath.lastIndexOf('\\'));
-  // A file directly under the root has the root as its folder, not none.
+  if (cut === 2 && WINDOWS_DRIVE_RE.test(absPath)) return absPath.slice(0, 3);
   return cut > 0 ? absPath.slice(0, cut) : absPath.slice(0, cut + 1);
 }
 
@@ -106,7 +143,10 @@ function targetFor(
     absDir,
     markdown: kind === 'text' && MARKDOWN_EXTS.has(ext),
     html: kind === 'text' && HTML_EXTS.has(ext),
-    ...(kind === 'text' && line !== undefined ? { line } : {}),
+    ...((kind === 'text' || kind === 'drawio' || (kind === 'model' && isTextualModelFileName(fileName))) &&
+    line !== undefined
+      ? { line }
+      : {}),
   };
 }
 
@@ -135,13 +175,7 @@ export function resolveLinkedFilePreviewTarget(
   ctx: DesktopMediaContext,
 ): FilePreviewTarget | null {
   if (ctx.remoteHostId?.trim()) return null;
-  const ext = extractFileExt(resolved.fileName);
-  const kind: FilePreviewTarget['kind'] =
-    (resolved.mediaKind ?? 'file') !== 'file' || BINARY_EXTS.has(ext)
-      ? 'binary'
-      : PDF_EXTS.has(ext)
-        ? 'pdf'
-        : 'text';
+  const kind = classifyFilePreviewKind(resolved.fileName, resolved.mediaKind ?? 'file');
   return targetFor(resolved.fetchUrl, resolved.fileName, kind, ctx, resolved.line);
 }
 
@@ -202,19 +236,30 @@ export function withFileTabLine(tab: ThreadFeatureTab, line: number | undefined)
   return { ...tab, params: line !== undefined ? { ...params, line: String(line) } : params };
 }
 
+const FILE_TAB_KINDS: ReadonlySet<string> = new Set(['text', 'pdf', 'xlsx', 'drawio', 'model', 'binary']);
+
 /** The file a `file` tab shows, or null for a tab that does not say where its file is. */
 export function resolveFileTabTarget(tab: ThreadFeatureTab, ctx: DesktopMediaContext): FilePreviewTarget | null {
   const { url, name, kind } = tab.params ?? {};
-  if (tab.kind !== 'file' || !url || !name || (kind !== 'text' && kind !== 'pdf' && kind !== 'binary')) {
+  if (tab.kind !== 'file' || !url || !name || !kind || !FILE_TAB_KINDS.has(kind)) {
     return null;
   }
   if (ctx.remoteHostId?.trim()) return null;
-  const resolvedKind = kind === 'binary' && PDF_EXTS.has(extractFileExt(name)) ? 'pdf' : kind;
+  let resolvedKind = kind as Exclude<FilePreviewKind, 'image'>;
+  if (resolvedKind === 'binary' || resolvedKind === 'text') {
+    const inferred = classifyFilePreviewKind(name);
+    if (
+      (resolvedKind === 'binary' && (inferred === 'pdf' || inferred === 'xlsx' || inferred === 'model')) ||
+      (resolvedKind === 'text' && (inferred === 'drawio' || inferred === 'model'))
+    ) {
+      resolvedKind = inferred;
+    }
+  }
   return targetFor(url, name, resolvedKind, ctx, fileTabLine(tab));
 }
 
 /** How a text file is drawn when it is not shown as plain source. */
-export type FilePreviewRendering = 'markdown' | 'html' | 'table' | null;
+export type FilePreviewRendering = 'markdown' | 'html' | 'table' | 'drawio' | null;
 
 const TABLE_DELIMITERS: Readonly<Record<string, string>> = { '.csv': ',', '.tsv': '\t', '.tab': '\t' };
 
@@ -227,6 +272,7 @@ export type FilePreviewContent = { kind: 'text'; text: string } | { kind: 'binar
 export type LoadedFilePreviewContent =
   | { kind: 'text'; text: string; bytes: Uint8Array; mimeType: string }
   | { kind: 'pdf'; blob: Blob; size: number; mimeType: string; fingerprint: string }
+  | { kind: 'bytes'; bytes: Uint8Array; mimeType: string; fingerprint: string }
   | { kind: 'binary' };
 
 function startsWithPdfHeader(bytes: Uint8Array): boolean {
@@ -365,7 +411,7 @@ export async function loadFilePreviewContent(
   fetchUrl: string,
   signal: AbortSignal,
   maxBytes = FILE_PREVIEW_MAX_BYTES,
-  options?: { expectPdf?: boolean },
+  options?: { expectPdf?: boolean; expectBytes?: boolean },
 ): Promise<LoadedFilePreviewContent> {
   let fetched: Awaited<ReturnType<typeof api.fetchRemoteMedia>>;
   try {
@@ -388,6 +434,16 @@ export async function loadFilePreviewContent(
     signal.throwIfAborted();
     if (bytes.length > maxBytes) throw new FilePreviewOversizeError();
     const rawMime = fetched.mimeType || response.headers.get('content-type') || 'application/octet-stream';
+    if (options?.expectBytes) {
+      const fingerprint = await fingerprintBytes(bytes);
+      signal.throwIfAborted();
+      return {
+        kind: 'bytes',
+        bytes,
+        mimeType: rawMime,
+        fingerprint,
+      };
+    }
     const isPdfMime = rawMime.toLowerCase().split(';')[0]!.trim() === 'application/pdf';
     if (options?.expectPdf || isPdfMime) {
       const fingerprint = await fingerprintBytes(bytes);

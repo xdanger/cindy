@@ -38,7 +38,8 @@
 }
 
 .nara-file-preview.is-html,
-.nara-file-preview.is-pdf {
+.nara-file-preview.is-pdf,
+.nara-file-preview.is-wide {
   width: min(1160px, 100%);
   height: min(880px, 100%);
 }
@@ -257,6 +258,14 @@
 .nara-fp-download-btn:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+.nara-fp-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
 }
 
 /* A fast read shows no placeholder at all; a slow one fades it in. */
@@ -813,6 +822,244 @@
   z-index: var(--nara-z-sticky);
 }
 
+.nara-file-preview-body.is-xlsx,
+.nara-file-preview-body.is-drawio,
+.nara-file-preview-body.is-model {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.nara-file-preview-body[hidden] {
+  display: none;
+}
+
+.nara-fp-viewer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-shrink: 0;
+  min-height: 40px;
+  padding: 5px 12px;
+  border-top: 1px solid var(--nara-border);
+  background: var(--nara-fp-bg, var(--nara-surface));
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-fp-viewer-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nara-fp-viewer-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--nara-fg-muted);
+  transition: color 0.12s ease;
+}
+
+.nara-fp-viewer-btn:hover:not(:disabled),
+.nara-fp-viewer-btn:focus-visible {
+  background: transparent;
+  color: var(--nara-fg);
+}
+
+.nara-fp-viewer-btn.is-on {
+  background: var(--nara-selected);
+  color: var(--nara-fg);
+}
+
+.nara-fp-viewer-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.nara-fp-viewer-btn:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: 1px;
+}
+
+.nara-fp-viewer-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--nara-border);
+  flex-shrink: 0;
+}
+
+.nara-fp-xlsx {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.nara-fp-xlsx-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.nara-fp-xlsx-empty {
+  padding: 28px 20px;
+  text-align: center;
+  font-size: 0.8125rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-fp-sheet-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+  min-height: 38px;
+  padding: 4px 12px;
+  border-top: 1px solid var(--nara-border);
+  background: var(--nara-fp-bg, var(--nara-surface));
+}
+
+.nara-fp-sheet-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.nara-fp-sheet-tab {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 0.12s ease;
+}
+
+.nara-fp-sheet-tab:hover,
+.nara-fp-sheet-tab:focus-visible {
+  background: transparent;
+  color: var(--nara-fg);
+}
+
+.nara-fp-sheet-tab.is-active,
+.nara-fp-sheet-tab.is-active:hover {
+  background: var(--nara-selected);
+  color: var(--nara-fg);
+  font-weight: 500;
+}
+
+.nara-fp-sheet-tab:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: 1px;
+}
+
+.nara-fp-sheet-dims {
+  font-size: 0.71875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nara-fp-drawio {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.nara-fp-drawio-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+}
+
+.nara-fp-drawio-frame {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+
+.nara-fp-viewer-counter {
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+.nara-fp-drawio-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+  color: var(--nara-fg-muted);
+  background: var(--nara-fp-bg, var(--nara-surface));
+  pointer-events: none;
+}
+
+.nara-fp-model {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.nara-fp-model-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  background: radial-gradient(
+    circle at 50% 42%,
+    color-mix(in srgb, var(--nara-surface) 92%, var(--nara-accent) 8%),
+    color-mix(in srgb, var(--nara-surface) 96%, var(--nara-fg) 4%)
+  );
+}
+
+.nara-fp-model-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  --poster-color: transparent;
+}
+
+.nara-fp-model-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+  color: var(--nara-fg-muted);
+  pointer-events: none;
+}
+
 .nara-fp-table-more {
   position: sticky;
   left: 0;
@@ -900,7 +1147,9 @@
   .nara-fp-segment,
   .nara-fp-outline-item,
   .nara-activity-file-name,
-  .nara-pdf-ctrl-btn {
+  .nara-pdf-ctrl-btn,
+  .nara-fp-viewer-btn,
+  .nara-fp-sheet-tab {
     transition: none;
   }
 }

@@ -25,6 +25,7 @@
     "@cindy/device-link-protocol": "workspace:*",
     "@cindy/maker-shared": "workspace:*",
     "@cindy/model-providers": "workspace:*",
+    "@google/model-viewer": "^4.0.0",
     "@noble/ciphers": "^1.3.0",
     "@noble/curves": "1.9.7",
     "@noble/hashes": "^1.8.0",

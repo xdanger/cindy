@@ -509,6 +509,163 @@
   -webkit-overflow-scrolling: touch;
 }
 
+.nara-code-diagram.is-zoomable {
+  cursor: zoom-in;
+}
+
+.nara-code-diagram.is-zoomable:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -2px;
+}
+
+.nara-mermaid-lightbox-svg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transform-origin: center center;
+  transition: transform 0.08s ease-out;
+  user-select: none;
+  pointer-events: none;
+}
+
+.nara-mermaid-lightbox-svg.is-moving {
+  transition: none;
+}
+
+.nara-mermaid-lightbox-svg > svg {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+}
+
+.nara-mermaid-lightbox-source {
+  width: 100%;
+  max-width: 960px;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px 24px;
+  border-radius: 12px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-surface);
+  color: var(--nara-fg);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.34);
+}
+
+.nara-mermaid-lightbox-source pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.nara-carousel {
+  margin: 1em 0;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--nara-code-border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--nara-code-bg);
+}
+
+.nara-carousel:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: 2px;
+}
+
+.nara-carousel-stage {
+  padding: 16px 18px;
+  min-height: 96px;
+}
+
+.nara-carousel-stage > *:first-child {
+  margin-top: 0;
+}
+
+.nara-carousel-stage > *:last-child {
+  margin-bottom: 0;
+}
+
+.nara-carousel-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-top: 1px solid var(--nara-border);
+  background: var(--nara-code-header);
+}
+
+.nara-carousel-nav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-surface);
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+  transition: color 0.12s ease, border-color 0.12s ease;
+}
+
+.nara-carousel-nav:hover,
+.nara-carousel-nav:focus-visible {
+  color: var(--nara-fg);
+  border-color: var(--nara-border-strong);
+}
+
+.nara-carousel-nav:focus-visible,
+.nara-carousel-dot:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: 1px;
+}
+
+.nara-carousel-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.nara-carousel-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.nara-carousel-dot {
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border-radius: 999px;
+  background: var(--nara-border-strong);
+  transition: width 0.16s ease, background-color 0.12s ease;
+}
+
+.nara-carousel-dot:hover {
+  background: var(--nara-fg-muted);
+}
+
+.nara-carousel-dot.is-active {
+  width: 18px;
+  background: var(--nara-fg);
+}
+
+.nara-carousel-counter {
+  font-size: 0.71875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+  user-select: none;
+  white-space: nowrap;
+}
+
 /* Only the diagram itself: icons inside one are SVGs too, sized by Mermaid. */
 .nara-code-diagram > svg {
   display: block;
@@ -887,9 +1044,12 @@
   .nara-svg-note.is-action,
   .nara-svg-lightbox-btn,
   .nara-svg-lightbox-img,
+  .nara-mermaid-lightbox-svg,
   .nara-svg-lightbox-swatch-btn,
   .nara-svg-lightbox-mode,
-  .nara-svg-lightbox-tool {
+  .nara-svg-lightbox-tool,
+  .nara-carousel-nav,
+  .nara-carousel-dot {
     transition: none;
   }
 }

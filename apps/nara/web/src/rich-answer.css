@@ -897,8 +897,24 @@ textarea.rich-answer-input {
 .rich-answer-math .katex-display {
   margin: 0;
 }
+.rich-answer-diagram-wrap {
+  position: relative;
+}
 .rich-answer-diagram {
   overflow-x: auto;
+}
+.rich-answer-diagram.is-zoomable {
+  cursor: zoom-in;
+}
+.rich-answer-diagram-zoom {
+  position: absolute;
+  top: var(--space-1);
+  right: var(--space-1);
+  opacity: 0.72;
+}
+.rich-answer-diagram-wrap:hover .rich-answer-diagram-zoom,
+.rich-answer-diagram-zoom:focus-visible {
+  opacity: 1;
 }
 .rich-answer-diagram svg {
   display: block;
