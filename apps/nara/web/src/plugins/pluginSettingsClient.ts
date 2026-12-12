@@ -270,35 +270,53 @@ export async function openPluginSettingsClient(options: PluginSettingsClientOpti
     }
   };
 
-  let pageReleased = false;
+  let pageCloseConfirmed = false;
+  let staleSessionCleanupStarted = false;
+  let cleanupSessionStarted = false;
+  let activeClosePromise: Promise<boolean> | null = null;
 
-  const sendPageClose = (session: PluginSettingsSession) => {
-    if (canRunCleanup()) {
-      void session
+  const closeWithSession = async (session: PluginSettingsSession): Promise<void> => {
+    try {
+      if (activeClosePromise) {
+        await activeClosePromise;
+      }
+      if (pageCloseConfirmed || !canRunCleanup()) return;
+      const attempt = session
         .request({
           op: 'settings',
           id: document.pageId,
           command: { kind: 'close' },
         })
-        .catch(() => undefined)
-        .finally(() => session.dispose());
-    } else {
+        .then(
+          () => {
+            pageCloseConfirmed = true;
+            return true;
+          },
+          () => false,
+        );
+      activeClosePromise = attempt;
+      await attempt;
+    } catch {
+    } finally {
       session.dispose();
     }
   };
 
   const releaseSessionAndPage = (session: PluginSettingsSession) => {
-    if (pageReleased) {
-      session.dispose();
-      return;
-    }
-    pageReleased = true;
-    sendPageClose(session);
+    staleSessionCleanupStarted = true;
+    void closeWithSession(session);
   };
 
   const releasePageWithCleanupSession = () => {
-    if (pageReleased || !canRunCleanup()) return;
-    pageReleased = true;
+    if (
+      pageCloseConfirmed ||
+      staleSessionCleanupStarted ||
+      cleanupSessionStarted ||
+      !canRunCleanup()
+    ) {
+      return;
+    }
+    cleanupSessionStarted = true;
     void options
       .openSession(
         {
@@ -308,7 +326,7 @@ export async function openPluginSettingsClient(options: PluginSettingsClientOpti
         },
         { forCleanup: true },
       )
-      .then((session) => sendPageClose(session))
+      .then((session) => closeWithSession(session))
       .catch(() => undefined);
   };
 
@@ -470,16 +488,24 @@ export async function openPluginSettingsClient(options: PluginSettingsClientOpti
     send,
     async close() {
       if (closed) return;
-      let cleanup: Promise<unknown> | undefined;
+      let cleanup: Promise<boolean> | undefined;
       try {
         (options.assertCleanupCurrent ?? options.assertCurrent)();
-        if (exchange && !pageReleased) {
-          pageReleased = true;
-          cleanup = exchange.session.request({
-            op: 'settings',
-            id: document.pageId,
-            command: { kind: 'close' },
-          });
+        if (exchange && !pageCloseConfirmed) {
+          cleanup = exchange.session
+            .request({
+              op: 'settings',
+              id: document.pageId,
+              command: { kind: 'close' },
+            })
+            .then(
+              () => {
+                pageCloseConfirmed = true;
+                return true;
+              },
+              () => false,
+            );
+          activeClosePromise = cleanup;
         }
       } catch {}
       closed = true;

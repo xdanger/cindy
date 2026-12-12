@@ -12,6 +12,11 @@ import { api } from '../api';
 import { useI18n } from '../i18n';
 import { observeNaraHostTheme } from '../mcpApps/hostTheme';
 import {
+  canRunPluginCleanup,
+  formatPluginAuthScopeKey,
+  syncPluginCleanupRunner,
+} from '../plugins/pluginCleanupScope';
+import {
   isModelPickerResultRejected,
   isPluginLeaseInvalidatedError,
   type NaraInstalledPlugin,
@@ -113,9 +118,8 @@ export function PluginSettingsPane({
   const accountId = auth.authenticated ? (auth.user?.id ?? '') : '';
   const localDeviceId = auth.deviceId ?? '';
   const region = auth.region;
-  const authScopeKey = auth.authenticated ? `${region}:${accountId}:${localDeviceId}` : 'signed-out';
-  const authScopeKeyRef = useRef(authScopeKey);
-  authScopeKeyRef.current = authScopeKey;
+  const authScopeKey = formatPluginAuthScopeKey(auth);
+  syncPluginCleanupRunner(authScopeKey, runner.deviceId, runnerOnline);
 
   const clearDialogs = useCallback(() => {
     setActiveConfirm(null);
@@ -265,13 +269,14 @@ export function PluginSettingsPane({
     let stopThemeObserver: (() => void) | null = null;
 
     const expectedAuthScopeKey = authScopeKey;
+    const targetRunnerId = runner.deviceId;
     const assertCurrent = () => {
       if (generationRef.current !== gen) {
         throw new Error('PLUGIN_SETTINGS_STALE');
       }
     };
     const assertCleanupCurrent = () => {
-      if (authScopeKeyRef.current !== expectedAuthScopeKey || !runnerOnlineRef.current) {
+      if (!canRunPluginCleanup(expectedAuthScopeKey, targetRunnerId)) {
         throw new Error('PLUGIN_SETTINGS_CLEANUP_SKIPPED');
       }
     };

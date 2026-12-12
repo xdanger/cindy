@@ -53,6 +53,7 @@ import {
   type LocalePreference,
   type MessageKey,
 } from '../i18n';
+import { formatPluginAuthScopeKey, syncPluginCleanupContext } from '../plugins/pluginCleanupScope';
 import type { InstallHintKind, NotificationCapability, ThemeMode } from '../pwa';
 import type { PluginPageRouteSurface, SettingsSection } from '../router';
 import type { DeviceManage } from '../mcpSettings';
@@ -190,6 +191,7 @@ export function SettingsView({
   onRecordingChange: (recording: boolean) => void;
   onClose: () => void;
 }) {
+  syncPluginCleanupContext(formatPluginAuthScopeKey(auth), runners);
   const {
     t,
     locale,

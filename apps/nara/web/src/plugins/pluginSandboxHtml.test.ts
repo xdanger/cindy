@@ -802,18 +802,24 @@ describe('pluginSandboxHtml & URL guard', () => {
       video.remove();
       observerCallback?.();
       expect(revoked).toEqual(['blob:test-1', 'blob:test-2']);
+      expect(video.getAttribute('src')).toBe('/clip-2.mp4');
+
+      hostRoot.appendChild(video);
+      observerCallback?.();
+      await flushAsync();
+      expect(video.getAttribute('src')).toBe('blob:test-3');
 
       const audio = document.createElement('audio');
       audio.setAttribute('src', '/track-3.mp3');
       hostRoot.appendChild(audio);
       observerCallback?.();
       await flushAsync();
-      expect(audio.getAttribute('src')).toBe('blob:test-3');
+      expect(audio.getAttribute('src')).toBe('blob:test-4');
 
       for (const fn of listeners.pagehide ?? []) {
         fn({});
       }
-      expect(revoked).toEqual(['blob:test-1', 'blob:test-2', 'blob:test-3']);
+      expect(revoked).toEqual(['blob:test-1', 'blob:test-2', 'blob:test-3', 'blob:test-4']);
     } finally {
       hostRoot.remove();
     }

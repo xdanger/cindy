@@ -189,6 +189,21 @@ describe('pluginClient', () => {
     expect(unsupportedCapabilityResult.partial).toBe(true);
     expect(unsupportedCapabilityResult.snapshotAvailable).toBe(false);
     expect(unsupportedCapabilityResult.snapshotTransientError).toBeUndefined();
+
+    const legacyTransientListPort: PluginApiPort = {
+      remoteResourceGet: vi.fn(async () => null),
+      remoteResourceList: vi.fn(async () => {
+        throw new Error('LIST_TIMEOUT');
+      }),
+      remoteResourceInvoke: vi.fn(async () => {
+        throw Object.assign(new Error('Method not found'), { code: 'METHOD_NOT_FOUND' });
+      }),
+    };
+    const legacyTransientListResult = await listRunnerPlugins('runner-legacy', {
+      port: legacyTransientListPort,
+    });
+    expect(legacyTransientListResult.status).toBe('error');
+    expect(legacyTransientListResult.errorCode).toBe('LIST_TIMEOUT');
   });
 
   it('reassembles multi-chunk plugin page assets and aborts cleanly when superseded', async () => {
@@ -377,5 +392,69 @@ describe('pluginClient', () => {
 
     await Promise.resolve();
     expect(untrustedOpenSession).toHaveBeenCalledTimes(1);
+
+    let clock = 1_000;
+    let renewalResolver: ((session: PluginSettingsSession) => void) | null = null;
+    const oldSessionDisposed = vi.fn();
+    const newSessionDisposed = vi.fn();
+    const newSessionCloseRequests: unknown[] = [];
+    const oldSession: PluginSettingsSession = {
+      request: vi.fn(async (req) => {
+        if (req.op === 'settings' && req.command.kind === 'close') {
+          throw new Error('SESSION_SUPERSEDED_BY_RENEWAL');
+        }
+        return { events: [] };
+      }),
+      dispose: oldSessionDisposed,
+    };
+    const replacementSession: PluginSettingsSession = {
+      request: vi.fn(async (req) => {
+        newSessionCloseRequests.push(req);
+        return { ok: true };
+      }),
+      dispose: newSessionDisposed,
+    };
+    let openCalls = 0;
+    const renewalClient = await openPluginSettingsClient({
+      identity: {
+        deviceId: 'runner-studio',
+        instanceId: 'cindy-github',
+        expectedInstalledApproval: 'approved:rev-1',
+      },
+      now: () => clock,
+      invokeSettingsOpen: vi.fn(async () => makeDoc('settings-page-renewal-4')),
+      openSession: vi.fn(async () => {
+        openCalls += 1;
+        if (openCalls === 1) return oldSession;
+        return new Promise<PluginSettingsSession>((resolve) => {
+          renewalResolver = resolve;
+        });
+      }),
+      assertCurrent: () => undefined,
+      assertCleanupCurrent: () => undefined,
+    });
+
+    clock += 240_001;
+    const pendingSend = renewalClient.send({ kind: 'poll', after: 0 }).catch(() => undefined);
+    await Promise.resolve();
+    expect(renewalResolver).not.toBeNull();
+
+    await renewalClient.close();
+    expect(oldSessionDisposed).toHaveBeenCalledTimes(1);
+
+    renewalResolver!(replacementSession);
+    await pendingSend;
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(newSessionCloseRequests).toEqual([
+      {
+        op: 'settings',
+        id: 'settings-page-renewal-4',
+        command: { kind: 'close' },
+      },
+    ]);
+    expect(newSessionDisposed).toHaveBeenCalledTimes(1);
   });
 });

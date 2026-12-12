@@ -15,6 +15,10 @@ import { REMOTE_RESOURCE_CHANGED_CHANNEL, PLUGIN_COLLECTION } from '@cindy/devic
 import { api } from '../api';
 import { useI18n } from '../i18n';
 import {
+  formatPluginAuthScopeKey,
+  syncPluginCleanupContext,
+} from '../plugins/pluginCleanupScope';
+import {
   listRunnerPlugins,
   setPluginEnabled,
   type NaraInstalledPlugin,
@@ -153,9 +157,8 @@ export function PluginsSettings({
   onToast?: (message: string, kind?: 'info' | 'error') => void;
 }) {
   const { t, locale } = useI18n();
-  const authScopeKey = auth.authenticated
-    ? `${auth.region}:${auth.user?.id ?? ''}:${auth.deviceId ?? ''}`
-    : 'signed-out';
+  const authScopeKey = formatPluginAuthScopeKey(auth);
+  syncPluginCleanupContext(authScopeKey, runners);
   const onlineRunners = useMemo(
     () => runners.filter((runner) => runner.online && runner.remoteControlEnabled),
     [runners],

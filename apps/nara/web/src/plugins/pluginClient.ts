@@ -93,11 +93,25 @@ export function isRemotePluginsUnsupportedError(error: unknown): boolean {
   return (
     code === 'CHANNEL_NOT_ALLOWED' ||
     code === 'NOT_FOUND' ||
-    code === 'UNSUPPORTED_CAPABILITY' ||
-    code === 'METHOD_NOT_FOUND' ||
-    /CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|METHOD_NOT_FOUND|ACTION_NOT_FOUND|UNSUPPORTED_ACTION|No handler|not supported|unsupported|unknown channel|COLLECTION_NOT_FOUND|Unknown collection/i.test(
+    /CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|unknown channel|COLLECTION_NOT_FOUND|Unknown collection/i.test(
       msg,
     )
+  );
+}
+
+export function isRemotePluginActionUnsupportedError(error: unknown): boolean {
+  if (isRemotePluginsUnsupportedError(error)) return true;
+  const code =
+    error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+      ? error.code
+      : '';
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return (
+    code === 'UNSUPPORTED_CAPABILITY' ||
+    code === 'METHOD_NOT_FOUND' ||
+    code === 'ACTION_NOT_FOUND' ||
+    code === 'UNSUPPORTED_ACTION' ||
+    /UNSUPPORTED_CAPABILITY|METHOD_NOT_FOUND|ACTION_NOT_FOUND|UNSUPPORTED_ACTION/i.test(msg)
   );
 }
 
@@ -278,11 +292,11 @@ export async function listRunnerPlugins(
   const listErr = listOutcome.status === 'rejected' ? listOutcome.reason : null;
   const snapErr = snapshotOutcome.status === 'rejected' ? snapshotOutcome.reason : null;
 
+  const listUnsupported = listErr !== null && isRemotePluginsUnsupportedError(listErr);
+  const snapUnsupported = snapErr !== null && isRemotePluginActionUnsupportedError(snapErr);
+
   if (!listItems && !snapshot) {
-    if (
-      (listErr && isRemotePluginsUnsupportedError(listErr)) ||
-      (snapErr && isRemotePluginsUnsupportedError(snapErr))
-    ) {
+    if (listUnsupported && (snapErr === null || snapUnsupported)) {
       return {
         status: 'unsupported',
         supportsSettingsWebview: false,
@@ -399,10 +413,8 @@ export async function listRunnerPlugins(
     });
   }
 
-  const listTransientError =
-    listItems === null && listErr !== null && !isRemotePluginsUnsupportedError(listErr);
-  const snapshotTransientError =
-    snapshot === null && snapErr !== null && !isRemotePluginsUnsupportedError(snapErr);
+  const listTransientError = listItems === null && listErr !== null && !listUnsupported;
+  const snapshotTransientError = snapshot === null && snapErr !== null && !snapUnsupported;
 
   return {
     status: 'supported',

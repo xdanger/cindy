@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthState, RunnerDevice } from '../types';
 import { createDemoPluginsHost } from '../dev/demoPlugins';
 import { I18nProvider } from '../i18n';
+import { invalidateAllAccountStores } from '../scopedStorage';
 import { PluginsSettings } from './PluginsSettings';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -871,6 +872,143 @@ describe('PluginsSettings', () => {
       expect(container.querySelector('[data-testid="nara-plugin-settings-pane"]')).toBeNull();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('skips stale settings cleanup when the runner disconnects or logs out, while still closing during normal navigation', async () => {
+    let resolvePendingIdentity: ((value: unknown) => void) | null = null;
+    const seenOauthOps: string[] = [];
+    const { api } = await import('../api');
+    const origOauth = api.pluginOauthRequest;
+    const mockedOauth = vi.fn(async (deviceId: string, req: { op?: string }) => {
+      seenOauthOps.push(String(req?.op ?? ''));
+      if (req?.op === 'identity' && !resolvePendingIdentity) {
+        return new Promise((resolve) => {
+          resolvePendingIdentity = resolve;
+        });
+      }
+      return demoHostRef.current!.handlePluginOauth(deviceId, req);
+    });
+    api.pluginOauthRequest = mockedOauth as typeof api.pluginOauthRequest;
+    try {
+      const identityPayload = await demoHostRef.current!.handlePluginOauth('runner-studio', {
+        op: 'identity',
+        version: 3,
+      });
+
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <PluginsSettings
+              runners={[RUNNERS[0]!]}
+              auth={AUTH}
+              selectedRunnerId="runner-studio"
+              selectedPluginId="cindy-github"
+              onSelectPlugin={vi.fn()}
+              onClearSelection={vi.fn()}
+              onOpenPluginSurface={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+      await settle();
+      expect(resolvePendingIdentity).not.toBeNull();
+      expect(seenOauthOps).toEqual(['identity']);
+
+      const offlineRunner: RunnerDevice = { ...RUNNERS[0]!, online: false };
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <PluginsSettings
+              runners={[offlineRunner]}
+              auth={AUTH}
+              selectedRunnerId="runner-studio"
+              selectedPluginId="cindy-github"
+              onSelectPlugin={vi.fn()}
+              onClearSelection={vi.fn()}
+              onOpenPluginSurface={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+      await settle();
+
+      act(() => {
+        resolvePendingIdentity!(identityPayload);
+      });
+      await settle();
+      expect(seenOauthOps).toEqual(['identity']);
+
+      resolvePendingIdentity = null;
+      seenOauthOps.length = 0;
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <PluginsSettings
+              runners={[RUNNERS[0]!]}
+              auth={AUTH}
+              selectedRunnerId="runner-studio"
+              selectedPluginId="cindy-github"
+              onSelectPlugin={vi.fn()}
+              onClearSelection={vi.fn()}
+              onOpenPluginSurface={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+      await settle();
+      expect(resolvePendingIdentity).not.toBeNull();
+
+      invalidateAllAccountStores();
+      act(() => root.unmount());
+      root = createRoot(container);
+      act(() => {
+        resolvePendingIdentity!(identityPayload);
+      });
+      await settle();
+      expect(seenOauthOps).toEqual(['identity']);
+
+      resolvePendingIdentity = null;
+      seenOauthOps.length = 0;
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <PluginsSettings
+              runners={[RUNNERS[0]!]}
+              auth={AUTH}
+              selectedRunnerId="runner-studio"
+              selectedPluginId="cindy-github"
+              onSelectPlugin={vi.fn()}
+              onClearSelection={vi.fn()}
+              onOpenPluginSurface={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+      await settle();
+      expect(resolvePendingIdentity).not.toBeNull();
+
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <PluginsSettings
+              runners={[RUNNERS[0]!]}
+              auth={AUTH}
+              onSelectPlugin={vi.fn()}
+              onClearSelection={vi.fn()}
+              onOpenPluginSurface={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+      await settle();
+      act(() => {
+        resolvePendingIdentity!(identityPayload);
+      });
+      await settle();
+      expect(seenOauthOps).toEqual(['identity', 'identity', 'hello', 'exchange']);
+    } finally {
+      api.pluginOauthRequest = origOauth;
     }
   });
 });

@@ -8,6 +8,7 @@ import { ThreadContextMenu } from '../components/ThreadContextMenu';
 import { diagnosticsReporter, type DiagnosticsReporterStatus } from '../diagnosticsReporter';
 import { formatThreadDisplayTitle, useI18n } from '../i18n';
 import { OrcaWorkerArchiveKeptError } from '../orcaWorkerArchive';
+import { formatPluginAuthScopeKey, syncPluginCleanupContext } from '../plugins/pluginCleanupScope';
 import { projectDeviceId } from '../projects';
 import type { resolveInstallHintKind } from '../pwa';
 import { resolveBuddyFromRoute } from '../router';
@@ -110,6 +111,7 @@ export function AppModals(props: AppModalsProps) {
     threads,
   } = props;
   const { authScopeKeyRef, authSessionGenRef, setSyncDiag } = shared;
+  syncPluginCleanupContext(formatPluginAuthScopeKey(auth), runners);
   const { route, navigate, closeOverlayPanel } = routing;
   const { orcaModalMode, setOrcaModalMode, orcaEndCollabLeadId, setOrcaEndCollabLeadId, orcaTeam } =
     orca;
