@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -17,14 +18,21 @@ import type { FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
 import { isWebActionableInteraction } from '../interactionQuestionModel';
 import { lazyView } from '../lazyView';
-import { isPluginEngineProviderId } from '../modelPicker';
+import { isPluginEngineProviderId, resolveSelectedModel } from '../modelPicker';
 import { formatModelRetryProgress } from '../modelRetry';
 import { isPendingSendSettled } from '../pendingSends';
 import { DEFAULT_PERMISSION_MODE } from '../permissionMode';
-import { derivePrSignal } from '../prStatus';
+import { derivePrSignal, resolvePrAttentionTone } from '../prStatus';
 import { useQueueMove } from '../queueMove';
 import { resolveQueuePauseState, withoutHiddenQueueItems } from '../queuePauseState';
 import { foldRelayRounds, isRelayFoldOpen, type RelayFoldRow } from '../relayFold';
+import {
+  RIGHT_SIDEBAR_DEFAULT_WIDTH,
+  RIGHT_SIDEBAR_MIN_CHAT_WIDTH,
+  RIGHT_SIDEBAR_MIN_WIDTH,
+  clampRightSidebarWidth,
+  computeNextRightSidebarWidthForKey,
+} from '../responsive';
 import {
   DEFAULT_COMPOSER_SEND_MODE,
   detectIsMac,
@@ -35,6 +43,11 @@ import { placeStartedTasks } from '../startedTasks';
 import type { StreamingState } from '../streamingReconcile';
 import { resolveTaskMoveFence } from '../taskMove';
 import { makeThreadKey } from '../threadKey';
+import { hasReviewableTurnChanges } from '../net/gitReview';
+import {
+  aggregateThreadFiles,
+  type ThreadSidebarFilesResult,
+} from '../threadSidebarFiles';
 import {
   createRemoteDesktopHandoffTab,
   resolveRemoteDesktopHandoffScope,
@@ -43,7 +56,9 @@ import {
 import {
   buildTranscriptItems,
   collectGeneratedFilesByTurn,
+  collectThreadGeneratedFiles,
   placeTurnChangeSets,
+  type GeneratedFileEntry,
 } from '../transcriptModel';
 import { buildTranscriptRows, forgetWorkMemory } from '../turnFold';
 import type { RawMessage } from '../types';
@@ -62,10 +77,12 @@ import { useVirtualKeyboardActive, type MarkdownComposerHandle } from './Markdow
 import type { MarkdownMediaContext } from './MarkdownProse';
 import { McpAppCard } from './McpAppCard';
 import { NaraHashLinkProvider, NaraLinkNavigationProvider } from './NaraLink';
+import { permissionModeLabelKey } from './PermissionPicker';
 import { RemoteDesktopPanelBoundary } from './RemoteDesktopPanelBoundary';
 import { SelectionToolbar } from './SelectionToolbar';
 import { SessionResourceCards } from './SessionResourceCards';
 import { Spinner } from './Spinner';
+import { ThreadRightSidebar } from './ThreadRightSidebar';
 import { useDismissableLayer } from './useDismissableLayer';
 import { useFileDropZone } from './useFileDropZone';
 import { useIdempotentSend } from './useIdempotentSend';
@@ -164,6 +181,10 @@ const FilePreviewModal = lazyView(
   { fallback: (props) => <FilePreviewModalLoadingFallback onClose={props.onClose} /> },
 );
 
+const EMPTY_GENERATED_FILES: readonly GeneratedFileEntry[] = [];
+const EMPTY_SIDEBAR_FILES_RESULT: ThreadSidebarFilesResult = { files: [], omittedCount: 0 };
+const MAX_SIDEBAR_TRUNCATED_DETAIL_LOADS = 4;
+
 export const preloadFileTabPreview = FileTabPreview.preload;
 export const isFileTabPreviewLoaded = FileTabPreview.isLoaded;
 export const preloadFilePreviewModal = FilePreviewModal.preload;
@@ -209,6 +230,7 @@ export function ThreadView({
   chatHidden = false,
   leadingControl,
   headerExtraAction,
+  rightSidebar,
   executorDevice = null,
   knownDevices = NO_KNOWN_DEVICES,
   executorHasSyncError = false,
@@ -272,6 +294,8 @@ export function ThreadView({
   accountScopeRef.current = accountScope;
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
+  const isMobileRef = useRef(isMobile);
+  isMobileRef.current = isMobile;
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const visibleMessagesRef = useRef<RawMessage[]>(messages);
@@ -356,6 +380,15 @@ export function ThreadView({
     return window.matchMedia('(hover: none), (pointer: coarse)').matches;
   });
   const sendTooltipId = useId();
+  const rightSidebarId = useId();
+  const rightSidebarToggleRef = useRef<HTMLButtonElement | null>(null);
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const [localRightOpen, setLocalRightOpen] = useState(false);
+  const [localRightWidth, setLocalRightWidth] = useState(RIGHT_SIDEBAR_DEFAULT_WIDTH);
+  const rightSidebarOpen = rightSidebar ? rightSidebar.open : localRightOpen;
+  const setRightSidebarOpen = rightSidebar ? rightSidebar.setOpen : setLocalRightOpen;
+  const rightSidebarWidth = rightSidebar ? rightSidebar.width : localRightWidth;
+  const rightSidebarResizing = rightSidebar ? rightSidebar.resizing : false;
   const [plainEnterSends, setPlainEnterSends] = useState(() => sendMode !== 'mod-enter');
   const isTouchOnly = useVirtualKeyboardActive();
 
@@ -574,6 +607,10 @@ export function ThreadView({
   ]);
 
   useEffect(() => {
+    if (isMobileRef.current) setRightSidebarOpen(false);
+  }, [activeThread.id, setRightSidebarOpen]);
+
+  useEffect(() => {
     if (!covered) return;
     setLightboxImage(null);
     setFilePreview(null);
@@ -581,12 +618,14 @@ export function ThreadView({
     setPermissionPickerOpen(false);
     setOpenQueueMenu(null);
     abortAndReleaseTempLock();
+    if (isMobileRef.current) setRightSidebarOpen(false);
   }, [
     abortAndReleaseTempLock,
     covered,
     setModelPickerOpen,
     setOpenQueueMenu,
     setPermissionPickerOpen,
+    setRightSidebarOpen,
   ]);
 
   const hasStreaming = Boolean(
@@ -772,12 +811,7 @@ export function ThreadView({
     deviceId: activeThread.executorId,
     sessionId: activeThread.sessionId,
     running: inTurn,
-    enabled:
-      !isPluginPage &&
-      isChatTabActive &&
-      !covered &&
-      activeThread.executorOnline &&
-      !loadingMessages,
+    enabled: !isPluginPage && !covered && activeThread.executorOnline && !loadingMessages,
   });
   const turnChangeSetsByKey = useMemo(
     () => placeTurnChangeSets(transcriptRows, turnChanges.summaries),
@@ -839,13 +873,129 @@ export function ThreadView({
   const prEntries = useThreadPrStatus({
     threadId: activeThread.id,
     enabled:
-      isChatTabActive &&
+      !isPluginPage &&
       !covered &&
       activeThread.executorOnline &&
       Boolean(activeThread.sessionId) &&
       !loadingMessages,
     signal: `${prSignal}|${turnsEnded}`,
   });
+  const prAttentionTone = useMemo(() => resolvePrAttentionTone(prEntries), [prEntries]);
+  useEffect(() => {
+    if (!rightSidebarOpen || isPluginPage || covered || !activeThread.executorOnline) return;
+    const truncated = turnChanges.summaries.filter(
+      (summary) =>
+        hasReviewableTurnChanges(summary) && summary.fileCount > summary.files.length,
+    );
+    if (truncated.some((summary) => turnChanges.loadingDetailById[summary.id])) return;
+    const settledCount = truncated.filter(
+      (summary) => turnChanges.detailsById[summary.id] || turnChanges.detailErrorById[summary.id],
+    ).length;
+    if (settledCount >= MAX_SIDEBAR_TRUNCATED_DETAIL_LOADS) return;
+    const nextSummary = truncated
+      .filter(
+        (summary) =>
+          !turnChanges.detailsById[summary.id] && !turnChanges.detailErrorById[summary.id],
+      )
+      .sort(
+        (a, b) =>
+          Number(b.workspaceState === 'undone') - Number(a.workspaceState === 'undone') ||
+          (b.completedAt || b.createdAt || 0) - (a.completedAt || a.createdAt || 0),
+      )[0];
+    if (nextSummary) {
+      void turnChanges.loadDetail(nextSummary.id);
+    }
+  }, [
+    rightSidebarOpen,
+    isPluginPage,
+    covered,
+    activeThread.executorOnline,
+    turnChanges.summaries,
+    turnChanges.detailsById,
+    turnChanges.loadingDetailById,
+    turnChanges.detailErrorById,
+    turnChanges.loadDetail,
+  ]);
+  const trimmedPrefixRef = useRef<{
+    threadId: string;
+    prevMessages: readonly RawMessage[];
+    prefixFiles: readonly GeneratedFileEntry[];
+  }>({
+    threadId: activeThread.id,
+    prevMessages: [],
+    prefixFiles: EMPTY_GENERATED_FILES,
+  });
+  const sidebarGeneratedState = useMemo(() => {
+    if (isPluginPage) {
+      return {
+        files: EMPTY_GENERATED_FILES,
+        prefixFiles: EMPTY_GENERATED_FILES,
+      };
+    }
+    const prev = trimmedPrefixRef.current;
+    let nextPrefixFiles: readonly GeneratedFileEntry[] = EMPTY_GENERATED_FILES;
+    if (hasMoreOlder && visibleMessages.length > 0 && prev.threadId === activeThread.id) {
+      nextPrefixFiles = prev.prefixFiles;
+      if (prev.prevMessages.length > visibleMessages.length) {
+        const firstCurrent = visibleMessages[0]!;
+        const firstKey = firstCurrent.id || firstCurrent.clientId || null;
+        const trimIdx = prev.prevMessages.findIndex((msg) =>
+          msg === firstCurrent ||
+          (firstKey !== null && (msg.id === firstKey || msg.clientId === firstKey)),
+        );
+        if (trimIdx > 0) {
+          nextPrefixFiles = collectThreadGeneratedFiles(
+            prev.prevMessages.slice(0, trimIdx),
+            activeThread.workingDir,
+            prev.prefixFiles,
+          );
+        }
+      }
+    }
+    return {
+      files: collectThreadGeneratedFiles(
+        visibleMessages,
+        activeThread.workingDir,
+        nextPrefixFiles.length > 0 ? nextPrefixFiles : undefined,
+      ),
+      prefixFiles: nextPrefixFiles,
+    };
+  }, [isPluginPage, activeThread.id, activeThread.workingDir, visibleMessages, hasMoreOlder]);
+  useEffect(() => {
+    trimmedPrefixRef.current = {
+      threadId: activeThread.id,
+      prevMessages: visibleMessages,
+      prefixFiles: sidebarGeneratedState.prefixFiles,
+    };
+  }, [activeThread.id, visibleMessages, sidebarGeneratedState.prefixFiles]);
+  const sidebarGeneratedFiles = sidebarGeneratedState.files;
+  const sidebarFilesResult = useMemo(
+    () =>
+      !rightSidebarOpen || isPluginPage
+        ? EMPTY_SIDEBAR_FILES_RESULT
+        : aggregateThreadFiles(
+            turnChanges.summaries,
+            turnChanges.detailsById,
+            sidebarGeneratedFiles,
+            activeThread.workingDir,
+          ),
+    [
+      rightSidebarOpen,
+      isPluginPage,
+      turnChanges.summaries,
+      turnChanges.detailsById,
+      sidebarGeneratedFiles,
+      activeThread.workingDir,
+    ],
+  );
+  const resolvedSidebarModel = useMemo(() => {
+    const matched = resolveSelectedModel(modelQueue.displayedModelSelection, modelQueue.modelCatalog);
+    if (matched) return matched.item.displayName;
+    return modelQueue.fallbackModelDisplay?.displayName ?? null;
+  }, [modelQueue.displayedModelSelection, modelQueue.modelCatalog, modelQueue.fallbackModelDisplay]);
+  const sidebarPermissionLabel = modelQueue.showPermissionMenu
+    ? t(permissionModeLabelKey(modelQueue.displayedPermissionMode))
+    : null;
   const trailingTurnRow = autoResumePending
     ? null
     : recoveryLabel
@@ -858,9 +1008,7 @@ export function ThreadView({
     scroll,
     messagesRef,
     isChatTabActive,
-    isChatTabActiveRef,
     newestTailPendingSendId,
-    prRowCount: prEntries.length,
     trailingTurnRow: autoResumePending ? 'retrying' : trailingTurnRow,
   });
 
@@ -1074,14 +1222,128 @@ export function ThreadView({
       draftBridge.draft.trim().length > 0 ||
       draftBridge.hasAnyStashedDrafts);
 
-  const filePreviewMediaContext = {
-    executorId: activeThread.executorId,
-    executorOnline: activeThread.executorOnline,
-    workingDir: activeThread.workingDir,
-    projectDir: activeThread.projectDir,
-    sessionId: activeThread.sessionId,
-    remoteHostId: activeThread.remoteHostId,
-  };
+  const filePreviewMediaContext = useMemo(
+    () => ({
+      executorId: activeThread.executorId,
+      executorOnline: activeThread.executorOnline,
+      workingDir: activeThread.workingDir,
+      projectDir: activeThread.projectDir,
+      sessionId: activeThread.sessionId,
+      remoteHostId: activeThread.remoteHostId,
+    }),
+    [
+      activeThread.executorId,
+      activeThread.executorOnline,
+      activeThread.workingDir,
+      activeThread.projectDir,
+      activeThread.sessionId,
+      activeThread.remoteHostId,
+    ],
+  );
+
+  const computeWorkspaceMaxRightWidth = useCallback((): number | undefined => {
+    const workspaceWidth = workspaceRef.current?.clientWidth ?? 0;
+    if (workspaceWidth <= 0) return undefined;
+    if (workspaceWidth < RIGHT_SIDEBAR_MIN_CHAT_WIDTH + RIGHT_SIDEBAR_MIN_WIDTH) {
+      return Math.max(RIGHT_SIDEBAR_MIN_WIDTH, workspaceWidth - 24);
+    }
+    return Math.max(0, workspaceWidth - RIGHT_SIDEBAR_MIN_CHAT_WIDTH);
+  }, []);
+
+  const handleStartRightSidebarResize = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      const maxWidth = computeWorkspaceMaxRightWidth();
+      if (rightSidebar) {
+        rightSidebar.startResize(e, maxWidth);
+        return;
+      }
+      if (isMobile) return;
+      e.preventDefault();
+      const startX = e.clientX;
+      const startWidth = clampRightSidebarWidth(localRightWidth, maxWidth);
+      const onMove = (ev: PointerEvent) => {
+        setLocalRightWidth(clampRightSidebarWidth(startWidth - (ev.clientX - startX), maxWidth));
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [computeWorkspaceMaxRightWidth, isMobile, localRightWidth, rightSidebar],
+  );
+
+  const handleResetRightSidebarWidth = useCallback(() => {
+    if (rightSidebar) {
+      rightSidebar.resetWidth();
+    } else {
+      setLocalRightWidth(RIGHT_SIDEBAR_DEFAULT_WIDTH);
+    }
+  }, [rightSidebar]);
+
+  const handleRightSidebarResizerKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLDivElement>) => {
+      const maxWidth = computeWorkspaceMaxRightWidth();
+      if (rightSidebar) {
+        rightSidebar.handleResizerKeyDown(e, maxWidth);
+        return;
+      }
+      const next = computeNextRightSidebarWidthForKey(localRightWidth, e.key, e.shiftKey, maxWidth);
+      if (next === null) return;
+      e.preventDefault();
+      setLocalRightWidth(next);
+    },
+    [computeWorkspaceMaxRightWidth, localRightWidth, rightSidebar],
+  );
+
+  const handleToggleRightSidebar = useCallback(() => {
+    setRightSidebarOpen((v) => !v);
+  }, [setRightSidebarOpen]);
+
+  const handleCloseRightSidebar = useCallback(() => {
+    setRightSidebarOpen(false);
+  }, [setRightSidebarOpen]);
+
+  const { handleOpenFile } = helpers;
+  const handleOpenSidebarFile = useCallback(
+    (target: FilePreviewTarget) => {
+      handleOpenFile(target);
+      const workspaceWidth = workspaceRef.current?.clientWidth ?? 0;
+      const isNarrowOverlay =
+        !isMobile &&
+        workspaceWidth > 0 &&
+        workspaceWidth < RIGHT_SIDEBAR_MIN_CHAT_WIDTH + RIGHT_SIDEBAR_MIN_WIDTH;
+      if (isNarrowOverlay) {
+        setRightSidebarOpen(false);
+      }
+    },
+    [handleOpenFile, isMobile, setRightSidebarOpen],
+  );
+
+  const rightSidebarButton = useMemo(
+    () =>
+      isPluginPage
+        ? undefined
+        : {
+            open: rightSidebarOpen,
+            controlsId: rightSidebarId,
+            attentionTone: prAttentionTone,
+            shortcut: rightSidebar?.shortcutLabel,
+            buttonRef: rightSidebarToggleRef,
+            onToggle: handleToggleRightSidebar,
+          },
+    [
+      handleToggleRightSidebar,
+      isPluginPage,
+      prAttentionTone,
+      rightSidebar?.shortcutLabel,
+      rightSidebarId,
+      rightSidebarOpen,
+    ],
+  );
 
   return (
     <NaraHashLinkProvider
@@ -1100,6 +1362,7 @@ export function ThreadView({
         covered={covered}
         leadingControl={leadingControl}
         headerExtraAction={headerExtraAction}
+        rightSidebarButton={rightSidebarButton}
         projectBadgeLabel={projectBadgeLabel}
         executorDevice={executorDevice}
         executorPresence={executorPresence}
@@ -1131,49 +1394,57 @@ export function ThreadView({
         onTabKeyDown={tabStripState.handleTabKeyDown}
       />
 
-      {featureTabs.map((tab) => {
-        if (tab.kind !== 'file' || !shownFileTabsRef.current.ids.has(tab.id)) return null;
-        const isCurrent = activeFeatureTab?.id === tab.id;
-        return (
-          <div
-            key={`${activeThread.id}:${tab.id}`}
-            className="nara-feature-tab-panel"
-            role="tabpanel"
-            aria-label={featureTabLabel(tab, t)}
-            hidden={!isCurrent}
-          >
-            <FileTabPreview
-              tab={tab}
-              mediaContext={fileTabContext}
-              active={isCurrent && !covered}
-              agentRunning={inTurn}
-            />
-          </div>
-        );
-      })}
-
-      {activeFeatureTab && activeFeatureTab.kind !== 'file' && (
+      <div
+        ref={workspaceRef}
+        className={`nara-thread-workspace${rightSidebarResizing ? ' is-resizing' : ''}`}
+      >
         <div
-          className="nara-feature-tab-panel"
-          role="tabpanel"
-          aria-label={activeFeatureLabel ?? undefined}
+          className="nara-thread-main"
+          inert={isMobile && rightSidebarOpen && !isPluginPage ? true : undefined}
         >
-          {renderedFeaturePanel ?? (
-            <div className="nara-feature-tab-empty">
-              <FeatureTabIcon kind={activeFeatureTab.kind} size={20} />
-              <div style={{ fontWeight: 500, color: 'var(--nara-fg)' }}>{activeFeatureLabel}</div>
-              <div>{t('thread.tab.unavailable')}</div>
+          {featureTabs.map((tab) => {
+            if (tab.kind !== 'file' || !shownFileTabsRef.current.ids.has(tab.id)) return null;
+            const isCurrent = activeFeatureTab?.id === tab.id;
+            return (
+              <div
+                key={`${activeThread.id}:${tab.id}`}
+                className="nara-feature-tab-panel"
+                role="tabpanel"
+                aria-label={featureTabLabel(tab, t)}
+                hidden={!isCurrent}
+              >
+                <FileTabPreview
+                  tab={tab}
+                  mediaContext={fileTabContext}
+                  active={isCurrent && !covered}
+                  agentRunning={inTurn}
+                />
+              </div>
+            );
+          })}
+
+          {activeFeatureTab && activeFeatureTab.kind !== 'file' && (
+            <div
+              className="nara-feature-tab-panel"
+              role="tabpanel"
+              aria-label={activeFeatureLabel ?? undefined}
+            >
+              {renderedFeaturePanel ?? (
+                <div className="nara-feature-tab-empty">
+                  <FeatureTabIcon kind={activeFeatureTab.kind} size={20} />
+                  <div style={{ fontWeight: 500, color: 'var(--nara-fg)' }}>{activeFeatureLabel}</div>
+                  <div>{t('thread.tab.unavailable')}</div>
+                </div>
+              )}
             </div>
           )}
-        </div>
-      )}
 
-      <div
-        className="nara-chat-panel"
-        role="tabpanel"
-        hidden={!isChatTabActive}
-        {...(isPluginPage ? {} : dropZone.handlers)}
-      >
+          <div
+            className="nara-chat-panel"
+            role="tabpanel"
+            hidden={!isChatTabActive}
+            {...(isPluginPage ? {} : dropZone.handlers)}
+          >
         {helpers.showLegacyAgentNetBanner && executorDevice && (
           <AgentNetUpgradeBanner
             mode={helpers.legacyAgentNetPromptMode}
@@ -1285,7 +1556,6 @@ export function ThreadView({
           workDetailsInvalidationRev={workDetailsInvalidationRev}
           trailingTurnRow={trailingTurnRow}
           recoveryLabel={recoveryLabel}
-          prEntries={prEntries}
           modelQueue={modelQueue}
           queueEditor={queueEditor}
           helpers={helpers}
@@ -1445,7 +1715,58 @@ export function ThreadView({
         />
           </>
         )}
+          </div>
+        </div>
+
+        {!isPluginPage && !isMobile && (
+          <ThreadRightSidebar
+            id={rightSidebarId}
+            isMobile={false}
+            open={rightSidebarOpen}
+            width={rightSidebarWidth}
+            resizing={rightSidebarResizing}
+            maxWidth={computeWorkspaceMaxRightWidth()}
+            thread={activeThread}
+            executorPresence={executorPresence}
+            modelLabel={resolvedSidebarModel}
+            permissionLabel={sidebarPermissionLabel}
+            prEntries={prEntries}
+            files={sidebarFilesResult.files}
+            omittedFileCount={sidebarFilesResult.omittedCount}
+            mediaContext={filePreviewMediaContext}
+            onOpenFile={handleOpenSidebarFile}
+            onClose={handleCloseRightSidebar}
+            onStartResize={handleStartRightSidebarResize}
+            onResetWidth={handleResetRightSidebarWidth}
+            onResizerKeyDown={handleRightSidebarResizerKeyDown}
+            triggerRef={rightSidebarToggleRef}
+          />
+        )}
       </div>
+
+      {!isPluginPage && isMobile && !covered && (
+        <ThreadRightSidebar
+          id={rightSidebarId}
+          isMobile={true}
+          open={rightSidebarOpen}
+          width={rightSidebarWidth}
+          resizing={false}
+          thread={activeThread}
+          executorPresence={executorPresence}
+          modelLabel={resolvedSidebarModel}
+          permissionLabel={sidebarPermissionLabel}
+          prEntries={prEntries}
+          files={sidebarFilesResult.files}
+          omittedFileCount={sidebarFilesResult.omittedCount}
+          mediaContext={filePreviewMediaContext}
+          onOpenFile={handleOpenSidebarFile}
+          onClose={handleCloseRightSidebar}
+          onStartResize={handleStartRightSidebarResize}
+          onResetWidth={handleResetRightSidebarWidth}
+          onResizerKeyDown={handleRightSidebarResizerKeyDown}
+          triggerRef={rightSidebarToggleRef}
+        />
+      )}
 
       {queueEditor.openQueueMenu && acceptsInput && (
         <ThreadQueueItemMenu

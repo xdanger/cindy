@@ -47,12 +47,18 @@ import {
 } from '../permissionMode';
 import { syncThemeColorMeta, type ThemeMode } from '../pwa';
 import {
+  RIGHT_SIDEBAR_DEFAULT_WIDTH,
+  RIGHT_SIDEBAR_WIDTH_STORAGE_KEY,
   SIDEBAR_DEFAULT_WIDTH,
+  clampRightSidebarWidth,
   clampSidebarWidth,
   classifyDrawerSwipe,
+  computeNextRightSidebarWidthForKey,
   computeNextSidebarWidthForKey,
   isInsideHorizontalScroller,
+  loadRightSidebarWidth,
   loadSidebarWidth,
+  saveRightSidebarWidth,
   saveSidebarWidth,
   shouldAutoOpenMobileDrawer,
   useIsMobileViewport,
@@ -110,13 +116,39 @@ export function useAppPreferences({
   const isMobile = useIsMobileViewport();
   useMobileViewportLock();
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
-  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(() =>
+  const [mobileDrawerOpen, setMobileDrawerOpenRaw] = useState(() =>
     shouldAutoOpenMobileDrawer(readCurrentRoute()),
   );
+  const [desktopRightSidebarOpen, setDesktopRightSidebarOpen] = useState(false);
+  const [mobileRightDrawerOpen, setMobileRightDrawerOpenRaw] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(loadSidebarWidth);
   const [resizingSidebar, setResizingSidebar] = useState(false);
+  const [rightSidebarWidth, setRightSidebarWidth] = useState<number>(loadRightSidebarWidth);
+  const [resizingRightSidebar, setResizingRightSidebar] = useState(false);
   const prevIsMobileRef = useRef<boolean>(isMobile);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const setMobileDrawerOpen = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    setMobileDrawerOpenRaw((prev) => {
+      const resolved = typeof next === 'function' ? next(prev) : next;
+      if (resolved) setMobileRightDrawerOpenRaw(false);
+      return resolved;
+    });
+  }, []);
+
+  const setMobileRightDrawerOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setMobileRightDrawerOpenRaw((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next;
+        if (resolved) {
+          setMobileDrawerOpenRaw(false);
+          setAccountOpen(false);
+        }
+        return resolved;
+      });
+    },
+    [setAccountOpen],
+  );
 
   const sidebarOpen = isMobile ? mobileDrawerOpen : desktopSidebarOpen;
   const setSidebarOpen = useCallback(
@@ -127,15 +159,30 @@ export function useAppPreferences({
         setDesktopSidebarOpen(next);
       }
     },
-    [isMobile],
+    [isMobile, setMobileDrawerOpen],
+  );
+
+  const rightSidebarOpen = isMobile ? mobileRightDrawerOpen : desktopRightSidebarOpen;
+  const setRightSidebarOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      if (isMobile) {
+        setMobileRightDrawerOpen(next);
+      } else {
+        setDesktopRightSidebarOpen(next);
+      }
+    },
+    [isMobile, setMobileRightDrawerOpen],
   );
 
   useEffect(() => {
     const prev = prevIsMobileRef.current;
     prevIsMobileRef.current = isMobile;
     if (!prev && isMobile) {
-      setMobileDrawerOpen(shouldAutoOpenMobileDrawer(routeRef.current));
+      setMobileDrawerOpenRaw(shouldAutoOpenMobileDrawer(routeRef.current));
+      setMobileRightDrawerOpenRaw(false);
       setAccountOpen(false);
+    } else if (prev && !isMobile) {
+      setMobileRightDrawerOpenRaw(false);
     }
   }, [isMobile, routeRef, setAccountOpen]);
 
@@ -346,6 +393,71 @@ export function useAppPreferences({
     [isMobile, sidebarWidth],
   );
 
+  const startRightSidebarResize = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>, maxWidth?: number) => {
+      if (isMobile) return;
+      e.preventDefault();
+      const target = e.currentTarget;
+      const pointerId = e.pointerId;
+      if (typeof target.setPointerCapture === 'function') {
+        try {
+          target.setPointerCapture(pointerId);
+        } catch {
+          void 0;
+        }
+      }
+      const startX = e.clientX;
+      const startWidth = clampRightSidebarWidth(rightSidebarWidth, maxWidth);
+      let latestWidth = startWidth;
+      setResizingRightSidebar(true);
+
+      const onMove = (ev: PointerEvent) => {
+        latestWidth = clampRightSidebarWidth(startWidth - (ev.clientX - startX), maxWidth);
+        setRightSidebarWidth(latestWidth);
+      };
+      const onUp = () => {
+        setResizingRightSidebar(false);
+        saveRightSidebarWidth(latestWidth);
+        if (typeof target.releasePointerCapture === 'function') {
+          try {
+            target.releasePointerCapture(pointerId);
+          } catch {
+            void 0;
+          }
+        }
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [isMobile, rightSidebarWidth],
+  );
+
+  const resetRightSidebarWidth = useCallback(() => {
+    setRightSidebarWidth(RIGHT_SIDEBAR_DEFAULT_WIDTH);
+    saveRightSidebarWidth(RIGHT_SIDEBAR_DEFAULT_WIDTH);
+  }, []);
+
+  const handleRightSidebarResizerKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLDivElement>, maxWidth?: number) => {
+      if (isMobile) return;
+      const next = computeNextRightSidebarWidthForKey(
+        rightSidebarWidth,
+        e.key,
+        e.shiftKey,
+        maxWidth,
+      );
+      if (next === null) return;
+      e.preventDefault();
+      setRightSidebarWidth(next);
+      saveRightSidebarWidth(next);
+    },
+    [isMobile, rightSidebarWidth],
+  );
+
   const handleShellTouchStart = useCallback(
     (e: ReactTouchEvent<HTMLDivElement>) => {
       if (
@@ -453,6 +565,8 @@ export function useAppPreferences({
         setShortcutOverrides(loadShortcutOverrides());
       } else if (event.key === 'nara_sidebar_width') {
         setSidebarWidth(loadSidebarWidth());
+      } else if (event.key === RIGHT_SIDEBAR_WIDTH_STORAGE_KEY) {
+        setRightSidebarWidth(loadRightSidebarWidth());
       }
       const currentScope = authScopeKeyRef.current;
       const projectFilterKey = threadProjectFilterStorageKey(currentScope);
@@ -480,6 +594,7 @@ export function useAppPreferences({
   const displayShortcuts = useMemo<DisplayShortcuts>(
     () => ({
       toggleSidebar: formatShortcutForDisplay(shortcutBindings.toggleSidebar, isMac),
+      toggleRightSidebar: formatShortcutForDisplay(shortcutBindings.toggleRightSidebar, isMac),
       searchThreads: formatShortcutForDisplay(shortcutBindings.searchThreads, isMac),
       newThread: formatShortcutForDisplay(shortcutBindings.newThread, isMac),
       goBuddy: formatShortcutForDisplay(shortcutBindings.goBuddy, isMac),
@@ -508,6 +623,16 @@ export function useAppPreferences({
     startSidebarResize,
     resetSidebarWidth,
     handleSidebarResizerKeyDown,
+    desktopRightSidebarOpen,
+    mobileRightDrawerOpen,
+    setMobileRightDrawerOpen,
+    rightSidebarOpen,
+    setRightSidebarOpen,
+    rightSidebarWidth,
+    resizingRightSidebar,
+    startRightSidebarResize,
+    resetRightSidebarWidth,
+    handleRightSidebarResizerKeyDown,
     handleShellTouchStart,
     handleShellTouchEnd,
     filters,

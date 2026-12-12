@@ -5,12 +5,14 @@ import {
   ArrowUpRight,
   FolderClosed,
   Monitor,
+  PanelRight,
   ShieldCheck,
   SquarePen,
   X,
 } from 'lucide-react';
 import type { AgentNetPromptMode } from '../../agentNetPrompt';
 import { formatThreadDisplayTitle, useI18n } from '../../i18n';
+import type { PrAttentionTone } from '../../prStatus';
 import type { StatusTab } from '../../router';
 import { THREAD_CHAT_TAB_ID, type ThreadFeatureTab } from '../../threadTabs';
 import type {
@@ -41,6 +43,14 @@ export interface ThreadHeaderProps {
   covered: boolean;
   leadingControl?: ReactNode;
   headerExtraAction?: ReactNode;
+  rightSidebarButton?: {
+    open: boolean;
+    controlsId: string;
+    attentionTone: PrAttentionTone;
+    shortcut?: string;
+    buttonRef: MutableRefObject<HTMLButtonElement | null>;
+    onToggle: () => void;
+  };
   projectBadgeLabel: string | null;
   executorDevice: RunnerDevice | null;
   executorPresence: string;
@@ -87,6 +97,7 @@ export const ThreadHeader = memo(function ThreadHeader({
   covered,
   leadingControl,
   headerExtraAction,
+  rightSidebarButton,
   projectBadgeLabel,
   executorDevice,
   executorPresence,
@@ -121,6 +132,44 @@ export const ThreadHeader = memo(function ThreadHeader({
   const displayTitle = formatThreadDisplayTitle(activeThread.title, t);
   const archiveLabel =
     activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive');
+
+  const renderRightSidebarToggle = (compact: boolean) => {
+    if (!rightSidebarButton) return null;
+    const baseLabel = rightSidebarButton.open
+      ? t('thread.sidebar.hide')
+      : t('thread.sidebar.show');
+    const attentionSuffix =
+      !rightSidebarButton.open && rightSidebarButton.attentionTone === 'bad'
+        ? ` · ${t('thread.sidebar.attentionBad')}`
+        : !rightSidebarButton.open && rightSidebarButton.attentionTone === 'running'
+          ? ` · ${t('thread.sidebar.attentionRunning')}`
+          : !rightSidebarButton.open && rightSidebarButton.attentionTone === 'wait'
+            ? ` · ${t('thread.sidebar.attentionWait')}`
+            : '';
+    const tooltip = rightSidebarButton.shortcut
+      ? `${baseLabel} (${rightSidebarButton.shortcut})${attentionSuffix}`
+      : `${baseLabel}${attentionSuffix}`;
+    return (
+      <button
+        ref={rightSidebarButton.buttonRef}
+        type="button"
+        className={`nara-icon-btn nara-rside-toggle-btn${compact ? ' nara-mobile-icon-btn' : ''}${rightSidebarButton.open && !compact ? ' active' : ''}`}
+        onClick={rightSidebarButton.onToggle}
+        title={tooltip}
+        aria-label={`${baseLabel}${attentionSuffix}`}
+        aria-expanded={rightSidebarButton.open}
+        aria-controls={rightSidebarButton.controlsId}
+      >
+        <PanelRight size={compact ? 16 : 14} />
+        {!rightSidebarButton.open && rightSidebarButton.attentionTone && (
+          <span
+            className={`nara-rside-toggle-dot is-${rightSidebarButton.attentionTone}`}
+            aria-hidden="true"
+          />
+        )}
+      </button>
+    );
+  };
 
   const renderRemoteDesktopAction = (compact: boolean) =>
     onOpenFeatureTab && isDesktopPlatform(executorDevice?.platform) ? (
@@ -317,6 +366,7 @@ export const ThreadHeader = memo(function ThreadHeader({
                 <SquarePen size={16} />
               </button>
             )}
+            {renderRightSidebarToggle(true)}
           </div>
         </header>
         {featureTabs.length > 0 && <div className="nara-mobile-subtabbar">{renderTablist()}</div>}
@@ -383,6 +433,7 @@ export const ThreadHeader = memo(function ThreadHeader({
         >
           {activeThread.status === 'archived' ? <ArchiveRestore size={14} /> : <Archive size={14} />}
         </button>
+        {renderRightSidebarToggle(false)}
       </div>
     </header>
   );

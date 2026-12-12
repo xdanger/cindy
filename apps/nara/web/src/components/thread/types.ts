@@ -16,6 +16,7 @@ import type { StatusTab, ThreadUrlAnchorContext } from '../../router';
 import type { ComposerSendMode, ShortcutBindings } from '../../shortcuts';
 import type { SlashCommandRange } from '../../slashCommands';
 import type { StreamingState } from '../../streamingReconcile';
+import type { ThreadRightSidebarController } from '../ThreadRightSidebar';
 import type { ThreadFeatureTab, ThreadFeatureTabKind } from '../../threadTabs';
 import type {
   PendingInteractionEntry,
@@ -81,6 +82,7 @@ export interface ThreadViewProps {
   chatHidden?: boolean;
   leadingControl?: ReactNode;
   headerExtraAction?: ReactNode;
+  rightSidebar?: ThreadRightSidebarController;
   executorDevice?: RunnerDevice | null;
   knownDevices?: readonly RunnerDevice[];
   executorHasSyncError?: boolean;

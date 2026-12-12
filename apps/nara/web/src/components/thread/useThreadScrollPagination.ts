@@ -94,6 +94,7 @@ export function useThreadScrollPagination({
   const anchoredMessagesRef = useRef<RawMessage[] | null>(null);
   const clearProgrammaticScrollRafRef = useRef<number | null>(null);
   const pendingPrependAnchorRef = useRef<PendingPrependAnchor | null>(null);
+  const readAnchorRef = useRef<{ key: string; offsetFromContainerTop: number } | null>(null);
   const olderLoadInFlightRef = useRef(false);
   const autoBackfillCountRef = useRef(0);
   const touchPullStartYRef = useRef<number | null>(null);
@@ -466,6 +467,44 @@ export function useThreadScrollPagination({
       }
     }
     nearBottomRef.current = nearBottom;
+    if (nearBottom) {
+      readAnchorRef.current = null;
+    } else {
+      const containerRect = el.getBoundingClientRect();
+      if (containerRect.height > 0) {
+        const nodes = el.querySelectorAll<HTMLElement>('[data-transcript-key]');
+        let lo = 0;
+        let hi = nodes.length - 1;
+        let firstVisible = -1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          const rect = nodes[mid]!.getBoundingClientRect();
+          if (rect.bottom > containerRect.top) {
+            firstVisible = mid;
+            hi = mid - 1;
+          } else {
+            lo = mid + 1;
+          }
+        }
+        if (firstVisible >= 0) {
+          const node = nodes[firstVisible]!;
+          const key = node.dataset.transcriptKey;
+          const rect = node.getBoundingClientRect();
+          if (key && rect.top < containerRect.bottom) {
+            readAnchorRef.current = {
+              key,
+              offsetFromContainerTop: rect.top - containerRect.top,
+            };
+          } else {
+            readAnchorRef.current = null;
+          }
+        } else {
+          readAnchorRef.current = null;
+        }
+      } else {
+        readAnchorRef.current = null;
+      }
+    }
     setShowScrollToBottom(!nearBottom && el.scrollHeight - el.clientHeight > 120);
     autoBackfillCountRef.current = 0;
     failedAutoRetryCountRef.current = 0;
@@ -501,6 +540,7 @@ export function useThreadScrollPagination({
       anchoredMessagesRef.current = null;
       lastFollowTrimCheckedMessagesRef.current = null;
       pendingPrependAnchorRef.current = null;
+      readAnchorRef.current = null;
       olderLoadInFlightRef.current = false;
       autoBackfillCountRef.current = 0;
       setAutoBackfillPaused(false);
@@ -606,13 +646,37 @@ export function useThreadScrollPagination({
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     let prevHeight = el.clientHeight;
+    let prevWidth = el.clientWidth;
     const observer = new ResizeObserver(() => {
       const nextHeight = el.clientHeight;
-      if (nextHeight === prevHeight) return;
+      const nextWidth = el.clientWidth;
+      if (nextHeight === prevHeight && nextWidth === prevWidth) return;
+      const widthChanged = nextWidth !== prevWidth;
       prevHeight = nextHeight;
-      if (!isChatTabActive || !nearBottomRef.current) return;
-      setScrollTopProgrammatically(el, Math.max(0, el.scrollHeight - nextHeight));
-      setShowScrollToBottom(false);
+      prevWidth = nextWidth;
+      if (!isChatTabActive || locatingHashTargetRef.current) return;
+      if (nearBottomRef.current) {
+        setScrollTopProgrammatically(el, Math.max(0, el.scrollHeight - nextHeight));
+        setShowScrollToBottom(false);
+        return;
+      }
+      const anchor = readAnchorRef.current;
+      if (!widthChanged || !anchor) return;
+      const nodes = el.querySelectorAll<HTMLElement>('[data-transcript-key]');
+      let matched: HTMLElement | null = null;
+      for (const node of nodes) {
+        if (node.dataset.transcriptKey === anchor.key) {
+          matched = node;
+          break;
+        }
+      }
+      if (!matched) return;
+      const containerTop = el.getBoundingClientRect().top;
+      const newOffset = matched.getBoundingClientRect().top - containerTop;
+      const shift = newOffset - anchor.offsetFromContainerTop;
+      if (Math.abs(shift) >= 1) {
+        setScrollTopProgrammatically(el, Math.max(0, el.scrollTop + shift));
+      }
     });
     observer.observe(el);
     return () => observer.disconnect();
@@ -735,17 +799,13 @@ export function useScrollFollowTail({
   scroll,
   messagesRef,
   isChatTabActive,
-  isChatTabActiveRef,
   newestTailPendingSendId,
-  prRowCount,
   trailingTurnRow,
 }: {
   scroll: ReturnType<typeof useThreadScrollPagination>;
   messagesRef: MutableRefObject<RawMessage[]>;
   isChatTabActive: boolean;
-  isChatTabActiveRef: MutableRefObject<boolean>;
   newestTailPendingSendId: string | null;
-  prRowCount: number;
   trailingTurnRow: 'retrying' | 'pulse' | null;
 }) {
   const {
@@ -759,21 +819,6 @@ export function useScrollFollowTail({
   useLayoutEffect(() => {
     if (newestTailPendingSendId && nearBottomRef.current) scrollToBottom('auto');
   }, [nearBottomRef, newestTailPendingSendId, scrollToBottom]);
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || prRowCount === 0 || !isChatTabActiveRef.current || locatingHashTargetRef.current) {
-      return;
-    }
-    if (nearBottomRef.current) setScrollTopProgrammatically(el, el.scrollHeight);
-  }, [
-    isChatTabActiveRef,
-    locatingHashTargetRef,
-    nearBottomRef,
-    prRowCount,
-    scrollRef,
-    setScrollTopProgrammatically,
-  ]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;

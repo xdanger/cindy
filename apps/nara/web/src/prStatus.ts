@@ -12,16 +12,6 @@ export interface ThreadPrEntry {
 
 export type OkPrStatus = Extract<PrStatusResult, { ok: true }>;
 
-/**
- * A task shows its most recent requests; one that has gathered more keeps the newest. The number
- * is what the computer answers for in one status call: it ignores anything past the tenth.
- */
-export const MAX_PR_CARDS = 10;
-
-/**
- * The requests a task shows: the most recently mentioned, newest first. Removed and malformed
- * entries are dropped.
- */
 export function selectSessionPrRefs(raw: unknown): SessionPrRef[] {
   if (!Array.isArray(raw)) return [];
   const refs: SessionPrRef[] = [];
@@ -49,7 +39,7 @@ export function selectSessionPrRefs(raw: unknown): SessionPrRef[] {
     seen.add(key);
     refs.push(ref);
   }
-  return refs.sort((a, b) => (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0)).slice(0, MAX_PR_CARDS);
+  return refs.sort((a, b) => (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0));
 }
 
 /** A read that failed without the computer saying anything definite about the request. */
@@ -128,9 +118,13 @@ export function prActivityAt(entry: ThreadPrEntry): number {
   return Math.max(entry.ref.lastSeenAt ?? 0, entry.changedAt ?? 0);
 }
 
-/** Most recently active first; the request number settles ties so the order never flickers. */
 export function sortPrEntries(entries: readonly ThreadPrEntry[]): ThreadPrEntry[] {
-  return [...entries].sort((a, b) => prActivityAt(b) - prActivityAt(a) || b.ref.prNumber - a.ref.prNumber);
+  return [...entries].sort(
+    (a, b) =>
+      Number(isLivePrEntry(b)) - Number(isLivePrEntry(a)) ||
+      prActivityAt(b) - prActivityAt(a) ||
+      b.ref.prNumber - a.ref.prNumber,
+  );
 }
 
 /** Requests whose status can no longer change, which a read need not ask about again. */
@@ -198,6 +192,24 @@ export function resolvePrHeadline(status: PrStatusResult | null): PrHeadline {
   if (status.reviewDecision === 'REVIEW_REQUIRED') return { key: 'reviewRequired', tone: 'wait' };
   if (checks && checks.total > 0 && checks.passed > 0) return { key: 'checksPassed', tone: 'good' };
   return { key: 'open', tone: 'neutral' };
+}
+
+export type PrAttentionTone = 'bad' | 'running' | 'wait' | null;
+
+export function resolvePrAttentionTone(entries: readonly ThreadPrEntry[]): PrAttentionTone {
+  let running = false;
+  let wait = false;
+  for (const entry of entries) {
+    const headline = resolvePrHeadline(entry.status);
+    if (headline.tone === 'bad') return 'bad';
+    if (headline.key === 'checksRunning') {
+      running = true;
+    } else if (headline.key === 'changesRequested' || headline.key === 'threadsOpen') {
+      wait = true;
+    }
+  }
+  if (running) return 'running';
+  return wait ? 'wait' : null;
 }
 
 const PR_COMMAND_RE =

@@ -44,7 +44,7 @@ vi.mock('./api', () => ({
   },
 }));
 
-import { PrStatusPanel } from './components/PrStatusPanel';
+import { ThreadPrSection } from './components/ThreadPrSection';
 import { I18nProvider } from './i18n';
 import { clearThreadPrStatusCache } from './threadPrStatusCache';
 import { useThreadPrStatus } from './useThreadPrStatus';
@@ -527,7 +527,7 @@ describe('useThreadPrStatus', () => {
   });
 });
 
-describe('PrStatusPanel', () => {
+describe('ThreadPrSection', () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -549,14 +549,14 @@ describe('PrStatusPanel', () => {
     act(() => {
       root.render(
         <I18nProvider>
-          <PrStatusPanel threadId="dev::s1" entries={entries} />
+          <ThreadPrSection threadId="dev::s1" entries={entries} />
         </I18nProvider>,
       );
     });
 
   const cards = () => [...container.querySelectorAll<HTMLElement>('.nara-pr-card')];
 
-  it('draws a request as one link to its page, built from its identity and not from what was sent back', () => {
+  it('separates disclosure button from the external PR number link and builds URL from identity', () => {
     const open = entry('open');
     render([
       {
@@ -564,43 +564,54 @@ describe('PrStatusPanel', () => {
         status: {
           ...(open.status as Extract<PrStatusResult, { ok: true }>),
           title: 'feat(app): add the thing',
-          // A computer must not be able to point the link anywhere it likes.
           htmlUrl: 'https://evil.example/phish',
           checks: { total: 6, failed: 2, passed: 3, pending: 1, skipped: 0 },
           unresolvedCount: 3,
         },
       },
     ]);
-    const card = container.querySelector<HTMLAnchorElement>('a.nara-pr-card')!;
-    expect(card.getAttribute('href')).toBe('https://github.com/acme/app/pull/7');
+    const card = cards()[0]!;
+    const toggle = card.querySelector<HTMLButtonElement>('button.nara-pr-card-toggle')!;
+    const link = card.querySelector<HTMLAnchorElement>('a.nara-pr-card-link')!;
+    expect(toggle.contains(link)).toBe(false);
+    expect(link.getAttribute('href')).toBe('https://github.com/acme/app/pull/7');
     expect(card.dataset.state).toBe('open');
-    // The card shows the short of it; its name and hover text carry the words.
     expect(card.querySelector('.nara-pr-card-title')!.textContent).toBe('add the thing');
     expect(card.querySelector('.nara-pr-card-id')!.textContent).toBe('#7');
-    expect([...card.querySelectorAll('.nara-pr-card-mark')].map((mark) => mark.textContent)).toEqual(['2', '3']);
-    // The checks bar has a segment, in its own colour, for each kind that has any.
+    expect([...card.querySelectorAll('.nara-pr-card-mark')].map((mark) => mark.textContent)).toEqual([
+      '2',
+      '3',
+    ]);
     expect(
-      [...card.querySelectorAll<HTMLElement>('.nara-pr-meter-part')].map((part) => [part.dataset.kind, part.style.flexGrow]),
+      [...card.querySelectorAll<HTMLElement>('.nara-pr-meter-part')].map((part) => [
+        part.dataset.kind,
+        part.style.flexGrow,
+      ]),
     ).toEqual([
       ['passed', '3'],
       ['failed', '2'],
       ['pending', '1'],
     ]);
-    expect(card.getAttribute('aria-label')).toBe(
+    expect(toggle.getAttribute('aria-label')).toBe(
       'acme/app#7 · feat(app): add the thing · 2 checks failed · Failed 2 · Running 1 · Passed 3 · Unresolved review comments 3',
     );
   });
 
-  it('keeps the order it is given and says which repository when the task spans several', () => {
+  it('keeps the order it is given, renders more than 10 cards, and qualifies repo names across repos', () => {
     const first = entry('merged');
     const second: ThreadPrEntry = {
       ref: { ...first.ref, id: 'r2', repo: 'site', prNumber: 12 } as SessionPrRef,
       status: null,
     };
     render([second, first]);
-    expect(cards().map((card) => card.querySelector('.nara-pr-card-id')!.textContent)).toEqual(['site#12', 'app#7']);
-    // A fork shares its upstream's name: there the owner is what tells two requests apart.
-    const fork: ThreadPrEntry = { ref: { ...first.ref, id: 'r3', owner: 'me' } as SessionPrRef, status: null };
+    expect(cards().map((card) => card.querySelector('.nara-pr-card-id')!.textContent)).toEqual([
+      'site#12',
+      'app#7',
+    ]);
+    const fork: ThreadPrEntry = {
+      ref: { ...first.ref, id: 'r3', owner: 'me' } as SessionPrRef,
+      status: null,
+    };
     render([second, first, fork]);
     expect(cards().map((card) => card.querySelector('.nara-pr-card-id')!.textContent)).toEqual([
       'site#12',
@@ -609,33 +620,35 @@ describe('PrStatusPanel', () => {
     ]);
     render([second, first]);
     expect(cards().map((card) => card.dataset.state)).toEqual(['unknown', 'merged']);
-    // A merged request has no checks line and no mark: its border and glyph say it.
     expect(cards()[1]!.querySelector('.nara-pr-meter')).toBeNull();
     expect(cards()[1]!.querySelector('.nara-pr-card-mark')).toBeNull();
+
+    const fifteen = Array.from({ length: 15 }, (_, idx) => ({
+      ref: { ...first.ref, id: `r-${idx + 1}`, prNumber: idx + 1 } as SessionPrRef,
+      status: first.status,
+    }));
+    render(fifteen);
+    expect(cards()).toHaveLength(15);
+    expect(container.querySelector('.nara-rside-section-count')!.textContent).toBe('15');
+
     render([]);
     expect(container.querySelector('.nara-pr-panel')).toBeNull();
   });
 
-  it('shows a request whose address cannot be built as a card that is not a link', () => {
+  it('shows a request whose address cannot be built without a link', () => {
     const base = entry('open');
-    render([{ ref: { ...base.ref, provider: 'gitlab', host: 'not a host' } as SessionPrRef, status: null }]);
+    render([
+      {
+        ref: { ...base.ref, provider: 'gitlab', host: 'not a host' } as SessionPrRef,
+        status: null,
+      },
+    ]);
     expect(container.querySelector('a')).toBeNull();
     expect(container.querySelector('.nara-pr-card-id')!.textContent).toBe('!7');
   });
 });
 
-// Basis: server-channel-review and engineering-conventions §8.3. A request's details are read over
-//   the link to the user's computer, and only for somebody looking: passing over a card reads
-//   nothing, looking again within the computer's own minute of cache reads nothing, and a touch,
-//   which cannot hover, must still reach the panel without being sent off to GitHub first.
-// Coverage gap: new panel; nothing covered when it opens or when it reads.
-// Minimal failing input: a pointer crossing a card for 100 ms opening its panel and reading; a
-//   second look ten seconds later reading again; a tap on a phone following the card's link; a
-//   sweep along the row from an open panel reading every card it crosses, or the one it left the
-//   row from; a push listing the previous commit's checks while or after the new read; Tab from a
-//   focused card skipping its panel; the pointer leaving a panel the keyboard is in closing it.
-// Tier: unit (fake timers, the device read replaced by a fake)
-describe('PrStatusPanel details', () => {
+describe('ThreadPrSection inline details', () => {
   let container: HTMLDivElement;
   let root: Root;
   type Ok = Extract<PrStatusResult, { ok: true }>;
@@ -655,12 +668,18 @@ describe('PrStatusPanel details', () => {
       },
     };
   };
-  // The clock every test here starts from, so a running check's elapsed time is exact.
   const T0 = Date.UTC(2026, 11, 4, 10);
   const details: PrDetails = {
     checks: [
       { id: 'c1', name: 'Review bot', state: 'running', startedAt: T0 - 125_000 },
-      { id: 'c2', name: 'CI / check', state: 'passed', startedAt: 0, completedAt: 76_000, url: 'https://github.com/acme/app/actions/runs/1' },
+      {
+        id: 'c2',
+        name: 'CI / check',
+        state: 'passed',
+        startedAt: 0,
+        completedAt: 76_000,
+        url: 'https://github.com/acme/app/actions/runs/1',
+      },
       { id: 'c3', name: 'CI / lint', state: 'passed', startedAt: 0, completedAt: 44_000 },
     ],
     reviewers: [{ login: 'mia', verdict: 'approved' }],
@@ -670,20 +689,16 @@ describe('PrStatusPanel details', () => {
     act(() => {
       root.render(
         <I18nProvider>
-          <PrStatusPanel threadId="dev::s1" entries={entries} />
+          <ThreadPrSection threadId="dev::s1" entries={entries} />
         </I18nProvider>,
       );
     });
-  const card = () => container.querySelector<HTMLElement>('.nara-pr-card')!;
-  const panel = () => document.querySelector<HTMLElement>('.nara-pr-pop');
-  const pointer = (el: Element, type: string, pointerType = 'mouse') => {
-    const event = new MouseEvent(type, { bubbles: true, cancelable: true, relatedTarget: document.body });
-    Object.defineProperty(event, 'pointerType', { value: pointerType });
+  const toggleBtn = () => container.querySelector<HTMLButtonElement>('button.nara-pr-card-toggle')!;
+  const detailBody = () => container.querySelector<HTMLElement>('.nara-pr-detail');
+  const clickToggle = () =>
     act(() => {
-      el.dispatchEvent(event);
+      toggleBtn().click();
     });
-    return event;
-  };
   const advance = async (ms: number) => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(ms);
@@ -697,10 +712,6 @@ describe('PrStatusPanel details', () => {
     clearThreadPrStatusCache();
     getPrDetails.mockReset();
     getPrDetails.mockResolvedValue(details);
-    // jsdom lays nothing out; a card with no box counts as gone.
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
-      top: 600, bottom: 654, left: 100, right: 336, width: 236, height: 54, x: 100, y: 600, toJSON: () => ({}),
-    });
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -714,29 +725,37 @@ describe('PrStatusPanel details', () => {
     vi.useRealTimers();
   });
 
-  it('opens when the pointer rests on a card, and reads the details once for as long as they are fresh', async () => {
+  it('expands inline on click, fetches details lazily once per cache window, and ticks running checks', async () => {
     render([open()]);
-    pointer(card(), 'pointerover');
-    await advance(300);
-    // Still on its way across the row: no panel, nothing asked of the computer.
-    expect(panel()).toBeNull();
+    expect(detailBody()).toBeNull();
     expect(getPrDetails).not.toHaveBeenCalled();
-    await advance(30);
-    expect(getPrDetails).toHaveBeenCalledTimes(1);
-    expect(getPrDetails.mock.calls[0]).toEqual(['dev::s1', open().ref, ['checks', 'reviews'], false, 'abc123']);
-    expect(card().getAttribute('aria-expanded')).toBe('true');
 
-    // The whole title, and the way to the request's page: built from its identity.
-    const title = panel()!.querySelector<HTMLAnchorElement>('a.nara-pr-pop-title')!;
-    expect(title.textContent).toBe('feat(app): add the thing and everything that goes with it');
-    expect(title.getAttribute('href')).toBe('https://github.com/acme/app/pull/7');
-    expect(panel()!.querySelector('.nara-pr-pop-sub')!.textContent).toBe('acme/app#7feat/thing→ main');
-    expect(panel()!.querySelector('.nara-pr-pop-headline')!.textContent).toBe('1 check running');
+    clickToggle();
+    await advance(0);
+    expect(getPrDetails).toHaveBeenCalledTimes(1);
+    expect(getPrDetails.mock.calls[0]).toEqual([
+      'dev::s1',
+      open().ref,
+      ['checks', 'reviews'],
+      false,
+      'abc123',
+    ]);
+    expect(toggleBtn().getAttribute('aria-expanded')).toBe('true');
+
+    expect(detailBody()!.querySelector('.nara-pr-detail-full-title')!.textContent).toBe(
+      'feat(app): add the thing and everything that goes with it',
+    );
+    expect(detailBody()!.querySelector('.nara-pr-detail-sub')!.textContent).toBe(
+      'acme/appfeat/thing→ main',
+    );
+    expect(detailBody()!.querySelector('.nara-pr-detail-headline')!.textContent).toBe(
+      '1 check running',
+    );
     expect(
-      [...panel()!.querySelectorAll<HTMLElement>('.nara-pr-pop-check')].map((row) => [
+      [...detailBody()!.querySelectorAll<HTMLElement>('.nara-pr-detail-check')].map((row) => [
         row.dataset.state,
-        row.querySelector('.nara-pr-pop-check-name')!.textContent,
-        row.querySelector('.nara-pr-pop-check-time')?.textContent,
+        row.querySelector('.nara-pr-detail-check-name')!.textContent,
+        row.querySelector('.nara-pr-detail-check-time')?.textContent,
         row.getAttribute('href'),
       ]),
     ).toEqual([
@@ -744,42 +763,33 @@ describe('PrStatusPanel details', () => {
       ['passed', 'CI / check', '1m 16s', 'https://github.com/acme/app/actions/runs/1'],
       ['passed', 'CI / lint', '44s', null],
     ]);
-    expect([...panel()!.querySelectorAll('.nara-pr-pop-value')].map((value) => value.textContent)).toEqual([
-      '2/3',
-      'None open',
-      'Approved',
-    ]);
-    expect(panel()!.querySelector('.nara-pr-pop-reviewers')!.textContent).toBe('mia');
-    // A check in flight keeps counting.
+    expect(
+      [...detailBody()!.querySelectorAll('.nara-pr-detail-value')].map((value) => value.textContent),
+    ).toEqual(['2/3', 'None open', 'Approved']);
+    expect(detailBody()!.querySelector('.nara-pr-detail-reviewers')!.textContent).toBe('mia');
+
     await advance(3_000);
-    expect(panel()!.querySelector('.nara-pr-pop-check-time')!.textContent).toBe('2m 8s');
+    expect(detailBody()!.querySelector('.nara-pr-detail-check-time')!.textContent).toBe('2m 8s');
 
-    // Moving onto the panel keeps it; leaving both puts it away.
-    pointer(card(), 'pointerout');
-    pointer(panel()!, 'pointerover');
-    await advance(1_000);
-    expect(panel()).not.toBeNull();
-    pointer(panel()!, 'pointerout');
-    await advance(200);
-    expect(panel()).toBeNull();
-
-    // Looking again inside the computer's minute of cache asks nothing; after it, once more.
-    pointer(card(), 'pointerover');
-    await advance(400);
-    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
+    clickToggle();
+    expect(detailBody()).toBeNull();
+    clickToggle();
+    await advance(0);
+    expect(detailBody()!.querySelectorAll('.nara-pr-detail-check')).toHaveLength(3);
     expect(getPrDetails).toHaveBeenCalledTimes(1);
-    pointer(card(), 'pointerout');
+
+    clickToggle();
     await advance(61_000);
-    pointer(card(), 'pointerover');
-    await advance(400);
+    clickToggle();
+    await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(2);
     expect(getPrDetails.mock.calls[1]![3]).toBe(false);
   });
 
   it('shows only the counts when the checks are more than the panel lists or than the card counts', async () => {
     render([open({ checks: { total: 301, failed: 0, passed: 300, pending: 1, skipped: 0 } })]);
-    pointer(card(), 'pointerover');
-    await advance(400);
+    clickToggle();
+    await advance(0);
     expect(getPrDetails.mock.calls[0]![2]).toEqual(['reviews']);
 
     clearThreadPrStatusCache();
@@ -788,20 +798,19 @@ describe('PrStatusPanel details', () => {
       checks: [...details.checks!, { id: 'c4', name: 'CI / again', state: 'passed' }],
     });
     render([open({ headSha: 'def456' })]);
-    pointer(card(), 'pointerout');
-    await advance(200);
-    pointer(card(), 'pointerover');
-    await advance(400);
+    clickToggle();
+    clickToggle();
+    await advance(0);
     expect(getPrDetails.mock.calls.at(-1)![2]).toEqual(['checks', 'reviews']);
-    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(0);
-    expect(panel()!.querySelector('.nara-pr-pop-reviewers')!.textContent).toBe('mia');
+    expect(detailBody()!.querySelectorAll('.nara-pr-detail-check')).toHaveLength(0);
+    expect(detailBody()!.querySelector('.nara-pr-detail-reviewers')!.textContent).toBe('mia');
   });
 
   it('drops the checks it held once a same-commit refresh lists more than the card counts', async () => {
     render([open()]);
-    pointer(card(), 'pointerover');
-    await advance(400);
-    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
+    clickToggle();
+    await advance(0);
+    expect(detailBody()!.querySelectorAll('.nara-pr-detail-check')).toHaveLength(3);
 
     getPrDetails.mockResolvedValue({
       ...details,
@@ -810,46 +819,43 @@ describe('PrStatusPanel details', () => {
     render([open({ checks: { total: 3, failed: 0, passed: 3, pending: 0, skipped: 0 } })]);
     await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(2);
-    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(0);
-    expect(panel()!.querySelector('.nara-pr-pop-reviewers')!.textContent).toBe('mia');
+    expect(detailBody()!.querySelectorAll('.nara-pr-detail-check')).toHaveLength(0);
+    expect(detailBody()!.querySelector('.nara-pr-detail-reviewers')!.textContent).toBe('mia');
   });
 
   it('does not fall back to held checks that outnumber a lower count on the same commit', async () => {
     render([open()]);
-    pointer(card(), 'pointerover');
-    await advance(400);
-    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
+    clickToggle();
+    await advance(0);
+    expect(detailBody()!.querySelectorAll('.nara-pr-detail-check')).toHaveLength(3);
 
     let answer: (value: PrDetails) => void = () => undefined;
     getPrDetails.mockReturnValue(new Promise((resolve) => (answer = resolve)));
     render([open({ checks: { total: 2, failed: 0, passed: 2, pending: 0, skipped: 0 } })]);
     await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(2);
-    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(0);
+    expect(detailBody()!.querySelectorAll('.nara-pr-detail-check')).toHaveLength(0);
     await act(async () => answer({ ...details, checks: null }));
-    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(0);
+    expect(detailBody()!.querySelectorAll('.nara-pr-detail-check')).toHaveLength(0);
   });
 
-  it('asks the computer to look afresh when the status changes under the open panel', async () => {
+  it('refreshes open details on status changes and clears checks when headSha changes', async () => {
     render([open()]);
-    pointer(card(), 'pointerover');
-    await advance(400);
+    clickToggle();
+    await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(1);
-    // The same status drawn again is not a change.
+
     render([open()]);
     await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(1);
+
     render([open({ checks: { total: 3, failed: 0, passed: 3, pending: 0, skipped: 0 } })]);
     await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(2);
-    // The computer's cached answer would predate the change.
     expect(getPrDetails.mock.calls[1]![3]).toBe(true);
-    expect(panel()!.querySelector('.nara-pr-pop-value')!.textContent).toBe('3/3');
-    // The commit is the same, so its checks stayed on show while they were read again.
-    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
+    expect(detailBody()!.querySelector('.nara-pr-detail-value')!.textContent).toBe('3/3');
+    expect(detailBody()!.querySelectorAll('.nara-pr-detail-check')).toHaveLength(3);
 
-    // A status read that looks the same (a queued check started) is still the cue to look again
-    // once the details are over a minute old, without asking the computer to bypass its cache.
     const same = { checks: { total: 3, failed: 0, passed: 3, pending: 0, skipped: 0 } };
     await advance(30_000);
     render([open(same)]);
@@ -861,223 +867,123 @@ describe('PrStatusPanel details', () => {
     expect(getPrDetails).toHaveBeenCalledTimes(3);
     expect(getPrDetails.mock.calls[2]![3]).toBe(false);
 
-    // A push: the rows held are the previous commit's, and go at once, before the new read answers.
     let fail!: (error: Error) => void;
     getPrDetails.mockReturnValue(new Promise((_resolve, reject) => (fail = reject)));
     render([open({ ...same, headSha: 'f00d' })]);
     await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(4);
     expect(getPrDetails.mock.calls[3]![4]).toBe('f00d');
-    expect(panel()!.querySelector('.nara-pr-pop-check')).toBeNull();
-    expect(panel()!.querySelector('.nara-pr-pop-skeleton')).not.toBeNull();
-    // And they do not come back when that read fails.
+    expect(detailBody()!.querySelector('.nara-pr-detail-check')).toBeNull();
+    expect(detailBody()!.querySelector('.nara-pr-detail-skeleton')).not.toBeNull();
     fail(new Error('offline'));
     await advance(0);
-    expect(panel()!.querySelector('.nara-pr-pop-check')).toBeNull();
-    expect(panel()!.querySelector('.nara-pr-pop-note')!.textContent).toBe('Passed 3');
+    expect(detailBody()!.querySelector('.nara-pr-detail-check')).toBeNull();
+    expect(detailBody()!.querySelector('.nara-pr-detail-note')!.textContent).toBe('Passed 3');
   });
 
-  it('reads nothing for cards the pointer only crosses on its way from an open panel', async () => {
-    const first = open();
-    const second: ThreadPrEntry = { ref: { ...first.ref, id: 'r2', prNumber: 8 } as SessionPrRef, status: first.status };
-    const third: ThreadPrEntry = { ref: { ...first.ref, id: 'r3', prNumber: 9 } as SessionPrRef, status: first.status };
-    render([first, second, third]);
-    const cards = () => [...container.querySelectorAll<HTMLElement>('.nara-pr-card')];
-    pointer(cards()[0]!, 'pointerover');
-    await advance(400);
-    expect(getPrDetails).toHaveBeenCalledTimes(1);
-
-    // Onto the second card and off the row: its panel shows at once and outlives the pointer by
-    // a moment, and in neither does it read.
-    pointer(cards()[0]!, 'pointerout');
-    pointer(cards()[1]!, 'pointerover');
-    await advance(100);
-    expect(panel()!.getAttribute('aria-label')).toContain('#8');
-    pointer(cards()[1]!, 'pointerout');
-    await advance(150);
-    expect(panel()).not.toBeNull();
-    await advance(150);
-    expect(panel()).toBeNull();
-    expect(getPrDetails).toHaveBeenCalledTimes(1);
-
-    // Back across the second card to the third: only the one rested on reads.
-    pointer(cards()[1]!, 'pointerover');
-    await advance(80);
-    pointer(cards()[1]!, 'pointerout');
-    pointer(cards()[2]!, 'pointerover');
-    await advance(150);
-    expect(getPrDetails).toHaveBeenCalledTimes(1);
-    await advance(100);
-    expect(getPrDetails).toHaveBeenCalledTimes(2);
-    expect(getPrDetails.mock.calls[1]![1]).toEqual(third.ref);
-  });
-
-  it('carries Tab from a focused card into its panel and back out, and Escape back to the card', async () => {
-    render([open()]);
-    const after = document.createElement('button');
-    container.appendChild(after);
-    const key = (el: Element, init: KeyboardEventInit) => {
-      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
-      act(() => {
-        el.dispatchEvent(event);
-      });
-      return event;
-    };
-    act(() => card().focus());
-    expect(panel()).not.toBeNull();
-    await advance(250);
-    expect(getPrDetails).toHaveBeenCalledTimes(1);
-
-    const links = [...panel()!.querySelectorAll<HTMLAnchorElement>('a[href]')];
-    expect(links.map((link) => link.getAttribute('href'))).toEqual([
-      'https://github.com/acme/app/pull/7',
-      'https://github.com/acme/app/actions/runs/1',
-    ]);
-    expect(key(card(), { key: 'Tab' }).defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(links[0]);
-    await advance(500);
-    expect(panel()).not.toBeNull();
-    // The pointer wandering off does not take the panel from under the keyboard.
-    pointer(panel()!, 'pointerover');
-    pointer(panel()!, 'pointerout');
-    await advance(500);
-    expect(document.activeElement).toBe(links[0]);
-    // Back from the first link stops on the card; on from the last one leaves from the card, so
-    // the key itself moves to what follows it.
-    expect(key(links[0]!, { key: 'Tab', shiftKey: true }).defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(card());
-    expect(panel()).not.toBeNull();
-    act(() => links[1]!.focus());
-    expect(key(links[1]!, { key: 'Tab' }).defaultPrevented).toBe(false);
-    expect(document.activeElement).toBe(card());
-    act(() => after.focus());
-    await advance(200);
-    expect(panel()).toBeNull();
-
-    act(() => card().focus());
-    key(card(), { key: 'Tab' });
-    expect(panel()!.contains(document.activeElement)).toBe(true);
-    key(document.activeElement!, { key: 'Escape' });
-    expect(panel()).toBeNull();
-    expect(document.activeElement).toBe(card());
-  });
-
-  it('opens on a tap instead of leaving, since a touch cannot hover; a mouse click still leaves', async () => {
-    render([open()]);
-    pointer(card(), 'pointerdown', 'touch');
-    const tap = pointer(card(), 'click', 'touch');
-    expect(tap.defaultPrevented).toBe(true);
-    expect(panel()).not.toBeNull();
-    await advance(0);
-    // A press elsewhere puts it away.
-    pointer(document.body, 'pointerdown', 'touch');
-    expect(panel()).toBeNull();
-
-    await advance(2_000);
-    pointer(card(), 'pointerdown');
-    expect(pointer(card(), 'click').defaultPrevented).toBe(false);
-  });
-
-  it('stops reading details from a computer without GitHub reads, until its link is opened again', async () => {
+  it('stops reading details from a computer without GitHub reads until its link is reset', async () => {
     getPrDetails.mockRejectedValue(
       new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:github-read' not allowed remotely"),
     );
     render([open()]);
-    pointer(card(), 'pointerover');
-    await advance(400);
+    clickToggle();
+    await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(1);
-    expect(panel()!.querySelector('.nara-pr-pop-note')!.textContent).toBe('Running 1 · Passed 2');
-    pointer(card(), 'pointerout');
+    expect(detailBody()!.querySelector('.nara-pr-detail-note')!.textContent).toBe(
+      'Running 1 · Passed 2',
+    );
+    clickToggle();
     await advance(21_000);
-    render([open({ headSha: 'def456', checks: { total: 3, failed: 0, passed: 3, pending: 0, skipped: 0 } })]);
-    pointer(card(), 'pointerover');
-    await advance(400);
+    render([
+      open({
+        headSha: 'def456',
+        checks: { total: 3, failed: 0, passed: 3, pending: 0, skipped: 0 },
+      }),
+    ]);
+    clickToggle();
+    await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(1);
-    expect(panel()!.querySelector('.nara-pr-pop-check')).toBeNull();
-    pointer(card(), 'pointerout');
-    await advance(300);
+    expect(detailBody()!.querySelector('.nara-pr-detail-check')).toBeNull();
 
     getPrDetails.mockResolvedValue(details);
-    pointer(card(), 'pointerover');
-    await advance(400);
-    expect(getPrDetails).toHaveBeenCalledTimes(1);
-    await advance(1_000);
-    act(() => runtimeListeners.forEach((listener) => listener({ type: 'link-closed', data: { deviceId: 'dev' } })));
-    await advance(0);
-    expect(getPrDetails).toHaveBeenCalledTimes(2);
-    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
-  });
-
-  it('reads the details of an open card again as soon as its computer is linked again', async () => {
-    getPrDetails.mockRejectedValueOnce(
-      new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:github-read' not allowed remotely"),
+    act(() =>
+      runtimeListeners.forEach((listener) =>
+        listener({ type: 'link-closed', data: { deviceId: 'dev' } }),
+      ),
     );
-    render([open()]);
-    pointer(card(), 'pointerover');
-    await advance(400);
-    expect(getPrDetails).toHaveBeenCalledTimes(1);
-    await advance(1_000);
-    act(() => runtimeListeners.forEach((listener) => listener({ type: 'link-closed', data: { deviceId: 'dev' } })));
     await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(2);
-    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
+    expect(detailBody()!.querySelectorAll('.nara-pr-detail-check')).toHaveLength(3);
   });
 
-  it('reads the details of an open card again once its refusing computer is back from offline', async () => {
+  it('reads details of an open card again once its refusing computer is back from offline', async () => {
     getPrDetails
-      .mockRejectedValueOnce(new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:github-read' not allowed remotely"))
-      .mockRejectedValueOnce(Object.assign(new Error('[DEVICE_OFFLINE] peer is offline'), { code: 'DEVICE_OFFLINE' }));
+      .mockRejectedValueOnce(
+        new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:github-read' not allowed remotely"),
+      )
+      .mockRejectedValueOnce(
+        Object.assign(new Error('[DEVICE_OFFLINE] peer is offline'), { code: 'DEVICE_OFFLINE' }),
+      );
     render([open()]);
-    pointer(card(), 'pointerover');
-    await advance(400);
+    clickToggle();
+    await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(1);
-    const emit = (type: string, data: unknown) => act(() => runtimeListeners.forEach((listener) => listener({ type, data })));
+    const emit = (type: string, data: unknown) =>
+      act(() => runtimeListeners.forEach((listener) => listener({ type, data })));
     emit('link-closed', { deviceId: 'dev' });
     await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(2);
     emit('presence', { deviceId: 'dev', online: false, remoteControlEnabled: true });
     await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(2);
-    emit('presence', { deviceId: 'dev', online: true, remoteControlEnabled: true, becameConnectable: true });
+    emit('presence', {
+      deviceId: 'dev',
+      online: true,
+      remoteControlEnabled: true,
+      becameConnectable: true,
+    });
     await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(3);
-    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
+    expect(detailBody()!.querySelectorAll('.nara-pr-detail-check')).toHaveLength(3);
   });
 
-  it('shows the counts in words when the details cannot be read, and asks GitLab for none', async () => {
+  it('backs off failed detail reads for 20 seconds and asks GitLab for none', async () => {
     getPrDetails.mockRejectedValue(new Error('[INVOKE_TIMEOUT] timed out'));
     render([open()]);
-    pointer(card(), 'pointerover');
-    await advance(400);
+    clickToggle();
+    await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(1);
-    expect(panel()!.querySelector('.nara-pr-pop-check')).toBeNull();
-    expect(panel()!.querySelector('.nara-pr-pop-note')!.textContent).toBe('Running 1 · Passed 2');
-    // A computer that cannot answer is not asked again on every pass over the card.
-    pointer(card(), 'pointerout');
-    await advance(300);
-    pointer(card(), 'pointerover');
-    await advance(400);
+    expect(detailBody()!.querySelector('.nara-pr-detail-check')).toBeNull();
+    expect(detailBody()!.querySelector('.nara-pr-detail-note')!.textContent).toBe(
+      'Running 1 · Passed 2',
+    );
+    clickToggle();
+    clickToggle();
+    await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(1);
-    pointer(card(), 'pointerout');
-    await advance(300);
-    // It is asked again after twenty seconds, for a merged request as for an open one.
+    clickToggle();
+
     render([open({ status: 'merged' })]);
-    pointer(card(), 'pointerover');
-    await advance(400);
+    clickToggle();
+    await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(2);
-    pointer(card(), 'pointerout');
+    clickToggle();
     await advance(21_000);
-    pointer(card(), 'pointerover');
-    await advance(400);
+    clickToggle();
+    await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(3);
-    pointer(card(), 'pointerout');
-    await advance(300);
+    clickToggle();
 
     const mr = open();
-    render([{ ref: { ...mr.ref, provider: 'gitlab', host: 'gitlab.com' } as SessionPrRef, status: { ...(mr.status as Ok), provider: 'gitlab', host: 'gitlab.com' } }]);
-    pointer(card(), 'pointerover');
-    await advance(400);
-    expect(panel()!.querySelector('.nara-pr-pop-title')!.getAttribute('href')).toBe(
+    render([
+      {
+        ref: { ...mr.ref, provider: 'gitlab', host: 'gitlab.com' } as SessionPrRef,
+        status: { ...(mr.status as Ok), provider: 'gitlab', host: 'gitlab.com' },
+      },
+    ]);
+    clickToggle();
+    await advance(0);
+    expect(container.querySelector<HTMLAnchorElement>('a.nara-pr-card-link')!.getAttribute('href')).toBe(
       'https://gitlab.com/acme/app/-/merge_requests/7',
     );
     expect(getPrDetails).toHaveBeenCalledTimes(3);
@@ -1085,29 +991,30 @@ describe('PrStatusPanel details', () => {
 
   it('does not cache local GITHUB_READ_UNSUPPORTED for details and resets channel refusal on link-accept', async () => {
     getPrDetails.mockRejectedValueOnce(
-      new Error('[IPC_ERROR] GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries'),
+      new Error(
+        '[IPC_ERROR] GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries',
+      ),
     );
     render([open()]);
-    pointer(card(), 'pointerover');
-    await advance(400);
+    clickToggle();
+    await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(1);
-    pointer(card(), 'pointerout');
+    clickToggle();
     await advance(21_000);
-    pointer(card(), 'pointerover');
-    await advance(400);
+    clickToggle();
+    await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(2);
-    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
+    expect(detailBody()!.querySelectorAll('.nara-pr-detail-check')).toHaveLength(3);
 
     clearThreadPrStatusCache();
-    pointer(card(), 'pointerout');
-    await advance(300);
+    clickToggle();
     getPrDetails.mockRejectedValueOnce({
       code: 'CHANNEL_NOT_ALLOWED',
       message: "channel 'git-context:github-read' not allowed remotely",
     });
     render([open({ headSha: 'cafe01' })]);
-    pointer(card(), 'pointerover');
-    await advance(400);
+    clickToggle();
+    await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(3);
     act(() =>
       runtimeListeners.forEach((listener) =>
@@ -1119,6 +1026,6 @@ describe('PrStatusPanel details', () => {
     );
     await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(4);
-    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
+    expect(detailBody()!.querySelectorAll('.nara-pr-detail-check')).toHaveLength(3);
   });
 });

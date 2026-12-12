@@ -943,7 +943,7 @@ export function SettingsView({
                                 }}
                                 title={t('shortcuts.clickToEdit')}
                               >
-                                {isRecording ? t('shortcuts.recordHint') : display}
+                                {isRecording ? t('shortcuts.recordHint') : display || '—'}
                               </button>
                             ) : (
                               <span
