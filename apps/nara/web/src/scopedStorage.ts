@@ -327,6 +327,22 @@ export function registerAccountStorePrefix(
   });
 }
 
+export function registerAccountStoreInvalidator(
+  id: string,
+  onClear: (scope: string | null, onlyIfStale: boolean) => void,
+): void {
+  registry().accountStores.set(id, {
+    clearScope: (scope, opts) => {
+      onClear(scope, opts?.onlyIfStale === true);
+      return false;
+    },
+    clearAll: (opts) => {
+      onClear(null, opts?.onlyIfStale === true);
+      return false;
+    },
+  });
+}
+
 export function matchesEncodedScopeKey(prefix: string, storageKey: string, scope: string, hasSuffix = false): boolean {
   if (!storageKey.startsWith(prefix)) return false;
   const rest = storageKey.slice(prefix.length);

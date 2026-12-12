@@ -329,8 +329,24 @@ describe('pluginSandboxHtml & URL guard', () => {
       'http://example.com/',
     );
     expect(normalizePluginExternalUrl('https://localhost:3000/cb')).toBeNull();
+    expect(normalizePluginExternalUrl('http://localhost.:8080/', { allowHttp: true })).toBeNull();
+    expect(normalizePluginExternalUrl('http://sub.localhost.:8080/', { allowHttp: true })).toBeNull();
     expect(normalizePluginExternalUrl('https://127.0.0.1:8080/cb')).toBeNull();
+    expect(normalizePluginExternalUrl('http://127.0.0.2:3000/', { allowHttp: true })).toBeNull();
+    expect(normalizePluginExternalUrl('http://127.255.255.254/', { allowHttp: true })).toBeNull();
+    expect(normalizePluginExternalUrl('http://2130706433/', { allowHttp: true })).toBeNull();
+    expect(normalizePluginExternalUrl('http://0x7f000001/', { allowHttp: true })).toBeNull();
+    expect(normalizePluginExternalUrl('http://0.0.0.0:8080/', { allowHttp: true })).toBeNull();
     expect(normalizePluginExternalUrl('https://[::1]/cb')).toBeNull();
+    expect(normalizePluginExternalUrl('http://[::1]:8080/', { allowHttp: true })).toBeNull();
+    expect(normalizePluginExternalUrl('http://[::]:8080/', { allowHttp: true })).toBeNull();
+    expect(normalizePluginExternalUrl('http://[::ffff:127.0.0.1]:8080/', { allowHttp: true })).toBeNull();
+    expect(normalizePluginExternalUrl('http://[::ffff:7f00:1]:8080/', { allowHttp: true })).toBeNull();
+    expect(normalizePluginExternalUrl('http://[::ffff:7fff:ffff]:8080/', { allowHttp: true })).toBeNull();
+    expect(normalizePluginExternalUrl('http://[::ffff:0:0]:8080/', { allowHttp: true })).toBeNull();
+    expect(normalizePluginExternalUrl('http://[::ffff:8000:1]:8080/', { allowHttp: true })).toBe(
+      'http://[::ffff:8000:1]:8080/',
+    );
     expect(normalizePluginExternalUrl('https://user:pass@github.com')).toBeNull();
     expect(normalizePluginExternalUrl('javascript:alert(1)')).toBeNull();
     expect(normalizePluginExternalUrl('data:text/html,<script>1</script>')).toBeNull();

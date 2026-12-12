@@ -2,7 +2,6 @@ import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { gcm } from '@noble/ciphers/aes';
 import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
 import type { AuthRegion } from '@cindy/auth-client';
 import {
   PLUGIN_OAUTH_SEALED_MAX_BYTES,
@@ -26,16 +25,12 @@ import {
   type PluginOauthRequest,
 } from '@cindy/device-link';
 import {
-  getDefaultLocalStorage,
-  readStorageItem,
-  registerAccountStorePrefix,
-  writeStorageItem,
-  type StorageReader,
-  type StorageWriter,
-} from '../scopedStorage';
-
-const OAUTH_PIN_STORAGE_PREFIX = 'nara.pluginOauthPin.v1:';
-registerAccountStorePrefix(OAUTH_PIN_STORAGE_PREFIX);
+  clearMemoryWebPluginIdentityPins,
+  defaultWebPluginPinStore,
+  pinWebPluginIdentityAsync,
+  webPluginIdentityStorageKey,
+  type AsyncWebPluginOauthPinStore,
+} from '../net/pluginOauthClient';
 
 const BASE64URL_ALPHABET =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
@@ -62,10 +57,7 @@ export interface PluginOauthCrypto {
   ): Promise<Uint8Array>;
 }
 
-export interface PluginOauthPinStorage {
-  get(key: string): Promise<string | null> | string | null;
-  set(key: string, value: string): Promise<void> | void;
-}
+export type PluginOauthPinStorage = AsyncWebPluginOauthPinStore;
 
 export function oauthUtf8Bytes(value: string): Uint8Array {
   return new TextEncoder().encode(value);
@@ -285,76 +277,24 @@ export class NaraOauthBox {
   }
 }
 
-const memoryPins = new Map<string, string>();
-const pendingPinOps = new Map<string, Promise<void>>();
-
-function defaultPinStorage(
-  storage: (StorageReader & StorageWriter) | null = getDefaultLocalStorage(),
-): PluginOauthPinStorage {
-  return {
-    get(key: string): string | null {
-      const persisted = readStorageItem(storage, key);
-      return persisted !== null ? persisted : (memoryPins.get(key) ?? null);
-    },
-    set(key: string, value: string): void {
-      if (!writeStorageItem(storage, key, value)) {
-        memoryPins.set(key, value);
-      } else {
-        memoryPins.delete(key);
-      }
-    },
-  };
-}
-
 export function pluginOauthPinStorageKey(
   identity: Pick<PluginOauthPeerIdentity, 'realm' | 'membershipId' | 'deviceId'>,
   localDeviceId: string,
 ): string {
-  const scope = JSON.stringify([
-    identity.realm,
-    identity.membershipId,
-    localDeviceId,
-    identity.deviceId,
-  ]);
-  const digest = bytesToHex(sha256(oauthUtf8Bytes(scope)));
-  return `${OAUTH_PIN_STORAGE_PREFIX}${identity.realm}:${identity.membershipId}:${digest}`;
+  return webPluginIdentityStorageKey(identity, localDeviceId);
 }
 
 export async function pinNaraPluginIdentity(
   identity: PluginOauthPeerIdentity,
   localDeviceId: string,
   assertCurrent: () => void,
-  store: PluginOauthPinStorage = defaultPinStorage(),
+  store: PluginOauthPinStorage = defaultWebPluginPinStore,
 ): Promise<void> {
-  const key = pluginOauthPinStorageKey(identity, localDeviceId);
-  const previousOp = pendingPinOps.get(key) ?? Promise.resolve();
-  const operation = previousOp
-    .catch(() => undefined)
-    .then(async () => {
-      assertCurrent();
-      const previous = await store.get(key);
-      assertCurrent();
-      if (previous !== null) {
-        if (previous !== identity.publicKey) {
-          throw new Error('PLUGIN_AUTHORIZATION_IDENTITY_CHANGED');
-        }
-        return;
-      }
-      await store.set(key, identity.publicKey);
-      assertCurrent();
-    });
-  pendingPinOps.set(key, operation);
-  try {
-    await operation;
-  } finally {
-    if (pendingPinOps.get(key) === operation) {
-      pendingPinOps.delete(key);
-    }
-  }
+  return pinWebPluginIdentityAsync(identity, localDeviceId, assertCurrent, store);
 }
 
 export function clearMemoryPluginOauthPins(): void {
-  memoryPins.clear();
+  clearMemoryWebPluginIdentityPins();
 }
 
 export interface AuthenticatedPluginOauthSession {

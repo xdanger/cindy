@@ -37,7 +37,8 @@ registerAccountStorePrefix('nara:agent-net-prompt-dismissed:v1:', (key, scope) =
   matchesEncodedScopeKey('nara:agent-net-prompt-dismissed:v1:', key, scope),
 );
 registerAccountStorePrefix('nara.pluginDraft.v1:');
-registerAccountStorePrefix('nara.pluginOauthPin.v1:');
+registerAccountStorePrefix('nara.pluginOauthIdentity.v1:');
+registerAccountStorePrefix('nara.pluginOauthIdentity.v1.', () => false);
 import type { AuthState, PendingSsoLogin, SsoDiscovery } from '../types';
 
 const STORAGE_DEVICE_ID = 'nara_browser_device_id_v1';

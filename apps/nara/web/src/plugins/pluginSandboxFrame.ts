@@ -218,15 +218,99 @@ export function mountPluginSandbox(options: PluginSandboxMountOptions): PluginSa
   };
 }
 
-function isLoopbackHostname(hostname: string): boolean {
-  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+function parseIpv4Octets(host: string): [number, number, number, number] | null {
+  const parts = host.split('.');
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return nums as [number, number, number, number];
+}
+
+function isLoopbackOrUnspecifiedIpv4(octets: readonly [number, number, number, number]): boolean {
   return (
-    lower === 'localhost' ||
-    lower === '127.0.0.1' ||
-    lower === '::1' ||
-    lower === '0.0.0.0' ||
-    lower.endsWith('.localhost')
+    octets[0] === 127 ||
+    (octets[0] === 0 && octets[1] === 0 && octets[2] === 0 && octets[3] === 0)
   );
+}
+
+function parseIpv6Groups(raw: string): number[] | null {
+  if (!raw.includes(':')) return null;
+  let value = raw;
+  const lastColon = value.lastIndexOf(':');
+  const tail = value.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const octets = parseIpv4Octets(tail);
+    if (!octets) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    value = `${value.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+  const halves = value.split('::');
+  if (halves.length > 2) return null;
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const groups: number[] = [];
+    for (const part of side.split(':')) {
+      if (!/^[0-9a-f]{1,4}$/i.test(part)) return null;
+      groups.push(parseInt(part, 16));
+    }
+    return groups;
+  };
+  const left = parseSide(halves[0]!);
+  if (!left) return null;
+  if (halves.length === 1) {
+    return left.length === 8 ? left : null;
+  }
+  const right = parseSide(halves[1]!);
+  if (!right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...Array<number>(missing).fill(0), ...right];
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!lower || lower === 'localhost' || lower.endsWith('.localhost')) {
+    return true;
+  }
+  const ipv4 = parseIpv4Octets(lower);
+  if (ipv4) {
+    return isLoopbackOrUnspecifiedIpv4(ipv4);
+  }
+  const ipv6 = parseIpv6Groups(lower);
+  if (ipv6) {
+    const firstSixZero =
+      ipv6[0] === 0 &&
+      ipv6[1] === 0 &&
+      ipv6[2] === 0 &&
+      ipv6[3] === 0 &&
+      ipv6[4] === 0 &&
+      ipv6[5] === 0;
+    if (firstSixZero && ipv6[6] === 0 && (ipv6[7] === 0 || ipv6[7] === 1)) {
+      return true;
+    }
+    const isIpv4Mapped =
+      ipv6[0] === 0 &&
+      ipv6[1] === 0 &&
+      ipv6[2] === 0 &&
+      ipv6[3] === 0 &&
+      ipv6[4] === 0 &&
+      ipv6[5] === 0xffff;
+    if (isIpv4Mapped) {
+      return isLoopbackOrUnspecifiedIpv4([
+        (ipv6[6]! >> 8) & 0xff,
+        ipv6[6]! & 0xff,
+        (ipv6[7]! >> 8) & 0xff,
+        ipv6[7]! & 0xff,
+      ]);
+    }
+  }
+  return false;
 }
 
 export function normalizePluginExternalUrl(

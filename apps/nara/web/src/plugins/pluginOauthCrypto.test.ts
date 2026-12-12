@@ -9,8 +9,14 @@ import {
   type PluginOauthPeerIdentity,
 } from '@cindy/device-link';
 import {
+  legacyWebPluginIdentityStorageKey,
+  pinWebPluginIdentity,
+} from '../net/pluginOauthClient';
+import { invalidateAccountStores, invalidateAllAccountStores } from '../scopedStorage';
+import {
   NaraOauthBox,
   authenticateNaraPluginOauth,
+  clearMemoryPluginOauthPins,
   encodeOauthBytes,
   encodeSpkiPublicKey,
   extractOauthCallbackFromUrl,
@@ -18,6 +24,7 @@ import {
   openNaraPluginOauthSession,
   parseLegacyPluginOauthOffer,
   pinNaraPluginIdentity,
+  pluginOauthPinStorageKey,
   runNaraPluginAuthorization,
   verifyOauthSignature,
   type PluginOauthPinStorage,
@@ -272,5 +279,123 @@ describe('pluginOauthCrypto', () => {
     expect(ops).toContain('callback');
     expect(ops).toContain('cancel');
     hostBox.dispose();
+  });
+
+  it('shares one unified TOFU store across pluginOauthClient and pluginOauthCrypto and migrates legacy pins', async () => {
+    const keyA = encodeSpkiPublicKey(
+      'ed25519',
+      ed25519.getPublicKey(sha256(oauthUtf8Bytes('unified-key-a'))),
+    );
+    const keyB = encodeSpkiPublicKey(
+      'ed25519',
+      ed25519.getPublicKey(sha256(oauthUtf8Bytes('unified-key-b'))),
+    );
+    const now = Date.now();
+    const baseIdentity = (publicKey: string, deviceId = 'runner-shared'): PluginOauthPeerIdentity => ({
+      version: 1,
+      publicKey,
+      bootId: 'boot-shared',
+      realm: 'global',
+      deviceId,
+      membershipId: 'user-shared',
+      observedAtMs: now - 1000,
+      expiresAtMs: now + 50_000,
+    });
+
+    const sharedMap = new Map<string, string>();
+    const sharedStore = {
+      get: (k: string) => sharedMap.get(k) ?? null,
+      set: (k: string, v: string) => {
+        sharedMap.set(k, v);
+      },
+      remove: (k: string) => {
+        sharedMap.delete(k);
+      },
+    };
+
+    pinWebPluginIdentity(baseIdentity(keyA), 'web-1', () => undefined, sharedStore);
+    await expect(
+      pinNaraPluginIdentity(baseIdentity(keyB), 'web-1', () => undefined, sharedStore),
+    ).rejects.toThrow('PLUGIN_AUTHORIZATION_IDENTITY_CHANGED');
+    await expect(
+      pinNaraPluginIdentity(baseIdentity(keyA), 'web-1', () => undefined, sharedStore),
+    ).resolves.toBeUndefined();
+
+    await pinNaraPluginIdentity(baseIdentity(keyA, 'runner-2'), 'web-1', () => undefined, sharedStore);
+    expect(() =>
+      pinWebPluginIdentity(baseIdentity(keyB, 'runner-2'), 'web-1', () => undefined, sharedStore),
+    ).toThrow('PLUGIN_AUTHORIZATION_IDENTITY_CHANGED');
+
+    const legacyTarget = baseIdentity(keyA, 'runner-legacy');
+    const legacyKey = legacyWebPluginIdentityStorageKey(legacyTarget, 'web-1');
+    const canonicalKey = pluginOauthPinStorageKey(legacyTarget, 'web-1');
+    sharedMap.set(legacyKey, keyA);
+    await expect(
+      pinNaraPluginIdentity(baseIdentity(keyB, 'runner-legacy'), 'web-1', () => undefined, sharedStore),
+    ).rejects.toThrow('PLUGIN_AUTHORIZATION_IDENTITY_CHANGED');
+    await pinNaraPluginIdentity(legacyTarget, 'web-1', () => undefined, sharedStore);
+    expect(sharedMap.get(canonicalKey)).toBe(keyA);
+    expect(sharedMap.has(legacyKey)).toBe(false);
+  });
+
+  it('clears in-memory fallback TOFU pins on scoped logout and global invalidation', async () => {
+    clearMemoryPluginOauthPins();
+    const keyA = encodeSpkiPublicKey(
+      'ed25519',
+      ed25519.getPublicKey(sha256(oauthUtf8Bytes('mem-fallback-a'))),
+    );
+    const keyB = encodeSpkiPublicKey(
+      'ed25519',
+      ed25519.getPublicKey(sha256(oauthUtf8Bytes('mem-fallback-b'))),
+    );
+    const now = Date.now();
+    const makeId = (membershipId: string, publicKey: string): PluginOauthPeerIdentity => ({
+      version: 1,
+      publicKey,
+      bootId: 'boot-mem',
+      realm: 'global',
+      deviceId: 'runner-mem',
+      membershipId,
+      observedAtMs: now - 1000,
+      expiresAtMs: now + 50_000,
+    });
+
+    const originalStorageDesc = Object.getOwnPropertyDescriptor(window, 'localStorage');
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new Error('storage blocked');
+      },
+    });
+    try {
+      await pinNaraPluginIdentity(makeId('user-1', keyA), 'web-mem', () => undefined);
+      await pinNaraPluginIdentity(makeId('user-2', keyA), 'web-mem', () => undefined);
+
+      await expect(
+        pinNaraPluginIdentity(makeId('user-1', keyB), 'web-mem', () => undefined),
+      ).rejects.toThrow('PLUGIN_AUTHORIZATION_IDENTITY_CHANGED');
+
+      invalidateAccountStores('global:user-1');
+
+      await expect(
+        pinNaraPluginIdentity(makeId('user-1', keyB), 'web-mem', () => undefined),
+      ).resolves.toBeUndefined();
+      await expect(
+        pinNaraPluginIdentity(makeId('user-2', keyB), 'web-mem', () => undefined),
+      ).rejects.toThrow('PLUGIN_AUTHORIZATION_IDENTITY_CHANGED');
+
+      invalidateAllAccountStores();
+
+      await expect(
+        pinNaraPluginIdentity(makeId('user-2', keyB), 'web-mem', () => undefined),
+      ).resolves.toBeUndefined();
+    } finally {
+      clearMemoryPluginOauthPins();
+      if (originalStorageDesc) {
+        Object.defineProperty(window, 'localStorage', originalStorageDesc);
+      } else {
+        delete (window as { localStorage?: unknown }).localStorage;
+      }
+    }
   });
 });
