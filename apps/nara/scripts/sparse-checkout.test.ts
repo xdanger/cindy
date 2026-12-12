@@ -24,38 +24,57 @@ const requiredSupportEntries = [
   '/scripts/shared/glossary-rules.mjs',
 ];
 
-function extractYamlBlockScalars(source: string, keyPattern: RegExp): string[][] {
-  const lines = source.replace(/\r\n/g, '\n').split('\n');
-  const blocks: string[][] = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    const match = keyPattern.exec(lines[i]!);
-    if (!match) continue;
-    const baseIndent = match[1]!.length;
-    const entries: string[] = [];
-    for (let j = i + 1; j < lines.length; j += 1) {
-      const line = lines[j]!;
-      if (line.trim() === '') continue;
-      const indent = line.length - line.trimStart().length;
-      if (indent <= baseIndent) break;
-      entries.push(line.trim());
-    }
-    blocks.push(entries);
+function parseSparseEntries(rawLines: string[], startIndex: number, baseIndent: number): string[] {
+  const entries: string[] = [];
+  for (let j = startIndex + 1; j < rawLines.length; j += 1) {
+    const line = rawLines[j]!;
+    if (line.trim() === '') continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent <= baseIndent) break;
+    entries.push(line.trim());
   }
-  return blocks;
+  return entries;
 }
 
 function readWorkflowSparseBlocks(relWorkflowPath: string): string[][] {
-  const content = fs.readFileSync(path.join(repoRoot, relWorkflowPath), 'utf8');
-  const literalBlocks = extractYamlBlockScalars(content, /^(\s*)sparse-checkout:\s*\|\s*$/);
-  const envBlocks = extractYamlBlockScalars(content, /^(\s*)NARA_SPARSE_PATHS:\s*\|\s*$/);
-  const blocks = [...literalBlocks, ...envBlocks];
-  expect(blocks.length, `${relWorkflowPath} must declare a sparse-checkout block`).toBeGreaterThan(0);
-  if (envBlocks.length === 0) {
-    const checkoutSteps = content.match(/uses:\s*actions\/checkout@/g) ?? [];
-    expect(literalBlocks.length, `${relWorkflowPath} checkout steps must each define sparse-checkout`).toBe(
-      checkoutSteps.length,
-    );
+  const lines = fs.readFileSync(path.join(repoRoot, relWorkflowPath), 'utf8').replace(/\r\n/g, '\n').split('\n');
+  let envSparseBlock: string[] | null = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = /^(\s*)NARA_SPARSE_PATHS:\s*\|\s*$/.exec(lines[i]!);
+    if (!match) continue;
+    expect(envSparseBlock, `${relWorkflowPath} must declare at most one NARA_SPARSE_PATHS block`).toBeNull();
+    envSparseBlock = parseSparseEntries(lines, i, match[1]!.length);
   }
+  const blocks: string[][] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const checkoutMatch = /^(\s*)(?:-\s+)?uses:\s*actions\/checkout@/.exec(lines[i]!);
+    if (!checkoutMatch) continue;
+    const usesLine = lines[i]!;
+    const itemIndent = /^\s*-\s+uses:/.test(usesLine)
+      ? usesLine.indexOf('-')
+      : checkoutMatch[1]!.length - 2;
+    let stepSparse: string[] | null = null;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const line = lines[j]!;
+      const trimmed = line.trim();
+      if (trimmed === '' || trimmed.startsWith('#')) continue;
+      const indent = line.length - line.trimStart().length;
+      if (indent <= itemIndent) break;
+      const literalMatch = /^(\s*)sparse-checkout:\s*\|\s*$/.exec(line);
+      if (literalMatch) {
+        stepSparse = parseSparseEntries(lines, j, literalMatch[1]!.length);
+        break;
+      }
+      if (/^\s*sparse-checkout:\s*\$\{\{\s*env\.NARA_SPARSE_PATHS\s*\}\}\s*$/.test(line)) {
+        expect(envSparseBlock, `${relWorkflowPath}:${j + 1} references missing NARA_SPARSE_PATHS`).not.toBeNull();
+        stepSparse = envSparseBlock;
+        break;
+      }
+    }
+    expect(stepSparse, `${relWorkflowPath}:${i + 1} checkout step is missing active sparse-checkout`).not.toBeNull();
+    blocks.push(stepSparse!);
+  }
+  expect(blocks.length, `${relWorkflowPath} must contain at least one checkout step`).toBeGreaterThan(0);
   return blocks;
 }
 

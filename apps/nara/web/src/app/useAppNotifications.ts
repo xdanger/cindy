@@ -359,6 +359,8 @@ export interface UsePrimaryReadReceiptsAndBadgeParams {
   authenticated: boolean;
   chatCovered: boolean;
   chatCoveredRef: MutableRefObject<boolean>;
+  readyPluginPageThreadId?: string | null;
+  readyPluginPageThreadIdRef?: MutableRefObject<string | null>;
 }
 
 export function usePrimaryReadReceiptsAndBadge({
@@ -372,8 +374,10 @@ export function usePrimaryReadReceiptsAndBadge({
   authenticated,
   chatCovered,
   chatCoveredRef,
+  readyPluginPageThreadId = null,
+  readyPluginPageThreadIdRef,
 }: UsePrimaryReadReceiptsAndBadgeParams) {
-  const { leadPaneHiddenByCollabRef, threadsRef } = shared;
+  const { leadPaneHiddenByCollabRef, threadsRef, deepLinkThreadRef } = shared;
   const { historyLoadsInFlight } = store;
   const { route, threadTabsByThread } = routing;
   const { hasRenderedMessages, snapshot } = session;
@@ -418,31 +422,44 @@ export function usePrimaryReadReceiptsAndBadge({
   useEffect(() => {
     const gate = readReceiptGateRef.current;
     const viewedId = getRouteChatThreadId();
-    const scroller =
-      document.querySelector<HTMLElement>('.nara-thread-primary-pane .nara-thread-scroll') ??
-      document.querySelector<HTMLElement>('.nara-thread-scroll');
-    const isTailVisible = () =>
-      !chatCoveredRef.current &&
-      !leadPaneHiddenByCollabRef.current &&
-      scroller !== null &&
-      scroller.clientHeight > 0 &&
-      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <=
-        READ_RECEIPT_TAIL_SLACK_PX;
-    const tailVisible = isTailVisible();
+    const viewedThread = viewedId
+      ? (threadsRef.current.find((t) => t.id === viewedId) ??
+        (deepLinkThreadRef?.current?.id === viewedId ? deepLinkThreadRef.current : undefined))
+      : undefined;
+    const isPluginPage = viewedThread?.source === 'plugin-page';
+    const scroller = isPluginPage
+      ? null
+      : (document.querySelector<HTMLElement>('.nara-thread-primary-pane .nara-thread-scroll') ??
+        document.querySelector<HTMLElement>('.nara-thread-scroll'));
+    const isContentVisible = () => {
+      if (chatCoveredRef.current || leadPaneHiddenByCollabRef.current) return false;
+      if (isPluginPage) {
+        return viewedId !== null && readyPluginPageThreadIdRef?.current === viewedId;
+      }
+      return (
+        scroller !== null &&
+        scroller.clientHeight > 0 &&
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <=
+          READ_RECEIPT_TAIL_SLACK_PX
+      );
+    };
+    const contentVisible = isContentVisible();
     const unattendedSwap = isUnattendedSwapPending();
-    const threadId = gate.next({
-      threadId: viewedId,
-      visible: document.visibilityState === 'visible' && !unattendedSwap,
-      focused: document.hasFocus(),
-      contentReady:
-        viewedId !== null &&
+    const contentReady = isPluginPage
+      ? viewedId !== null && viewedId === activeThreadId && contentVisible
+      : viewedId !== null &&
         viewedId === activeThreadId &&
         viewedId === freshHistoryThreadId &&
         hasRenderedMessages &&
         !loadingMessages &&
         !historyLoadsInFlight.has(viewedId) &&
-        tailVisible,
-      needsAttention: threadsRef.current.some((t) => t.id === viewedId && t.needsYou),
+        contentVisible;
+    const threadId = gate.next({
+      threadId: viewedId,
+      visible: document.visibilityState === 'visible' && !unattendedSwap,
+      focused: document.hasFocus(),
+      contentReady,
+      needsAttention: Boolean(viewedThread?.needsYou),
     });
     if (!threadId) {
       const retryDelay = gate.pendingRetryDelay();
@@ -450,9 +467,9 @@ export function usePrimaryReadReceiptsAndBadge({
         retryDelay === null
           ? undefined
           : setTimeout(() => setReadReceiptTick((n) => n + 1), retryDelay);
-      const watchScroll = Boolean(viewedId && scroller && !tailVisible);
+      const watchScroll = Boolean(!isPluginPage && viewedId && scroller && !contentVisible);
       const onScroll = () => {
-        if (isTailVisible()) setReadReceiptTick((n) => n + 1);
+        if (isContentVisible()) setReadReceiptTick((n) => n + 1);
       };
       if (watchScroll) scroller?.addEventListener('scroll', onScroll, { passive: true });
       const unsubUnattended = unattendedSwap
@@ -466,7 +483,7 @@ export function usePrimaryReadReceiptsAndBadge({
     }
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const dwellTimer = setTimeout(() => {
-      if (!isTailVisible()) {
+      if (!isContentVisible()) {
         setReadReceiptTick((n) => n + 1);
         return;
       }
@@ -482,7 +499,7 @@ export function usePrimaryReadReceiptsAndBadge({
         document.visibilityState === 'visible' &&
         !isUnattendedSwapPending() &&
         document.hasFocus() &&
-        isTailVisible();
+        isContentVisible();
       api.clearThreadAttention(threadId, stillReading).then(
         () => settle(true),
         () => settle(false),
@@ -503,6 +520,8 @@ export function usePrimaryReadReceiptsAndBadge({
     historyLoadsInFlight,
     freshHistoryThreadId,
     freshHistoryRev,
+    readyPluginPageThreadId,
+    readyPluginPageThreadIdRef,
     chatCovered,
     chatCoveredRef,
     leadPaneHiddenByCollabRef,

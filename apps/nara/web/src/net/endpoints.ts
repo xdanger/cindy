@@ -18,6 +18,10 @@ import {
   type Topic,
 } from '@cindy/device-link';
 import {
+  MCP_APPS_INVOKE,
+  MCP_APP_VIEW_PACKAGE_CAPABILITY,
+} from '@cindy/maker-shared/mcp-apps';
+import {
   DEFAULT_ORCA_COLLABORATION_SETTINGS,
   parseOrcaCollaborationSettings,
   readOrcaCollabPolicy,
@@ -75,7 +79,8 @@ export type EndpointTimeoutKey =
   | 'discoverSso'
   | 'orcaWorkerArchiveRpc'
   | 'orcaWorkerArchiveInvoke'
-  | 'remoteDesktopRpc';
+  | 'remoteDesktopRpc'
+  | 'mcpAppsOpenRpc';
 
 export type EndpointTimeoutTable = Readonly<Record<EndpointTimeoutKey, number>>;
 
@@ -132,6 +137,7 @@ export interface EndpointHost {
       opts?: EndpointInvokeOptions,
     ): Promise<T>;
     subscribe?(deviceId: string, topics: Topic[]): Promise<unknown> | undefined;
+    peerSupportsCapability?(deviceId: string, capability: string): boolean | undefined;
     discardUploadedAttachment(attachment: { path: string }): Promise<void>;
     loadRemoteDesktopIce(deviceId: string): Promise<DesktopVideoIceConfig>;
   };
@@ -840,6 +846,60 @@ export const HOST_ENDPOINTS = {
     channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
     timeout: 'runnerInvoke',
     invokeTimeout: 'runnerInvoke',
+  }),
+  mcpAppsInvoke: deviceEndpoint<
+    [
+      deviceId: string,
+      sessionId: string | null,
+      operation: Record<string, unknown>,
+      opts?: { timeoutMs?: number },
+    ],
+    unknown
+  >({
+    channel: MCP_APPS_INVOKE,
+    payload: (sessionId, operation) => [sessionId, operation],
+    timeout: (_deviceId, _sessionId, operation) => {
+      const op = operation?.op;
+      return op === 'open' || op === 'open-session' ? 'mcpAppsOpenRpc' : 'runnerInvoke';
+    },
+    invokeOptions: (_deviceId, _sessionId, operation, opts) => {
+      const op = operation?.op;
+      if (op === 'open' || op === 'open-session') {
+        return { noResultCache: true, timeoutMs: 90_000 };
+      }
+      if (op === 'poll') {
+        return { noResultCache: true };
+      }
+      if (op === 'package-read' || op === 'package-ready') {
+        return {
+          noResultCache: true,
+          ...(typeof opts?.timeoutMs === 'number' &&
+          Number.isFinite(opts.timeoutMs) &&
+          opts.timeoutMs > 0
+            ? { maxTimeoutMs: opts.timeoutMs }
+            : {}),
+        };
+      }
+      return undefined;
+    },
+  }),
+  peerSupportsViewPackage: proxyEndpoint<[deviceId: string], boolean>({
+    retryOnFailover: true,
+    local: async (host, deviceId) => {
+      if (!deviceId) return false;
+      try {
+        const accepted = (await host.controller.ensureLink(deviceId)) as
+          | { capabilities?: readonly string[] }
+          | null
+          | undefined;
+        if (Array.isArray(accepted?.capabilities)) {
+          return accepted.capabilities.includes(MCP_APP_VIEW_PACKAGE_CAPABILITY);
+        }
+      } catch {
+        return false;
+      }
+      return host.controller.peerSupportsCapability?.(deviceId, MCP_APP_VIEW_PACKAGE_CAPABILITY) === true;
+    },
   }),
 
   remoteDesktopIce: proxyEndpoint<[deviceId: string], DesktopVideoIceConfig>({

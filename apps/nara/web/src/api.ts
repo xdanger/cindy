@@ -188,6 +188,8 @@ const DIRECT_API_KEYS: readonly DirectApiKey[] = Object.keys({
   remoteResourceManifest: 1,
   remoteResourceGet: 1,
   remoteResourceInvoke: 1,
+  mcpAppsInvoke: 1,
+  peerSupportsViewPackage: 1,
   navigateDeviceSettings: 1,
   getSchedule: 1,
   getScheduleInflightCount: 1,

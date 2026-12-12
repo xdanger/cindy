@@ -421,7 +421,8 @@
 
 .nara-device-removed-body {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
+  flex: 1 1 220px;
   gap: 7px;
   min-width: 0;
   font-weight: 500;
@@ -430,6 +431,11 @@
 .nara-device-removed-body > svg {
   color: var(--nara-red);
   flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.nara-device-removed-banner.is-warn .nara-device-removed-body > svg {
+  color: var(--nara-amber);
 }
 
 .nara-device-removed-btn {

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildControllerIssueDiagnostic,
+  deviceRemovedNoticeKey,
+  isAgentNetDegradedIssue,
   sanitizeControllerIssueDetail,
 } from './controllerIssueDiagnostic';
 import { DiagnosticsReporter } from './diagnosticsReporter';
@@ -118,5 +120,102 @@ describe('controllerIssueDiagnostic', () => {
     });
     expect(reporter.getStatus().pendingCount).toBe(2);
     reporter.dispose();
+  });
+
+  it('allowlists Agent-Net reenrollment details and preserves transitions', () => {
+    const storage = createMemoryStorage();
+    const reporter = new DiagnosticsReporter({
+      storage,
+      now: () => 1_700_000_000_000,
+      getOnline: () => false,
+    });
+    reporter.setEnabled(true);
+
+    const reenroll = buildControllerIssueDiagnostic(
+      { kind: 'device-removed', detail: 'agent-net-reenrollment-required' },
+      { status: 'online', agentNetActive: false, primaryEncrypted: false },
+    )!;
+    const requiresRemoval = buildControllerIssueDiagnostic(
+      { kind: 'device-removed', detail: 'agent-net-rejoin-requires-removal' },
+      { status: 'online', agentNetActive: false, primaryEncrypted: false },
+    )!;
+
+    expect(reenroll).toEqual({
+      signature: 'device-removed:agent-net-reenrollment-required',
+      code: 'device-removed',
+      message: 'Controller issue: device-removed (agent-net-reenrollment-required)',
+      meta: {
+        controllerStatus: 'online',
+        agentNetActive: false,
+        primaryEncrypted: false,
+        issueDetail: 'agent-net-reenrollment-required',
+      },
+    });
+    expect(requiresRemoval).toEqual({
+      signature: 'device-removed:agent-net-rejoin-requires-removal',
+      code: 'device-removed',
+      message: 'Controller issue: device-removed (agent-net-rejoin-requires-removal)',
+      meta: {
+        controllerStatus: 'online',
+        agentNetActive: false,
+        primaryEncrypted: false,
+        issueDetail: 'agent-net-rejoin-requires-removal',
+      },
+    });
+
+    reporter.record({
+      ts: 1_000,
+      level: 'warn',
+      category: 'transport-issue',
+      code: reenroll.code,
+      message: reenroll.message,
+      meta: reenroll.meta,
+    });
+    reporter.record({
+      ts: 2_000,
+      level: 'warn',
+      category: 'transport-issue',
+      code: requiresRemoval.code,
+      message: requiresRemoval.message,
+      meta: requiresRemoval.meta,
+    });
+    expect(reporter.getStatus().pendingCount).toBe(2);
+    reporter.dispose();
+  });
+
+  it('classifies Agent-Net degraded warning issues and resolves banner notice keys', () => {
+    expect(
+      isAgentNetDegradedIssue({ kind: 'device-removed', detail: 'agent-net-reenrollment-required' }),
+    ).toBe(true);
+    expect(
+      isAgentNetDegradedIssue({ kind: 'device-removed', detail: 'agent-net-rejoin-requires-removal' }),
+    ).toBe(true);
+    expect(
+      isAgentNetDegradedIssue({ kind: 'device-removed', detail: 'agent-net-rejoin-unavailable' }),
+    ).toBe(true);
+    expect(isAgentNetDegradedIssue({ kind: 'device-removed', detail: 'agent-net-revoked' })).toBe(
+      false,
+    );
+    expect(
+      isAgentNetDegradedIssue({ kind: 'device-removed', detail: 'missing-from-device-list' }),
+    ).toBe(false);
+    expect(isAgentNetDegradedIssue({ kind: 'auth-failed', detail: 'agent-net-reenrollment-required' })).toBe(
+      false,
+    );
+    expect(isAgentNetDegradedIssue(null)).toBe(false);
+
+    expect(
+      deviceRemovedNoticeKey({ kind: 'device-removed', detail: 'agent-net-reenrollment-required' }),
+    ).toBe('status.deviceRemoved.reenrollmentNotice');
+    expect(
+      deviceRemovedNoticeKey({ kind: 'device-removed', detail: 'agent-net-rejoin-requires-removal' }),
+    ).toBe('status.deviceRemoved.rejoinRequiresRemoval');
+    expect(
+      deviceRemovedNoticeKey({ kind: 'device-removed', detail: 'agent-net-rejoin-unavailable' }),
+    ).toBe('status.deviceRemoved.partialNotice');
+    expect(deviceRemovedNoticeKey({ kind: 'device-removed', detail: 'agent-net-revoked' })).toBe(
+      'status.deviceRemoved.notice',
+    );
+    expect(deviceRemovedNoticeKey({ kind: 'device-removed' })).toBe('status.deviceRemoved.notice');
   });
 });

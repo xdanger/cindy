@@ -644,6 +644,143 @@
   }
 }
 
+a.nara-internal-link,
+.nara-prose a.nara-internal-link {
+  --nara-internal-link-bg: color-mix(in srgb, var(--nara-fg) 4%, var(--nara-surface));
+  --nara-internal-link-border: color-mix(in srgb, var(--nara-fg) 13%, transparent);
+  --nara-internal-link-border-hover: color-mix(in srgb, var(--nara-fg) 28%, transparent);
+  --nara-internal-link-fg: var(--nara-fg);
+  --nara-internal-link-muted: var(--nara-fg-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: min(100%, 340px);
+  min-width: 0;
+  padding: 1px 7px 1px 5px;
+  margin: 1px;
+  border-radius: 6px;
+  border: 1px solid var(--nara-internal-link-border);
+  background: var(--nara-internal-link-bg);
+  color: var(--nara-internal-link-fg);
+  font-size: 0.875em;
+  font-weight: 500;
+  line-height: 1.4;
+  text-decoration: none;
+  vertical-align: -0.2em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.14s ease;
+}
+
+.nara-msg-user-bubble a.nara-internal-link,
+.nara-msg-user-bubble .nara-prose a.nara-internal-link {
+  --nara-internal-link-bg: color-mix(in srgb, var(--nara-surface) 68%, transparent);
+  --nara-internal-link-border: color-mix(in srgb, var(--nara-user-bubble-fg) 14%, transparent);
+  --nara-internal-link-border-hover: color-mix(in srgb, var(--nara-user-bubble-fg) 30%, transparent);
+  --nara-internal-link-fg: var(--nara-user-bubble-fg);
+  --nara-internal-link-muted: color-mix(in srgb, var(--nara-user-bubble-fg) 62%, transparent);
+  color: var(--nara-internal-link-fg);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--nara-user-bubble-fg) 5%, transparent);
+}
+
+a.nara-internal-link:hover {
+  border-color: var(--nara-internal-link-border-hover);
+}
+
+a.nara-internal-link:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--nara-ring) 55%, transparent);
+  outline-offset: 1px;
+  border-color: var(--nara-internal-link-border-hover);
+}
+
+.nara-internal-link-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--nara-internal-link-muted);
+  transition: color 0.3s ease;
+}
+
+.nara-internal-link-icon.is-running {
+  color: var(--nara-green);
+}
+
+.nara-internal-link-icon.is-automation-running {
+  animation: nara-settings-link-breathe 1.4s ease-in-out infinite;
+}
+
+.nara-internal-link-icon.is-needs-you {
+  color: var(--nara-blue);
+}
+
+.nara-internal-link-icon.is-unknown {
+  opacity: 0.72;
+}
+
+.nara-internal-link-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-internal-link-label.is-fallback {
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-internal-link-sep {
+  flex: none;
+  margin-inline: -4px;
+  color: var(--nara-internal-link-muted);
+  font-weight: 400;
+  white-space: pre;
+}
+
+.nara-internal-link-meta {
+  flex: none;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--nara-internal-link-muted);
+  font-weight: 400;
+}
+
+a.nara-internal-link.is-custom-label,
+.nara-prose a.nara-internal-link.is-custom-label {
+  max-width: 100%;
+  white-space: normal;
+  vertical-align: baseline;
+}
+
+.nara-internal-link.is-custom-label .nara-internal-link-label {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  a.nara-internal-link,
+  .nara-prose a.nara-internal-link,
+  .nara-internal-link-icon {
+    transition: none;
+  }
+
+  .nara-internal-link-icon.is-automation-running {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .nara-internal-link-icon.is-running {
+    outline: 1px solid CanvasText;
+    outline-offset: 1px;
+    border-radius: 999px;
+  }
+}
+
 .nara-tool-media {
   display: flex;
   flex-direction: column;

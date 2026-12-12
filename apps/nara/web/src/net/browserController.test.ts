@@ -11758,7 +11758,27 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           (controller.state as unknown as { agentNetIdentity: unknown }).agentNetIdentity,
         ).not.toBeNull();
 
-        // 3d. Clicking Rejoin again once Agent-Net succeeds restores Agent-Net E2EE and clears issue.
+        enrollStatus = 403;
+        enrollBodyOverride = {
+          code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL',
+          message: 'active identity exists',
+        };
+        const enrollsBeforeApproval = enrollRequests.length;
+        const approvalRejoin = await controller.rejoinDevice({ region: 'cn', userId: 'user-a' });
+        expect(approvalRejoin).toEqual({ agentNet: 'requires-approval' });
+        await env.flushMicrotasks();
+        expect(enrollRequests).toHaveLength(enrollsBeforeApproval + 1);
+        expect(controller.getStatusSnapshot().status).toBe('online');
+        expect(controller.getStatusSnapshot().primaryEncrypted).toBe(false);
+        expect(controller.getStatusSnapshot().agentNetActive).toBe(false);
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'agent-net-rejoin-requires-removal',
+        });
+        expect(
+          (controller.state as unknown as { agentNetIdentity: unknown }).agentNetIdentity,
+        ).not.toBeNull();
+
         enrollStatus = 200;
         enrollBodyOverride = null;
         const retryRejoin = await controller.rejoinDevice({ region: 'cn', userId: 'user-a' });
@@ -11834,8 +11854,6 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           (controller.state as unknown as { agentNetIdentity: unknown }).agentNetIdentity,
         ).not.toBeNull();
 
-        // 7. Key mismatch (`403 DEVICE_REENROLLMENT_REQUIRES_APPROVAL` with `reportRevocation: true`)
-        // falls back to Device Link without falsely marking the browser as removed.
         await controller.stop();
         localStorage.removeItem(
           (controller.state as unknown as { identityStorageKey: (r: string, u: string) => string }).identityStorageKey(
@@ -11852,7 +11870,47 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         await env.flushMicrotasks();
         expect(controller.getStatusSnapshot().status).toBe('online');
         expect(controller.getStatusSnapshot().primaryEncrypted).toBe(false);
-        expect(controller.getStatusSnapshot().issue).toBeNull();
+        expect(controller.getStatusSnapshot().agentNetActive).toBe(false);
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'agent-net-reenrollment-required',
+        });
+
+        dlDevicesResponse = [{ deviceId: 'other-mac', online: true, remoteControlEnabled: true }];
+        await controller.listDevices();
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'missing-from-device-list',
+        });
+        expect(emittedIssues.at(-1)).toMatchObject({
+          kind: 'device-removed',
+          detail: 'missing-from-device-list',
+        });
+
+        dlDevicesResponse = [
+          { deviceId: 'web-self', online: true, remoteControlEnabled: false },
+          { deviceId: 'other-mac', online: true, remoteControlEnabled: true },
+        ];
+        await controller.listDevices();
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'agent-net-reenrollment-required',
+        });
+        expect(emittedIssues.at(-1)).toMatchObject({
+          kind: 'device-removed',
+          detail: 'agent-net-reenrollment-required',
+        });
+
+        const requiresRemovalRejoin = await controller.rejoinDevice({ region: 'cn', userId: 'user-a' });
+        expect(requiresRemovalRejoin).toEqual({ agentNet: 'requires-approval' });
+        await env.flushMicrotasks();
+        expect(controller.getStatusSnapshot().status).toBe('online');
+        expect(controller.getStatusSnapshot().primaryEncrypted).toBe(false);
+        expect(controller.getStatusSnapshot().agentNetActive).toBe(false);
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'agent-net-rejoin-requires-removal',
+        });
 
         // 8. On `/directory`, non-revocation 401 (`CERTIFICATE_INVALID`) must NOT mark the
         // browser as removed; confirmed `401 DEVICE_REVOKED` closes the live revoked Agent-Net
