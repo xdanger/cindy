@@ -33,12 +33,61 @@ interface CachedProjection {
   snapshot: ProviderUsageSnapshot;
 }
 
+const storeRunnerDemands = new WeakMap<
+  ProviderUsageStore,
+  Map<symbol, readonly UsageRunner[]>
+>();
+
+function syncStoreRunnerUnion(store: ProviderUsageStore): void {
+  const demands = storeRunnerDemands.get(store);
+  if (!demands || demands.size === 0) return;
+  const byId = new Map<string, UsageRunner>();
+  for (const list of demands.values()) {
+    for (const runner of list) {
+      const existing = byId.get(runner.deviceId);
+      if (!existing || (!existing.online && runner.online)) {
+        byId.set(runner.deviceId, runner);
+      }
+    }
+  }
+  store.setRunners([...byId.values()]);
+}
+
+function setSubscriberRunners(
+  store: ProviderUsageStore,
+  token: symbol,
+  runners: readonly UsageRunner[],
+): void {
+  let demands = storeRunnerDemands.get(store);
+  if (!demands) {
+    demands = new Map();
+    storeRunnerDemands.set(store, demands);
+  }
+  demands.set(token, runners);
+  syncStoreRunnerUnion(store);
+}
+
+function clearSubscriberRunners(store: ProviderUsageStore, token: symbol): void {
+  const demands = storeRunnerDemands.get(store);
+  if (!demands) return;
+  demands.delete(token);
+  if (demands.size === 0) {
+    storeRunnerDemands.delete(store);
+    return;
+  }
+  syncStoreRunnerUnion(store);
+}
+
 export function useProviderUsageOf(
   connect: ProviderUsageConnector | null,
   runners: readonly UsageRunner[],
   accountScope: string,
 ): ProviderUsageSnapshot {
-  const storeEntryRef = useRef<{ connect: ProviderUsageConnector; store: ProviderUsageStore } | null>(null);
+  const storeEntryRef = useRef<{
+    connect: ProviderUsageConnector;
+    store: ProviderUsageStore;
+    token: symbol;
+  } | null>(null);
   const projectionRef = useRef<CachedProjection | null>(null);
   const desiredRef = useRef({ runners, accountScope });
   const hasOnlineRunner = runners.some((runner) => runner.online);
@@ -55,13 +104,15 @@ export function useProviderUsageOf(
         return () => {};
       }
       const store = connect();
-      storeEntryRef.current = { connect, store };
+      const token = Symbol('provider-usage-subscriber');
+      storeEntryRef.current = { connect, store, token };
       store.setAccountScope(desiredRef.current.accountScope);
-      store.setRunners(desiredRef.current.runners);
+      setSubscriberRunners(store, token, desiredRef.current.runners);
       const unsubscribe = store.subscribe(listener);
       return () => {
         unsubscribe();
-        if (storeEntryRef.current?.store === store) {
+        clearSubscriberRunners(store, token);
+        if (storeEntryRef.current?.token === token) {
           storeEntryRef.current = null;
         }
         projectionRef.current = null;
@@ -112,7 +163,7 @@ export function useProviderUsageOf(
     const entry = storeEntryRef.current;
     if (!entry || entry.connect !== connect) return;
     entry.store.setAccountScope(accountScope);
-    entry.store.setRunners(runners);
+    setSubscriberRunners(entry.store, entry.token, runners);
     projectionRef.current = null;
   }, [connect, accountScope, runners]);
 
