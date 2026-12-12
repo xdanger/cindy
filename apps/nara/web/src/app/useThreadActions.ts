@@ -40,7 +40,11 @@ import {
 } from '../orcaWorkerArchive';
 import { shouldAutoOpenMobileDrawer } from '../responsive';
 import { routesEqual, scrollToDomFragment, type InternalNaraLink } from '../router';
-import { resolveScheduleActiveFailure, schedulePendingReadCount } from '../schedules';
+import {
+  isFailureReconcileConclusive,
+  resolveScheduleActiveFailure,
+  schedulePendingReadCount,
+} from '../schedules';
 import {
   TaskMoveMembers,
   cancelAllTaskMoves,
@@ -291,11 +295,18 @@ export function useThreadActions({
       shared.setSchedules((prev) =>
         prev.map((item) => {
           if (item.id !== scheduleId) return item;
+          const resolved = runs
+            ? resolveScheduleActiveFailure(runs, limit ?? runs.length + 1, item)
+            : null;
+          const clearPending = Boolean(
+            runs && resolved && isFailureReconcileConclusive(runs, limit ?? runs.length + 1, resolved),
+          );
           const { pendingFailureReconcile: _cleared, ...base } = item;
           return {
             ...base,
-            ...(runs
-              ? resolveScheduleActiveFailure(runs, limit ?? runs.length + 1, item)
+            ...(resolved ?? {}),
+            ...(!clearPending && item.pendingFailureReconcile
+              ? { pendingFailureReconcile: true as const }
               : {}),
             latestRunStatus: latest.status,
             latestRunAt: latest.firedAt,

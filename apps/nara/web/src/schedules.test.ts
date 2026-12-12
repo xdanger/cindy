@@ -4,12 +4,15 @@ import {
   applyScheduleBindingsToThreads,
   buildThreadScheduleIndex,
   extractMessageAutomationOrigin,
+  FAILURE_RECONCILE_RUN_LIMIT,
   formatRelativeScheduleTime,
   formatScheduleCadence,
   formatScheduleRunDuration,
   getSchedulesForThread,
   hasActiveScheduleRunFailure,
+  isFailureReconcileConclusive,
   isScheduleInFailedState,
+  needsFailureHistoryReconciliation,
   parseRemoteSchedule,
   parseScheduleRuns,
   parseScheduleSidebarIndex,
@@ -910,6 +913,119 @@ describe('Nara schedules model & Amp-style formatting', () => {
     )!;
     expect(afterRecoveredQuietPrecheckOnly.hasActiveFailure).toBe(false);
     expect(afterRecoveredQuietPrecheckOnly.activeFailures).toBeNull();
+
+    const quietOnlySummary = byScheduleId.get('sch-quiet')!;
+    expect(quietOnlySummary.hasQuietFailure).toBe(true);
+    expect(needsFailureHistoryReconciliation(null, quietOnly, quietOnlySummary)).toBe(true);
+    expect(needsFailureHistoryReconciliation(quietOnly, quietOnly, quietOnlySummary)).toBe(false);
+    expect(needsFailureHistoryReconciliation(null, okUnread, byScheduleId.get('sch-ok-unread'))).toBe(false);
+
+    const abortedCoveringSummary = parseScheduleSidebarIndex(
+      {
+        runs: [
+          {
+            runId: 'aborted-2',
+            scheduleId: 'sch-quiet',
+            status: 'aborted',
+            firedAt: 6_000,
+          },
+        ],
+        inflightRunIds: [],
+      },
+      'dev-1',
+    ).byScheduleId.get('sch-quiet')!;
+    const carriedAfterAborted = parseRemoteSchedule(
+      { id: 'sch-quiet', name: 'Quiet', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 6_000, lastFiredAt: 6_000 },
+      executor,
+      abortedCoveringSummary,
+      { summaryOnly: true, previous: discoveredFromHistory },
+    )!;
+    expect(needsFailureHistoryReconciliation(discoveredFromHistory, carriedAfterAborted, abortedCoveringSummary)).toBe(
+      true,
+    );
+    expect(needsFailureHistoryReconciliation(carriedAfterAborted, carriedAfterAborted, abortedCoveringSummary)).toBe(
+      false,
+    );
+
+    const plainSkippedSummary = parseScheduleSidebarIndex(
+      {
+        runs: [
+          {
+            runId: 'skip-2',
+            scheduleId: 'sch-pre',
+            status: 'skipped',
+            firedAt: 4_000,
+          },
+        ],
+        inflightRunIds: [],
+      },
+      'dev-1',
+    ).byScheduleId.get('sch-pre')!;
+    const prevPrecheck = {
+      ...quietOnly,
+      scheduleId: 'sch-pre',
+      id: 'dev-1::sch-pre',
+      hasActiveFailure: true,
+      activeFailures: { precheck: { runId: 'pre-1', firedAt: 1_000 } },
+      latestRunAt: 1_000,
+    };
+    const carriedAfterPlainSkip = parseRemoteSchedule(
+      { id: 'sch-pre', name: 'Pre', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 4_000, lastFiredAt: 4_000 },
+      executor,
+      plainSkippedSummary,
+      { summaryOnly: true, previous: prevPrecheck },
+    )!;
+    expect(needsFailureHistoryReconciliation(prevPrecheck, carriedAfterPlainSkip, plainSkippedSummary)).toBe(true);
+    expect(needsFailureHistoryReconciliation(afterSuccess, afterSuccess, successAfterExec)).toBe(false);
+    expect(needsFailureHistoryReconciliation(sidebarSessionlessExec, sidebarSessionlessExec, sidebarSessionlessExecSummary)).toBe(
+      false,
+    );
+
+    const coldMissingSummary = parseRemoteSchedule(
+      { id: 'sch-miss', name: 'Missing', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 2_000, lastFiredAt: 2_000 },
+      executor,
+      undefined,
+    )!;
+    const coldNeverFired = parseRemoteSchedule(
+      { id: 'sch-never', name: 'Never', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 2_000 },
+      executor,
+      undefined,
+    )!;
+    expect(needsFailureHistoryReconciliation(null, coldMissingSummary, undefined)).toBe(true);
+    expect(needsFailureHistoryReconciliation(null, coldNeverFired, undefined)).toBe(false);
+    const coldAbortedMatchingLatest = parseRemoteSchedule(
+      { id: 'sch-quiet', name: 'Quiet', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 6_000, lastFiredAt: 6_000 },
+      executor,
+      abortedCoveringSummary,
+    )!;
+    expect(needsFailureHistoryReconciliation(null, coldAbortedMatchingLatest, abortedCoveringSummary)).toBe(true);
+    const warmHealthyPrev = parseRemoteSchedule(
+      { id: 'sch-ok-unread', name: 'Recovered', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 6_000, lastFiredAt: 6_000 },
+      executor,
+      byScheduleId.get('sch-ok-unread'),
+    )!;
+    const warmOmittedFailure = parseRemoteSchedule(
+      { id: 'sch-ok-unread', name: 'Recovered', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 7_000, lastFiredAt: 7_000 },
+      executor,
+      byScheduleId.get('sch-ok-unread'),
+      { summaryOnly: true, previous: warmHealthyPrev },
+    )!;
+    expect(
+      needsFailureHistoryReconciliation(warmHealthyPrev, warmOmittedFailure, byScheduleId.get('sch-ok-unread')),
+    ).toBe(true);
+    const prevReconciledWithOlderLatest = {
+      ...coldMissingSummary,
+      hasActiveFailure: true,
+      activeFailures: { execution: { runId: 'exec-old', firedAt: 1_000 } },
+      latestRunAt: 1_000,
+    };
+    expect(
+      needsFailureHistoryReconciliation(
+        prevReconciledWithOlderLatest,
+        { ...prevReconciledWithOlderLatest, lastFiredAt: 2_000 },
+        undefined,
+      ),
+    ).toBe(false);
   });
 
   it('parses preRunTransientQuiet, preRunBlocked, and precheckContext from schedule runs', () => {
@@ -1172,5 +1288,34 @@ describe('Nara schedules model & Amp-style formatting', () => {
       'dev-1',
     );
     expect(hasActiveScheduleRunFailure(healthyCheckSkip)).toBe(false);
+
+    const eightSkips = parseScheduleRuns(
+      Array.from({ length: 8 }, (_, idx) => ({
+        id: `skip-${idx}`,
+        scheduleId: 'sch-1',
+        firedAt: 10_000 - idx * 100,
+        status: 'skipped',
+      })),
+      'dev-1',
+    );
+    const eightWithSuccess = parseScheduleRuns(
+      [
+        ...Array.from({ length: 7 }, (_, idx) => ({
+          id: `skip-${idx}`,
+          scheduleId: 'sch-1',
+          firedAt: 10_000 - idx * 100,
+          status: 'skipped',
+        })),
+        { id: 'ok-tail', scheduleId: 'sch-1', firedAt: 1_000, status: 'success' },
+      ],
+      'dev-1',
+    );
+    expect(isFailureReconcileConclusive(eightSkips, 8, { hasActiveFailure: true })).toBe(false);
+    expect(isFailureReconcileConclusive(eightSkips, 8, { hasActiveFailure: false })).toBe(false);
+    expect(isFailureReconcileConclusive(eightWithSuccess, 8, { hasActiveFailure: false })).toBe(true);
+    expect(isFailureReconcileConclusive(eightSkips.slice(0, 5), 8, { hasActiveFailure: true })).toBe(true);
+    expect(
+      isFailureReconcileConclusive(eightSkips, FAILURE_RECONCILE_RUN_LIMIT, { hasActiveFailure: true }),
+    ).toBe(true);
   });
 });

@@ -125,6 +125,7 @@ export interface ScheduleSidebarSummary {
   unreadFailedCount: number;
   pendingReadCount?: number;
   hasActiveFailure?: boolean;
+  hasQuietFailure?: true;
   activeFailures?: ScheduleActiveFailures | null;
   recoveredRunIds?: ReadonlySet<string>;
   nonActiveRunIds?: ReadonlySet<string>;
@@ -406,6 +407,7 @@ export function parseScheduleSidebarIndex(
     let unreadCount = 0;
     let unreadFailedCount = 0;
     let pendingReadCount = 0;
+    let hasQuietFailure = false;
     let executionFailure: ScheduleFailureCursor | undefined;
     let precheckFailure: ScheduleFailureCursor | undefined;
     let latestRecoveredExecution: ScheduleFailureCursor | null = null;
@@ -440,6 +442,9 @@ export function parseScheduleSidebarIndex(
       ) {
         latestHealthyCheck = marker;
       }
+      if (run.preRunTransientQuiet) {
+        hasQuietFailure = true;
+      }
       if (run.status !== 'running' && run.status !== 'skipped' && !run.readAt) {
         pendingReadCount += 1;
       }
@@ -473,6 +478,7 @@ export function parseScheduleSidebarIndex(
       unreadFailedCount,
       pendingReadCount,
       hasActiveFailure: hasAnyActiveFailure(scheduleActiveFailures),
+      ...(hasQuietFailure ? { hasQuietFailure: true as const } : {}),
       activeFailures: scheduleActiveFailures,
       ...(recoveredRunIds.size > 0 ? { recoveredRunIds } : {}),
       ...(nonActiveRunIds.size > 0 ? { nonActiveRunIds } : {}),
@@ -564,15 +570,24 @@ export function parseRemoteSchedule(
         : summary?.activeFailures;
   // Carry forward bounded `recentRuns` only when already fetched from `maker:schedule:list-runs`
   // and still aligned with the latest known execution.
-  const summaryCoversLatest = Boolean(
-    summary &&
-      summaryLatestAt != null &&
-      (lastFiredAt == null || summaryLatestAt >= lastFiredAt),
+  const effectiveFiredAt = lastFiredAt ?? summaryLatestAt;
+  const summaryHasCoveringSuccess = Boolean(
+    summary?.latestSuccess &&
+      (effectiveFiredAt == null || summary.latestSuccess.firedAt >= effectiveFiredAt),
+  );
+  const hasUnconfirmedCarriedFailure = hasCarriedForwardFailure(
+    prev,
+    { hasActiveFailure: effectiveHasActiveFailure, activeFailures: effectiveActiveFailures },
+    summary,
+  );
+  const summaryConfirmedAllFailures = Boolean(
+    effectiveHasActiveFailure === true && !hasUnconfirmedCarriedFailure,
   );
   const keepPendingFailureReconcile = Boolean(
     prev?.pendingFailureReconcile &&
-      effectiveHasActiveFailure === true &&
-      !summaryCoversLatest,
+      !summaryHasCoveringSuccess &&
+      !summaryConfirmedAllFailures &&
+      !(prev.hasActiveFailure === true && effectiveHasActiveFailure === false),
   );
   const keepPrevRecentRuns = Boolean(
     prev &&
@@ -699,6 +714,39 @@ export function hasActiveScheduleRunFailure(runs: readonly ScheduleRunEntry[]): 
   return activeScheduleFailures(runs.map(toActiveFailureRemoteRun)).size > 0;
 }
 
+function hasCarriedForwardFailure(
+  previous: Pick<UnifiedSchedule, 'hasActiveFailure' | 'activeFailures'> | null | undefined,
+  current: Pick<UnifiedSchedule, 'hasActiveFailure' | 'activeFailures'>,
+  summary?: Pick<ScheduleSidebarSummary, 'hasActiveFailure' | 'activeFailures'> | null,
+): boolean {
+  if (current.hasActiveFailure !== true) return false;
+  const carriedExec = Boolean(
+    current.activeFailures?.execution &&
+      current.activeFailures.execution.runId !== summary?.activeFailures?.execution?.runId,
+  );
+  const carriedPrecheck = Boolean(
+    current.activeFailures?.precheck &&
+      current.activeFailures.precheck.runId !== summary?.activeFailures?.precheck?.runId,
+  );
+  const carriedLegacy = Boolean(
+    previous?.hasActiveFailure === true &&
+      !hasAnyActiveFailure(current.activeFailures) &&
+      summary?.hasActiveFailure !== true,
+  );
+  return carriedExec || carriedPrecheck || carriedLegacy;
+}
+
+export const FAILURE_RECONCILE_RUN_LIMIT = 30;
+
+export function isFailureReconcileConclusive(
+  runs: readonly ScheduleRunEntry[],
+  limit: number,
+  resolved: { hasActiveFailure: boolean },
+): boolean {
+  if (limit >= FAILURE_RECONCILE_RUN_LIMIT || runs.length < limit) return true;
+  return !resolved.hasActiveFailure && runs.some((run) => run.status === 'success');
+}
+
 export function needsFailureHistoryReconciliation(
   previous:
     | Pick<
@@ -709,30 +757,49 @@ export function needsFailureHistoryReconciliation(
         | 'running'
         | 'latestRunStatus'
         | 'latestRunAt'
+        | 'lastFiredAt'
         | 'lastFinishedAt'
       >
     | null
     | undefined,
-  current: Pick<UnifiedSchedule, 'lastFiredAt' | 'lastFinishedAt'>,
-  summary?: Pick<ScheduleSidebarSummary, 'latestRunAt'> | null,
+  current: Pick<
+    UnifiedSchedule,
+    'hasActiveFailure' | 'activeFailures' | 'pendingFailureReconcile' | 'lastFiredAt' | 'lastFinishedAt'
+  >,
+  summary?: Pick<
+    ScheduleSidebarSummary,
+    'hasActiveFailure' | 'activeFailures' | 'hasQuietFailure' | 'latestRunAt' | 'latestSuccess'
+  > | null,
 ): boolean {
-  if (!previous) return false;
-  if (previous.hasActiveFailure !== true && !hasAnyActiveFailure(previous.activeFailures)) {
-    return false;
+  const currentFiredAt = current.lastFiredAt ?? summary?.latestRunAt ?? null;
+  const summaryHasCoveringSuccess = Boolean(
+    summary?.latestSuccess &&
+      (currentFiredAt == null || summary.latestSuccess.firedAt >= currentFiredAt),
+  );
+  const prevFiredWatermark =
+    previous?.lastFiredAt != null && previous?.latestRunAt != null
+      ? Math.max(previous.lastFiredAt, previous.latestRunAt)
+      : previous?.lastFiredAt ?? previous?.latestRunAt ?? null;
+  const runAdvanced = Boolean(
+    previous &&
+      (previous.running ||
+        previous.latestRunStatus === 'running' ||
+        (current.lastFiredAt != null &&
+          (prevFiredWatermark == null || current.lastFiredAt > prevFiredWatermark)) ||
+        (current.lastFinishedAt != null && current.lastFinishedAt !== previous.lastFinishedAt) ||
+        (summary?.latestRunAt != null &&
+          (prevFiredWatermark == null || summary.latestRunAt > prevFiredWatermark))),
+  );
+
+  if (current.hasActiveFailure !== true) {
+    if (currentFiredAt == null || summaryHasCoveringSuccess) return false;
+    return !previous || previous.pendingFailureReconcile === true || runAdvanced;
   }
-  const summaryCoversLatest = Boolean(
-    summary &&
-      summary.latestRunAt != null &&
-      (current.lastFiredAt == null || summary.latestRunAt >= current.lastFiredAt),
-  );
-  if (summaryCoversLatest) return false;
-  return (
-    previous.pendingFailureReconcile === true ||
-    previous.running ||
-    previous.latestRunStatus === 'running' ||
-    (current.lastFiredAt != null && current.lastFiredAt !== previous.latestRunAt) ||
-    (current.lastFinishedAt != null && current.lastFinishedAt !== previous.lastFinishedAt)
-  );
+
+  if (!previous) return false;
+  if (!hasCarriedForwardFailure(previous, current, summary)) return false;
+
+  return previous.pendingFailureReconcile === true || runAdvanced;
 }
 
 export function resolveScheduleActiveFailure(
