@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { api } from '../api';
+import { readDocumentVisible, useDocumentVisible } from '../useDocumentVisible';
 import {
   IDLE_RESOURCE_SNAPSHOT,
   IDLE_SPAWN_SNAPSHOT,
@@ -39,19 +40,7 @@ export function clearGhostCardCache(): void {
   ghostCardStore.clearAll();
 }
 
-function subscribeDocumentVisibility(listener: () => void): () => void {
-  if (typeof document === 'undefined') return () => undefined;
-  document.addEventListener('visibilitychange', listener);
-  return () => document.removeEventListener('visibilitychange', listener);
-}
-
-function readDocumentVisible(): boolean {
-  return typeof document === 'undefined' || document.visibilityState !== 'hidden';
-}
-
-export function useDocumentVisible(): boolean {
-  return useSyncExternalStore(subscribeDocumentVisibility, readDocumentVisible, () => true);
-}
+export { useDocumentVisible };
 
 export interface UsePluginResultCardParams {
   deviceId?: string;

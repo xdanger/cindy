@@ -2044,4 +2044,64 @@ describe('Upgraded interactive remote cards', () => {
     expect(pwInputRev2.type).toBe('password');
     pwDemo.host.dispose();
   });
+
+  it('aligns handoff finishing countdown to second boundaries, pauses while hidden, and catches up on return', async () => {
+    vi.useFakeTimers();
+    const start = new Date('2026-12-12T00:00:00.000Z').getTime();
+    vi.setSystemTime(start);
+    const prevVis = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    const prevHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+    const setVis = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+      Object.defineProperty(document, 'hidden', { value: state === 'hidden', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+
+    try {
+      const req = makeHandoffReq({
+        requestId: 'req-finishing-hidden',
+        phase: 'finishing',
+        finishingUntil: start + 5_400,
+      });
+      await mount(
+        <InteractionCard
+          entry={{ request: req }}
+          executorId="runner-finishing"
+          executorOnline={true}
+          active={true}
+          authIdentity={TEST_AUTH}
+          pluginOauthInvoke={async () => ({})}
+          onResolve={async () => undefined}
+        />,
+      );
+
+      expect(container.textContent).toContain('6');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(399);
+      });
+      expect(container.textContent).toContain('6');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(container.textContent).toContain('5');
+
+      act(() => setVis('hidden'));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(container.textContent).toContain('5');
+
+      act(() => setVis('visible'));
+      expect(container.textContent).toContain('0');
+    } finally {
+      if (prevVis) Object.defineProperty(document, 'visibilityState', prevVis);
+      else delete (document as { visibilityState?: unknown }).visibilityState;
+      if (prevHidden) Object.defineProperty(document, 'hidden', prevHidden);
+      else delete (document as { hidden?: unknown }).hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.useRealTimers();
+    }
+  });
 });

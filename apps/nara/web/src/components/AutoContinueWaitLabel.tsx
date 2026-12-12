@@ -10,31 +10,32 @@ import {
 import { useI18n } from '../i18n';
 import { splitSlottedText, textSlot } from '../slottedText';
 import type { ThreadInputProjection } from '../types';
+import { useDocumentVisible, useVisibleSecondCountdown } from '../useDocumentVisible';
 
 export function useAutoContinueWait(
   projection: ThreadInputProjection | null | undefined,
 ): AutoContinueWaitDisplay | null {
   const expiresAt = autoContinueWaitExpiry(projection);
-  const [, setExpiredAt] = useState<number | null>(null);
+  const documentVisible = useDocumentVisible();
+  const [, setExpiryTick] = useState(0);
+  const wait = resolveAutoContinueWait(projection);
+  const waitingForExpiry = wait !== null && expiresAt !== null;
   useEffect(() => {
-    if (expiresAt === null) return undefined;
+    if (!waitingForExpiry || !documentVisible) return undefined;
     const delay = Math.max(0, expiresAt - Date.now());
-    const timer = window.setTimeout(() => setExpiredAt(expiresAt), Math.min(delay, 2_147_483_647));
+    const timer = window.setTimeout(
+      () => setExpiryTick((tick) => tick + 1),
+      Math.min(delay, 2_147_483_647),
+    );
     return () => window.clearTimeout(timer);
-  }, [expiresAt]);
-  return resolveAutoContinueWait(projection);
+  }, [documentVisible, expiresAt, waitingForExpiry]);
+  return wait;
 }
 
 function AutoContinueWaitLabel({ wait }: { wait: AutoContinueWaitDisplay }) {
   const { t, locale } = useI18n();
-  const [now, setNow] = useState(() => Date.now());
   const ticking = wait.kind === 'usage-limit' && wait.countdown;
-  useEffect(() => {
-    if (!ticking) return undefined;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [ticking]);
+  const now = useVisibleSecondCountdown(ticking ? wait.resumeAt : null, ticking);
   if (wait.kind === 'usage-limit' && !wait.countdown) {
     const time = formatAutoContinueTime(wait.resumeAt, locale);
     return (

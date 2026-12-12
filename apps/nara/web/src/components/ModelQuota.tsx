@@ -1,9 +1,10 @@
-import { useContext, useEffect, useMemo, useState } from 'react';
+import { useContext, useMemo } from 'react';
 import { formatLocalizedNumber, useI18n, type SupportedLocale } from '../i18n';
 import { modelQuota, type ModelQuota } from '../modelQuota';
 import type { ModelPickerItem } from '../modelPicker';
 import { USAGE_CURRENT_MS, type UsageRunner } from '../providerUsageStore';
 import { ProviderUsageScopeContext, useProviderUsageOf } from '../providerUsageScope';
+import { useVisibleClock } from '../useDocumentVisible';
 import { formatCountdown } from './usageCountdown';
 
 const QUOTA_CLOCK_MS = 30_000;
@@ -31,12 +32,7 @@ export function useModelQuotas(
     runners,
     scope?.accountScope ?? '',
   );
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setInterval(() => setTick((value) => value + 1), QUOTA_CLOCK_MS);
-    return () => window.clearInterval(timer);
-  }, [active]);
+  const clockNow = useVisibleClock(QUOTA_CLOCK_MS, active);
   return useMemo(() => {
     const nowMs = Date.now();
     const quotas = new Map<string, ModelQuota>();
@@ -53,7 +49,7 @@ export function useModelQuotas(
       if (quota) quotas.set(item.id, quota);
     }
     return { quotas, nowMs };
-  }, [active, items, homeDeviceId, usage.currentByDevice, usage.currentReadAtByDevice, tick]);
+  }, [active, items, homeDeviceId, usage.currentByDevice, usage.currentReadAtByDevice, clockNow]);
 }
 
 function formatPercent(value: number, locale: SupportedLocale): string {

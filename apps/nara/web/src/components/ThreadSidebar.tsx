@@ -1,4 +1,15 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type MutableRefObject,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 import {
   Archive,
@@ -32,7 +43,11 @@ import { InlineThreadRename, ThreadTagDots, threadTitleTagColor } from './Thread
 import { ProjectIcon } from './ProjectIcon';
 import { ThreadCrystal } from './ThreadCrystal';
 import { resolveContextMenuAnchor, resolveThreadMenuCapabilities } from '../threadContextMenuModel';
-import { ThreadHoverCard, threadHoverCardId, useThreadHoverCard } from './ThreadHoverCard';
+import {
+  ThreadHoverCardPortal,
+  useThreadHoverCardController,
+  type ThreadHoverEntry,
+} from './ThreadHoverCard';
 import {
   MobileDrawerDock,
   MobileDrawerHeader,
@@ -143,6 +158,146 @@ function useThreadPrefetchIntent(
   return { schedule, cancel, now };
 }
 
+interface ProjectActionTooltipState {
+  key: string;
+  label: string;
+  top: number;
+  left: number;
+  below: boolean;
+  describedEl: HTMLElement | null;
+}
+
+interface ProjectActionTooltipController {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => ProjectActionTooltipState | null;
+  show: (key: string, label: string, el: HTMLElement) => void;
+  dismiss: (key?: string) => void;
+  toggle: (key: string, label: string, el: HTMLElement) => void;
+}
+
+function createProjectActionTooltipStore(): ProjectActionTooltipController {
+  let snapshot: ProjectActionTooltipState | null = null;
+  const listeners = new Set<() => void>();
+
+  const emit = () => {
+    for (const listener of listeners) listener();
+  };
+
+  const show = (key: string, label: string, el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
+    const below = rect.top < 40;
+    const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    const top = below ? rect.bottom + 6 : rect.top - 6;
+    const left = Math.max(12, Math.min(rect.left + rect.width / 2, viewportWidth - 12));
+    const describedEl =
+      el instanceof HTMLButtonElement
+        ? el
+        : el.querySelector<HTMLElement>('.nara-group-new-thread-btn');
+    if (
+      snapshot &&
+      snapshot.key === key &&
+      snapshot.label === label &&
+      snapshot.top === top &&
+      snapshot.left === left &&
+      snapshot.below === below &&
+      snapshot.describedEl === describedEl
+    ) {
+      return;
+    }
+    snapshot = { key, label, top, left, below, describedEl };
+    emit();
+  };
+
+  const dismiss = (key?: string) => {
+    if (!snapshot) return;
+    if (key !== undefined && snapshot.key !== key) return;
+    snapshot = null;
+    emit();
+  };
+
+  return {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: () => snapshot,
+    show,
+    dismiss,
+    toggle: (key, label, el) => {
+      if (snapshot?.key === key) {
+        dismiss(key);
+      } else {
+        show(key, label, el);
+      }
+    },
+  };
+}
+
+function useProjectActionTooltipController(): ProjectActionTooltipController {
+  const controllerRef = useRef<ProjectActionTooltipController | null>(null);
+  if (controllerRef.current === null) {
+    controllerRef.current = createProjectActionTooltipStore();
+  }
+  return controllerRef.current;
+}
+
+function ProjectActionTooltipPortal({
+  controller,
+  tooltipId,
+  labelsByKey,
+}: {
+  controller: ProjectActionTooltipController;
+  tooltipId: string;
+  labelsByKey: ReadonlyMap<string, string>;
+}) {
+  const tooltip = useSyncExternalStore(controller.subscribe, controller.getSnapshot, () => null);
+  const activeLabel = tooltip ? (labelsByKey.get(tooltip.key) ?? null) : null;
+  const isOpen = tooltip !== null && activeLabel !== null;
+  const visible = isOpen && typeof document !== 'undefined';
+
+  useDismissableLayer({
+    enabled: isOpen,
+    isInside: (target) =>
+      target instanceof Element && target.closest('.nara-group-new-thread-wrap') !== null,
+    pointerCapture: true,
+    onPointerDownOutside: () => controller.dismiss(),
+  });
+
+  useEffect(() => {
+    if (tooltip && activeLabel === null) controller.dismiss();
+  }, [tooltip, activeLabel, controller]);
+
+  useLayoutEffect(() => {
+    const el = visible ? (tooltip?.describedEl ?? null) : null;
+    if (!el) return;
+    el.setAttribute('aria-describedby', tooltipId);
+    return () => {
+      if (el.getAttribute('aria-describedby') === tooltipId) {
+        el.removeAttribute('aria-describedby');
+      }
+    };
+  }, [visible, tooltip?.describedEl, tooltipId]);
+
+  if (!visible || !tooltip || activeLabel === null) return null;
+
+  return createPortal(
+    <div
+      id={tooltipId}
+      role="tooltip"
+      className={`nara-group-action-tooltip ${tooltip.below ? 'is-below' : ''}`}
+      style={{
+        top: tooltip.top,
+        left: tooltip.left,
+      }}
+    >
+      {activeLabel}
+    </div>,
+    document.body,
+  );
+}
+
 export function ThreadSidebar({
   threads,
   projectOrders,
@@ -238,46 +393,14 @@ export function ThreadSidebar({
   const { t } = useI18n();
   const resolvePresence = useExecutorPresence();
   const hoverEnabled = !isMobile && !contextMenuThreadId && !renamingThreadId;
-  const { hover, onRowPointerEnter, dismiss: dismissHover } = useThreadHoverCard(hoverEnabled);
+  const hoverController = useThreadHoverCardController(hoverEnabled);
+  const onRowPointerEnter = hoverController.onRowPointerEnter;
+  const dismissHover = hoverController.dismiss;
   const prefetchIntent = useThreadPrefetchIntent(onPrefetchThread, selectedThreadId);
   const projectActionTooltipId = useId();
-  const [projectActionTooltip, setProjectActionTooltip] = useState<{
-    key: string;
-    label: string;
-    top: number;
-    left: number;
-    below: boolean;
-  } | null>(null);
-  const showProjectActionTooltip = useCallback(
-    (key: string, label: string, el: HTMLElement) => {
-      const rect = el.getBoundingClientRect();
-      const below = rect.top < 40;
-      const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1024;
-      setProjectActionTooltip({
-        key,
-        label,
-        top: below ? rect.bottom + 6 : rect.top - 6,
-        left: Math.max(12, Math.min(rect.left + rect.width / 2, viewportWidth - 12)),
-        below,
-      });
-    },
-    [],
-  );
-  const dismissProjectActionTooltip = useCallback((key?: string) => {
-    setProjectActionTooltip((cur) => {
-      if (!cur) return null;
-      if (key !== undefined && cur.key !== key) return cur;
-      return null;
-    });
-  }, []);
-  useDismissableLayer({
-    enabled: projectActionTooltip !== null,
-    isInside: (target) =>
-      target instanceof Element && target.closest('.nara-group-new-thread-wrap') !== null,
-    pointerCapture: true,
-    onPointerDownOutside: () => setProjectActionTooltip(null),
-  });
-  let hoverCard: ReactNode = null;
+  const projectActionTooltip = useProjectActionTooltipController();
+  const hoverEntries = new Map<string, ThreadHoverEntry>();
+  const projectActionLabels = new Map<string, string>();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const filterWrapRef = useRef<HTMLDivElement | null>(null);
   const threadListRef = useRef<HTMLDivElement | null>(null);
@@ -654,17 +777,7 @@ export function ThreadSidebar({
       .join(' ');
     const displayTitle =
       formatOrcaWorkerRowTitle(worker.title) || formatThreadDisplayTitle(worker.title, t);
-    const hoverShown = hoverEnabled && hover?.threadId === worker.id;
-    if (hoverShown && hover) {
-      hoverCard = (
-        <ThreadHoverCard
-          thread={worker}
-          displayTitle={displayTitle}
-          scheduleHint=""
-          anchor={hover.anchor}
-        />
-      );
-    }
+    hoverEntries.set(worker.id, { thread: worker, displayTitle });
     return (
       <div
         key={worker.id}
@@ -688,7 +801,6 @@ export function ThreadSidebar({
           )}
           className={`nara-thread-row ${active ? 'active' : ''} ${worker.needsYou ? 'needs-you' : ''}`}
           aria-current={active ? 'true' : undefined}
-          aria-describedby={hoverShown ? threadHoverCardId(worker.id) : undefined}
           onPointerDown={(e) => {
             if (e.button === 0) prefetchIntent.now(worker);
           }}
@@ -809,30 +921,32 @@ export function ThreadSidebar({
       );
     }
 
-    let scheduleHint = '';
-    if (primarySchedule) {
-      const cadence = formatScheduleCadence(
-        primarySchedule,
-        t as (k: string, p?: Record<string, string | number>) => string,
-      );
-      const nextRel =
-        primarySchedule.status === 'active' && !primarySchedule.manual
-          ? formatRelativeScheduleTime(
-              primarySchedule.nextFireAt,
-              t as (k: string, p?: Record<string, string | number>) => string,
-            )
-          : null;
-      scheduleHint = nextRel
-        ? t('automations.thread.rowTooltipNext', {
-            name: primarySchedule.name,
-            cadence,
-            next: nextRel,
-          })
-        : t('automations.thread.rowTooltip', {
-            name: primarySchedule.name,
-            cadence,
-          });
-    }
+    const getScheduleHint = primarySchedule
+      ? () => {
+          const cadence = formatScheduleCadence(
+            primarySchedule,
+            t as (k: string, p?: Record<string, string | number>) => string,
+          );
+          const nextRel =
+            primarySchedule.status === 'active' && !primarySchedule.manual
+              ? formatRelativeScheduleTime(
+                  primarySchedule.nextFireAt,
+                  t as (k: string, p?: Record<string, string | number>) => string,
+                )
+              : null;
+          return nextRel
+            ? t('automations.thread.rowTooltipNext', {
+                name: primarySchedule.name,
+                cadence,
+                next: nextRel,
+              })
+            : t('automations.thread.rowTooltip', {
+                name: primarySchedule.name,
+                cadence,
+              });
+        }
+      : undefined;
+    const scheduleHint = isMobile && getScheduleHint ? getScheduleHint() : '';
     const tooltip = scheduleHint ? `${baseTooltip}\n${scheduleHint}` : baseTooltip;
     const caps = resolveThreadMenuCapabilities(thread);
     const archiveAction =
@@ -850,17 +964,7 @@ export function ThreadSidebar({
     const archiveLabel = archiveBlocked
       ? t('threadMenu.archiveRunningBlocked')
       : t(archiveAction === 'unarchive' ? 'threadMenu.unarchive' : 'threadMenu.archive');
-    const hoverShown = hoverEnabled && hover?.threadId === thread.id;
-    if (hoverShown && hover) {
-      hoverCard = (
-        <ThreadHoverCard
-          thread={thread}
-          displayTitle={displayTitle}
-          scheduleHint={scheduleHint}
-          anchor={hover.anchor}
-        />
-      );
-    }
+    hoverEntries.set(thread.id, { thread, displayTitle, getScheduleHint });
     const row = (
       <div
         key={thread.id}
@@ -889,7 +993,6 @@ export function ThreadSidebar({
           () => onSelectThread(thread),
         )}
         className={`nara-thread-row ${active ? 'active' : ''} ${rowNeedsYou ? 'needs-you' : ''} ${isContextOpen ? 'context-open' : ''}`}
-        aria-describedby={hoverShown ? threadHoverCardId(thread.id) : undefined}
         aria-current={active ? 'true' : undefined}
         onPointerDown={(e) => {
           if (e.button === 0) prefetchIntent.now(thread);
@@ -1353,7 +1456,7 @@ export function ThreadSidebar({
         role="list"
         onScroll={() => {
           dismissHover();
-          dismissProjectActionTooltip();
+          projectActionTooltip.dismiss();
         }}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -1484,7 +1587,9 @@ export function ThreadSidebar({
                         device: projectTarget.executorName,
                       })
                     : baseProjectNewThreadLabel;
-                const projectTipActive = projectActionTooltip?.key === group.key;
+                if (projectTarget) {
+                  projectActionLabels.set(group.key, projectNewThreadLabel);
+                }
                 const groupTitleAndRule = (
                   <>
                     <span className="nara-group-title-wrap">
@@ -1547,25 +1652,21 @@ export function ThreadSidebar({
                           className="nara-group-new-thread-wrap"
                           onPointerEnter={(e) => {
                             if (e.pointerType !== 'mouse') return;
-                            showProjectActionTooltip(
+                            projectActionTooltip.show(
                               group.key,
                               projectNewThreadLabel,
                               e.currentTarget,
                             );
                           }}
-                          onPointerLeave={() => dismissProjectActionTooltip(group.key)}
+                          onPointerLeave={() => projectActionTooltip.dismiss(group.key)}
                           onClick={(e) => {
                             if (canStartInProject) return;
                             e.stopPropagation();
-                            if (projectTipActive) {
-                              dismissProjectActionTooltip(group.key);
-                            } else {
-                              showProjectActionTooltip(
-                                group.key,
-                                projectNewThreadLabel,
-                                e.currentTarget,
-                              );
-                            }
+                            projectActionTooltip.toggle(
+                              group.key,
+                              projectNewThreadLabel,
+                              e.currentTarget,
+                            );
                           }}
                         >
                           <button
@@ -1573,20 +1674,19 @@ export function ThreadSidebar({
                             className="nara-group-new-thread-btn"
                             disabled={!canStartInProject}
                             aria-label={projectNewThreadLabel}
-                            aria-describedby={projectTipActive ? projectActionTooltipId : undefined}
                             onFocus={(e) => {
                               if (isMobile) return;
-                              showProjectActionTooltip(
+                              projectActionTooltip.show(
                                 group.key,
                                 projectNewThreadLabel,
                                 e.currentTarget,
                               );
                             }}
-                            onBlur={() => dismissProjectActionTooltip(group.key)}
+                            onBlur={() => projectActionTooltip.dismiss(group.key)}
                             onClick={() => {
                               if (!canStartInProject) return;
                               dismissHover();
-                              dismissProjectActionTooltip();
+                              projectActionTooltip.dismiss();
                               onNewThreadForProject?.({
                                 executorId: projectTarget.executorId,
                                 workingDir: projectTarget.workingDir,
@@ -1686,23 +1786,16 @@ export function ThreadSidebar({
         )}
       </div>
 
-      {hoverCard}
-      {projectActionTooltip &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            id={projectActionTooltipId}
-            role="tooltip"
-            className={`nara-group-action-tooltip ${projectActionTooltip.below ? 'is-below' : ''}`}
-            style={{
-              top: projectActionTooltip.top,
-              left: projectActionTooltip.left,
-            }}
-          >
-            {projectActionTooltip.label}
-          </div>,
-          document.body,
-        )}
+      <ThreadHoverCardPortal
+        controller={hoverController}
+        enabled={hoverEnabled}
+        entries={hoverEntries}
+      />
+      <ProjectActionTooltipPortal
+        controller={projectActionTooltip}
+        tooltipId={projectActionTooltipId}
+        labelsByKey={projectActionLabels}
+      />
 
       <div className="nara-sidebar-footer">
         {hasMoreOlder && (

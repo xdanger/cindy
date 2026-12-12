@@ -1527,4 +1527,264 @@ describe('Thread list keyboard navigation', () => {
       vi.useRealTimers();
     }
   });
+
+  it('isolates thread hover card and project-action tooltip state so pointer sweeps do not re-render ThreadSidebar', () => {
+    vi.useFakeTimers();
+    try {
+      const rememberedTabId = vi.fn(() => undefined);
+      const threads = [
+        makeThread({
+          id: 't-alpha',
+          title: 'Alpha task',
+          projectName: 'alpha',
+          projectDir: '/Users/dev/alpha',
+          workingDir: '/Users/dev/alpha',
+          updatedAt: 3_000,
+        }),
+        makeThread({
+          id: 't-beta',
+          title: 'Beta task',
+          projectName: 'beta',
+          projectDir: '/Users/dev/beta',
+          workingDir: '/Users/dev/beta',
+          updatedAt: 2_000,
+        }),
+        makeThread({
+          id: 't-gamma',
+          title: 'Gamma task',
+          executorId: 'mac-off',
+          executorName: 'offline-mac',
+          executorOnline: false,
+          projectName: 'gamma',
+          projectDir: '/Users/dev/gamma',
+          workingDir: '/Users/dev/gamma',
+          updatedAt: 1_000,
+        }),
+      ];
+
+      renderThreadSidebar({
+        threads,
+        onlineRunnerIds: new Set(['mac-1']),
+        onNewThreadForProject: vi.fn(),
+        rememberedTabId,
+      });
+
+      expect(rememberedTabId).toHaveBeenCalledTimes(3);
+      rememberedTabId.mockClear();
+
+      const wraps = [...container.querySelectorAll<HTMLElement>('.nara-thread-row-wrap')];
+      const links = wraps.map((wrap) => wrap.querySelector<HTMLAnchorElement>('a.nara-thread-row')!);
+      const hoverCard = () => document.body.querySelector<HTMLElement>('.nara-thread-hover-card');
+
+      act(() => {
+        wraps[0]!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+        vi.advanceTimersByTime(100);
+        wraps[0]!.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }));
+        wraps[1]!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+        vi.advanceTimersByTime(100);
+        wraps[1]!.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }));
+      });
+      expect(hoverCard()).toBeNull();
+      expect(rememberedTabId).not.toHaveBeenCalled();
+
+      act(() => {
+        wraps[0]!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+      });
+      act(() => {
+        vi.advanceTimersByTime(450);
+      });
+      expect(hoverCard()?.textContent).toContain('Alpha task');
+      expect(links[0]!.getAttribute('aria-describedby')).toBe(hoverCard()?.id);
+      expect(rememberedTabId).not.toHaveBeenCalled();
+
+      act(() => {
+        wraps[0]!.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }));
+        wraps[1]!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+      });
+      expect(hoverCard()?.textContent).toContain('Beta task');
+      expect(links[0]!.getAttribute('aria-describedby')).toBeNull();
+      expect(links[1]!.getAttribute('aria-describedby')).toBe(hoverCard()?.id);
+      expect(rememberedTabId).not.toHaveBeenCalled();
+
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      expect(hoverCard()).toBeNull();
+      expect(links[1]!.getAttribute('aria-describedby')).toBeNull();
+      expect(rememberedTabId).not.toHaveBeenCalled();
+
+      act(() => {
+        wraps[0]!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+      });
+      expect(hoverCard()?.textContent).toContain('Alpha task');
+      act(() => {
+        container.querySelector('.nara-thread-list')!.dispatchEvent(new Event('scroll'));
+      });
+      expect(hoverCard()).toBeNull();
+      expect(rememberedTabId).not.toHaveBeenCalled();
+
+      const projectWraps = [...container.querySelectorAll<HTMLElement>('.nara-group-new-thread-wrap')];
+      const projectBtns = projectWraps.map(
+        (wrap) => wrap.querySelector<HTMLButtonElement>('button.nara-group-new-thread-btn')!,
+      );
+      const projectTip = () =>
+        document.body.querySelector<HTMLElement>('[role="tooltip"].nara-group-action-tooltip');
+
+      act(() => {
+        projectWraps[0]!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+      });
+      expect(projectTip()?.textContent).toContain('alpha');
+      expect(projectBtns[0]!.getAttribute('aria-describedby')).toBe(projectTip()?.id);
+      expect(rememberedTabId).not.toHaveBeenCalled();
+
+      act(() => {
+        projectWraps[0]!.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }));
+        projectWraps[1]!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+      });
+      expect(projectTip()?.textContent).toContain('beta');
+      expect(projectBtns[0]!.getAttribute('aria-describedby')).toBeNull();
+      expect(projectBtns[1]!.getAttribute('aria-describedby')).toBe(projectTip()?.id);
+      expect(rememberedTabId).not.toHaveBeenCalled();
+
+      act(() => {
+        projectWraps[1]!.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }));
+      });
+      expect(projectTip()).toBeNull();
+      expect(projectBtns[1]!.getAttribute('aria-describedby')).toBeNull();
+
+      act(() => {
+        projectWraps[2]!.click();
+      });
+      expect(projectTip()?.textContent).toContain('gamma');
+      expect(projectBtns[2]!.getAttribute('aria-describedby')).toBe(projectTip()?.id);
+      act(() => {
+        document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      });
+      expect(projectTip()).toBeNull();
+      expect(projectBtns[2]!.getAttribute('aria-describedby')).toBeNull();
+      expect(rememberedTabId).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('dismisses an open hover card and clears aria-describedby when the hovered thread disappears or enters rename', () => {
+    vi.useFakeTimers();
+    try {
+      const threads = [
+        makeThread({ id: 't-one', title: 'One', updatedAt: 2_000 }),
+        makeThread({ id: 't-two', title: 'Two', updatedAt: 1_000 }),
+      ];
+      renderThreadSidebar({
+        threads,
+        filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+      });
+
+      const wraps = [...container.querySelectorAll<HTMLElement>('.nara-thread-row-wrap')];
+      const firstLink = wraps[0]!.querySelector<HTMLAnchorElement>('a.nara-thread-row')!;
+      act(() => {
+        wraps[0]!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+      });
+      act(() => {
+        vi.advanceTimersByTime(450);
+      });
+      expect(document.body.querySelector('.nara-thread-hover-card')?.textContent).toContain('One');
+      expect(firstLink.getAttribute('aria-describedby')).toBe('nara-thread-hover-t-one');
+
+      renderThreadSidebar({
+        threads,
+        filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+        renamingThreadId: 't-two',
+      });
+      expect(document.body.querySelector('.nara-thread-hover-card')).toBeNull();
+      expect(firstLink.getAttribute('aria-describedby')).toBeNull();
+
+      renderThreadSidebar({
+        threads,
+        filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+      });
+      act(() => {
+        vi.advanceTimersByTime(500);
+        wraps[0]!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+      });
+      expect(document.body.querySelector('.nara-thread-hover-card')).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(450);
+      });
+      expect(document.body.querySelector('.nara-thread-hover-card')?.textContent).toContain('One');
+
+      renderThreadSidebar({
+        threads: [threads[1]!],
+        filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+      });
+      expect(document.body.querySelector('.nara-thread-hover-card')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('computes fresh relative schedule hints when opening the hover card after idle time without re-rendering ThreadSidebar', () => {
+    vi.useFakeTimers();
+    const start = new Date('2026-12-12T00:00:00.000Z').getTime();
+    vi.setSystemTime(start);
+    try {
+      const rememberedTabId = vi.fn(() => undefined);
+      const thread = makeThread({
+        id: 't-sched',
+        title: 'Scheduled digest',
+        updatedAt: start - 1_000,
+      });
+      const schedule = {
+        id: 'mac-1::sched-1',
+        scheduleId: 'sched-1',
+        executorId: 'mac-1',
+        executorName: 'siena',
+        executorOnline: true,
+        name: 'Digest',
+        prompt: 'Summarize',
+        status: 'active' as const,
+        enabled: true,
+        manual: false,
+        cronExpr: '0 * * * *',
+        nextFireAt: start + 20 * 60_000,
+        lastRunAt: null,
+        lastRunStatus: null,
+        runCount: 0,
+        unreadFailedCount: 0,
+        targetThreadId: 't-sched',
+        workingDir: null,
+        projectName: null,
+        recentRuns: [],
+      };
+      renderThreadSidebar({
+        threads: [thread],
+        scheduleIndex: {
+          byTargetThreadId: new Map([['t-sched', [schedule]]]),
+          byScheduleKey: new Map([[schedule.id, schedule]]),
+          byRunThreadId: new Map(),
+        },
+        filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+        rememberedTabId,
+      });
+
+      rememberedTabId.mockClear();
+      vi.setSystemTime(start + 15 * 60_000);
+
+      const wrap = container.querySelector<HTMLElement>('.nara-thread-row-wrap')!;
+      act(() => {
+        wrap.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+      });
+      act(() => {
+        vi.advanceTimersByTime(450);
+      });
+
+      const cardText = document.body.querySelector('.nara-thread-hover-card')?.textContent ?? '';
+      expect(cardText).toContain('Digest');
+      expect(cardText).toContain('5m');
+      expect(cardText).not.toContain('20m');
+      expect(rememberedTabId).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
