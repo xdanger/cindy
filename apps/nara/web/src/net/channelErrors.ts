@@ -29,3 +29,75 @@ export function isExplicitUnsupportedChannelError(error: unknown): boolean {
   const code = extractErrorCode(error) ?? '';
   return EXPLICIT_UNSUPPORTED_CHANNEL_RE.test(`${code} ${extractErrorMessage(error)}`);
 }
+
+const MISSING_IPC_HANDLER_RE = /\bno local IPC handler\b/i;
+const OWNER_BOUNDARY_CHANGED_RE =
+  /\b(?:account|owner|identity|scope|session\s+boundary)\s+(?:changed|pending)\b/i;
+const MASKED_OWNER_NOT_FOUND_RE = /\b(?:session|resource|topic)\s+does\s+not\s+exist\b/i;
+const HOST_SESSION_NOT_FOUND_RE = /^(?:\[(?:IPC_ERROR|NOT_FOUND)\]\s*)*session not found$/i;
+const SESSION_NOT_FOUND_RE = /\[NOT_FOUND\]/;
+
+export const AUTHORITATIVE_DEEP_LINK_MISSING_KEY = '__authoritative_missing__';
+
+export type ThreadSessionLookupResult =
+  | { readonly status: 'found'; readonly session: Record<string, unknown> }
+  | { readonly status: 'deleted'; readonly session: Record<string, unknown> }
+  | { readonly status: 'missing' }
+  | { readonly status: 'unknown' };
+
+function readErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (
+    error &&
+    typeof error === 'object' &&
+    typeof (error as { message?: unknown }).message === 'string'
+  ) {
+    return (error as { message: string }).message;
+  }
+  return String(error ?? '');
+}
+
+export function isAuthoritativeSessionNotFoundError(error: unknown): boolean {
+  const message = readErrorMessage(error);
+  if (
+    isDeviceMissingChannelError(error) ||
+    UNSUPPORTED_CHANNEL_RE.test(message) ||
+    MISSING_IPC_HANDLER_RE.test(message) ||
+    OWNER_BOUNDARY_CHANGED_RE.test(message) ||
+    MASKED_OWNER_NOT_FOUND_RE.test(message)
+  ) {
+    return false;
+  }
+  return (
+    extractErrorCode(error) === 'NOT_FOUND' ||
+    SESSION_NOT_FOUND_RE.test(message) ||
+    HOST_SESSION_NOT_FOUND_RE.test(message.trim())
+  );
+}
+
+export function classifyThreadSessionLookup(raw: unknown): ThreadSessionLookupResult {
+  if (raw === null) return { status: 'missing' };
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const session = raw as Record<string, unknown>;
+    return session.status === 'deleted'
+      ? { status: 'deleted', session }
+      : { status: 'found', session };
+  }
+  return { status: 'unknown' };
+}
+
+export function isUnavailableSessionRecord(
+  session: Record<string, unknown> | null | undefined,
+): boolean {
+  return !session || typeof session !== 'object' || session.status === 'deleted';
+}
+
+export function isAuthoritativelyUnavailableResponse(data: {
+  session: Record<string, unknown> | null;
+  sessionKnown?: boolean;
+}): boolean {
+  return (
+    data.session?.status === 'deleted' ||
+    (data.sessionKnown === true && isUnavailableSessionRecord(data.session))
+  );
+}

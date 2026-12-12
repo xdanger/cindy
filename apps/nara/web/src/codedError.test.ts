@@ -1,0 +1,340 @@
+import {
+  formatSubscriptionResetTime,
+  pluginPoolUnavailableMessage,
+  REQUEST_BUDGET_EXCEEDED_REASON,
+} from '@cindy/maker-shared/error-redaction';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  isCompanionModelRefusal,
+  isMaintenanceRetryError,
+  localizeCodedError,
+  MAINTENANCE_RETRY_WIRE_MESSAGE,
+  toMaintenanceRetryWireMessage,
+} from './codedError';
+import { translate, type MessageKey } from './i18n/core';
+import { en } from './i18n/en';
+import { normalizeInputProjection } from './inputProjection';
+import type { BrowserRuntimeContext } from './net/runtime/context';
+import { sendMessage } from './net/runtime/threadInput';
+import { MAINTENANCE_RETRY_ERROR_CODE } from './runtimeErrorCodes';
+import { flattenMessage } from './transcript/flatten';
+import { buildTranscriptItems } from './transcriptModel';
+
+const tEn = (key: MessageKey, params?: Record<string, string | number>) => translate('en', key, params);
+
+function makeProjection(recoveryKind?: 'active-turn' | 'queue-head', recoveryClientId = 'cid-1', headId = 'cid-1') {
+  return {
+    pendingQueue: [{ clientId: headId, text: 'hello' }],
+    ...(recoveryKind ? { recoveryKind, recoveryClientId } : {}),
+  };
+}
+
+describe('localizeCodedError', () => {
+  it('decodes plugin engine pool rejection variants and formats future resetAtMs', () => {
+    const futureMs = Date.now() + 3_600_000;
+    const formatted = formatSubscriptionResetTime(futureMs, 'en');
+
+    expect(localizeCodedError(pluginPoolUnavailableMessage('login'), tEn, { locale: 'en' })).toBe(
+      en['thread.error.subLoginRequired'],
+    );
+    expect(localizeCodedError(pluginPoolUnavailableMessage('verification'), tEn, { locale: 'en' })).toBe(
+      en['thread.error.subPoolVerification'],
+    );
+    const quota = localizeCodedError(pluginPoolUnavailableMessage('quota', futureMs), tEn, { locale: 'en' });
+    expect(quota).toBe(
+      `${en['thread.error.subPoolModelLimited']} ${tEn('thread.error.subPoolRetryUntil', { resetAt: formatted })}`,
+    );
+    expect(quota).not.toContain(String(futureMs));
+    expect(quota).not.toContain('PLUGIN_ENGINE_POOL_UNAVAILABLE');
+
+    const cooling = localizeCodedError(pluginPoolUnavailableMessage('cooling', futureMs), tEn, { locale: 'en' });
+    expect(cooling).toBe(
+      `${en['thread.error.subPoolCooling']} ${tEn('thread.error.subPoolRetryUntil', { resetAt: formatted })}`,
+    );
+
+    const pastMs = Date.now() - 60_000;
+    const expired = localizeCodedError(pluginPoolUnavailableMessage('quota', pastMs), tEn, { locale: 'en' });
+    expect(expired).toBe(en['thread.error.subPoolModelLimited']);
+    expect(expired).not.toContain(String(pastMs));
+
+    expect(localizeCodedError('[PLUGIN_ENGINE_POOL_UNAVAILABLE] other', tEn, { locale: 'en' })).toBe(
+      en['thread.error.subPoolUnavailable'],
+    );
+  });
+
+  it('decodes provider-group member and subscription account codes with classical locale normalization', () => {
+    const futureMs = Date.now() + 7_200_000;
+    const twFormatted = formatSubscriptionResetTime(futureMs, 'zh-TW');
+    const retryMs = Date.UTC(2026, 11, 12, 8, 30, 15);
+    const retryFormatted = new Intl.DateTimeFormat('en', { timeStyle: 'medium' }).format(retryMs);
+
+    expect(
+      localizeCodedError(
+        'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member is paused and no replacement is available',
+        tEn,
+      ),
+    ).toBe(en['thread.error.providerGroupMemberPaused']);
+    expect(
+      localizeCodedError(
+        'REHYDRATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member was removed from the group and no replacement is available',
+        tEn,
+      ),
+    ).toBe(en['thread.error.providerGroupMemberRemoved']);
+    expect(
+      localizeCodedError(
+        '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member is paused or no longer available',
+        tEn,
+      ),
+    ).toBe(en['thread.error.providerGroupMemberUnavailable']);
+    expect(
+      localizeCodedError('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Account missing', tEn),
+    ).toBe(en['thread.error.subUnavailable']);
+    expect(
+      localizeCodedError(`[SUBSCRIPTION_ACCOUNT_LIMITED] limited\nresetAtMs=${futureMs}`, tEn, {
+        locale: 'zh-Hant-x-lzh',
+      }),
+    ).toBe(tEn('thread.error.subLimitedUntil', { resetAt: twFormatted }));
+    expect(
+      localizeCodedError(
+        `[SUBSCRIPTION_POOL_MODEL_LIMITED] limited\nresetAtMs=${futureMs}\notherAccountSignedOut=true`,
+        tEn,
+        { locale: 'en' },
+      ),
+    ).toBe(
+      `${en['thread.error.subPoolModelLimited']} ${tEn('thread.error.subPoolRetryUntil', { resetAt: formatSubscriptionResetTime(futureMs, 'en') })} ${en['thread.error.subPoolOtherSignedOut']}`,
+    );
+    expect(
+      localizeCodedError(`[CODEX_ACCOUNT_READ_RETRY] retryAtMs=${retryMs}`, tEn, { locale: 'en' }),
+    ).toBe(tEn('thread.error.subRechecking', { resetAt: retryFormatted }));
+    expect(
+      localizeCodedError('[CODEX_ACCOUNT_SERVICE_UNREACHABLE] offline', tEn),
+    ).toBe(en['thread.error.subUnreachable']);
+    expect(localizeCodedError('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] busy', tEn)).toBe(
+      en['thread.error.subSigningIn'],
+    );
+    expect(localizeCodedError('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] sign in', tEn)).toBe(
+      en['thread.error.subLoginRequired'],
+    );
+    expect(
+      localizeCodedError('LAZY_CREATE_FAILED: The task subscription account requires login or quota reset', tEn),
+    ).toBe(en['thread.error.subLegacy']);
+    expect(
+      localizeCodedError('LAZY_CREATE_FAILED: The agent needs you to sign in before it can start a session', tEn),
+    ).toBe(en['thread.error.subLoginRequired']);
+  });
+
+  it('decodes coded agent, plugin resume timeout, and unknown model context window errors', () => {
+    expect(
+      localizeCodedError(
+        '[IPC_ERROR] REHYDRATE_FAILED: [PLUGIN_ENGINE_RESUME_TIMEOUT] ACP session/resume did not answer within 30000 ms',
+        tEn,
+      ),
+    ).toBe(en['thread.error.pluginEngineResumeTimeout']);
+    expect(
+      localizeCodedError('[PLUGIN_ENGINE_RESUME_UNAVAILABLE] resume failed', tEn),
+    ).toBe(en['thread.error.pluginEngineResumeUnavailable']);
+    expect(
+      localizeCodedError('[PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED] unsupported', tEn),
+    ).toBe(en['thread.error.pluginEngineRemoteToolsUnsupported']);
+    expect(localizeCodedError('[SUBSCRIPTION_ACCOUNTS_FULL] full', tEn)).toBe(
+      en['thread.error.subscriptionAccountsFull'],
+    );
+    expect(
+      localizeCodedError('[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] window not verified', tEn),
+    ).toBe(en['thread.error.modelWindowTargetContextUnknown']);
+  });
+
+  it('decodes image refusal, Pi restore timeout, Pi gateway auth, Codex OAuth, and structured reasons', () => {
+    const piTimeout = 'LAZY_CREATE_FAILED: pi rpc timeout after 30000ms: switch_session';
+    const codexNoOauth = 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth';
+
+    expect(
+      localizeCodedError('[MODEL_IMAGE_INPUT_UNSUPPORTED] Image input is not enabled.', tEn),
+    ).toBe(en['thread.error.modelImageInputUnsupported']);
+    expect(localizeCodedError('[PI_IMAGE_INPUT_UNSUPPORTED] No vision.', tEn)).toBe(
+      en['thread.error.piImageInputUnsupported'],
+    );
+    expect(
+      localizeCodedError('LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable', tEn),
+    ).toBe(en['thread.error.piGatewayAuthUnavailable']);
+    expect(
+      localizeCodedError('REHYDRATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable', tEn),
+    ).toBe(en['thread.error.piGatewayAuthUnavailable']);
+    expect(
+      localizeCodedError(piTimeout, tEn, { projection: makeProjection('queue-head', 'cid-1', 'cid-1') }),
+    ).toBe(en['thread.error.piRestoreTimeoutQueued']);
+    expect(
+      localizeCodedError(piTimeout, tEn, { projection: makeProjection('active-turn', 'cid-1', 'cid-1') }),
+    ).toBe(piTimeout);
+    expect(
+      localizeCodedError(piTimeout, tEn, { projection: makeProjection('queue-head', 'cid-1', 'cid-2') }),
+    ).toBe(piTimeout);
+    expect(
+      localizeCodedError(codexNoOauth, tEn, { projection: makeProjection('queue-head', 'cid-1', 'cid-1') }),
+    ).toBe(en['thread.error.codexStartupAuthBlocked']);
+    expect(
+      localizeCodedError(codexNoOauth, tEn, { projection: makeProjection('active-turn', 'cid-1', 'cid-1') }),
+    ).toBe(en['thread.error.codexAuthRequired']);
+    expect(
+      localizeCodedError('REHYDRATE_FAILED: codex not authenticated: user_disconnected', tEn),
+    ).toBe(en['thread.error.codexAuthRequired']);
+    expect(
+      localizeCodedError('429 exceeded budget', tEn, { reason: REQUEST_BUDGET_EXCEEDED_REASON }),
+    ).toBe(en['thread.error.requestBudgetExceeded']);
+    expect(
+      localizeCodedError('Session closed (Orca Lead requested Worker archive)', tEn, {
+        reason: 'orca_worker_archived_mid_turn',
+      }),
+    ).toBe(en['thread.error.orcaWorkerArchivedMidTurn']);
+    expect(localizeCodedError('', tEn, { reason: 'session_closed_mid_turn' })).toBe(
+      en['thread.error.sessionClosedMidTurn'],
+    );
+    expect(localizeCodedError('crash', tEn, { reason: 'session_event_loop_crashed' })).toBe(
+      en['thread.error.sessionInterrupted'],
+    );
+  });
+
+  it('detects and localizes MAINTENANCE_RETRY refusals and preserves ordinary errors verbatim', () => {
+    expect(isMaintenanceRetryError('[PRECONDITION_FAILED] MAINTENANCE_RETRY: retry later')).toBe(true);
+    expect(isMaintenanceRetryError('[IPC_ERROR] [PRECONDITION_FAILED] MAINTENANCE_RETRY: retry later')).toBe(true);
+    expect(
+      isMaintenanceRetryError(
+        Object.assign(new Error('MAINTENANCE_RETRY: retry later'), { code: 'PRECONDITION_FAILED' }),
+      ),
+    ).toBe(true);
+    expect(
+      isMaintenanceRetryError(
+        Object.assign(new Error('busy'), { code: MAINTENANCE_RETRY_ERROR_CODE }),
+      ),
+    ).toBe(true);
+    expect(
+      isMaintenanceRetryError(
+        "Error invoking remote method 'maker:input:enqueue': Error: [PRECONDITION_FAILED] MAINTENANCE_RETRY: draining",
+      ),
+    ).toBe(true);
+    expect(isMaintenanceRetryError('[PRECONDITION_FAILED] Session is not active')).toBe(false);
+    expect(
+      localizeCodedError('[IPC_ERROR] [PRECONDITION_FAILED] MAINTENANCE_RETRY: retry later', tEn),
+    ).toBe(en['thread.error.maintenanceRetry']);
+    const wrappedCompanion =
+      "Error invoking remote method 'maker:input:enqueue': Error: [PRECONDITION_FAILED] 请先选择已开启的伙伴模型";
+    expect(isCompanionModelRefusal(wrappedCompanion)).toBe(true);
+    expect(isCompanionModelRefusal('Error: something [PRECONDITION_FAILED] 请先选择已开启的伙伴模型')).toBe(false);
+    expect(localizeCodedError(wrappedCompanion, tEn)).toBe(en['thread.companionModelRequired']);
+    expect(localizeCodedError('[IPC_ERROR] [PRECONDITION_FAILED] 请先选择已开启的伙伴模型', tEn)).toBe(
+      en['thread.companionModelRequired'],
+    );
+    expect(localizeCodedError('ECONNRESET: socket hang up', tEn)).toBe('ECONNRESET: socket hang up');
+    expect(localizeCodedError('[UNKNOWN_CODE] raw detail', tEn, { reason: 'unknown_reason' })).toBe(
+      '[UNKNOWN_CODE] raw detail',
+    );
+    expect(localizeCodedError('plain failure', tEn, { reason: 'constructor' })).toBe('plain failure');
+    expect(localizeCodedError('plain failure', tEn, { reason: '__proto__' })).toBe('plain failure');
+    expect(
+      toMaintenanceRetryWireMessage(
+        Object.assign(new Error('MAINTENANCE_RETRY: draining'), { code: 'PRECONDITION_FAILED' }),
+      ),
+    ).toBe('[PRECONDITION_FAILED] MAINTENANCE_RETRY: draining');
+    expect(
+      toMaintenanceRetryWireMessage(Object.assign(new Error('busy'), { code: MAINTENANCE_RETRY_ERROR_CODE })),
+    ).toBe(MAINTENANCE_RETRY_WIRE_MESSAGE);
+  });
+});
+
+describe('projection recoveryKind and transcript error reason preservation', () => {
+  it('preserves recoveryKind and errorReason in normalizeInputProjection', () => {
+    expect(
+      normalizeInputProjection({
+        pendingQueue: [{ clientId: 'cid-1', text: 'hi' }],
+        error: 'LAZY_CREATE_FAILED: pi rpc timeout after 15000ms: switch_session',
+        errorReason: 'request_budget_exceeded',
+        recovery: { kind: 'queue-head', clientId: 'cid-1' },
+      }),
+    ).toMatchObject({
+      recoveryKind: 'queue-head',
+      recoveryClientId: 'cid-1',
+      errorReason: 'request_budget_exceeded',
+    });
+    expect(
+      normalizeInputProjection({
+        pendingQueue: [],
+        recovery: { kind: 'active-turn', item: { clientId: 'cid-2' } },
+      }),
+    ).toMatchObject({
+      recoveryKind: 'active-turn',
+      recoveryClientId: 'cid-2',
+    });
+    const withoutExtras = normalizeInputProjection({
+      pendingQueue: [],
+      errorReason: '   ',
+      recovery: { kind: 'unknown', clientId: 'cid-3' },
+    });
+    expect(withoutExtras).not.toHaveProperty('recoveryKind');
+    expect(withoutExtras).not.toHaveProperty('recoveryClientId');
+    expect(withoutExtras).not.toHaveProperty('errorReason');
+  });
+
+  it('preserves reason when flattening and building transcript error items', () => {
+    const raw = {
+      id: 'm-1',
+      role: 'error' as const,
+      content: JSON.stringify({
+        message: 'Session closed before the current turn delivered a terminal event (Orca Lead requested Worker archive)',
+        reason: 'orca_worker_archived_mid_turn',
+      }),
+    };
+    expect(flattenMessage(raw, 0)).toEqual([
+      {
+        kind: 'error',
+        key: 'm-1',
+        text: 'Session closed before the current turn delivered a terminal event (Orca Lead requested Worker archive)',
+        reason: 'orca_worker_archived_mid_turn',
+      },
+    ]);
+    expect(buildTranscriptItems([raw])).toEqual([
+      {
+        kind: 'error',
+        key: 'm-1',
+        text: 'Session closed before the current turn delivered a terminal event (Orca Lead requested Worker archive)',
+        reason: 'orca_worker_archived_mid_turn',
+      },
+    ]);
+    const plain = { id: 'm-2', role: 'error' as const, content: 'plain failure' };
+    expect(flattenMessage(plain, 1)[0]).not.toHaveProperty('reason');
+  });
+
+  it('maps MAINTENANCE_RETRY rejections in runtime sendMessage preserving wire text for render-time localization', async () => {
+    const invoke = vi.fn(async (_executorId: string, channel: string) => {
+      if (channel === 'maker:input:enqueue') {
+        throw Object.assign(new Error('[PRECONDITION_FAILED] MAINTENANCE_RETRY: draining'), {
+          code: 'PRECONDITION_FAILED',
+          deviceAnswered: true,
+        });
+      }
+      return null;
+    });
+    const runtime = {
+      runOrProxy: async <T,>(_method: string, _args: unknown[], fn: () => Promise<T>) => fn(),
+      requireThreadKey: () => ({ executorId: 'dev-1', sessionId: 'sess-1' }),
+      threadStopGeneration: new Map<string, number>(),
+      pendingTimedOutSteers: new Set<string>(),
+      cancelledEnqueueClientIds: new Set<string>(),
+      pendingEnqueueClientIds: new Map<string, Set<string>>(),
+      trackPendingEnqueue: () => () => {},
+      scopeGeneration: 1,
+      aggregator: { getCachedThread: () => null },
+      threadMessagesMemCache: new Map(),
+      controller: { invoke },
+    } as unknown as BrowserRuntimeContext;
+
+    const rejected = await sendMessage(runtime, 'dev-1::sess-1', 'hello').catch((err: unknown) => err);
+    expect(rejected).toMatchObject({
+      message: '[PRECONDITION_FAILED] MAINTENANCE_RETRY: draining',
+      code: MAINTENANCE_RETRY_ERROR_CODE,
+      uncertainDelivery: false,
+    });
+    expect(localizeCodedError((rejected as Error).message, tEn, { locale: 'en' })).toBe(
+      en['thread.error.maintenanceRetry'],
+    );
+  });
+});

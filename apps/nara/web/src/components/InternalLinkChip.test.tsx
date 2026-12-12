@@ -286,7 +286,9 @@ describe('InlineNaraLink / InternalLinkChip', () => {
       '/threads/dev-1/sess-run?tab=terminal',
       '/buddies',
       '/buddies/cindy',
+      '/buddies/cindy/settings',
       '/buddies/dev-1/bot-dash',
+      '/buddies/dev-1/bot-dash/settings/memory',
       '/buddies/dev-1/bot-dash/threads/dev-1/sess-buddy',
       '/automations',
       '/automations/dev-1/sched-1',
@@ -318,7 +320,9 @@ describe('InlineNaraLink / InternalLinkChip', () => {
       'Fix cross-region session retry · Terminal',
       'Buddies',
       'Cindy',
+      'Cindy · Settings',
       'Dash',
+      'Dash · Memory',
       'Morning triage',
       'Automations',
       'Nightly release audit',
@@ -332,13 +336,14 @@ describe('InlineNaraLink / InternalLinkChip', () => {
       new URL(origin).host,
       'Fix cross-region session retry',
     ]);
-    expect(chips[5]!.querySelector('.nara-buddy-avatar')).not.toBeNull();
-    const automationIcon = chips[8]!.querySelector('.nara-internal-link-icon');
+    expect(chips[6]!.querySelector('.nara-buddy-avatar')).not.toBeNull();
+    expect(chips[7]!.querySelector('.nara-buddy-avatar')).not.toBeNull();
+    const automationIcon = chips[10]!.querySelector('.nara-internal-link-icon');
     expect(automationIcon?.classList.contains('is-running')).toBe(true);
     expect(automationIcon?.classList.contains('is-automation-running')).toBe(true);
     expect(automationIcon?.getAttribute('role')).toBe('img');
     expect(automationIcon?.getAttribute('aria-label')).toBe('Running');
-    expect(chips[10]!.querySelector('.nara-project-icon')).not.toBeNull();
+    expect(chips[12]!.querySelector('.nara-project-icon')).not.toBeNull();
   });
 
   it('scopes workers to the owning lead (including remote workers), uses statusMode and thread projectIcon in lazy lookup, and formats untitled automations', () => {

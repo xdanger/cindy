@@ -53,6 +53,7 @@ import type {
   ThreadsResponse,
 } from '../../types';
 import { shouldRefreshSchedulesForEvent } from '../../schedules';
+import { clearThreadPrStatusCache } from '../../threadPrStatusCache';
 
 export function clearMediaCaches(runtime: BrowserRuntimeContext): void {
   runtime.mediaScopeGeneration += 1;
@@ -79,6 +80,8 @@ export function clearMemoryCaches(runtime: BrowserRuntimeContext, opts?: { prese
   }
   runtime.usageProviderLists.clear();
   runtime.usageProviderListGen.clear();
+  runtime.prewarmedPrRefs.clear();
+  runtime.inFlightPrRefsPrewarm.clear();
   runtime.confirmedThreadSubscriptions.clear();
   runtime.creationOnlySubscriptions.clear();
   runtime.hydratedStatuses.clear();
@@ -338,6 +341,7 @@ export function activateScope(runtime: BrowserRuntimeContext, scope: string | nu
       runtime.releaseAllLeaderConfigRetainers();
       runtime.inFlightListThreads.clear();
       runtime.aggregator.clear();
+      clearThreadPrStatusCache();
     }
     runtime.scopeGeneration += 1;
     gen = runtime.scopeGeneration;

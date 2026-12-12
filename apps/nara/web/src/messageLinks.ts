@@ -5,9 +5,10 @@ import {
   parseSettingsNavigationUrl,
   type SettingsNavigationTarget,
 } from '@cindy/maker-shared/settings-navigation';
+import { pickBuddyForCanonicalSession } from './net/buddies';
 import { makeThreadKey } from './threadKey';
 import { formatNaraUrl } from './router';
-import type { UnifiedThread } from './types';
+import type { BuddyProfile, UnifiedThread } from './types';
 
 const SESSION_LINK_PREFIXES = allDeepLinkSchemes().map((scheme) => `${scheme}://session/`);
 const BARE_SESSION_LINK_RE = new RegExp(
@@ -98,13 +99,61 @@ export const KnownThreadLookupContext = createContext<(threadId: string) => Unif
   () => undefined,
 );
 
+export const BuddyLookupContext = createContext<readonly BuddyProfile[]>([]);
+
+function isEstablishedBuddyMigrationSource(
+  buddies: readonly BuddyProfile[],
+  target: BuddyProfile,
+  sourceDeviceId: string,
+): boolean {
+  if (
+    target.migratedMemberKeys?.some(
+      (m) => m.executorId === sourceDeviceId && m.botId === target.botId,
+    )
+  ) {
+    return true;
+  }
+  return buddies.some(
+    (b) =>
+      b.executorId === sourceDeviceId &&
+      !b.executorOnline &&
+      b.botId === target.botId &&
+      b.canonicalSessionId === target.canonicalSessionId,
+  );
+}
+
+export function resolveSessionDeepLinkDeviceId(
+  link: Pick<SessionDeepLink, 'sessionId' | 'deviceId'>,
+  fallbackDeviceId: string,
+  buddies?: readonly BuddyProfile[],
+): string | null {
+  const explicitDeviceId = link.deviceId || null;
+  const fallback = fallbackDeviceId || null;
+  const preferred = explicitDeviceId ?? fallback;
+  if (buddies && buddies.length > 0) {
+    const picked = pickBuddyForCanonicalSession(buddies, link.sessionId, preferred);
+    if (picked) {
+      if (!explicitDeviceId) return picked.executorId;
+      if (
+        picked.executorOnline &&
+        picked.executorId !== explicitDeviceId &&
+        isEstablishedBuddyMigrationSource(buddies, picked, explicitDeviceId)
+      ) {
+        return picked.executorId;
+      }
+    }
+  }
+  return preferred;
+}
+
 export function sessionDeepLinkHref(
   link: SessionDeepLink,
   fallbackDeviceId: string,
   isArchived: (threadId: string) => boolean = () => false,
   currentSearch = typeof window !== 'undefined' ? window.location.search : '',
+  buddies?: readonly BuddyProfile[],
 ): string | null {
-  const deviceId = link.deviceId ?? (fallbackDeviceId || null);
+  const deviceId = resolveSessionDeepLinkDeviceId(link, fallbackDeviceId, buddies);
   if (!deviceId) return null;
   const threadId = makeThreadKey(deviceId, link.sessionId);
   const statusMode = isArchived(threadId) ? 'archived' : 'active';

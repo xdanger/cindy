@@ -3,19 +3,27 @@ import {
   ORCA_EXECUTION_DEVICES_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS,
+  REMOTE_RESOURCE_GET_CHANNEL,
+  REMOTE_RESOURCE_INVOKE_CHANNEL,
+  REMOTE_RESOURCE_MANIFEST_CHANNEL,
   type DesktopVideoIceConfig,
+  type RemoteActionInvokeRequest,
+  type RemoteActionInvokeResponse,
   type RemoteDesktopRequest,
+  type RemoteResource,
+  type RemoteResourceGetRequest,
+  type RemoteResourceManifestRequest,
+  type RemoteResourceManifestResponse,
   type Topic,
 } from '@cindy/device-link';
 import {
   DEFAULT_ORCA_COLLABORATION_SETTINGS,
   parseOrcaCollaborationSettings,
-  parseOrcaTeamWorkers,
   readOrcaCollabPolicy,
   readOrcaTeamLeadSessionId,
   type OrcaCollaborationSettings,
-  type OrcaTeamWorker,
 } from '@cindy/maker-shared/orca-team';
+import { parseNaraOrcaTeamWorkers, type NaraOrcaTeamWorker } from '../orca';
 import {
   SETTINGS_NAVIGATE_CHANNEL,
   type SettingsNavigationTarget,
@@ -48,6 +56,11 @@ import type {
   ThreadModelSwitchIntent,
   WorktreeRemovalPreflight,
 } from '../types';
+import {
+  classifyThreadSessionLookup,
+  isAuthoritativeSessionNotFoundError,
+  type ThreadSessionLookupResult,
+} from './channelErrors';
 import type { RpcEndpoint } from './tabSyncHub';
 import type { ThreadLiveSnapshot } from './threadLiveState';
 
@@ -598,12 +611,22 @@ export const HOST_ENDPOINTS = {
     parse: (raw) => (typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 0),
   }),
 
-  listOrcaWorkers: threadEndpoint<[leadThreadId: string], OrcaTeamWorker[], unknown>({
+  listOrcaWorkers: threadEndpoint<[leadThreadId: string], NaraOrcaTeamWorker[], unknown>({
     channel: 'local-db:orca-workflows:list-workers-by-lead',
     invalidKey: () => [],
     retryOnFailover: true,
     timeout: 'listSchedules',
-    parse: (raw) => parseOrcaTeamWorkers(raw),
+    parse: (raw) => parseNaraOrcaTeamWorkers(raw),
+  }),
+  getThreadSession: threadEndpoint<[threadId: string], ThreadSessionLookupResult, unknown>({
+    channel: 'local-db:sessions:get',
+    invalidKey: () => ({ status: 'missing' }),
+    retryOnFailover: true,
+    timeout: 'listSchedules',
+    parse: (raw) => classifyThreadSessionLookup(raw),
+    onError: (err) => ({
+      status: isAuthoritativeSessionNotFoundError(err) ? 'missing' : 'unknown',
+    }),
   }),
   getOrcaLeadByWorkerThread: threadEndpoint<[workerThreadId: string], string | null, unknown>({
     channel: 'local-db:orca-workflows:get-by-worker-session',
@@ -785,6 +808,32 @@ export const HOST_ENDPOINTS = {
     timeout: (_deviceId, request) => (request.op === 'heartbeat' ? undefined : 'remoteDesktopRpc'),
     invokeOptions: (_deviceId, request) =>
       request.op === 'heartbeat' ? { maxTimeoutMs: REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } : undefined,
+  }),
+  remoteResourceManifest: deviceEndpoint<
+    [deviceId: string, request: RemoteResourceManifestRequest],
+    RemoteResourceManifestResponse | null
+  >({
+    channel: REMOTE_RESOURCE_MANIFEST_CHANNEL,
+    retryOnFailover: true,
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
+  }),
+  remoteResourceGet: deviceEndpoint<
+    [deviceId: string, request: RemoteResourceGetRequest],
+    RemoteResource | null
+  >({
+    channel: REMOTE_RESOURCE_GET_CHANNEL,
+    retryOnFailover: true,
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
+  }),
+  remoteResourceInvoke: deviceEndpoint<
+    [deviceId: string, request: RemoteActionInvokeRequest],
+    RemoteActionInvokeResponse | null
+  >({
+    channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
   }),
 
   remoteDesktopIce: proxyEndpoint<[deviceId: string], DesktopVideoIceConfig>({

@@ -10,10 +10,12 @@ import { formatThreadDisplayTitle, useI18n } from '../i18n';
 import { OrcaWorkerArchiveKeptError } from '../orcaWorkerArchive';
 import { projectDeviceId } from '../projects';
 import type { resolveInstallHintKind } from '../pwa';
+import { resolveBuddyFromRoute } from '../router';
 import { INITIAL_SYNC_DIAGNOSTICS, type SyncDiagnosticsState } from '../syncDiagnostics';
 import { canMarkThreadRead } from '../threadMarkRead';
 import type {
   AuthState,
+  BuddyProfile,
   ControllerStatus,
   LogEntry,
   RunnerDevice,
@@ -21,6 +23,7 @@ import type {
 } from '../types';
 import type { useProjects } from '../useProjects';
 import {
+  BuddySettingsModal,
   DeleteMessageConfirmModal,
   ForkSessionConfirmModal,
   NewProjectModal,
@@ -64,6 +67,7 @@ export interface AppModalsProps {
   auth: AuthState;
   authScopeKey: string;
   activeThread: UnifiedThread | null;
+  buddies: BuddyProfile[];
   runners: RunnerDevice[];
   threads: UnifiedThread[];
   controller: ControllerStatus | null;
@@ -81,6 +85,7 @@ export interface AppModalsProps {
   selectedProjectId: string | null;
   onRejoinDevice: () => Promise<void>;
   onRenameRunner: (deviceId: string, name: string) => Promise<void>;
+  onBuddyDeleted: (buddyId: string, deviceId: string, botId: string) => void;
   onForceSync: () => void;
   onCloseNewThread: () => void;
 }
@@ -116,6 +121,7 @@ export function AppModals(props: AppModalsProps) {
     findThreadById,
     runningMovePrompt,
     taskMoveNotices,
+    verifyingInternalLink,
     toastNotice,
     showToast,
   } = actions;
@@ -232,6 +238,39 @@ export function AppModals(props: AppModalsProps) {
         >
           <UsageSettings runners={runners} auth={auth} />
         </OverlayPanelModal>
+      )}
+
+      {route.kind === 'buddy-settings' && (
+        <BuddySettingsModal
+          buddy={resolveBuddyFromRoute(route.buddyId, props.buddies)}
+          buddyId={route.buddyId}
+          section={route.section}
+          deviceId={route.deviceId}
+          runners={runners}
+          onSectionChange={(nextSection) =>
+            navigate({
+              kind: 'buddy-settings',
+              buddyId: route.buddyId,
+              section: nextSection,
+              ...(route.deviceId ? { deviceId: route.deviceId } : {}),
+            })
+          }
+          onDeviceChange={(nextDeviceId, replaceHistory) =>
+            navigate(
+              {
+                kind: 'buddy-settings',
+                buddyId: route.buddyId,
+                section: route.section,
+                deviceId: nextDeviceId,
+              },
+              Boolean(replaceHistory),
+            )
+          }
+          onBuddyUpdated={() => sync.scheduleThreadsSync('buddy-settings', true)}
+          onBuddyDeleted={props.onBuddyDeleted}
+          onToast={showToast}
+          onClose={closeOverlayPanel}
+        />
       )}
 
       {route.kind === 'settings' && (
@@ -490,16 +529,19 @@ export function AppModals(props: AppModalsProps) {
         </div>
       )}
 
-      {toastNotice && (
-        <div
-          key={toastNotice.id}
-          className={`nara-toast ${toastNotice.kind === 'error' ? 'error' : ''}`}
-          role="status"
-          aria-live="polite"
-        >
+      {toastNotice?.kind === 'error' ? (
+        <div key={toastNotice.id} className="nara-toast error" role="status" aria-live="polite">
           {toastNotice.message}
         </div>
-      )}
+      ) : verifyingInternalLink ? (
+        <div className="nara-toast pending" role="status" aria-live="polite">
+          {t('route.loadingTarget')}
+        </div>
+      ) : toastNotice ? (
+        <div key={toastNotice.id} className="nara-toast" role="status" aria-live="polite">
+          {toastNotice.message}
+        </div>
+      ) : null}
     </>
   );
 }

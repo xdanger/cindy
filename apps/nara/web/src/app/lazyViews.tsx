@@ -61,6 +61,11 @@ export const SettingsView = lazyView(
   (mod) => mod.SettingsView,
   { fallback: (props) => <OverlayLoadingScrim onClose={props.onClose} /> },
 );
+export const BuddySettingsModal = lazyView(
+  () => import('../components/BuddySettingsModal'),
+  (mod) => mod.BuddySettingsModal,
+  { fallback: (props) => <OverlayLoadingScrim onClose={props.onClose} /> },
+);
 export const UsageSettings = lazyView(
   () => import('../components/UsageSettings'),
   (mod) => mod.UsageSettings,
@@ -141,6 +146,7 @@ export const LAZY_VIEWS = [
   OrcaWorkerPane,
   OrcaWorkerModal,
   SettingsView,
+  BuddySettingsModal,
   UsageSettings,
   StatusView,
   AutomationsSidebar,
@@ -184,6 +190,7 @@ export function synthesizeDeepLinkThread(
   session: Record<string, unknown> | null,
   runners: readonly RunnerDevice[],
 ): UnifiedThread | null {
+  if (!session || session.status === 'deleted') return null;
   const parsed = parseThreadKey(threadId);
   if (!parsed) return null;
   const runner = runners.find((r) => r.deviceId === parsed.executorId);

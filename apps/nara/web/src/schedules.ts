@@ -557,14 +557,20 @@ export function applyScheduleBindingsToThreads(
       : hasActiveBound
         ? 'schedule'
         : thread.waitingOn;
-    if (nextWaitingOn === thread.waitingOn && nextIsAutomation === Boolean(thread.isAutomationThread)) {
+    if (
+      nextWaitingOn === thread.waitingOn &&
+      nextIsAutomation === Boolean(thread.isAutomationThread) &&
+      hasActiveBound === Boolean(thread.hasActiveBoundSchedule)
+    ) {
       return thread;
     }
     changed = true;
+    const { hasActiveBoundSchedule: _prevBound, ...rest } = thread;
     return {
-      ...thread,
+      ...rest,
       waitingOn: nextWaitingOn,
       ...(nextIsAutomation ? { isAutomationThread: true } : {}),
+      ...(hasActiveBound ? { hasActiveBoundSchedule: true } : {}),
     };
   });
   return changed ? out : (threads as UnifiedThread[]);
@@ -755,4 +761,40 @@ export function formatScheduleRunDuration(
   return remMins > 0
     ? translate(locale, 'thread.activity.duration.hoursMinutes', { hours, minutes: remMins })
     : translate(locale, 'thread.activity.duration.hours', { hours });
+}
+
+export const HIGH_SCHEDULE_RUN_COUNT_THRESHOLD = 10;
+
+export interface ScheduleRunsSummary {
+  executed: number;
+  skipped: number;
+  totalTokens: number;
+  tokenRunCount: number;
+  skippedWithTokens: number;
+  highRounds: boolean;
+}
+
+export function summarizeScheduleRuns(runs: readonly ScheduleRunEntry[]): ScheduleRunsSummary {
+  let executed = 0;
+  let totalTokens = 0;
+  let tokenRunCount = 0;
+  let skippedWithTokens = 0;
+  for (const run of runs) {
+    const isSkipped = run.status === 'skipped';
+    if (!isSkipped) executed += 1;
+    if (typeof run.totalTokens === 'number' && Number.isFinite(run.totalTokens) && run.totalTokens > 0) {
+      totalTokens += run.totalTokens;
+      tokenRunCount += 1;
+      if (isSkipped) skippedWithTokens += 1;
+    }
+  }
+  const roundedTokens = Math.round(totalTokens);
+  return {
+    executed,
+    skipped: runs.length - executed,
+    totalTokens: roundedTokens,
+    tokenRunCount: roundedTokens > 0 ? tokenRunCount : 0,
+    skippedWithTokens: roundedTokens > 0 ? skippedWithTokens : 0,
+    highRounds: executed >= HIGH_SCHEDULE_RUN_COUNT_THRESHOLD,
+  };
 }

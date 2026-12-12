@@ -1,5 +1,6 @@
 import type { Topic } from '@cindy/device-link';
 import type { TaskTag } from '@cindy/maker-shared';
+import type { SessionErrorAttentionDeadline, SessionInterruptionState } from '@cindy/maker-shared/session-activity';
 import type {
   BuddyProfile,
   OrcaRemoteLeadInfo,
@@ -76,6 +77,7 @@ export interface BrowserThreadAggregatorOptions {
     opts: { force: boolean; platform?: string },
   ) => Promise<{ ok: boolean; snapshot: CachedRunnerAliases | null }>;
   peekProjectAliases?: (deviceId: string) => CachedRunnerAliases | null;
+  onErrorAttentionExpired?: (threadIds: string[]) => void;
 }
 
 export interface SyncAllOptions {
@@ -112,6 +114,8 @@ export interface LiveSessionFieldPatch {
   orcaLeadSessionId?: string | null;
   orcaRemoteLead?: OrcaRemoteLeadInfo | null;
   taskMove?: ThreadTaskMove | null;
+  activeTurnStartedAt?: number | null;
+  lastTurnEndedAt?: number | null;
 }
 
 export interface LiveSessionPatch {
@@ -147,11 +151,44 @@ export interface PendingGlobalForceEntry {
   appliedRunnerIds: Set<string>;
 }
 
+export type PendingCountKind = 'attention' | 'synthesized';
+
 export interface ActiveSessionMeta {
   running: boolean;
   needsYou: boolean;
   unreadAttention: boolean;
   pendingCount: number;
+  pendingCountKind: PendingCountKind | null;
+  worktreeProvisioningFailed: boolean;
+  isOrdinaryErrorAttention: boolean;
+  activityLastActivityAtMs?: number;
+  activityStartedAtMs?: number;
+}
+
+export interface InFlightInteractionLowerWindow {
+  kind: 'phase-clear' | 'completed-clear' | 'dismiss';
+  minStartSeq: number;
+  seq: number;
+}
+
+export interface InFlightThreadActivity {
+  deviceId: string;
+  running?: boolean;
+  runningSeq: number;
+  hasInteractionState: boolean;
+  needsYou: boolean;
+  pendingInteractionCount: number;
+  pendingCountKind: PendingCountKind | null;
+  interactionSeq: number;
+  interactionLowerWindows: InFlightInteractionLowerWindow[];
+  addedInFlightSeqs: Map<string, number>;
+  clearAttentionOnlySeq: number;
+  unreadAttention?: boolean;
+  unreadAttentionSeq: number;
+  lastUnreadPhase?: string;
+  ordinaryErrorSeq: number;
+  hasOrdinaryErrorAttention: boolean;
+  ordinaryErrorDeadline?: SessionErrorAttentionDeadline;
 }
 
 export interface PreparedSessionRow {
@@ -167,6 +204,7 @@ export interface PreparedSessionRow {
   remoteHostId: string | null;
   companionId: string | null;
   isBuddyThread: boolean;
+  orcaRole: string | null;
   patchedStatus: ThreadStatus | 'deleted' | null;
   patchedFields: LiveSessionFieldPatch | null;
 }
@@ -191,6 +229,16 @@ export interface ThreadAggregatorContext {
   readonly cache: Map<string, UnifiedThread>;
   readonly buddyCache: Map<string, BuddyProfile>;
   readonly liveInteractions: Map<string, Set<string>>;
+  readonly lastKnownInteractionIds: Map<string, Set<string>>;
+  readonly recentDismissedInteractions: Set<string>;
+  readonly pendingCountKind: Map<string, PendingCountKind>;
+  readonly failedWorktreeThreads: Set<string>;
+  readonly errorAttentionDeadlines: Map<string, SessionErrorAttentionDeadline>;
+  readonly pendingErrorExpiryKeys: Set<string>;
+  readonly threadTurnTimes: Map<string, Pick<SessionInterruptionState, 'activeTurnStartedAt' | 'lastTurnEndedAt'>>;
+  errorAttentionExpiryTimer: ReturnType<typeof setTimeout> | null;
+  errorAttentionExpirySuspended: boolean;
+  disposed: boolean;
   readonly runnerBackoff: Map<string, RunnerBackoffEntry>;
   readonly runnerMetaBackoff: Map<string, RunnerMetaBackoffEntry>;
   readonly runnerMetaFreshUntil: Map<string, number>;
@@ -204,6 +252,7 @@ export interface ThreadAggregatorContext {
   readonly liveSyncedBuddyRunners: Set<string>;
   readonly liveTouchedThreads: Set<string>;
   readonly liveSessionPatches: Map<string, LiveSessionPatch>;
+  readonly inFlightThreadActivity: Map<string, InFlightThreadActivity>;
   readonly inFlightRunnerSyncCounts: Map<string, number>;
   readonly runnerAppliedSeqByLimit: Map<string, Map<number, number>>;
   readonly inFlightRunnerLimits: Map<string, Map<number, number>>;
@@ -218,6 +267,7 @@ export interface ThreadAggregatorContext {
   directorySnapshotSeq: number;
   lastDirectorySnapshot: DirectorySnapshot | null;
   patchPushSeq: number;
+  activityPushSeq: number;
   generation: number;
   scopeGeneration: number;
 }

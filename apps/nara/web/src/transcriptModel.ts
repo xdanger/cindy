@@ -1,3 +1,4 @@
+export type { AutoResumeCardInfo } from './autoResume';
 export {
   buildActivityHeaderLabel,
   buildActivitySummary,

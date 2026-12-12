@@ -10,6 +10,7 @@ import {
   queueItemVisibleText,
 } from '@cindy/maker-shared';
 import { readAgentInputTailRecovery } from '@cindy/maker-shared/agent-input-projection';
+import { readQueueMoveAnchor, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
 import {
   categorizeAttachment,
   getManagedDesktopAttachmentUrl,
@@ -17,10 +18,16 @@ import {
   type NaraSerializedAttachment,
 } from './attachments';
 import { readNetworkRecoveryWait, readUsageLimitWait } from './autoContinueWait';
+import { readPendingAutoResume } from './autoResume';
 import { readAutoResumeRecovery } from './modelRetry';
 import { asRecord } from './record';
 import type { SlashCommandRange } from './slashCommandTypes';
-import type { QueuedInputItem, ThreadInputProjection, UnsentQueuedInput } from './types';
+import type {
+  QueuedInputItem,
+  ThreadInputProjection,
+  ThreadInputRecoveryKind,
+  UnsentQueuedInput,
+} from './types';
 
 const MAX_RECAPTURE_MANAGED_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
@@ -198,17 +205,13 @@ function normalizeUnsentInputs(raw: unknown): UnsentQueuedInput[] {
   });
 }
 
-function readRecoveryClientId(raw: unknown): string | null {
+function readRecovery(raw: unknown): { kind: ThreadInputRecoveryKind; clientId: string } | null {
   const rec = asRecord(raw);
-  if (!rec) return null;
+  if (!rec || (rec.kind !== 'active-turn' && rec.kind !== 'queue-head')) return null;
   const item = asRecord(rec.item);
-  const candidate =
-    rec.kind === 'active-turn'
-      ? item?.clientId
-      : rec.kind === 'queue-head'
-        ? rec.clientId
-        : undefined;
-  return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null;
+  const candidate = rec.kind === 'active-turn' ? item?.clientId : rec.clientId;
+  const clientId = typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null;
+  return clientId ? { kind: rec.kind, clientId } : null;
 }
 
 export function normalizeInputProjection(raw: unknown): ThreadInputProjection | null {
@@ -231,6 +234,8 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
   const queueEditLocks = normalizeTrimmedIdList(rec.queueEditLocks);
   const queueInteractionLocks = normalizeTrimmedIdList(rec.queueInteractionLocks);
   const error = typeof rec.error === 'string' && rec.error.trim() ? rec.error.trim() : null;
+  const errorReason =
+    typeof rec.errorReason === 'string' && rec.errorReason.trim() ? rec.errorReason.trim() : null;
   const errorRetryText =
     typeof rec.errorRetryText === 'string' && rec.errorRetryText.trim()
       ? rec.errorRetryText.trim()
@@ -249,9 +254,10 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
       ? { host: rawSnapshot.host.trim(), sequence: rawSnapshot.sequence }
       : null;
   const autoResumeRecovery = readAutoResumeRecovery(rec.autoResumePending);
+  const autoResumePending = readPendingAutoResume(rec.autoResumePending);
   const usageLimitWait = readUsageLimitWait(rec.usageLimitWait);
   const networkRecoveryWait = readNetworkRecoveryWait(rec.networkRecoveryWait);
-  const recoveryClientId = readRecoveryClientId(rec.recovery);
+  const recovery = readRecovery(rec.recovery);
   const tailRecovery = readAgentInputTailRecovery(rec.tailRecovery);
   return {
     pendingQueue,
@@ -264,13 +270,15 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     ...(queueEditLocks.length > 0 ? { queueEditLocks } : {}),
     ...(queueInteractionLocks.length > 0 ? { queueInteractionLocks } : {}),
     error,
+    ...(errorReason ? { errorReason } : {}),
     errorRetryText,
     ...(errorPersistId ? { errorPersistId } : {}),
     ...(queueSnapshot ? { queueSnapshot } : {}),
     ...(autoResumeRecovery ? { autoResumeRecovery } : {}),
+    ...(autoResumePending ? { autoResumePending } : {}),
     ...(usageLimitWait ? { usageLimitWait } : {}),
     ...(networkRecoveryWait ? { networkRecoveryWait } : {}),
-    ...(recoveryClientId ? { recoveryClientId } : {}),
+    ...(recovery ? { recoveryClientId: recovery.clientId, recoveryKind: recovery.kind } : {}),
     ...(tailRecovery ? { tailRecovery } : {}),
   };
 }
@@ -306,18 +314,44 @@ function movableQueueIndex(view: ReturnType<typeof readQueueMoveView>, clientId:
   return view.stop >= 0 && index >= view.stop ? -1 : index;
 }
 
+export interface ResolvedQueuedInputMove {
+  targetIndex: number;
+  anchor?: QueueMoveAnchor;
+}
+
+export function resolveQueuedInputMove(
+  rawProjection: unknown,
+  clientId: string,
+  anchorId: string,
+  direction: QueuedInputMoveDirection,
+): ResolvedQueuedInputMove | null {
+  const view = readQueueMoveView(rawProjection);
+  const from = movableQueueIndex(view, clientId);
+  const anchorIndex = view.visible.findIndex((item) => item.clientId === anchorId);
+  if (from < 0 || anchorIndex < 0 || from === anchorIndex) return null;
+  if (from === (direction === 'up' ? anchorIndex - 1 : anchorIndex + 1)) return null;
+  const target = direction === 'up' ? anchorIndex : anchorIndex + 1;
+  if (view.stop >= 0 && target > view.stop) return null;
+  const targetIndex = mapVisibleQueueTargetIndex(view.full, view.visible, target);
+  const rawQueue = asRecord(rawProjection)?.pendingQueue;
+  const rawAnchorIndex = view.full.findIndex((item) => item.clientId === anchorId);
+  const rawAnchorId =
+    Array.isArray(rawQueue) && rawAnchorIndex >= 0
+      ? asRecord(rawQueue[rawAnchorIndex])?.clientId
+      : undefined;
+  if (rawAnchorId !== anchorId) return { targetIndex };
+  const anchor = readQueueMoveAnchor(
+    direction === 'up' ? { beforeClientId: anchorId } : { afterClientId: anchorId },
+  );
+  if (!anchor || anchor === 'invalid') return { targetIndex };
+  return { targetIndex, anchor };
+}
+
 export function resolveQueuedInputMoveTarget(
   rawProjection: unknown,
   clientId: string,
   anchorId: string,
   direction: QueuedInputMoveDirection,
 ): number | null {
-  const view = readQueueMoveView(rawProjection);
-  const from = movableQueueIndex(view, clientId);
-  const anchor = view.visible.findIndex((item) => item.clientId === anchorId);
-  if (from < 0 || anchor < 0) return null;
-  if (from === (direction === 'up' ? anchor - 1 : anchor + 1)) return null;
-  const target = direction === 'up' ? anchor : anchor + 1;
-  if (view.stop >= 0 && target > view.stop) return null;
-  return mapVisibleQueueTargetIndex(view.full, view.visible, target);
+  return resolveQueuedInputMove(rawProjection, clientId, anchorId, direction)?.targetIndex ?? null;
 }

@@ -130,7 +130,8 @@ export function bindFacadeEvents(
       prev.online !== normalizedSnap.online ||
       prev.remoteControlEnabled !== normalizedSnap.remoteControlEnabled ||
       prev.busy !== normalizedSnap.busy ||
-      prev.deviceName !== normalizedSnap.deviceName;
+      prev.deviceName !== normalizedSnap.deviceName ||
+      prev.appVersion !== normalizedSnap.appVersion;
     ctx.presenceById.set(snap.deviceId, { snap: normalizedSnap, epoch: ++ctx.presenceEpoch });
     if (!normalizedSnap.online) {
       const legacyConn = ctx.routedClient?.legacyConnection?.() ?? null;

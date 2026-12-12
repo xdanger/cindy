@@ -1,5 +1,6 @@
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
+import { resolveSessionErrorAttentionDeadline } from '@cindy/maker-shared/session-activity';
 import { isCompleteDirectorySnapshot } from '../agentNetPrompt';
 import { api } from '../api';
 import { updateCachedTagCatalog } from '../components/ThreadContextMenu';
@@ -20,6 +21,10 @@ import {
 import { normalizeThreadModelSwitchIntent } from '../net/browserRuntime';
 import { resolveWorkdirDisplayName, toProjectAliasMap } from '../net/projectNaming';
 import { isRunnerMetaInvalidation, readRemotePush } from '../net/remoteEvents';
+import {
+  isExemptErrorAttentionThread,
+  resolveThreadWaitingOn,
+} from '../net/threadAggregator/normalize';
 import { parseOrcaRemoteLead } from '../orca';
 import {
   isOrcaWorkerActivityThread,
@@ -218,6 +223,9 @@ export interface UseRuntimeEventsParams {
     ) => void;
     settleRetainedCreation: (threadId: string, pending: PendingThreadCreation) => void;
   };
+  leaveDeletedThreadRef: MutableRefObject<
+    (targetThreadId: string, buddyFallback?: UnifiedThread | null) => void
+  >;
 }
 
 export function useRuntimeEvents(params: UseRuntimeEventsParams) {
@@ -225,7 +233,8 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
   paramsRef.current = params;
 
   useEffect(() => {
-    return api.subscribeEvents((event) => {
+    let disposed = false;
+    const unsubscribe = api.subscribeEvents((event) => {
       const {
         shared,
         store,
@@ -238,6 +247,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         sync,
         notifications,
         pending,
+        leaveDeletedThreadRef,
       } = paramsRef.current;
 
       const pushCallbacks: ThreadSessionRemotePushCallbacks = {
@@ -310,6 +320,51 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         return;
       }
 
+      if (event.type === 'thread-error-attention-expired') {
+        const expiredSet = new Set(event.data.threadIds);
+        let changed = false;
+        const nextThreads = shared.threadsRef.current.map((t) => {
+          if (!expiredSet.has(t.id)) return t;
+          const hasPendingInteraction =
+            liveInteractionIds.has(t.id) ||
+            (t.pendingInteractionCount > 0 && t.unreadAttention !== true);
+          if (hasPendingInteraction || isExemptErrorAttentionThread(t)) return t;
+          const nextWaitingOn =
+            t.waitingOn === 'user' ? resolveThreadWaitingOn(t, false) : t.waitingOn;
+          if (
+            !t.needsYou &&
+            t.unreadAttention !== true &&
+            t.pendingInteractionCount === 0 &&
+            t.waitingOn === nextWaitingOn
+          ) {
+            return t;
+          }
+          changed = true;
+          return {
+            ...t,
+            needsYou: false,
+            unreadAttention: false,
+            pendingInteractionCount: 0,
+            waitingOn: nextWaitingOn,
+          };
+        });
+        for (const threadKey of expiredSet) {
+          const match = nextThreads.find((t) => t.id === threadKey);
+          const isBuddyKey = shared.buddiesRef.current.some(
+            (b) => b.canonicalThreadId === threadKey || b.memberThreadIds?.includes(threadKey),
+          );
+          if (!isBuddyKey && (!match || !match.needsYou)) {
+            notifications.setThreadActiveAttention(threadKey, false);
+            notifications.notificationTrackerRef.current.recordInteractionDismissed(threadKey, 0);
+          }
+        }
+        if (changed) {
+          shared.threadsRef.current = nextThreads;
+          shared.setThreads(nextThreads);
+        }
+        return;
+      }
+
       if (event.type === 'thread-live-state') {
         const snap = event.data;
         const retainedCreation = pending.pendingCreationsRef.current[snap.threadId];
@@ -332,7 +387,96 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         return;
       }
 
+      const applyDeletedThreadRemoval = (
+        threadKey: string,
+        opts?: { preserveInFlightDeepLink?: boolean },
+      ) => {
+        const filtered = shared.threadsRef.current.filter((t) => t.id !== threadKey);
+        if (filtered.length !== shared.threadsRef.current.length) {
+          shared.threadsRef.current = filtered;
+          shared.setThreads(filtered);
+        }
+        notifications.setThreadActiveAttention(threadKey, false);
+        void closeThreadNotifications(threadKey);
+        const activeThreadsById = new Map<string, UnifiedThread>(
+          (api.getCachedThreads('active')?.threads ?? []).map((t) => [t.id, t]),
+        );
+        if (shared.statusModeRef.current === 'active') {
+          for (const t of shared.threadsRef.current) {
+            activeThreadsById.set(t.id, t);
+          }
+        }
+        const reconciled = reconcileBuddyAttentionAfterTerminalThreadPatch(
+          shared.buddiesRef.current,
+          [...activeThreadsById.values()],
+          threadKey,
+        );
+        if (reconciled.changed) {
+          for (const upd of reconciled.badgeUpdates) {
+            notifications.setThreadActiveAttention(upd.key, upd.needsAttention);
+          }
+          shared.buddiesRef.current = reconciled.buddies;
+          shared.setBuddies(reconciled.buddies);
+        }
+        if (shared.deepLinkThreadRef.current?.id === threadKey) {
+          shared.deepLinkThreadRef.current = null;
+        }
+        shared.setDeepLinkThread((prev) => (prev?.id === threadKey ? null : prev));
+        const exitDeletedThread = () => {
+          const latest = paramsRef.current;
+          const activeBuddy = latest.shared.activeBuddyIdRef.current
+            ? (latest.shared.buddiesRef.current.find(
+                (b) => b.id === latest.shared.activeBuddyIdRef.current,
+              ) ?? null)
+            : null;
+          const buddyFallback = activeBuddy
+            ? (listThreadsForBuddy(
+                latest.shared.threadsRef.current.filter(
+                  (item) => item.id !== threadKey && item.status !== 'archived',
+                ),
+                activeBuddy,
+              )[0] ?? null)
+            : null;
+          latest.leaveDeletedThreadRef.current(threadKey, buddyFallback);
+        };
+        if (
+          opts?.preserveInFlightDeepLink &&
+          shared.deepLinkInFlightRef.current.has(threadKey) &&
+          store.getTargetThreadId() !== threadKey
+        ) {
+          return;
+        }
+        const pendingDelete = api.getInFlightLocalThreadDelete(threadKey);
+        if (pendingDelete) {
+          const startScope = shared.authScopeKeyRef.current;
+          const startSessionGen = shared.authSessionGenRef.current;
+          void pendingDelete.finally(() => {
+            queueMicrotask(() => {
+              if (disposed) return;
+              const latest = paramsRef.current;
+              if (
+                latest.shared.authScopeKeyRef.current !== startScope ||
+                latest.shared.authSessionGenRef.current !== startSessionGen
+              ) {
+                return;
+              }
+              exitDeletedThread();
+            });
+          });
+        } else {
+          exitDeletedThread();
+        }
+      };
+
       if (event.type === 'threads-changed') {
+        if (
+          (event.data.reason === 'delete' || event.data.reason === 'missing') &&
+          typeof event.data.threadId === 'string'
+        ) {
+          applyDeletedThreadRemoval(event.data.threadId, {
+            preserveInFlightDeepLink: event.data.reason === 'missing',
+          });
+        }
         if (shared.authRef.current?.authenticated && shared.controllerStatusRef.current === 'online') {
           sync.scheduleThreadsSync(`hub:${event.data.reason}`, true);
           if (event.data.reason === 'leader-buffer-overflow') {
@@ -930,11 +1074,10 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               ),
             );
           }
-          if (push.status === 'archived' || push.status === 'deleted') {
-            if (
-              push.status === 'deleted' ||
-              (push.status === 'archived' && shared.statusModeRef.current === 'active')
-            ) {
+          if (push.status === 'deleted') {
+            applyDeletedThreadRemoval(threadKey);
+          } else if (push.status === 'archived') {
+            if (shared.statusModeRef.current === 'active') {
               const filtered = shared.threadsRef.current.filter((t) => t.id !== threadKey);
               if (filtered.length !== shared.threadsRef.current.length) {
                 shared.threadsRef.current = filtered;
@@ -976,6 +1119,26 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         if (running) liveInteractionIds.clear(threadKey);
         const needsInteraction = classified === 'interaction';
         const knownThread = shared.threadsRef.current.find((t) => t.id === threadKey);
+        const isExemptBuddy =
+          (knownThread !== undefined && isExemptErrorAttentionThread(knownThread)) ||
+          shared.buddiesRef.current.some(
+            (b) => b.canonicalThreadId === threadKey || b.memberThreadIds?.includes(threadKey),
+          );
+        const hasKnownPendingInteraction =
+          liveInteractionIds.has(threadKey) ||
+          (knownThread !== undefined &&
+            knownThread.pendingInteractionCount > 0 &&
+            knownThread.unreadAttention !== true);
+        const nowMs = Date.now();
+        const expiredErrorAttention =
+          classified === 'error' &&
+          attention === true &&
+          !isExemptBuddy &&
+          !hasKnownPendingInteraction &&
+          push.lastActivityAtMs !== undefined &&
+          resolveSessionErrorAttentionDeadline({ occurredAtMs: push.lastActivityAtMs }, undefined, nowMs)
+            .expiresAtMs <= nowMs;
+        const effectiveAttention = expiredErrorAttention ? false : attention;
         const sidebarOnly = isSidebarOnlyActivity({
           orcaWorker: isOrcaWorkerActivityThread(
             threadKey,
@@ -983,7 +1146,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             shared.orcaRosterWorkerThreadIdsRef.current,
           ),
           knownThread: knownThread !== undefined,
-          attention,
+          attention: effectiveAttention,
           fromOrcaWorkerActivityHost: push.orcaWorkerActivityHost,
         });
         const capturedScope = shared.authScopeKeyRef.current;
@@ -991,7 +1154,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         const outcome = notifications.notificationTrackerRef.current.recordActivityPhase({
           threadId: threadKey,
           phase,
-          attention,
+          attention: effectiveAttention,
           completionNotification: push.completionNotification,
           completionToken,
           title: meta.title,
@@ -1019,17 +1182,19 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             notifications.readReceiptGateRef.current,
             threadKey,
             classified,
-            attention,
+            effectiveAttention,
             completionToken,
           )
         ) {
           notifications.setReadReceiptTick((n) => n + 1);
         }
-        const listNeedsAttention = needsInteraction || attention === true;
+        const listNeedsAttention = needsInteraction || effectiveAttention === true;
         const clearsPhase = classified === 'running' || classified === 'completed' || classified === 'error';
+        const clearsWaitingOn =
+          clearsPhase || (effectiveAttention === false && !hasKnownPendingInteraction);
         if (listNeedsAttention) {
           notifications.setThreadActiveAttention(threadKey, true);
-        } else if (attention === false || clearsPhase) {
+        } else if (effectiveAttention === false || clearsPhase) {
           notifications.setThreadActiveAttention(threadKey, false);
         }
         const nextThreads = shared.threadsRef.current.map((t) =>
@@ -1037,20 +1202,21 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             ? {
                 ...t,
                 running,
-                needsYou: listNeedsAttention ? true : attention === false || clearsPhase ? false : t.needsYou,
-                unreadAttention: liveInteractionIds.has(threadKey)
+                needsYou: listNeedsAttention ? true : effectiveAttention === false || clearsPhase ? false : t.needsYou,
+                unreadAttention: hasKnownPendingInteraction
                   ? false
-                  : nextUnreadAttention(t.unreadAttention, phase, attention),
-                waitingOn: needsInteraction
+                  : nextUnreadAttention(t.unreadAttention, phase, effectiveAttention),
+                waitingOn: listNeedsAttention
                   ? 'user'
-                  : clearsPhase && t.waitingOn === 'user'
-                    ? 'none'
+                  : clearsWaitingOn && t.waitingOn === 'user'
+                    ? resolveThreadWaitingOn(t, false, nowMs)
                     : t.waitingOn,
-                pendingInteractionCount: needsInteraction
-                  ? Math.max(1, t.pendingInteractionCount)
-                  : clearsPhase
-                    ? 0
-                    : t.pendingInteractionCount,
+                pendingInteractionCount:
+                  needsInteraction || (listNeedsAttention && hasKnownPendingInteraction)
+                    ? Math.max(1, t.pendingInteractionCount)
+                    : clearsPhase
+                      ? 0
+                      : t.pendingInteractionCount,
               }
             : t,
         );
@@ -1204,5 +1370,9 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
 
       store.applyRemotePush(push, pushCallbacks);
     });
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
   }, []);
 }

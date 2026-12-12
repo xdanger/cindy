@@ -1,9 +1,16 @@
 import type { RefObject } from 'react';
 import { Paperclip, X } from 'lucide-react';
+import { localizeCodedError } from '../../codedError';
+import { useI18n } from '../../i18n';
 import type { ComposerSendMode } from '../../shortcuts';
 import type { UseSlashCommandsResult } from '../../useSlashCommands';
 import { ComposerAttachmentTray, type LightboxImageTarget } from '../ComposerAttachments';
-import { MarkdownComposer, type MarkdownComposerHandle } from '../MarkdownComposer';
+import {
+  MarkdownComposer,
+  type MarkdownComposerChangeMeta,
+  type MarkdownComposerCompositionEnd,
+  type MarkdownComposerHandle,
+} from '../MarkdownComposer';
 import type { ComposerAttachmentsController, TranslateFn } from './types';
 
 export function NewThreadModalBody({
@@ -23,6 +30,8 @@ export function NewThreadModalBody({
   onClose,
   onAddFiles,
   onPromptChange,
+  onPromptCompositionStart,
+  onPromptCompositionEnd,
   onPlainEnterSendChange,
   onRemoveAttachment,
   onRetryAttachment,
@@ -45,7 +54,9 @@ export function NewThreadModalBody({
   composerRef: RefObject<MarkdownComposerHandle | null>;
   onClose: () => void;
   onAddFiles: (files: FileList | File[]) => void;
-  onPromptChange: (nextValue: string) => void;
+  onPromptChange: (nextValue: string, meta?: MarkdownComposerChangeMeta) => void;
+  onPromptCompositionStart?: () => void;
+  onPromptCompositionEnd?: (result: MarkdownComposerCompositionEnd) => boolean | void;
   onPlainEnterSendChange: (plainEnter: boolean) => void;
   onRemoveAttachment: (id: string) => void;
   onRetryAttachment: (id: string) => void;
@@ -53,6 +64,7 @@ export function NewThreadModalBody({
   onRetryRoster: () => void;
   onSubmit: () => void;
 }) {
+  const { locale } = useI18n();
   return (
     <div className="nara-command-body">
       <div className="nara-command-head">
@@ -100,6 +112,8 @@ export function NewThreadModalBody({
         onSlashTriggerChange={slash.onTriggerChange}
         onKeyDownIntercept={slash.onKeyDownIntercept}
         onChange={onPromptChange}
+        onCompositionStart={onPromptCompositionStart}
+        onCompositionEnd={onPromptCompositionEnd}
         onPlainEnterSendChange={onPlainEnterSendChange}
         onPasteFiles={(files) => {
           if (submitting) return;
@@ -148,7 +162,9 @@ export function NewThreadModalBody({
       )}
 
       {(error || attachments.notice) && (
-        <div className="nara-msg-error">{error || attachments.notice}</div>
+        <div className="nara-msg-error">
+          {(error ? localizeCodedError(error, t, { locale }) : null) || attachments.notice}
+        </div>
       )}
     </div>
   );

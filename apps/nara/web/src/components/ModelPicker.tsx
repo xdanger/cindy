@@ -14,6 +14,7 @@ import {
   ANTIGRAVITY_MARK_PATH,
   GOOGLE_GEMINI_MARK_PATH,
 } from '@cindy/maker-shared/branding';
+import { orderEffortsForDisplay } from '@cindy/model-providers/effort-resolution';
 import { useI18n, type MessageKey } from '../i18n';
 import {
   filterModelItems,
@@ -123,6 +124,28 @@ function AntigravityBadgeIcon({ size = 13 }: { size?: number }) {
     >
       <path d={ANTIGRAVITY_MARK_PATH} />
     </svg>
+  );
+}
+
+function WindowUnverifiedHint({
+  label,
+  size = 13,
+  decorative = false,
+}: {
+  label: string;
+  size?: number;
+  decorative?: boolean;
+}) {
+  return (
+    <span
+      className="nara-model-window-hint"
+      role={decorative ? undefined : 'img'}
+      title={label}
+      aria-label={decorative ? undefined : label}
+      aria-hidden={decorative || undefined}
+    >
+      <CircleAlert size={size} aria-hidden="true" />
+    </span>
   );
 }
 
@@ -540,6 +563,13 @@ export function ModelPicker({
     const isSelected = resolved?.item.id === item.id;
     const isPreviewing = previewItem?.id === item.id && activeSubmenu === null;
     const quota = quotas.get(item.id);
+    const rowHarness =
+      isSelected && resolved
+        ? resolved.harness
+        : (item.harnesses.find((h) => h.id === item.defaultHarness) ?? item.harnesses[0]);
+    const windowUnverifiedLabel = rowHarness?.contextWindowUnverified
+      ? t('modelPicker.windowUnverified')
+      : null;
     const secondary = item.offline
       ? item.agentDeviceName
         ? `${item.agentDeviceName} · ${t('newThread.shareTemporarilyOffline')}`
@@ -601,6 +631,7 @@ export function ModelPicker({
               <AntigravityBadgeIcon size={13} />
             </span>
           )}
+          {windowUnverifiedLabel && <WindowUnverifiedHint label={windowUnverifiedLabel} size={13} />}
           {isSelected && <Check size={14} className="nara-popover-check" aria-hidden="true" />}
         </span>
       </button>
@@ -608,6 +639,9 @@ export function ModelPicker({
   };
 
   const resolvedQuota = resolved ? (quotas.get(resolved.item.id) ?? null) : null;
+  const resolvedWindowUnverifiedLabel = resolved?.harness.contextWindowUnverified
+    ? t('modelPicker.windowUnverified')
+    : null;
   const canSwitchHarness = Boolean(resolved && resolved.item.harnesses.length > 1);
   const hasEffortOptions = Boolean(resolved && resolved.harness.efforts.length > 0);
   const hasSpeedOptions = Boolean(resolved && resolved.harness.supportsFastMode);
@@ -639,14 +673,19 @@ export function ModelPicker({
             className={`nara-model-subrow${selected ? ' is-selected' : ''}`}
             onClick={() => handleSelectHarness(h.id)}
           >
-            <span>{h.label}</span>
+            <span className="nara-model-subrow-label">
+              <span>{h.label}</span>
+              {h.contextWindowUnverified && (
+                <WindowUnverifiedHint label={t('modelPicker.windowUnverified')} size={12} />
+              )}
+            </span>
             {selected && <Check size={14} className="nara-popover-check" aria-hidden="true" />}
           </button>
         );
       });
     }
     if (submenu === 'effort') {
-      return resolved.harness.efforts.map((level) => {
+      return orderEffortsForDisplay(resolved.harness.efforts).map((level) => {
         const selected = resolved.effort === level;
         return (
           <button
@@ -732,6 +771,12 @@ export function ModelPicker({
             <span className="nara-model-detail-chip">
               <ModelSpeedIcon mode={activeSpeed} size={11} />
               <span>{speedLabel(activeSpeed, t)}</span>
+            </span>
+          )}
+          {activeHarness?.contextWindowUnverified && (
+            <span className="nara-model-detail-chip nara-model-detail-chip-muted">
+              <CircleAlert size={11} aria-hidden="true" />
+              <span>{t('modelPicker.windowUnverified')}</span>
             </span>
           )}
         </div>
@@ -1087,11 +1132,25 @@ export function ModelPicker({
                                 onPointerEnter={(e) => openSubmenuOnHover('harness', e.pointerType)}
                                 onClick={() => toggleSubmenuOnClick('harness')}
                               >
-                                <span className="nara-model-option-label">
-                                  {t('newThread.optionHarness')}
+                                <span className="nara-model-option-head">
+                                  <span className="nara-model-option-label">
+                                    {t('newThread.optionHarness')}
+                                  </span>
+                                  {resolvedWindowUnverifiedLabel && (
+                                    <span className="nara-model-option-sub">
+                                      {resolvedWindowUnverifiedLabel}
+                                    </span>
+                                  )}
                                 </span>
                                 <span className="nara-model-option-value">
                                   <span>{resolved.harness.label}</span>
+                                  {resolvedWindowUnverifiedLabel && (
+                                    <WindowUnverifiedHint
+                                      label={resolvedWindowUnverifiedLabel}
+                                      size={12}
+                                      decorative
+                                    />
+                                  )}
                                   <ChevronRight size={13} aria-hidden="true" />
                                 </span>
                               </button>
@@ -1100,11 +1159,25 @@ export function ModelPicker({
                                 className="nara-model-option-row is-static"
                                 onMouseEnter={() => setActiveSubmenu(null)}
                               >
-                                <span className="nara-model-option-label">
-                                  {t('newThread.optionHarness')}
+                                <span className="nara-model-option-head">
+                                  <span className="nara-model-option-label">
+                                    {t('newThread.optionHarness')}
+                                  </span>
+                                  {resolvedWindowUnverifiedLabel && (
+                                    <span className="nara-model-option-sub">
+                                      {resolvedWindowUnverifiedLabel}
+                                    </span>
+                                  )}
                                 </span>
                                 <span className="nara-model-option-value">
                                   <span>{resolved.harness.label}</span>
+                                  {resolvedWindowUnverifiedLabel && (
+                                    <WindowUnverifiedHint
+                                      label={resolvedWindowUnverifiedLabel}
+                                      size={12}
+                                      decorative
+                                    />
+                                  )}
                                 </span>
                               </div>
                             )}

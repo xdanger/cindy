@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { REMOTE_RESOURCE_CHANGED_CHANNEL, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import { HISTORY_VIEW_CHANGED_CHANNEL, HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL } from '../historyView';
 import { bumpsThreadLiveVersion, decodeRemotePush, isRunnerMetaInvalidation, readRemotePush, resolveRemotePush } from './remoteEvents';
@@ -111,8 +111,37 @@ describe('remoteEvents', () => {
       attention: true,
       compactDetail: 'Approve',
       completionToken: 'tok',
+      lastActivityAtMs: undefined,
       orcaWorkerActivityHost: true,
     });
+
+    expect(
+      decodeRemotePush('dev-1', 'local-db:sessions:activity', {
+        sessionId: 's-1',
+        phase: 'error',
+        attention: true,
+        lastActivityAtMs: 1_700_000_000_000,
+      }),
+    ).toMatchObject({
+      kind: 'session-activity',
+      classified: 'error',
+      attention: true,
+      lastActivityAtMs: 1_700_000_000_000,
+    });
+
+    for (const invalid of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, '123', null]) {
+      expect(
+        decodeRemotePush('dev-1', 'local-db:sessions:activity', {
+          sessionId: 's-1',
+          phase: 'error',
+          attention: true,
+          lastActivityAtMs: invalid,
+        }),
+      ).toMatchObject({
+        kind: 'session-activity',
+        lastActivityAtMs: undefined,
+      });
+    }
 
     const sync = decodeRemotePush('dev-1', SESSION_SYNC_CHANNEL, {
       session: { id: 's-3' },
@@ -187,5 +216,47 @@ describe('remoteEvents', () => {
     expect(
       bumpsThreadLiveVersion(decodeRemotePush('dev-1', 'maker:event', { sessionId: 's-9', event: { type: 'text' } })),
     ).toBe(false);
+  });
+
+  it('preserves hostTurn on decoded maker:event envelopes', () => {
+    const envelope = {
+      deviceId: 'dev-1',
+      channel: 'maker:event',
+      payload: {
+        sessionId: 's-1',
+        event: { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 3 } },
+      },
+    };
+    const decoded = readRemotePush(envelope);
+    expect(decoded).toMatchObject({
+      kind: 'maker-event',
+      event: { type: 'status', hostTurn: { runtime: 'rt-1', seq: 3 } },
+    });
+    expect(structuredClone(envelope)).toEqual(envelope);
+    expect(JSON.parse(JSON.stringify(envelope))).toEqual(envelope);
+  });
+
+  it('shares the accepted hostTurn marker across distinct module instances via Symbol.for', async () => {
+    vi.resetModules();
+    const shellModule = await import('./remoteEvents');
+    vi.resetModules();
+    const uiModule = await import('./remoteEvents');
+    expect(shellModule).not.toBe(uiModule);
+
+    const envelope = {
+      deviceId: 'dev-1',
+      channel: 'maker:event',
+      payload: {
+        sessionId: 's-1',
+        event: { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 2 } },
+      },
+    };
+    const shellPush = shellModule.readRemotePush(envelope)!;
+    shellModule.markHostTurnPushAccepted(shellPush);
+    shellModule.markHostTurnPushAccepted(shellPush);
+    const uiPush = uiModule.readRemotePush(envelope)!;
+    expect(uiPush).toBe(shellPush);
+    expect(uiModule.isHostTurnPushAccepted(uiPush)).toBe(true);
+    expect(structuredClone(envelope)).toEqual(envelope);
   });
 });

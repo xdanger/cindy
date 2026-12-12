@@ -21,6 +21,7 @@ export default defineConfig({
           enabled: true,
           include: [
             '@tiptap/react',
+            'lucide-react',
             'use-sync-external-store/shim/index.js',
             'use-sync-external-store/shim/with-selector.js',
           ],

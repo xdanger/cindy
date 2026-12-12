@@ -22,14 +22,20 @@ import {
   useI18n,
   type MessageKey,
 } from '../i18n';
-import { ArchivedThreadLookupContext, KnownThreadLookupContext } from '../messageLinks';
+import {
+  ArchivedThreadLookupContext,
+  BuddyLookupContext,
+  KnownThreadLookupContext,
+} from '../messageLinks';
 import { BUILTIN_CINDY_BUDDY_ID } from '../net/buddies';
 import { resolveOrcaLeadThreadKeyForWorker } from '../orca';
 import { buildProjects, type ProjectSummary } from '../projects';
 import {
   isHashOnlyHref,
   resolveBuddyFromRoute,
+  resolveBuddyRouteThreadId,
   resolveInternalNaraLink,
+  type BuddySettingsSection,
   type InternalNaraLink,
   type SettingsSection,
   type StatusTab,
@@ -251,6 +257,14 @@ const SETTINGS_SECTION_LABEL_KEYS: Readonly<Record<SettingsSection, MessageKey>>
   shortcuts: 'settings.tab.shortcuts',
 };
 
+const BUDDY_SETTINGS_SECTION_LABEL_KEYS: Readonly<Record<BuddySettingsSection, MessageKey>> = {
+  profile: 'buddy.settings.tab.profile',
+  model: 'buddy.settings.tab.model',
+  memory: 'buddy.settings.tab.memory',
+  permissions: 'buddy.settings.tab.permissions',
+  lifecycle: 'buddy.settings.tab.lifecycle',
+};
+
 const UUID_PREFIX_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-/i;
 
 function shortEntityId(raw: string): string {
@@ -405,6 +419,7 @@ function describeInternalLink(
   target: InternalNaraLink,
   catalog: InternalLinkCatalog | null,
   resolveThread: (threadId: string) => ResolvedInternalThread | undefined,
+  resolveBuddy: (buddyId: string) => BuddyProfile | undefined,
   isArchived: (threadId: string) => boolean,
   t: (key: MessageKey) => string,
 ): InternalLinkPresentation {
@@ -462,20 +477,28 @@ function describeInternalLink(
       };
     }
     case 'buddy': {
-      const buddy = catalog?.lookupBuddy(route.buddyId);
+      const buddy = resolveBuddy(route.buddyId);
       if (route.threadId) {
-        const parsed = parseThreadKey(route.threadId);
+        const effectiveThreadId = buddy
+          ? resolveBuddyRouteThreadId(route.buddyId, route.threadId, buddy)
+          : route.threadId;
+        const parsed = parseThreadKey(effectiveThreadId);
         const { entry, workerThread, status } = resolveThreadTarget(
-          { threadId: route.threadId, workerId: route.workerId },
+          { threadId: effectiveThreadId, workerId: route.workerId },
           resolveThread,
           catalog,
           isArchived,
         );
         const label = entry
           ? formatThreadDisplayTitle(entry.thread.title, t)
-          : shortEntityId(parsed?.sessionId ?? route.threadId);
+          : shortEntityId(parsed?.sessionId ?? effectiveThreadId);
         const meta = formatThreadMeta(
-          { threadId: route.threadId, tabId: route.tabId, line: route.line, workerId: route.workerId },
+          {
+            threadId: effectiveThreadId,
+            tabId: route.tabId,
+            line: route.line,
+            workerId: route.workerId,
+          },
           workerThread,
           catalog,
           t,
@@ -522,6 +545,31 @@ function describeInternalLink(
         label,
         meta: null,
         tooltip: buildTooltip(label, null, fallback, parsed?.executorId),
+        fallback,
+      };
+    }
+    case 'buddy-settings': {
+      const buddy = resolveBuddy(route.buddyId);
+      const buddyIcon = buddy ? (
+        <span className="nara-internal-link-icon is-avatar" aria-hidden="true">
+          <BuddyAvatar buddy={buddy} size={15} />
+        </span>
+      ) : null;
+      const isBuiltinCindy =
+        route.buddyId === BUILTIN_CINDY_BUDDY_ID || route.buddyId === 'cindy';
+      const parsed = parseThreadKey(route.buddyId);
+      const label =
+        buddy?.name.trim() || (isBuiltinCindy ? 'Cindy' : shortEntityId(parsed?.sessionId ?? route.buddyId));
+      const fallback = !buddy && !isBuiltinCindy;
+      const hasExplicitSection = segments[segments.length - 1]?.toLowerCase() !== 'settings';
+      const meta = hasExplicitSection
+        ? t(BUDDY_SETTINGS_SECTION_LABEL_KEYS[route.section])
+        : t('settings.title');
+      return {
+        icon: buddyIcon ?? renderGlyph(<Settings size={13} strokeWidth={1.85} />),
+        label,
+        meta,
+        tooltip: buildTooltip(label, meta, fallback, route.deviceId ?? parsed?.executorId),
         fallback,
       };
     }
@@ -662,6 +710,7 @@ function InternalLinkChip({
   const { t } = useI18n();
   const catalog = useContext(InternalLinkCatalogContext);
   const lookupKnownThread = useContext(KnownThreadLookupContext);
+  const buddies = useContext(BuddyLookupContext);
   const isArchived = useContext(ArchivedThreadLookupContext);
 
   const resolveThread = (threadId: string): ResolvedInternalThread | undefined => {
@@ -671,7 +720,18 @@ function InternalLinkChip({
     return known ? { thread: known, live: true } : undefined;
   };
 
-  const presentation = describeInternalLink(href, target, catalog, resolveThread, isArchived, t);
+  const resolveBuddy = (buddyId: string): BuddyProfile | undefined =>
+    catalog?.lookupBuddy(buddyId) ?? resolveBuddyFromRoute(buddyId, buddies) ?? undefined;
+
+  const presentation = describeInternalLink(
+    href,
+    target,
+    catalog,
+    resolveThread,
+    resolveBuddy,
+    isArchived,
+    t,
+  );
 
   return (
     <NaraLink

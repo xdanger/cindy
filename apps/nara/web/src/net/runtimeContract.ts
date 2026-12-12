@@ -63,7 +63,7 @@ import type {
 } from './localCache';
 import type { ProviderUsageDeviceRead } from './providerUsageRead';
 import type { TabLeadershipState } from './tabLeader';
-import type { ThreadLiveSnapshot } from './threadLiveState';
+import type { ThreadHostTurnState, ThreadLiveSnapshot } from './threadLiveState';
 
 export interface BrowserControllerEvent {
   type:
@@ -72,6 +72,7 @@ export interface BrowserControllerEvent {
     | 'presence'
     | 'devices'
     | 'remote-push'
+    | 'link-accept'
     | 'link-closed'
     | 'log'
     | 'compat-legacy-online';
@@ -115,6 +116,7 @@ export type NaraRuntimeEvent =
     }
   | { type: 'thread-live-state'; data: ThreadLiveSnapshot }
   | { type: 'thread-live-generation-cleared'; data: { threadIds: string[] } }
+  | { type: 'thread-error-attention-expired'; data: { threadIds: string[] } }
   | { type: 'threads-changed'; data: { reason: string; threadId?: string } }
   | {
       type: 'orca-workers-changed';
@@ -163,6 +165,7 @@ export function isAccountScopeTarget(value: unknown): value is AccountScopeTarge
 export interface FullSyncStatePayload {
   state: AppStateResponse;
   liveSnapshots: ThreadLiveSnapshot[];
+  hostTurns?: Array<[string, ThreadHostTurnState]>;
   deviceConfigs: Array<[string, DeviceConfigSnapshot]>;
   pendingCreations: Record<string, PendingThreadCreation>;
   cachedRunners: RunnerDevice[];

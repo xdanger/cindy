@@ -631,8 +631,8 @@ describe('Thread list keyboard navigation', () => {
     }
   });
 
-  it('supports ArrowDown/ArrowUp/j/k focus movement in BuddySidebar thread lists', () => {
-    const buddy: BuddyProfile = {
+  it('supports ArrowDown/ArrowUp/j/k focus movement in BuddySidebar buddy lists', () => {
+    const cindy: BuddyProfile = {
       id: 'buddy:cindy',
       botId: 'cindy',
       executorId: 'mac-1',
@@ -645,27 +645,45 @@ describe('Thread list keyboard navigation', () => {
       status: 'active',
       canonicalSessionId: 'b-main',
       canonicalThreadId: 'b-main',
-      sessionIds: ['b-main', 'b-side'],
+      sessionIds: ['b-main'],
+      lastActivityAt: 3_000,
+      running: false,
+      needsYou: false,
+    };
+    const clara: BuddyProfile = {
+      id: 'mac-1::bot-clara',
+      botId: 'bot-clara',
+      executorId: 'mac-1',
+      executorName: 'siena',
+      executorOnline: true,
+      name: 'Clara',
+      description: null,
+      avatar: null,
+      avatarColor: null,
+      status: 'active',
+      canonicalSessionId: 'b-clara',
+      canonicalThreadId: 'b-clara',
+      sessionIds: ['b-clara'],
       lastActivityAt: 2_000,
       running: false,
       needsYou: false,
     };
     const threads = [
       makeThread({ id: 'b-main', title: 'Main', isBuddyThread: true, updatedAt: 3_000 }),
-      makeThread({ id: 'b-side', title: 'Side Topic', isBuddyThread: true, updatedAt: 2_000 }),
+      makeThread({ id: 'b-clara', title: 'Clara', isBuddyThread: true, updatedAt: 2_000 }),
     ];
-    const onSelectThread = vi.fn();
+    const onSelectBuddy = vi.fn();
 
     act(() => {
       root.render(
         <I18nProvider>
           <BuddySidebar
-            buddy={buddy}
+            buddies={[cindy, clara]}
             threads={threads}
-            selectedThreadId="b-main"
+            activeBuddyId="buddy:cindy"
             toggleSidebarShortcut="⌘B"
             onToggleSidebar={() => undefined}
-            onSelectThread={onSelectThread}
+            onSelectBuddy={onSelectBuddy}
           />
         </I18nProvider>,
       );
@@ -680,7 +698,7 @@ describe('Thread list keyboard navigation', () => {
 
     expect(dispatchKey(rows[1]!, 'k').defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(rows[0]);
-    expect(onSelectThread).not.toHaveBeenCalled();
+    expect(onSelectBuddy).not.toHaveBeenCalled();
   });
 
   // Basis: Threads list right-click takeover must intercept browser contextmenu on both rows and list whitespace while preserving native text editing context menu inside inline rename.
@@ -1410,6 +1428,101 @@ describe('Thread list keyboard navigation', () => {
       });
       expect(readPillCounts().needsCount).toBe(0);
       expect(countVisibleRows()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears an expired snooze badge and schedule filter row when the snooze deadline fires', () => {
+    vi.useFakeTimers();
+    try {
+      const baseNow = Date.UTC(2026, 11, 12, 12, 0, 0);
+      vi.setSystemTime(baseNow);
+      const snoozed = makeThread({
+        id: 'dev-a::snoozed-1',
+        title: 'Follow up later',
+        waitingOn: 'schedule',
+        snoozedUntil: new Date(baseNow + 5_000).toISOString(),
+        updatedAt: baseNow,
+      });
+      renderThreadSidebar({
+        threads: [snoozed],
+        filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+      });
+      expect(container.querySelector('.nara-thread-meta-icon')).not.toBeNull();
+      expect(container.querySelector('.nara-thread-icon-wrap.scheduled-active')).not.toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(container.querySelector('.nara-thread-meta-icon')).toBeNull();
+      expect(container.querySelector('.nara-thread-icon-wrap.scheduled-active')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows simplified worker model and effort on hover only when reachable and omits null folders', () => {
+    vi.useFakeTimers();
+    try {
+      const onlineWorker = makeThread({
+        id: 'dev-a::worker-1',
+        sessionId: 'worker-1',
+        title: 'Worker · reviewer',
+        orcaRole: 'worker',
+        model: 'anthropic/claude-sonnet-4',
+        effort: 'high',
+        workingDir: null,
+        projectDir: null,
+        projectName: null,
+      });
+      const offlineWorker = makeThread({
+        id: 'dev-b::worker-2',
+        sessionId: 'worker-2',
+        executorId: 'dev-b',
+        executorName: 'mini',
+        executorOnline: false,
+        orcaWorkerState: 'unreachable',
+        title: 'Worker · tester',
+        orcaRole: 'worker',
+        model: 'openai/gpt-5',
+        effort: 'medium',
+        workingDir: null,
+        projectDir: null,
+        projectName: null,
+      });
+      const lead = makeThread({
+        id: 'dev-a::lead-1',
+        sessionId: 'lead-1',
+        orcaRole: 'lead',
+        orcaWorkerCount: 2,
+        orcaWorkers: [onlineWorker, offlineWorker],
+      });
+      renderThreadSidebar({
+        threads: [lead],
+        filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+        onSelectWorker: vi.fn(),
+      });
+      const workerWraps = [...container.querySelectorAll<HTMLElement>('.nara-thread-child-wrap')];
+      act(() => {
+        workerWraps[0]!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+      });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      const onlineCardText = document.body.querySelector('.nara-thread-hover-card')?.textContent ?? '';
+      expect(onlineCardText).toContain('claude-sonnet-4\u00a0·\u00a0High');
+      expect(onlineCardText).not.toContain('Project');
+      expect(onlineCardText).not.toContain('Folder');
+
+      act(() => {
+        workerWraps[1]!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+      });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      const offlineCardText = document.body.querySelector('.nara-thread-hover-card')?.textContent ?? '';
+      expect(offlineCardText).not.toContain('gpt-5');
     } finally {
       vi.useRealTimers();
     }

@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { ChevronRight, CircleAlert, CloudOff, Coins, LogOut, Monitor, Sparkles, Wallet } from 'lucide-react';
+import { ChevronRight, CircleAlert, Clock, CloudOff, Coins, LogOut, Monitor, Sparkles, Wallet } from 'lucide-react';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { formatLocalizedList, formatLocalizedNumber, useI18n, type SupportedLocale } from '../i18n';
 import { modernLocaleOf } from '../i18n/locales';
@@ -101,7 +101,17 @@ function formatAgo(sinceMs: number, nowMs: number, locale: SupportedLocale): str
   }
 }
 
+function formatUpdatedAgo(updatedAtMs: number | null, nowMs: number, locale: SupportedLocale): string | null {
+  return updatedAtMs !== null && updatedAtMs > 0 ? formatAgo(updatedAtMs, nowMs, locale) : null;
+}
+
 function formatMoney(value: number, symbol: string, locale: SupportedLocale): string {
+  if (value > 0 && value < 0.01) {
+    return `<${symbol}${formatLocalizedNumber(0.01, locale, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+  }
   const digits = value >= 100 ? 0 : 2;
   return `${symbol}${formatLocalizedNumber(value, locale, {
     minimumFractionDigits: digits,
@@ -257,8 +267,19 @@ function WindowRow({ window, nowMs }: { window: UsageWindow; nowMs: number }) {
 }
 
 /** Everything read about one account: each window with its pace, then where it is signed in. */
-function AccountDetail({ account, nowMs, id }: { account: UsageAccount; nowMs: number; id: string }) {
+function AccountDetail({
+  account,
+  nowMs,
+  id,
+  showUpdatedAt = true,
+}: {
+  account: UsageAccount;
+  nowMs: number;
+  id: string;
+  showUpdatedAt?: boolean;
+}) {
   const { t, locale } = useI18n();
+  const updatedAgo = showUpdatedAt ? formatUpdatedAgo(account.updatedAtMs, nowMs, locale) : null;
   const deviceNames = formatLocalizedList(
     account.devices.map((device) => device.name),
     locale,
@@ -281,6 +302,12 @@ function AccountDetail({ account, nowMs, id }: { account: UsageAccount; nowMs: n
           <span className="nara-usage-fact error">
             <CircleAlert size={11} aria-hidden="true" />
             <span>{t('usage.status.limited')}</span>
+          </span>
+        )}
+        {updatedAgo && (
+          <span className="nara-usage-fact" title={formatDateTime(account.updatedAtMs!, locale)}>
+            <Clock size={11} aria-hidden="true" />
+            <span>{t('usage.updatedAt', { time: updatedAgo })}</span>
           </span>
         )}
         <span className="nara-usage-fact" title={deviceNames}>
@@ -325,20 +352,29 @@ function AccountRow({
   const sub = [account.label, account.identity].filter(Boolean).join(' · ');
   const name = member ? sub || account.brand : account.brand;
   const spokenName = member || !sub ? name : `${account.brand} · ${sub}`;
+  const timedOut = account.usageRefreshTimedOut === true && !line.stale;
+  const showFallbackTimeout = timedOut && remaining !== null;
+  const updatedAgo = formatUpdatedAgo(account.updatedAtMs, nowMs, locale);
+  const timedOutText = t('usage.status.timedOut');
+  const timedOutLabel = updatedAgo ? `${timedOutText} · ${t('usage.updatedAt', { time: updatedAgo })}` : timedOutText;
+  const ago = line.stale ? formatAgo(account.lastSeenAtMs!, nowMs, locale) : null;
   const reason =
     remaining !== null
       ? null
       : account.status === 'signed-out'
         ? t('usage.status.signedOut')
-        : t('usage.status.unavailable');
-  const ago = line.stale ? formatAgo(account.lastSeenAtMs!, nowMs, locale) : null;
+        : ago
+          ? `${t('usage.status.unavailable')} · ${ago}`
+          : timedOut
+            ? timedOutText
+            : t('usage.status.unavailable');
   const resetsAtMs = window?.resetsAtMs ?? null;
   const detailId = `nara-usage-detail-${account.id}`;
   return (
     <>
       <button
         type="button"
-        className={`nara-usage-line nara-usage-account ${line.level} ${member ? 'member' : ''} ${line.low ? 'low' : ''} ${line.stale ? 'stale' : ''}`}
+        className={`nara-usage-line nara-usage-account ${line.level} ${member ? 'member' : ''} ${line.low ? 'low' : ''} ${line.stale ? 'stale' : ''} ${showFallbackTimeout ? 'timed-out' : ''}`}
         aria-expanded={open}
         aria-controls={detailId}
         aria-label={
@@ -351,6 +387,7 @@ function AccountRow({
                   : resetsAtMs !== null && resetsAtMs > nowMs
                     ? [t('usage.resetsIn', { time: formatCountdown(resetsAtMs - nowMs, t, locale) })]
                     : []),
+                ...(showFallbackTimeout ? [timedOutLabel] : []),
                 ...(account.running > 0 ? [t('usage.running', { count: account.running })] : []),
               ].join(', ')
         }
@@ -373,6 +410,10 @@ function AccountRow({
           <span className="nara-usage-reason">
             {account.status === 'signed-out' ? (
               <LogOut size={12} aria-hidden="true" />
+            ) : ago ? (
+              <CloudOff size={12} aria-hidden="true" />
+            ) : timedOut ? (
+              <Clock size={12} aria-hidden="true" />
             ) : (
               <CircleAlert size={12} aria-hidden="true" />
             )}
@@ -398,8 +439,17 @@ function AccountRow({
           </>
         )}
         <ChevronRight className="nara-usage-chevron" size={13} aria-hidden="true" />
+        {showFallbackTimeout && (
+          <span
+            className="nara-usage-freshness"
+            title={updatedAgo ? formatDateTime(account.updatedAtMs!, locale) : undefined}
+          >
+            <Clock size={10} aria-hidden="true" />
+            <span>{timedOutLabel}</span>
+          </span>
+        )}
       </button>
-      {open && <AccountDetail account={account} nowMs={nowMs} id={detailId} />}
+      {open && <AccountDetail account={account} nowMs={nowMs} id={detailId} showUpdatedAt={!showFallbackTimeout} />}
     </>
   );
 }
@@ -562,8 +612,6 @@ function UsageHistory({
   const [hovered, setHovered] = useState<number | null>(null);
   const days = overview.days;
   const lastIndex = days.length - 1;
-  const shownIndex = hovered !== null && hovered <= lastIndex ? hovered : lastIndex;
-  const shown = days[shownIndex]!;
   const symbol = overview.moneySymbol;
 
   const stats = useMemo(() => {
@@ -576,17 +624,27 @@ function UsageHistory({
       average: total / days.length,
     };
   }, [days]);
+  const shownIndex = stats.max > 0 && hovered !== null && hovered <= lastIndex ? hovered : lastIndex;
+  const shown = days[shownIndex]!;
   const today = days[lastIndex]!;
   // The last day is the runner's "today" only while the summary is current: one kept from a
   // runner that has since gone quiet turns into yesterday's at midnight.
   const stale = nowMs - overview.generatedAtMs > OVERVIEW_STALE_MS;
   const latestLabel =
     !stale || today.day === localIsoDay(nowMs) ? t('usage.history.today') : formatDay(today.day, locale);
+  const todayValue = dayValue(today);
   const anyUnpriced = days.some((day) => day.unpriced);
-  // Unpriced plugin-engine usage makes an amount a lower bound.
-  const atLeast = (amount: string, unpriced: boolean | undefined) => (unpriced ? `${amount}+` : amount);
-  // A harness nobody used in the period has no bars to key.
-  const harnesses = USAGE_HARNESSES.filter((harness) => days.some((day) => day.value[harness] > 0));
+  const anyAcpQuote = days.some((day) => day.hasAcpQuote);
+  const isNoEstimate = (value: number, unpriced: boolean | undefined, hasQuote: boolean | undefined) =>
+    value === 0 && Boolean(unpriced) && !hasQuote;
+  const formatEstimate = (value: number, unpriced: boolean | undefined, hasQuote: boolean | undefined) => {
+    if (isNoEstimate(value, unpriced, hasQuote)) return t('usage.history.noEstimate');
+    const amount = formatMoney(value, symbol, locale);
+    return unpriced ? `${amount}+` : amount;
+  };
+  const harnesses = USAGE_HARNESSES.filter((harness) =>
+    days.some((day) => day.value[harness] > 0 || (harness === 'acp' && (day.hasAcpTokens || day.unpriced))),
+  );
   const models = overview.models.slice(0, TOP_MODELS);
   const topTokens = models[0]?.tokens ?? 0;
   const tokensText = (count: number) => t('messageActionBar.turnTokens', { tokens: formatCompactTokens(Math.round(count)) });
@@ -624,22 +682,22 @@ function UsageHistory({
       <div className="nara-usage-stats">
         <div className="nara-usage-stat">
           <span className="nara-usage-stat-label">{latestLabel}</span>
-          <span className="nara-usage-stat-value">
-            {atLeast(formatMoney(dayValue(today), symbol, locale), today.unpriced)}
+          <span className={`nara-usage-stat-value ${isNoEstimate(todayValue, today.unpriced, today.hasAcpQuote) ? 'muted' : ''}`}>
+            {formatEstimate(todayValue, today.unpriced, today.hasAcpQuote)}
           </span>
           <span className="nara-usage-stat-sub">{tokensText(today.tokens)}</span>
         </div>
         <div className="nara-usage-stat">
           <span className="nara-usage-stat-label">{t('usage.history.average')}</span>
-          <span className="nara-usage-stat-value">
-            {atLeast(formatMoney(stats.average, symbol, locale), anyUnpriced)}
+          <span className={`nara-usage-stat-value ${isNoEstimate(stats.average, anyUnpriced, anyAcpQuote) ? 'muted' : ''}`}>
+            {formatEstimate(stats.average, anyUnpriced, anyAcpQuote)}
           </span>
           <span className="nara-usage-stat-sub">{tokensText(stats.tokens / days.length)}</span>
         </div>
         <div className="nara-usage-stat">
           <span className="nara-usage-stat-label">{t('usage.history.total')}</span>
-          <span className="nara-usage-stat-value">
-            {atLeast(formatMoney(stats.total, symbol, locale), anyUnpriced)}
+          <span className={`nara-usage-stat-value ${isNoEstimate(stats.total, anyUnpriced, anyAcpQuote) ? 'muted' : ''}`}>
+            {formatEstimate(stats.total, anyUnpriced, anyAcpQuote)}
           </span>
           <span className="nara-usage-stat-sub">
             {stats.paid > 0
@@ -649,71 +707,71 @@ function UsageHistory({
         </div>
       </div>
 
-      {stats.max > 0 && (
-        <>
-          <div className="nara-usage-readout" aria-live="off">
-            <span className="nara-usage-readout-day">
-              {shownIndex === lastIndex ? latestLabel : formatDay(shown.day, locale)}
-            </span>
-            {harnesses.map((harness) => (
-              <span key={harness} className="nara-usage-key">
-                <span className={`nara-usage-swatch ${harness}`} aria-hidden="true" />
-                <span className="nara-usage-key-name">{HARNESS_NAMES[harness]}</span>
-                <span className="nara-usage-key-value">
-                  {atLeast(formatMoney(shown.value[harness], symbol, locale), harness === 'acp' && shown.unpriced)}
-                </span>
+      {harnesses.length > 0 && (
+        <div className="nara-usage-readout" aria-live="off">
+          <span className="nara-usage-readout-day">
+            {shownIndex === lastIndex ? latestLabel : formatDay(shown.day, locale)}
+          </span>
+          {harnesses.map((harness) => (
+            <span key={harness} className="nara-usage-key">
+              <span className={`nara-usage-swatch ${harness}`} aria-hidden="true" />
+              <span className="nara-usage-key-name">{HARNESS_NAMES[harness]}</span>
+              <span className="nara-usage-key-value">
+                {harness === 'acp'
+                  ? formatEstimate(shown.value.acp, shown.unpriced, shown.hasAcpQuote)
+                  : formatMoney(shown.value[harness], symbol, locale)}
               </span>
-            ))}
-          </div>
+            </span>
+          ))}
+        </div>
+      )}
 
+      {stats.max > 0 && (
+        <div
+          className={`nara-usage-chart ${hovered !== null ? 'scrubbing' : ''}`}
+          role="group"
+          aria-label={t('usage.history.chartAria')}
+        >
+          <span className="nara-usage-chart-peak">{formatMoney(stats.max, symbol, locale)}</span>
           <div
-            className={`nara-usage-chart ${hovered !== null ? 'scrubbing' : ''}`}
-            role="group"
-            aria-label={t('usage.history.chartAria')}
+            className="nara-usage-chart-plot"
+            onPointerDown={scrub}
+            onPointerMove={scrub}
+            onPointerLeave={(event) => {
+              if (event.pointerType === 'mouse') setHovered(null);
+            }}
           >
-            <span className="nara-usage-chart-peak">{formatMoney(stats.max, symbol, locale)}</span>
-            <div
-              className="nara-usage-chart-plot"
-              onPointerDown={scrub}
-              onPointerMove={scrub}
-              onPointerLeave={(event) => {
-                // A finger lifting keeps its day selected; a mouse leaving returns to today.
-                if (event.pointerType === 'mouse') setHovered(null);
-              }}
-            >
-              {days.map((day, index) => {
-                const value = dayValue(day);
-                return (
-                  <button
-                    key={day.day}
-                    type="button"
-                    className={`nara-usage-col ${index === shownIndex && hovered !== null ? 'active' : ''}`}
-                    aria-label={`${formatDay(day.day, locale)}: ${atLeast(formatMoney(value, symbol, locale), day.unpriced)}, ${tokensText(day.tokens)}`}
-                    onFocus={() => setHovered(index)}
-                    onBlur={() => setHovered((current) => (current === index ? null : current))}
-                  >
-                    <span className="nara-usage-bar" style={{ height: `${(value / stats.max) * 100}%` }}>
-                      {harnesses.map((harness) =>
-                        day.value[harness] > 0 ? (
-                          <span
-                            key={harness}
-                            className={`nara-usage-seg ${harness}`}
-                            // Shares of the day, so a total under one unit still fills its bar.
-                            style={{ flexGrow: day.value[harness] / value }}
-                          />
-                        ) : null,
-                      )}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="nara-usage-chart-axis" aria-hidden="true">
-              <span>{formatDay(days[0]!.day, locale)}</span>
-              <span>{latestLabel}</span>
-            </div>
+            {days.map((day, index) => {
+              const value = dayValue(day);
+              return (
+                <button
+                  key={day.day}
+                  type="button"
+                  className={`nara-usage-col ${index === shownIndex && hovered !== null ? 'active' : ''}`}
+                  aria-label={`${formatDay(day.day, locale)}: ${formatEstimate(value, day.unpriced, day.hasAcpQuote)}, ${tokensText(day.tokens)}`}
+                  onFocus={() => setHovered(index)}
+                  onBlur={() => setHovered((current) => (current === index ? null : current))}
+                >
+                  <span className="nara-usage-bar" style={{ height: `${(value / stats.max) * 100}%` }}>
+                    {harnesses.map((harness) =>
+                      day.value[harness] > 0 ? (
+                        <span
+                          key={harness}
+                          className={`nara-usage-seg ${harness}`}
+                          style={{ flexGrow: day.value[harness] / value }}
+                        />
+                      ) : null,
+                    )}
+                  </span>
+                </button>
+              );
+            })}
           </div>
-        </>
+          <div className="nara-usage-chart-axis" aria-hidden="true">
+            <span>{formatDay(days[0]!.day, locale)}</span>
+            <span>{latestLabel}</span>
+          </div>
+        </div>
       )}
 
       {models.length > 0 && (

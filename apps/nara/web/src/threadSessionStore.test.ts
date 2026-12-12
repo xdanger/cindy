@@ -17,6 +17,7 @@ vi.hoisted(() => {
 });
 
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { withToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 import {
   HISTORY_VIEW_CHANGED_CHANNEL,
   HISTORY_VIEW_VERSION,
@@ -24,6 +25,7 @@ import {
   HISTORY_WORK_ROLE,
 } from './historyView';
 import { ReadReceiptGate } from './readReceipt';
+import { decodeRemotePush, markHostTurnPushAccepted } from './net/remoteEvents';
 import { EMPTY_STREAMING } from './streamingReconcile';
 import {
   SessionModelFieldRevisions,
@@ -723,5 +725,166 @@ describe('ThreadSessionStore', () => {
       rafSpy.mockRestore();
       cancelSpy.mockRestore();
     }
+  });
+
+  it('replaces a held tool_result when a same-id process-media rebroadcast arrives and refreshes when folded', () => {
+    const posterA = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const posterB = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const enrichedOne = withToolProcessMedia('Generated poster', [{ kind: 'image', url: posterA }]);
+    const enrichedTwo = withToolProcessMedia('Generated poster', [
+      { kind: 'image', url: posterA },
+      { kind: 'image', url: posterB },
+    ]);
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    const cb = makeCallbacks();
+
+    const pushResult = (message: RawMessage) =>
+      store.applyRemotePush(
+        {
+          deviceId: 'dev-1',
+          channel: 'local-db:messages:created',
+          payload: { sessionId: 's-1', message },
+        },
+        cb,
+      );
+
+    pushResult({ id: 'tr-1', clientId: 'c-tr-1', role: 'tool_result', toolUseId: 'g1', content: 'Generated poster' });
+    pushResult({ id: 'tr-1', clientId: 'c-tr-1', role: 'tool_result', toolUseId: 'g1', content: enrichedOne });
+    expect(store.getSnapshot().messages).toHaveLength(1);
+    expect(store.getSnapshot().messages[0]?.content).toBe(enrichedOne);
+
+    pushResult({ id: 'tr-1', clientId: 'c-tr-1', role: 'tool_result', toolUseId: 'g1', content: 'Generated poster' });
+    expect(store.getSnapshot().messages[0]?.content).toBe(enrichedOne);
+
+    const sameCountSummary = withToolProcessMedia('Short summary', [{ kind: 'image', url: posterA }]);
+    pushResult({ id: 'tr-1', clientId: 'c-tr-1', role: 'tool_result', toolUseId: 'g1', content: sameCountSummary });
+    expect(store.getSnapshot().messages[0]?.content).toBe(enrichedOne);
+
+    pushResult({ id: 'tr-1', clientId: 'c-tr-1', role: 'tool_result', toolUseId: 'g1', content: enrichedTwo });
+    expect(store.getSnapshot().messages[0]?.content).toBe(enrichedTwo);
+    expect(cb.onScheduleCoalescedRefresh).not.toHaveBeenCalled();
+
+    store.setMessages([
+      {
+        id: 'hw-1',
+        role: HISTORY_WORK_ROLE,
+        content: {
+          kind: 'history_work',
+          key: 'w-1',
+          summary: {
+            firstMessageId: 'tr-folded',
+            lastMessageId: 'tr-folded',
+            revision: 'r-1',
+            messageCount: 1,
+            toolCount: 1,
+            startedAtMs: 1_700_000_001_000,
+            endedAtMs: 1_700_000_002_000,
+          },
+        },
+      } as RawMessage,
+    ]);
+    pushResult({ id: 'tr-folded', role: 'tool_result', toolUseId: 'g2', content: enrichedOne });
+    expect(cb.onScheduleCoalescedRefresh).toHaveBeenCalledWith('dev-1::s-1', 'tool-process-media');
+
+    cb.onScheduleCoalescedRefresh.mockClear();
+    pushResult({
+      id: 'tr-interior',
+      role: 'tool_result',
+      toolUseId: 'g3',
+      content: enrichedOne,
+      createdAt: 1_700_000_001_500,
+    });
+    expect(store.getSnapshot().messages).toHaveLength(1);
+    expect(cb.onScheduleCoalescedRefresh).toHaveBeenCalledWith('dev-1::s-1', 'tool-process-media');
+
+    cb.onScheduleCoalescedRefresh.mockClear();
+    pushResult({
+      id: 'tr-after-fold',
+      role: 'tool_result',
+      toolUseId: 'g4',
+      content: enrichedOne,
+      createdAt: 1_700_000_003_000,
+    });
+    expect(store.getSnapshot().messages).toHaveLength(2);
+    expect(cb.onScheduleCoalescedRefresh).toHaveBeenCalledWith('dev-1::s-1', 'tool-process-media');
+  });
+
+  it('ignores stale maker:event turn transitions without clearing plan rewrites or settling', () => {
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    const onTurnSettled = vi.fn();
+    const cb = makeCallbacks({ markIdleOnTurnStop: true, onTurnSettled });
+    const send = (event: Record<string, unknown>) =>
+      store.applyRemotePush({ deviceId: 'dev-1', channel: 'maker:event', payload: { sessionId: 's-1', event } }, cb);
+
+    expect(send({ type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 2 } })).toBe(true);
+    expect(send({ type: 'tool_use', data: { name: 'update_plan', toolUseId: 'plan-1', input: { plan: [] } } })).toBe(true);
+    store.applyInputProjection('dev-1::s-1', {
+      pendingQueue: [],
+      queuePaused: false,
+      turnInProgress: true,
+      error: null,
+      errorRetryText: null,
+      queueSnapshot: { host: 'h1', sequence: 1 },
+    });
+    const liveRev = store.liveRevision;
+    const freshRev = store.freshRevision;
+
+    expect(send({ type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 1 } })).toBe(false);
+    expect(send({ type: 'status', data: { isRunning: false }, hostTurn: { runtime: 'rt-1', seq: 1 } })).toBe(false);
+    expect(send({ type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } })).toBe(false);
+    expect(send({ type: 'error', data: { message: 'old', isTerminal: true }, hostTurn: { runtime: 'rt-1', seq: 1 } })).toBe(false);
+    expect(store.liveRevision).toBe(liveRev);
+    expect(store.freshRevision).toBe(freshRev);
+    expect(store.livePlanRewrites).toHaveLength(1);
+    expect(store.getSnapshot().inputProjection?.turnInProgress).toBe(true);
+    expect(cb.onClearAwaitingTurnStart).not.toHaveBeenCalled();
+    expect(onTurnSettled).not.toHaveBeenCalled();
+    expect(cb.onReloadMessages).not.toHaveBeenCalled();
+
+    expect(send({ type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-2', seq: 1 } })).toBe(true);
+    expect(send({ type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 2 } })).toBe(false);
+    expect(onTurnSettled).not.toHaveBeenCalled();
+
+    expect(send({ type: 'done', data: {}, hostTurn: { runtime: 'rt-2', seq: 1 } })).toBe(true);
+    expect(store.livePlanRewrites).toHaveLength(0);
+    expect(store.getSnapshot().inputProjection?.turnInProgress).toBe(false);
+    expect(cb.onClearAwaitingTurnStart).toHaveBeenCalledTimes(1);
+    expect(onTurnSettled).toHaveBeenCalledWith('dev-1::s-1', 'maker:done');
+  });
+
+  it('forgets host turn state on thread change or deletion and honors runtime-accepted pushes', () => {
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    const onTurnSettled = vi.fn();
+    const cb = makeCallbacks({ onTurnSettled });
+    const send = (event: Record<string, unknown>) =>
+      store.applyRemotePush({ deviceId: 'dev-1', channel: 'maker:event', payload: { sessionId: 's-1', event } }, cb);
+
+    send({ type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 3 } });
+    store.setTargetThreadIdSilently('dev-1::s-1');
+    expect(send({ type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } })).toBe(false);
+
+    const acceptedPush = decodeRemotePush('dev-1', 'maker:event', {
+      sessionId: 's-1',
+      event: { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } },
+    });
+    markHostTurnPushAccepted(acceptedPush);
+    expect(store.applyRemotePush(acceptedPush, cb)).toBe(true);
+    expect(onTurnSettled).toHaveBeenCalledTimes(1);
+
+    store.setThreadId('dev-1::s-2');
+    store.setThreadId('dev-1::s-1');
+    expect(send({ type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } })).toBe(true);
+    expect(onTurnSettled).toHaveBeenCalledTimes(2);
+
+    send({ type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 4 } });
+    store.applyRemotePush(
+      { deviceId: 'dev-1', channel: 'local-db:sessions:patched', payload: { sessionId: 's-1', patch: { status: 'deleted' } } },
+      cb,
+    );
+    expect(send({ type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } })).toBe(true);
+    expect(onTurnSettled).toHaveBeenCalledTimes(3);
   });
 });

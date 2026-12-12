@@ -211,7 +211,7 @@ export function mergeSlashCommands(
 export function filterSlashCommands(
   commands: readonly NaraSlashCommand[],
   query: string,
-  limit = 25,
+  limit: number | 'all' = 25,
 ): NaraSlashCommand[] {
   const q = query.trim().toLowerCase();
   const rankOf = (text: string): number => {
@@ -241,7 +241,7 @@ export function filterSlashCommands(
     )
     .map((entry) => entry.command);
 
-  return filtered.length > limit ? filtered.slice(0, limit) : filtered;
+  return limit === 'all' ? filtered : filtered.slice(0, Math.max(0, limit));
 }
 
 /**
