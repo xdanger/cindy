@@ -770,6 +770,8 @@ const es: MessageCatalog = {
   'status.transport.deviceRemoved': 'Dispositivo eliminado',
   'status.deviceRemoved.notice': 'Este navegador fue eliminado de tu cuenta.',
   'status.deviceRemoved.partialNotice': 'Retransmisión reconectada; el cifrado de Agent-Net requiere otro intento.',
+  'status.deviceRemoved.reenrollmentNotice': 'La identidad de Agent-Net no coincide con la nube. Vuelve a unirte o cierra todas las pestañas, elimina este navegador en Mis dispositivos desde otro dispositivo y vuelve a abrirlo.',
+  'status.deviceRemoved.rejoinRequiresRemoval': 'Aún hay una identidad anterior de Agent-Net activa. Cierra todas las pestañas, elimina este navegador en Mis dispositivos desde otro dispositivo y vuelve a abrirlo para unirte.',
   'status.deviceRemoved.rejoin': 'Volver a unir',
   'status.deviceRemoved.rejoining': 'Uniendo…',
   'status.deviceRemoved.unsupported': 'El servidor no admite volver a unir. Cierra sesión e inicia de nuevo.',

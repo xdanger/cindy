@@ -20,6 +20,7 @@ import type {
   LoadOlderThreadMessagesOptions,
   NaraRuntime,
   PeerThreadSubscriptionResult,
+  RejoinDeviceResult,
   RemoteMediaBlobResult,
   RemoteMediaRpcOptions,
   SaveExecutorComposerPrefsResult,
@@ -153,10 +154,7 @@ type CustomWireRpcSchema<TFullSync> = {
     [threadId: string, expectedTailRecoveryId?: string],
     ThreadInputProjection | null
   >;
-  rejoinDevice: RpcEndpoint<
-    [expectedScope?: AccountScopeTarget],
-    { agentNet: 'rejoined' | 'unavailable' }
-  >;
+  rejoinDevice: RpcEndpoint<[expectedScope?: AccountScopeTarget], RejoinDeviceResult>;
   publishPendingCreationsPatch: RpcEndpoint<
     [patch: Record<string, PendingThreadCreation | null>, senderTabId?: string],
     { ok: true }

@@ -770,6 +770,8 @@ const ko: MessageCatalog = {
   'status.transport.deviceRemoved': '기기 제거됨',
   'status.deviceRemoved.notice': '이 브라우저는 계정에서 제거되었습니다.',
   'status.deviceRemoved.partialNotice': '릴레이 연결은 복구되었지만 Agent-Net 암호화를 다시 시도해야 합니다.',
+  'status.deviceRemoved.reenrollmentNotice': 'Agent-Net 신원이 클라우드와 일치하지 않습니다. 다시 참여하거나 모든 탭을 닫고 다른 기기의 내 기기에서 이 브라우저를 제거한 뒤 다시 여세요.',
+  'status.deviceRemoved.rejoinRequiresRemoval': '이전 Agent-Net 신원이 아직 활성 상태입니다. 모든 탭을 닫고 다른 기기의 내 기기에서 이 브라우저를 제거한 뒤 다시 열어 참여하세요.',
   'status.deviceRemoved.rejoin': '다시 참여',
   'status.deviceRemoved.rejoining': '다시 참여 중…',
   'status.deviceRemoved.unsupported': '서버가 다시 참여를 지원하지 않습니다. 로그아웃 후 다시 로그인하세요.',

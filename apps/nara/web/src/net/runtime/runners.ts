@@ -1,4 +1,5 @@
 import type { BrowserRuntimeContext } from './context';
+import type { RejoinDeviceResult } from '../runtimeContract';
 import {
   USAGE_PROVIDER_LIST_TTL_MS,
   LIST_RUNNERS_RPC_TIMEOUT_MS,
@@ -182,7 +183,7 @@ export async function rejoinDevice(
         userId: string;
       },
   opts?: { signal?: AbortSignal },
-): Promise<{ agentNet: 'rejoined' | 'unavailable' }> {
+): Promise<RejoinDeviceResult> {
   const authState = runtime.getStateSnapshot().auth;
   const initiatingScope =
     expectedScope ??

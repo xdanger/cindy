@@ -770,6 +770,8 @@ const ja: MessageCatalog = {
   'status.transport.deviceRemoved': 'デバイス削除済み',
   'status.deviceRemoved.notice': 'このブラウザはアカウントから削除されました。',
   'status.deviceRemoved.partialNotice': 'リレー接続は回復しましたが、Agent-Net 暗号化の再試行が必要です。',
+  'status.deviceRemoved.reenrollmentNotice': 'Agent-Net ID がクラウドと一致しません。再参加するか、全タブを閉じて他デバイスの「マイデバイス」でこのブラウザを削除後に開き直してください。',
+  'status.deviceRemoved.rejoinRequiresRemoval': '古い Agent-Net ID が有効です。全タブを閉じて他デバイスの「マイデバイス」でこのブラウザを削除し、開き直して再参加してください。',
   'status.deviceRemoved.rejoin': '再参加',
   'status.deviceRemoved.rejoining': '再参加中…',
   'status.deviceRemoved.unsupported': 'サーバーが再参加に対応していません。サインアウトして再ログインしてください。',

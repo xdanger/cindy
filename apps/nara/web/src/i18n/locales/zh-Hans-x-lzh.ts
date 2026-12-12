@@ -770,6 +770,8 @@ const zhHansLzh: MessageCatalog = {
   'status.transport.deviceRemoved': '设备已除',
   'status.deviceRemoved.notice': '此浏览器已自账号除名。',
   'status.deviceRemoved.partialNotice': '中转已复，Agent-Net 密链尚待再试。',
+  'status.deviceRemoved.reenrollmentNotice': 'Agent-Net 身份与云端未合。可试复入，或尽闭诸页，于他器「我的设备」中移除此浏览器后再启。',
+  'status.deviceRemoved.rejoinRequiresRemoval': '云端尚存此浏览器旧籍。请先尽闭诸页，于他器「我的设备」中移除，再启而复入。',
   'status.deviceRemoved.rejoin': '复入',
   'status.deviceRemoved.rejoining': '复入中…',
   'status.deviceRemoved.unsupported': '服务端未支持复入，请退而重登。',
