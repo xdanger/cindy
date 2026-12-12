@@ -194,7 +194,7 @@ export function PluginPageView({
   const afterSeqRef = useRef(0);
   const deliverySeqRef = useRef(0);
   const guestReadyRef = useRef(false);
-  const pollInFlightRef = useRef(false);
+  const pollInFlightGenRef = useRef<number | null>(null);
   const consecutivePollFailuresRef = useRef(0);
   const autoRecoverCountRef = useRef(0);
   const [docVisible, setDocVisible] = useState(
@@ -488,7 +488,7 @@ export function PluginPageView({
       if (
         generationRef.current !== gen ||
         !guestReadyRef.current ||
-        pollInFlightRef.current ||
+        pollInFlightGenRef.current === gen ||
         hiddenOrCoveredRef.current ||
         hostCoveredRef.current
       ) {
@@ -497,7 +497,7 @@ export function PluginPageView({
       const activePageId = pageIdRef.current;
       const sandbox = sandboxRef.current;
       if (!activePageId || !sandbox) return;
-      pollInFlightRef.current = true;
+      pollInFlightGenRef.current = gen;
       try {
         const poll = await invokePluginAction<PluginPagePoll>(
           runnerId,
@@ -579,7 +579,9 @@ export function PluginPageView({
           );
         }
       } finally {
-        pollInFlightRef.current = false;
+        if (pollInFlightGenRef.current === gen) {
+          pollInFlightGenRef.current = null;
+        }
       }
     },
     [handleLeaseInvalidated, isForegroundInteractive, locale, pluginId, processNextIntent, runnerId],
@@ -707,7 +709,7 @@ export function PluginPageView({
     hostCoveredRef.current = false;
     afterSeqRef.current = 0;
     deliverySeqRef.current = 0;
-    pollInFlightRef.current = false;
+    pollInFlightGenRef.current = null;
     consecutivePollFailuresRef.current = 0;
     seenNoticesRef.current.clear();
     acknowledgedIntentIdsRef.current.clear();
@@ -823,6 +825,16 @@ export function PluginPageView({
           colorScheme: theme.theme,
           onError: (code) => {
             if (generationRef.current !== gen) return;
+            if (pollTimer !== null) {
+              window.clearInterval(pollTimer);
+              pollTimer = null;
+            }
+            stopThemeObserver?.();
+            stopThemeObserver = null;
+            guestReadyRef.current = false;
+            hostCoveredRef.current = false;
+            closeActive();
+            clearDialogs();
             setErrorCode(code);
             setPhase('error');
           },
@@ -1244,7 +1256,7 @@ export function PluginPageView({
         )}
 
         {(phase === 'loading' || phase === 'ready') && (
-          <div className="nara-plugin-page-frame-wrap">
+          <div className="nara-plugin-page-frame-wrap" data-plugin-sandbox-active="true">
             {phase === 'loading' && (
               <div className="nara-plugin-loading-overlay" role="status" aria-live="polite">
                 <span className="nara-working-light" aria-hidden="true" />
@@ -1252,7 +1264,7 @@ export function PluginPageView({
               </div>
             )}
             <iframe
-              key={`${runnerId}:${pluginId}:${surface}:${reloadNonce}`}
+              key={`${authScopeKey}:${runnerId}:${pluginId}:${surface}:${locale}:${runnerOnline ? 1 : 0}:${reloadNonce}`}
               ref={iframeRef}
               title={displayTitle}
               className={`nara-plugin-sandbox-iframe is-full${phase === 'ready' ? ' is-ready' : ''}`}

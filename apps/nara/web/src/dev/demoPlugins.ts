@@ -453,6 +453,80 @@ function buildFeishuPanelBundle(): Map<string, { mime: string; bytes: Uint8Array
   return new Map([['pages/panel.html', { mime: 'text/html', bytes: encodeFile(html) }]]);
 }
 
+function buildLinearSettingsBundle(): Map<string, { mime: string; bytes: Uint8Array }> {
+  const html = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><style>
+.wrap{padding:16px;display:flex;flex-direction:column;gap:12px}
+.row{display:flex;flex-direction:column;gap:5px}
+.inline{display:flex;align-items:center;justify-content:space-between;gap:10px}
+label{font-size:12px;font-weight:500;color:var(--text-secondary)}
+input[type="text"]{width:100%;height:34px;padding:0 10px;border-radius:8px;border:1px solid var(--border-default);background:var(--panel-bg);color:var(--text-primary);font-size:13px}
+button{height:32px;padding:0 12px;border-radius:8px;border:0;background:var(--accent-cta-bg);color:var(--accent-pure-cta-fg);font-size:12.5px;font-weight:500;cursor:pointer}
+.hint{font-size:12px;color:var(--text-tertiary)}
+</style></head>
+<body>
+<div class="wrap">
+  <div class="row">
+    <label for="teamKey">Linear Team Key</label>
+    <input id="teamKey" type="text" placeholder="ENG" />
+  </div>
+  <div class="inline">
+    <label for="syncCycle">Sync active sprint cycle status</label>
+    <input id="syncCycle" type="checkbox" />
+  </div>
+  <div class="inline">
+    <button id="save" type="button">Save Linear Settings</button>
+    <span id="state" class="hint"></span>
+  </div>
+</div>
+<script>
+(async()=>{
+ const t=document.getElementById('teamKey');
+ const c=document.getElementById('syncCycle');
+ const s=document.getElementById('state');
+ const res=await fetch('/kv');
+ const kv=await res.json();
+ t.value=kv.teamKey||'ENG';
+ c.checked=kv.syncCycle!==false;
+ document.getElementById('save').addEventListener('click',async()=>{
+  await fetch('/kv',{method:'PUT',body:JSON.stringify({teamKey:t.value.trim(),syncCycle:c.checked})});
+  s.textContent='Saved';
+  setTimeout(()=>{s.textContent='';},1800);
+ });
+})();
+</script>
+</body>
+</html>`;
+  return new Map([['settings/index.html', { mime: 'text/html', bytes: encodeFile(html) }]]);
+}
+
+function buildLinearMainViewBundle(): Map<string, { mime: string; bytes: Uint8Array }> {
+  const html = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><style>
+.wrap{padding:20px;display:flex;flex-direction:column;gap:12px;max-width:720px;margin:0 auto}
+h1{margin:0;font-size:16px;font-weight:600;color:var(--text-primary)}
+.sub{font-size:12.5px;color:var(--text-tertiary)}
+.card{padding:12px 14px;border-radius:10px;border:1px solid var(--border-default);background:var(--surface);display:flex;justify-content:space-between;align-items:center;gap:10px}
+.title{font-size:13px;font-weight:500;color:var(--text-primary)}
+.meta{font-size:12px;color:var(--text-tertiary);margin-top:2px}
+.pill{font-size:11px;padding:2px 8px;border-radius:999px;background:var(--surface-chip);color:var(--text-secondary)}
+</style></head>
+<body>
+<div class="wrap">
+  <div><h1>Linear · Cycle 24</h1><div class="sub">Active sprint issues synced from team ENG</div></div>
+  <div class="card"><div><div class="title">ENG-418 · Plugin full pages & settings webviews</div><div class="meta">In Progress · @alex</div></div><span class="pill">High</span></div>
+  <div class="card"><div><div class="title">ENG-412 · Sandbox origin CSP hardening</div><div class="meta">Done · @clara</div></div><span class="pill">Done</span></div>
+</div>
+<script>
+window.cindyMobile?.setNavigation(false,'Linear');
+</script>
+</body>
+</html>`;
+  return new Map([['pages/dashboard.html', { mime: 'text/html', bytes: encodeFile(html) }]]);
+}
+
 export function createDemoPluginsHost(opts?: {
   onCollectionChanged?: (deviceId: string) => void;
   region?: () => 'cn' | 'global';
@@ -620,11 +694,14 @@ export function createDemoPluginsHost(opts?: {
 
   const bundleFor = (pluginId: string, surface: 'mainView' | 'panel' | 'settings') => {
     if (surface === 'settings') {
-      return pluginId === 'cindy-feishu' ? buildFeishuSettingsBundle() : buildGithubSettingsBundle();
+      if (pluginId === 'cindy-feishu') return buildFeishuSettingsBundle();
+      if (pluginId === 'cindy-linear') return buildLinearSettingsBundle();
+      return buildGithubSettingsBundle();
     }
     if (surface === 'panel') {
       return pluginId === 'cindy-feishu' ? buildFeishuPanelBundle() : buildGithubPanelBundle();
     }
+    if (pluginId === 'cindy-linear') return buildLinearMainViewBundle();
     return buildGithubMainViewBundle();
   };
 

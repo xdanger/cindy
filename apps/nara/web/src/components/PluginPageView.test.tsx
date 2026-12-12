@@ -4,7 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunnerDevice } from '../types';
 import { createDemoPluginsHost } from '../dev/demoPlugins';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, loadLocaleCatalog, useI18n } from '../i18n';
+import { isEditableElementFocused } from '../versionUpdateStorage';
 import { NaraLinkNavigationProvider } from './NaraLink';
 import { PluginPageView } from './PluginPageView';
 
@@ -1002,5 +1003,85 @@ describe('PluginPageView', () => {
     });
     await settle();
     expect(onToast).toHaveBeenCalledWith('PR #418 checks passed', 'info');
+  });
+
+  it('guards active plugin forms from auto updates, closes remote page on sandbox startup error, and recreates iframe on locale change', async () => {
+    let switchLocale: ((pref: 'en' | 'zh-CN') => void) | null = null;
+    function LocaleBridge() {
+      const { setLocalePref } = useI18n();
+      switchLocale = setLocalePref;
+      return null;
+    }
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <LocaleBridge />
+          <PluginPageView
+            runnerId="runner-studio"
+            pluginId="cindy-github"
+            surface="mainView"
+            runners={RUNNERS}
+            authScopeKey="global:demo-user-01"
+            onOpenPluginSettings={vi.fn()}
+            onSwitchSurface={vi.fn()}
+            onOpenTask={vi.fn()}
+            onBackToPlugins={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+
+    expect(container.querySelector('[data-plugin-sandbox-active="true"]')).not.toBeNull();
+    const firstIframe = container.querySelector<HTMLIFrameElement>(
+      '[data-testid="nara-plugin-page-view"] iframe',
+    )!;
+    expect(firstIframe).not.toBeNull();
+    firstIframe.tabIndex = 0;
+    firstIframe.focus();
+    expect(isEditableElementFocused()).toBe(true);
+
+    await loadLocaleCatalog('zh-CN');
+    act(() => {
+      switchLocale?.('zh-CN');
+    });
+    await settle();
+
+    const secondIframe = container.querySelector<HTMLIFrameElement>(
+      '[data-testid="nara-plugin-page-view"] iframe',
+    )!;
+    expect(secondIframe).not.toBeNull();
+    expect(secondIframe).not.toBe(firstIframe);
+
+    const bridgeKey = new URLSearchParams(new URL(secondIframe.src).hash.slice(1)).get('bridgeKey')!;
+    Object.defineProperty(secondIframe, 'contentWindow', {
+      configurable: true,
+      value: { postMessage: vi.fn() },
+    });
+    invokeSpy.mockClear();
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://sandbox.test',
+          source: secondIframe.contentWindow,
+          data: { bridgeKey, type: 'cindy:sandbox-error', code: 'PLUGIN_SANDBOX_BOOT_TIMEOUT' },
+        }),
+      );
+    });
+    await settle();
+
+    expect(
+      invokeSpy.mock.calls.some(
+        (call) => (call[1] as { actionId?: string })?.actionId === 'close',
+      ),
+    ).toBe(true);
+    expect(container.querySelector('[data-plugin-sandbox-active="true"]')).toBeNull();
+
+    act(() => {
+      switchLocale?.('en');
+    });
+    await settle();
   });
 });

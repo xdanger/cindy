@@ -81,7 +81,7 @@ export function PluginSettingsPane({
   const authAbortRef = useRef<AbortController | null>(null);
   const generationRef = useRef(0);
   const afterSeqRef = useRef(0);
-  const pollInFlightRef = useRef(false);
+  const pollInFlightGenRef = useRef<number | null>(null);
   const consecutivePollFailuresRef = useRef(0);
   const autoRecoverCountRef = useRef(0);
   const guestReadyRef = useRef(false);
@@ -157,11 +157,17 @@ export function PluginSettingsPane({
 
   const runPollOnce = useCallback(
     async (gen: number) => {
-      if (generationRef.current !== gen || !guestReadyRef.current || pollInFlightRef.current) return;
+      if (
+        generationRef.current !== gen ||
+        !guestReadyRef.current ||
+        pollInFlightGenRef.current === gen
+      ) {
+        return;
+      }
       const client = clientRef.current;
       const sandbox = sandboxRef.current;
       if (!client || !sandbox) return;
-      pollInFlightRef.current = true;
+      pollInFlightGenRef.current = gen;
       try {
         const raw = (await client.send({ kind: 'poll', after: afterSeqRef.current })) as
           | SettingsPollPayload
@@ -218,7 +224,9 @@ export function PluginSettingsPane({
           );
         }
       } finally {
-        pollInFlightRef.current = false;
+        if (pollInFlightGenRef.current === gen) {
+          pollInFlightGenRef.current = null;
+        }
       }
     },
     [handleLeaseInvalidated],
@@ -229,7 +237,7 @@ export function PluginSettingsPane({
     const gen = ++generationRef.current;
     guestReadyRef.current = false;
     afterSeqRef.current = 0;
-    pollInFlightRef.current = false;
+    pollInFlightGenRef.current = null;
     consecutivePollFailuresRef.current = 0;
     seenNoticesRef.current.clear();
     clearDialogs();
@@ -438,6 +446,15 @@ export function PluginSettingsPane({
           },
           onError: (code) => {
             if (generationRef.current !== gen) return;
+            if (pollTimer !== null) {
+              window.clearInterval(pollTimer);
+              pollTimer = null;
+            }
+            stopThemeObserver?.();
+            stopThemeObserver = null;
+            guestReadyRef.current = false;
+            disposeActive();
+            clearDialogs();
             setErrorCode(code);
             setPhase('error');
           },
@@ -672,7 +689,11 @@ export function PluginSettingsPane({
       )}
 
       {(phase === 'loading' || phase === 'ready') && (
-        <div className="nara-plugin-frame-shell" style={{ minHeight: height }}>
+        <div
+          className="nara-plugin-frame-shell"
+          style={{ minHeight: height }}
+          data-plugin-sandbox-active="true"
+        >
           {phase === 'loading' && (
             <div className="nara-plugin-loading-overlay" role="status" aria-live="polite">
               <span className="nara-working-light" aria-hidden="true" />
@@ -680,7 +701,7 @@ export function PluginSettingsPane({
             </div>
           )}
           <iframe
-            key={`${runner.deviceId}:${plugin.id}:${plugin.approvalToken}:${reloadNonce}`}
+            key={`${region}:${accountId}:${localDeviceId}:${runner.deviceId}:${plugin.id}:${plugin.approvalToken}:${plugin.enabled ? 1 : 0}:${locale}:${runnerOnline ? 1 : 0}:${reloadNonce}`}
             ref={iframeRef}
             title={plugin.name}
             className={`nara-plugin-sandbox-iframe${phase === 'ready' ? ' is-ready' : ''}`}

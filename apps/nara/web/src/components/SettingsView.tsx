@@ -809,6 +809,11 @@ export function SettingsView({
 
         {section === 'plugins' && (
           <PluginsSettings
+            key={
+              auth.authenticated
+                ? `${auth.region}:${auth.user?.id ?? ''}:${auth.deviceId ?? ''}`
+                : 'signed-out'
+            }
             runners={runners}
             auth={auth}
             selectedRunnerId={selectedPluginRunnerId}

@@ -582,4 +582,151 @@ describe('PluginsSettings', () => {
     });
     expect(onParentEscape).toHaveBeenCalledTimes(1);
   });
+
+  it('clears plugin catalog on auth scope switch and reconciles successful toggles after failed readback', async () => {
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginsSettings
+            runners={[RUNNERS[0]!]}
+            auth={AUTH}
+            selectedRunnerId="runner-studio"
+            selectedPluginId="cindy-github"
+            onSelectPlugin={vi.fn()}
+            onClearSelection={vi.fn()}
+            onOpenPluginSurface={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+    expect(container.textContent).toContain('GitHub');
+
+    const otherAuth: AuthState = {
+      ...AUTH,
+      user: {
+        ...AUTH.user!,
+        id: 'other-user-02',
+        displayName: 'Other User',
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginsSettings
+            runners={[]}
+            auth={otherAuth}
+            selectedRunnerId="runner-studio"
+            selectedPluginId="cindy-github"
+            onSelectPlugin={vi.fn()}
+            onClearSelection={vi.fn()}
+            onOpenPluginSurface={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+    expect(container.textContent).not.toContain('Pull requests, checks');
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    let readbackAttempt = 0;
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginsSettings
+            runners={[RUNNERS[0]!]}
+            auth={AUTH}
+            onSelectPlugin={vi.fn()}
+            onClearSelection={vi.fn()}
+            onOpenPluginSurface={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+
+    const switches = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="switch"]'));
+    const githubSwitch = switches[0]!;
+    expect(githubSwitch.getAttribute('aria-checked')).toBe('true');
+
+    listOverrideRef.current = () => {
+      readbackAttempt += 1;
+      if (readbackAttempt === 1) {
+        return Promise.reject(new Error('TRANSIENT_LIST_ERROR'));
+      }
+      return demoHostRef.current!.handleList('runner-studio');
+    };
+    invokeOverrideRef.current = (_deviceId, req) => {
+      if (req.actionId === 'management:snapshot' && readbackAttempt <= 1) {
+        return Promise.reject(new Error('TRANSIENT_SNAPSHOT_ERROR'));
+      }
+      return undefined;
+    };
+
+    act(() => githubSwitch.click());
+    await settle();
+
+    const switchesDuringRetry = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="switch"]'),
+    );
+    expect(switchesDuringRetry.length).toBeLessThan(switches.length);
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    await settle();
+
+    const reconciledSwitches = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="switch"]'),
+    );
+    expect(reconciledSwitches[0]?.getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('releases remote settings session when sandbox startup reports an error', async () => {
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginsSettings
+            runners={[RUNNERS[0]!]}
+            auth={AUTH}
+            selectedRunnerId="runner-studio"
+            selectedPluginId="cindy-github"
+            onSelectPlugin={vi.fn()}
+            onClearSelection={vi.fn()}
+            onOpenPluginSurface={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+
+    const iframe = container.querySelector<HTMLIFrameElement>(
+      '[data-testid="nara-plugin-settings-pane"] iframe',
+    )!;
+    expect(iframe).not.toBeNull();
+    const bridgeKey = new URLSearchParams(new URL(iframe.src).hash.slice(1)).get('bridgeKey')!;
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: { postMessage: vi.fn() },
+    });
+    oauthSpy.mockClear();
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://sandbox.test',
+          source: iframe.contentWindow,
+          data: { bridgeKey, type: 'cindy:sandbox-error', code: 'PLUGIN_SANDBOX_READY_TIMEOUT' },
+        }),
+      );
+    });
+    await settle();
+
+    expect(oauthSpy).toHaveBeenCalledWith(
+      'runner-studio',
+      expect.objectContaining({ op: 'exchange' }),
+    );
+    expect(container.querySelector('[data-plugin-sandbox-active="true"]')).toBeNull();
+  });
 });

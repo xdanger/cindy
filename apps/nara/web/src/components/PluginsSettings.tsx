@@ -153,6 +153,9 @@ export function PluginsSettings({
   onToast?: (message: string, kind?: 'info' | 'error') => void;
 }) {
   const { t, locale } = useI18n();
+  const authScopeKey = auth.authenticated
+    ? `${auth.region}:${auth.user?.id ?? ''}:${auth.deviceId ?? ''}`
+    : 'signed-out';
   const onlineRunners = useMemo(
     () => runners.filter((runner) => runner.online && runner.remoteControlEnabled),
     [runners],
@@ -166,6 +169,8 @@ export function PluginsSettings({
     Record<string, { loading: boolean; state: RunnerPluginCatalogState | null }>
   >({});
   const [togglingKeys, setTogglingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const scopeGenRef = useRef(0);
+  const prevAuthScopeKeyRef = useRef(authScopeKey);
   const loadGenByRunnerRef = useRef<Map<string, number>>(new Map());
   const toggleGenRef = useRef<Map<string, number>>(new Map());
   const loadedRunnersRef = useRef<Set<string>>(new Set());
@@ -182,7 +187,14 @@ export function PluginsSettings({
   }, []);
 
   const loadRunner = useCallback(
-    async (deviceId: string, silent = false, isConflictRetry = false) => {
+    async (
+      deviceId: string,
+      silent = false,
+      opts?: { isConflictRetry?: boolean; retryOnError?: boolean },
+    ): Promise<RunnerPluginCatalogState | null> => {
+      const isConflictRetry = opts?.isConflictRetry === true;
+      const retryOnError = opts?.retryOnError === true;
+      const scopeGen = scopeGenRef.current;
       clearConflictRetryTimer(deviceId);
       if (!isConflictRetry) {
         conflictRetriesRef.current.delete(deviceId);
@@ -196,7 +208,13 @@ export function PluginsSettings({
         }));
       }
       const result = await listRunnerPlugins(deviceId, { locale });
-      if (unmountedRef.current || loadGenByRunnerRef.current.get(deviceId) !== nextGen) return;
+      if (
+        unmountedRef.current ||
+        scopeGenRef.current !== scopeGen ||
+        loadGenByRunnerRef.current.get(deviceId) !== nextGen
+      ) {
+        return null;
+      }
       setCatalogByRunner((prev) => {
         const previousState = prev[deviceId]?.state ?? null;
         const merged = silent ? mergeSilentCatalogRefresh(previousState, result) : result;
@@ -205,23 +223,31 @@ export function PluginsSettings({
           [deviceId]: { loading: false, state: merged },
         };
       });
-      const hasConflict =
-        result.status === 'supported' && result.plugins.some((plugin) => plugin.sourceConflict);
-      if (hasConflict) {
+      const needsReconcile =
+        (result.status === 'supported' && result.plugins.some((plugin) => plugin.sourceConflict)) ||
+        (retryOnError && result.status === 'error');
+      if (needsReconcile) {
         const retries = conflictRetriesRef.current.get(deviceId) ?? 0;
         if (retries < 2) {
           conflictRetriesRef.current.set(deviceId, retries + 1);
           const delayMs = retries === 0 ? 250 : 900;
           const timer = window.setTimeout(() => {
             conflictRetryTimersRef.current.delete(deviceId);
-            if (unmountedRef.current || loadGenByRunnerRef.current.get(deviceId) !== nextGen) return;
-            void loadRunner(deviceId, true, true);
+            if (
+              unmountedRef.current ||
+              scopeGenRef.current !== scopeGen ||
+              loadGenByRunnerRef.current.get(deviceId) !== nextGen
+            ) {
+              return;
+            }
+            void loadRunner(deviceId, true, { isConflictRetry: true, retryOnError });
           }, delayMs);
           conflictRetryTimersRef.current.set(deviceId, timer);
         }
       } else {
         conflictRetriesRef.current.delete(deviceId);
       }
+      return result;
     },
     [clearConflictRetryTimer, locale],
   );
@@ -237,6 +263,22 @@ export function PluginsSettings({
       timers.clear();
     };
   }, []);
+
+  useEffect(() => {
+    if (prevAuthScopeKeyRef.current === authScopeKey) return;
+    prevAuthScopeKeyRef.current = authScopeKey;
+    scopeGenRef.current += 1;
+    for (const timer of conflictRetryTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    conflictRetryTimersRef.current.clear();
+    conflictRetriesRef.current.clear();
+    loadGenByRunnerRef.current.clear();
+    toggleGenRef.current.clear();
+    loadedRunnersRef.current.clear();
+    setCatalogByRunner({});
+    setTogglingKeys(new Set());
+  }, [authScopeKey]);
 
   useEffect(() => {
     const ids = onlineRunnerIdsKey ? onlineRunnerIdsKey.split(',') : [];
@@ -276,11 +318,13 @@ export function PluginsSettings({
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       unsub();
     };
-  }, [clearConflictRetryTimer, loadRunner, onlineRunnerIdsKey]);
+  }, [authScopeKey, clearConflictRetryTimer, loadRunner, onlineRunnerIdsKey]);
 
   const handleToggleEnabled = useCallback(
     async (runnerId: string, plugin: NaraInstalledPlugin) => {
       const key = `${runnerId}::${plugin.id}`;
+      const scopeGen = scopeGenRef.current;
+      const nextEnabled = !plugin.enabled;
       const gen = (toggleGenRef.current.get(key) ?? 0) + 1;
       toggleGenRef.current.set(key, gen);
       setTogglingKeys((prev) => {
@@ -289,15 +333,56 @@ export function PluginsSettings({
         return next;
       });
       try {
-        await setPluginEnabled(runnerId, plugin.id, !plugin.enabled, { locale });
-        if (toggleGenRef.current.get(key) !== gen) return;
-        await loadRunner(runnerId, true);
+        await setPluginEnabled(runnerId, plugin.id, nextEnabled, { locale });
+        if (
+          unmountedRef.current ||
+          scopeGenRef.current !== scopeGen ||
+          toggleGenRef.current.get(key) !== gen
+        ) {
+          return;
+        }
+        setCatalogByRunner((prev) => {
+          const current = prev[runnerId];
+          const state = current?.state;
+          if (!state || state.status !== 'supported') return prev;
+          return {
+            ...prev,
+            [runnerId]: {
+              loading: current.loading,
+              state: {
+                ...state,
+                plugins: state.plugins.map((item) =>
+                  item.id === plugin.id
+                    ? {
+                        ...item,
+                        enabled: nextEnabled,
+                        hasSettingsPage: state.supportsSettingsWebview && item.hasSettingsHtml && nextEnabled,
+                        hasMobileSettingsPage: nextEnabled ? item.hasMobileSettingsPage : false,
+                        surfaces: nextEnabled ? item.surfaces : [],
+                        canToggle: false,
+                        sourceConflict: true,
+                      }
+                    : item,
+                ),
+              },
+            },
+          };
+        });
+        await loadRunner(runnerId, true, { retryOnError: true });
       } catch {
-        if (toggleGenRef.current.get(key) === gen) {
+        if (
+          !unmountedRef.current &&
+          scopeGenRef.current === scopeGen &&
+          toggleGenRef.current.get(key) === gen
+        ) {
           onToast?.(t('plugins.error.toggleFailed'), 'error');
         }
       } finally {
-        if (toggleGenRef.current.get(key) === gen) {
+        if (
+          !unmountedRef.current &&
+          scopeGenRef.current === scopeGen &&
+          toggleGenRef.current.get(key) === gen
+        ) {
           setTogglingKeys((prev) => {
             if (!prev.has(key)) return prev;
             const next = new Set(prev);
@@ -319,7 +404,7 @@ export function PluginsSettings({
   if (selectedRunnerId && selectedPluginId) {
     const runner = runners.find((r) => r.deviceId === selectedRunnerId) ?? null;
     const runnerOnline = Boolean(runner?.online && runner?.remoteControlEnabled);
-    const entry = catalogByRunner[selectedRunnerId];
+    const entry = runner ? catalogByRunner[selectedRunnerId] : undefined;
     const catalog = entry?.state ?? null;
     const plugin = catalog?.plugins.find((p) => p.id === selectedPluginId) ?? null;
     const toggleKey = `${selectedRunnerId}::${selectedPluginId}`;
