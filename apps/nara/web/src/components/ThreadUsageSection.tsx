@@ -87,6 +87,7 @@ export interface ThreadSidebarUsageInput {
   paused: boolean;
   liveGeneration: LiveGeneration | null;
   telemetrySource?: ThreadLiveTelemetrySource | null;
+  telemetryVisible?: boolean;
   compactChannel: CompactThreadChannel | null;
   compactDisabledReason: string | null;
   onCompact: () => Promise<CompactThreadResult>;
@@ -154,18 +155,20 @@ const SidebarLiveRate = memo(function SidebarLiveRate({
   generation,
   telemetrySource = null,
   paused,
+  visible = true,
 }: {
   threadId: string;
   generation: LiveGeneration | null;
   telemetrySource?: ThreadLiveTelemetrySource | null;
   paused: boolean;
+  visible?: boolean;
 }) {
   const { t } = useI18n();
   const { generation: activeGeneration, enabled } = useThreadLiveGeneration(
     threadId,
     generation,
     telemetrySource,
-    true,
+    visible,
   );
   const { rate, recentRates, streaming } = useLiveTokenRate(threadId, activeGeneration, paused, {
     visible: enabled,
@@ -991,6 +994,7 @@ function ThreadUsageBody({
                 generation={usage.liveGeneration}
                 telemetrySource={usage.telemetrySource}
                 paused={usage.paused}
+                visible={usage.telemetryVisible ?? true}
               />
             )}
           </div>

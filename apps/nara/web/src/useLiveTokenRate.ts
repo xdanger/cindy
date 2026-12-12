@@ -75,7 +75,18 @@ export function useLiveTokenRate(
       const switched = loadedSessionKey.current !== sessionKey;
       loadedSessionKey.current = sessionKey;
       let base = switched ? seedHistory(sessionKey, startedAt) : previous;
-      if (resumedFromHidden && !generation?.tokenSpeed) {
+      const resumedUnchangedFresh =
+        resumedFromHidden &&
+        !generation?.tokenSpeed &&
+        generation !== null &&
+        !paused &&
+        base.startedAt === startedAt &&
+        base.lastReport !== null &&
+        base.lastReport.outputTokens === generation.outputTokens &&
+        base.lastReport.durationMs === generation.generationDurationMs &&
+        base.latestSampleAt !== undefined &&
+        Date.now() - base.latestSampleAt < RATE_SAMPLE_FRESH_MS;
+      if (resumedFromHidden && !generation?.tokenSpeed && !resumedUnchangedFresh) {
         base = recordLiveGeneration(base, null, true);
       }
       return recordLiveGeneration(base, generation, paused);

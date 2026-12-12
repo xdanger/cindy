@@ -399,4 +399,55 @@ describe('LiveTokenRate', () => {
     expect(freshMeter?.textContent).toBe('2.7k·100 tok/s');
     expect(freshMeter?.dataset.state).toBe('live');
   });
+
+  it('preserves a fresh counter-based rate across a brief hide and resume when counters do not change', () => {
+    const t0 = 1_700_000_000_000;
+    vi.setSystemTime(t0);
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('device-1::session-1');
+
+    const gen1 = applyLiveGenerationStatus(
+      null,
+      { tokenUsage: 2_000, outputTokens: 100, generationDurationMs: 1_000 },
+      t0,
+    );
+    const gen2 = applyLiveGenerationStatus(
+      gen1,
+      { tokenUsage: 2_200, outputTokens: 300, generationDurationMs: 3_000 },
+      t0 + 2_000,
+    );
+
+    const renderMeter = (visible: boolean) => {
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <LiveTokenRate
+              threadId="device-1::session-1"
+              generation={null}
+              telemetrySource={store.telemetrySource}
+              active={true}
+              visible={visible}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    act(() => {
+      store.patch({ liveGeneration: { threadId: 'device-1::session-1', generation: gen1 } });
+    });
+    renderMeter(true);
+    act(() => {
+      vi.setSystemTime(t0 + 2_000);
+      store.patch({ liveGeneration: { threadId: 'device-1::session-1', generation: gen2 } });
+    });
+    expect(container.querySelector('[data-live-rate]')?.textContent).toBe('2.2k·100 tok/s');
+
+    renderMeter(false);
+    vi.setSystemTime(t0 + 2_500);
+    renderMeter(true);
+    const resumedMeter = container.querySelector<HTMLElement>('[data-live-rate]');
+    expect(resumedMeter?.textContent).toBe('2.2k·100 tok/s');
+    expect(resumedMeter?.dataset.state).toBe('live');
+  });
 });
