@@ -25,6 +25,7 @@ export interface GhostCardLeaseCallbacks {
   onModelPicker: (picker: PluginModelPickerRequest | null) => void;
   onIntent?: (intent: PluginNativeIntent) => void;
   onDirectoryRequest?: (request: PluginDirectoryRequest) => void;
+  onActiveChange?: (active: boolean) => void;
 }
 
 export interface GhostCardActionDispatchInput {
@@ -114,6 +115,14 @@ export function createGhostCardLeaseController(params: {
   const seenIntentIds = new Set<string>();
   const seenDirectoryIds = new Set<string>();
   let sequence = 0;
+  let reportedActive = false;
+
+  const syncActive = () => {
+    const next = !disposed && (Boolean(pageId) || Boolean(opening) || inFlightDispatches > 0);
+    if (next === reportedActive) return;
+    reportedActive = next;
+    callbacks.onActiveChange?.(next);
+  };
 
   const clearTimers = () => {
     if (pollTimer) {
@@ -150,6 +159,7 @@ export function createGhostCardLeaseController(params: {
     seenDirectoryIds.clear();
     clearTimers();
     clearModals();
+    syncActive();
     return droppedPageId;
   };
 
@@ -325,19 +335,23 @@ export function createGhostCardLeaseController(params: {
         pageId = openedId;
         consecutivePollErrors = 0;
         sequence = 0;
+        syncActive();
         resetIdleTimer();
         schedulePoll(60);
         return openedId;
       })
       .finally(() => {
         opening = null;
+        syncActive();
       });
+    syncActive();
     return opening;
   };
 
   const dispatchAction = async (input: GhostCardActionDispatchInput): Promise<void> => {
     suspended = false;
     inFlightDispatches += 1;
+    syncActive();
     if (idleTimer) {
       clearTimeout(idleTimer);
       idleTimer = null;
@@ -370,6 +384,7 @@ export function createGhostCardLeaseController(params: {
       });
     } finally {
       inFlightDispatches = Math.max(0, inFlightDispatches - 1);
+      syncActive();
       if (!disposed && !suspended && pageId) {
         resetIdleTimer();
       }

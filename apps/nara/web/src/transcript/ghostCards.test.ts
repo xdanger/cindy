@@ -549,4 +549,284 @@ describe('transcript ghost cards', () => {
       ).toBeUndefined();
     }
   });
+
+  it('marks intermediate assistant messages with carriesToolMedia when they deduplicate a preceding ghost card', () => {
+    const clipUrl = `cindy-media://blobs/${'7'.repeat(64)}.mp4`;
+    const messages: RawMessage[] = [
+      { id: 'u-spawn-med', role: 'user', content: 'Render clip', createdAt: 1000 },
+      ...makeToolPair(
+        'spawn-root',
+        2000,
+        'mcp__cindy__ghost_call',
+        { ghost_id: 'video', tool: 'render' },
+        { ok: true, xdt_card_id: 'card-spawn-root' },
+      ),
+      { id: 'a-mid', role: 'assistant', content: `[clip](${clipUrl})`, createdAt: 2500 },
+      ...makeToolPair('followup-read', 3000, 'Read', { file_path: 'README.md' }, 'ok'),
+      { id: 'a-final', role: 'assistant', content: 'All done.', createdAt: 4000 },
+    ];
+
+    const items = buildTranscriptItems(messages, null, false);
+    const midAssistant = items.find((item) => item.kind === 'assistant' && item.text.includes(clipUrl));
+    expect(midAssistant?.kind).toBe('assistant');
+    if (midAssistant?.kind === 'assistant') {
+      expect(midAssistant.carriesToolMedia).toBe(true);
+    }
+    const card = items.find((item) => item.kind === 'ghost_card' && item.callId === 'card-spawn-root');
+    expect(card?.kind).toBe('ghost_card');
+    if (card?.kind === 'ghost_card') {
+      expect(card.assistantRenderedMediaUrls).toEqual([clipUrl]);
+    }
+  });
+
+  it('does not treat ordinary hyperlinks after a ghost card as tool media', () => {
+    const messages: RawMessage[] = [
+      { id: 'u-link', role: 'user', content: 'Check PR', createdAt: 1000 },
+      ...makeToolPair(
+        'pr-call',
+        2000,
+        'mcp__cindy__ghost_call',
+        { ghost_id: 'github', tool: 'pr_status' },
+        { ok: true, xdt_card_id: 'card-pr-link' },
+      ),
+      {
+        id: 'a-link-mid',
+        role: 'assistant',
+        content: 'Checking [PR #482](https://github.com/makecindy/cindy/pull/482) now.',
+        createdAt: 2500,
+      },
+      ...makeToolPair('followup-read', 3000, 'Read', { file_path: 'README.md' }, 'ok'),
+      { id: 'a-link-final', role: 'assistant', content: 'Done.', createdAt: 4000 },
+    ];
+
+    const items = buildTranscriptItems(messages, null, false);
+    const midAssistant = items.find(
+      (item) => item.kind === 'assistant' && item.text.includes('PR #482'),
+    );
+    expect(midAssistant?.kind).toBe('assistant');
+    if (midAssistant?.kind === 'assistant') {
+      expect(midAssistant.carriesToolMedia).toBeUndefined();
+    }
+    const card = items.find((item) => item.kind === 'ghost_card' && item.callId === 'card-pr-link');
+    expect(card?.kind).toBe('ghost_card');
+    if (card?.kind === 'ghost_card') {
+      expect(card.assistantRenderedMediaUrls).toBeUndefined();
+    }
+
+    const quotedUrl = `cindy-media://blobs/${'5'.repeat(64)}.png`;
+    const quotedMessages: RawMessage[] = [
+      { id: 'u-q', role: 'user', content: 'Show example', createdAt: 1000 },
+      ...makeToolPair(
+        'q-call',
+        2000,
+        'mcp__cindy__ghost_call',
+        { ghost_id: 'media', tool: 'render' },
+        { ok: true, xdt_card_id: 'card-quoted-code' },
+      ),
+      {
+        id: 'a-q',
+        role: 'assistant',
+        content: `>     ![preview](${quotedUrl})`,
+        createdAt: 2500,
+      },
+    ];
+    const quotedItems = buildTranscriptItems(quotedMessages, null, false);
+    const quotedCard = quotedItems.find(
+      (item) => item.kind === 'ghost_card' && item.callId === 'card-quoted-code',
+    );
+    expect(quotedCard?.kind).toBe('ghost_card');
+    if (quotedCard?.kind === 'ghost_card') {
+      expect(quotedCard.assistantRenderedMediaUrls).toBeUndefined();
+    }
+
+    const unusedFootnoteUrl = `cindy-media://blobs/${'4'.repeat(64)}.png`;
+    const usedFootnoteUrl = `cindy-media://blobs/${'3'.repeat(64)}.png`;
+    const footnoteMessages: RawMessage[] = [
+      { id: 'u-fn', role: 'user', content: 'Show footnotes', createdAt: 1000 },
+      ...makeToolPair(
+        'fn-call',
+        2000,
+        'mcp__cindy__ghost_call',
+        { ghost_id: 'media', tool: 'render' },
+        { ok: true, xdt_card_id: 'card-footnotes' },
+      ),
+      {
+        id: 'a-fn',
+        role: 'assistant',
+        content: [
+          'See note[^used].',
+          '',
+          `[^used]: ![rendered](${usedFootnoteUrl})`,
+          `[^unused]: <${unusedFootnoteUrl}>`,
+        ].join('\n'),
+        createdAt: 2500,
+      },
+    ];
+    const footnoteItems = buildTranscriptItems(footnoteMessages, null, false);
+    const footnoteCard = footnoteItems.find(
+      (item) => item.kind === 'ghost_card' && item.callId === 'card-footnotes',
+    );
+    expect(footnoteCard?.kind).toBe('ghost_card');
+    if (footnoteCard?.kind === 'ghost_card') {
+      expect(footnoteCard.assistantRenderedMediaUrls).toEqual([usedFootnoteUrl]);
+    }
+
+    const splitRefUrl = `cindy-media://blobs/${'2'.repeat(64)}.png`;
+    const splitMessages: RawMessage[] = [
+      { id: 'u-sp', role: 'user', content: 'Show rich answer', createdAt: 1000 },
+      ...makeToolPair(
+        'sp-call',
+        2000,
+        'mcp__cindy__ghost_call',
+        { ghost_id: 'media', tool: 'render' },
+        { ok: true, xdt_card_id: 'card-rich-split' },
+      ),
+      {
+        id: 'a-sp',
+        role: 'assistant',
+        content: [
+          '![preview]',
+          '',
+          '~~~cindy-ui',
+          '{"type":"card","title":"Summary"}',
+          '~~~',
+          '',
+          `[preview]: ${splitRefUrl}`,
+        ].join('\n'),
+        createdAt: 2500,
+      },
+    ];
+    const splitItems = buildTranscriptItems(splitMessages, null, false);
+    const splitCard = splitItems.find(
+      (item) => item.kind === 'ghost_card' && item.callId === 'card-rich-split',
+    );
+    expect(splitCard?.kind).toBe('ghost_card');
+    if (splitCard?.kind === 'ghost_card') {
+      expect(splitCard.assistantRenderedMediaUrls).toBeUndefined();
+    }
+
+    const mathUrl = `cindy-media://blobs/${'1'.repeat(64)}.png`;
+    const mathMessages: RawMessage[] = [
+      { id: 'u-math', role: 'user', content: 'Show formula', createdAt: 1000 },
+      ...makeToolPair(
+        'math-call',
+        2000,
+        'mcp__cindy__ghost_call',
+        { ghost_id: 'media', tool: 'render' },
+        { ok: true, xdt_card_id: 'card-math-only' },
+      ),
+      {
+        id: 'a-math',
+        role: 'assistant',
+        content: `\\[\n<${mathUrl}>\n\\]`,
+        createdAt: 2500,
+      },
+    ];
+    const mathItems = buildTranscriptItems(mathMessages, null, false);
+    const mathCard = mathItems.find(
+      (item) => item.kind === 'ghost_card' && item.callId === 'card-math-only',
+    );
+    expect(mathCard?.kind).toBe('ghost_card');
+    if (mathCard?.kind === 'ghost_card') {
+      expect(mathCard.assistantRenderedMediaUrls).toBeUndefined();
+    }
+
+    const streamUrl = `cindy-media://blobs/${'0'.repeat(64)}.png`;
+    const streamBase: RawMessage[] = [
+      { id: 'u-str', role: 'user', content: 'Stream image', createdAt: 1000 },
+      ...makeToolPair(
+        'str-call',
+        2000,
+        'mcp__cindy__ghost_call',
+        { ghost_id: 'media', tool: 'render' },
+        { ok: true, xdt_card_id: 'card-stream-blocks' },
+      ),
+    ];
+    const tick1 = buildTranscriptItems(
+      streamBase,
+      { text: `![cover](${streamUrl})\n\nFirst paragraph.`, thinking: '', tools: [] },
+      true,
+    );
+    const tick2 = buildTranscriptItems(
+      streamBase,
+      {
+        text: `![cover](${streamUrl})\n\nFirst paragraph.\n\nSecond paragraph.\n\nThird trailing line`,
+        thinking: '',
+        tools: [],
+      },
+      true,
+    );
+    for (const tick of [tick1, tick2]) {
+      const card = tick.find(
+        (item) => item.kind === 'ghost_card' && item.callId === 'card-stream-blocks',
+      );
+      expect(card?.kind).toBe('ghost_card');
+      if (card?.kind === 'ghost_card') {
+        expect(card.assistantRenderedMediaUrls).toEqual([streamUrl]);
+      }
+    }
+
+    const renderedCellUrl = `cindy-media://blobs/${'9'.repeat(64)}.png`;
+    const discardedCellUrl = `cindy-media://blobs/${'8'.repeat(64)}.png`;
+    const tableMessages: RawMessage[] = [
+      { id: 'u-tbl', role: 'user', content: 'Show table', createdAt: 1000 },
+      ...makeToolPair(
+        'tbl-call',
+        2000,
+        'mcp__cindy__ghost_call',
+        { ghost_id: 'media', tool: 'render' },
+        { ok: true, xdt_card_id: 'card-table-cells' },
+      ),
+      {
+        id: 'a-tbl',
+        role: 'assistant',
+        content: [
+          '| Result |',
+          '| --- |',
+          `| <${renderedCellUrl}> | <${discardedCellUrl}> |`,
+        ].join('\n'),
+        createdAt: 2500,
+      },
+    ];
+    const tableItems = buildTranscriptItems(tableMessages, null, false);
+    const tableCard = tableItems.find(
+      (item) => item.kind === 'ghost_card' && item.callId === 'card-table-cells',
+    );
+    expect(tableCard?.kind).toBe('ghost_card');
+    if (tableCard?.kind === 'ghost_card') {
+      expect(tableCard.assistantRenderedMediaUrls).toEqual([renderedCellUrl]);
+    }
+
+    const linkedVideoUrl = `cindy-media://blobs/${'7'.repeat(64)}.mp4`;
+    const linkedImageUrl = `cindy-media://blobs/${'6'.repeat(64)}.png`;
+    const linkedMessages: RawMessage[] = [
+      { id: 'u-lnk', role: 'user', content: 'Show linked media', createdAt: 1000 },
+      ...makeToolPair(
+        'lnk-call',
+        2000,
+        'mcp__cindy__ghost_call',
+        { ghost_id: 'media', tool: 'render' },
+        { ok: true, xdt_card_id: 'card-linked-media' },
+      ),
+      {
+        id: 'a-lnk',
+        role: 'assistant',
+        content: [
+          '[![clip]](https://example.com/watch) [![shot]](https://example.com/view)',
+          '',
+          `[clip]: ${linkedVideoUrl}`,
+          `[shot]: ${linkedImageUrl}`,
+        ].join('\n'),
+        createdAt: 2500,
+      },
+    ];
+    const linkedItems = buildTranscriptItems(linkedMessages, null, false);
+    const linkedCard = linkedItems.find(
+      (item) => item.kind === 'ghost_card' && item.callId === 'card-linked-media',
+    );
+    expect(linkedCard?.kind).toBe('ghost_card');
+    if (linkedCard?.kind === 'ghost_card') {
+      expect(linkedCard.assistantRenderedMediaUrls).toEqual([linkedImageUrl]);
+    }
+  });
 });

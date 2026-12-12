@@ -36,6 +36,11 @@
 }
 
 .nara-gcard-anchor:empty,
+.nara-gcard-anchor.is-empty,
+.nara-gcard-root.is-lease-only,
+.nara-gcard-spawn-child.is-lease-only,
+.nara-gcard-spawns:empty,
+.nara-gcard-surface:empty,
 .nara-activity-ghost-wrap:empty {
   display: none;
 }
@@ -49,6 +54,13 @@
   min-width: 0;
   box-sizing: border-box;
   margin: 4px 0 8px;
+}
+
+.nara-gcard-root {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
 }
 
 .nara-gcard-pill-wrap {
@@ -1214,6 +1226,15 @@
   justify-content: center;
   gap: 8px;
   width: 100%;
+}
+
+.nara-gcard-modal-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+  font-size: 0.78rem;
+  color: var(--nara-fg-muted);
 }
 
 .nara-gcard-preview-bar {

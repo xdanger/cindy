@@ -1,4 +1,5 @@
 import { answeredAsyncQuestionRequestId } from '@cindy/maker-shared/interaction';
+import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
 import { GENERATE_IMAGE_TOOL_NAME } from '@cindy/maker-shared/tool-process-media';
 import {
   cloneAutoResumeInfo,
@@ -30,7 +31,11 @@ import {
   mergeStreamingIntoFlat,
   type PersistedTurnIndex,
 } from './liveTimeline';
-import { extractRenderedMarkdownMediaUrls, extractToolResultMedia, isCodingOrShellTool } from './media';
+import {
+  extractAssistantRenderedMediaUrls,
+  extractToolResultMedia,
+  isCodingOrShellTool,
+} from './media';
 import { extractToolResultGhostCards, resolveGhostCardPluginMeta } from './ghostCards';
 import { aggregateRoundTurnUsage, extractTurnUsage, isUserTurnBoundaryMessage } from './turnUsage';
 import type {
@@ -857,11 +862,46 @@ function appendAssistantRenderedMediaUrls(
   }
 }
 
+function mayContainManagedMediaUrl(text: string): boolean {
+  return (
+    text.includes('cindy-media://') ||
+    text.includes('xdt-image://') ||
+    text.includes('xdt-video://') ||
+    text.includes('xdt-audio://') ||
+    text.includes('xdt-file://')
+  );
+}
+
 function deduplicateRenderedAssistantMedia(items: TranscriptItem[]): void {
   for (let i = 1; i < items.length; i += 1) {
     const next = items[i]!;
     if (next.kind !== 'assistant' || next.failedAttempt) continue;
-    const renderedUrls = extractRenderedMarkdownMediaUrls(next.text);
+    let hasCandidateCard = false;
+    let hasMatchingPrecedingMedia = false;
+    for (let j = i - 1; j >= 0; j -= 1) {
+      const prev = items[j]!;
+      if (prev.kind === 'ghost_card') {
+        hasCandidateCard = true;
+        if (prev.anchoredMedia?.some((entry) => next.text.includes(entry.url))) {
+          hasMatchingPrecedingMedia = true;
+        }
+        continue;
+      }
+      if (prev.kind !== 'activity') break;
+      if (!hasCandidateCard && prev.steps.some((step) => Boolean(step.ghostCardIds?.length))) {
+        hasCandidateCard = true;
+      }
+      if (!hasMatchingPrecedingMedia && prev.media?.some((entry) => next.text.includes(entry.url))) {
+        hasMatchingPrecedingMedia = true;
+      }
+    }
+    if (!hasMatchingPrecedingMedia && !(hasCandidateCard && mayContainManagedMediaUrl(next.text))) {
+      continue;
+    }
+    const renderedUrls = extractAssistantRenderedMediaUrls(next.text, {
+      streamKey: next.key,
+      streaming: Boolean(next.isLive),
+    });
     if (renderedUrls.size === 0) continue;
     const affectedCardIds = new Set<string>();
     for (let j = i - 1; j >= 0; j -= 1) {
@@ -906,10 +946,18 @@ function deduplicateRenderedAssistantMedia(items: TranscriptItem[]): void {
         delete prev.media;
       }
     }
-    if (affectedCardIds.size > 0) {
+    const managedRenderedUrls = [...renderedUrls].filter(
+      (url) =>
+        Boolean(managedToolMediaKind(url)) ||
+        url.startsWith('cindy-media://') ||
+        url.startsWith('xdt-file://'),
+    );
+    if (affectedCardIds.size > 0 && managedRenderedUrls.length > 0) {
+      let matchedCard = false;
       for (const item of items) {
         if (item.kind !== 'ghost_card' || !affectedCardIds.has(item.callId)) continue;
-        appendAssistantRenderedMediaUrls(item, renderedUrls);
+        matchedCard = true;
+        appendAssistantRenderedMediaUrls(item, managedRenderedUrls);
         if (item.anchoredMedia?.length) {
           const filteredAnchored = item.anchoredMedia.filter(
             (entry) => !renderedUrls.has(entry.url),
@@ -920,6 +968,9 @@ function deduplicateRenderedAssistantMedia(items: TranscriptItem[]): void {
             delete item.anchoredMedia;
           }
         }
+      }
+      if (matchedCard) {
+        next.carriesToolMedia = true;
       }
     }
   }

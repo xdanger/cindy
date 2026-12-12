@@ -7,6 +7,7 @@ import {
 } from '@cindy/device-link';
 import {
   createGhostCardLoadedRegistry,
+  filterGhostCardActivitySteps,
   filterGhostCardToolMedia,
   filterWorkFoldRowForGhostCards,
 } from '../../ghostCards/ghostCardRegistry';
@@ -976,5 +977,71 @@ describe('ghost card media deduplication', () => {
         },
       }),
     ).toBe(['Subject', 'Status update', 'From: sender@example\\.com'].join('\n'));
+
+    const mediaUrl = `cindy-media://blobs/${'6'.repeat(64)}.mp4`;
+    const mediaOnlyBlocks = [
+      {
+        id: 'video-1',
+        primitive: 'video',
+        fallbackMarkdown: '',
+        data: { url: mediaUrl },
+      },
+    ];
+    expect(hasRenderableGhostCardBlocks(mediaOnlyBlocks)).toBe(true);
+    expect(hasRenderableGhostCardBlocks(mediaOnlyBlocks, new Set([mediaUrl]))).toBe(false);
+
+    const pendingFeedbackBlocks = [
+      ...mediaOnlyBlocks,
+      {
+        id: 'actions-pending',
+        primitive: 'plugin-card-actions',
+        fallbackMarkdown: '',
+        data: {
+          pluginId: 'video',
+          revision: 'rev-pending-only',
+          items: [],
+          pending: {
+            clickId: 'click-pending-1',
+            actionId: 'video:retry',
+            phase: 'rejected',
+            note: 'Failed to queue render',
+          },
+        },
+      },
+    ];
+    expect(hasRenderableGhostCardBlocks(pendingFeedbackBlocks, new Set([mediaUrl]))).toBe(true);
+
+    const quotedCodeUrl = `cindy-media://blobs/${'5'.repeat(64)}.png`;
+    expect(
+      collectRenderedCardMediaUrls([
+        {
+          id: 'quoted-code',
+          primitive: 'text',
+          fallbackMarkdown: `>     ![preview](${quotedCodeUrl})`,
+        },
+      ]),
+    ).toEqual([]);
+
+    const dedupeRegistry = createGhostCardLoadedRegistry();
+    dedupeRegistry.report('card-deduped', null, [mediaUrl]);
+    const dedupeRecords = { 'card-deduped': dedupeRegistry.getRecord('card-deduped') };
+    expect(
+      filterGhostCardToolMedia([{ kind: 'video', url: mediaUrl, ghostCardId: 'card-deduped' }], dedupeRecords),
+    ).toEqual([]);
+    expect(
+      filterGhostCardActivitySteps(
+        [
+          {
+            id: 's-deduped',
+            category: 'other',
+            verb: 'Run',
+            target: 'video',
+            monoTarget: false,
+            ghostCardIds: ['card-deduped'],
+          },
+        ],
+        dedupeRecords,
+      ),
+    ).toHaveLength(1);
   });
 });

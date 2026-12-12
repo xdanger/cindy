@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive,
   Check,
@@ -65,7 +65,11 @@ import {
   GhostCardPolledModelPicker,
   GhostCardPromptModal,
 } from './GhostCardPopovers';
-import { CardActionControl, PluginStructuredCard } from './PluginStructuredCard';
+import {
+  CardActionControl,
+  PluginStructuredCard,
+  hasVisibleStructuredBusyAction,
+} from './PluginStructuredCard';
 
 export interface PluginCardActionsProps {
   data: unknown;
@@ -79,6 +83,7 @@ export interface PluginCardActionsProps {
   mediaContext?: MarkdownMediaContext;
   onToast?: (message: string, kind?: 'info' | 'error') => void;
   onRevalidate?: () => void;
+  onInteractionStateChange?: (state: { keepMounted: boolean; visible: boolean }) => void;
   renderFormExtension?: (parsed: ParsedGhostCardActions) => ReactNode;
   renderMailExtension?: (parsed: ParsedGhostCardActions) => ReactNode;
 }
@@ -208,6 +213,7 @@ export function PluginCardActions({
   mediaContext,
   onToast,
   onRevalidate,
+  onInteractionStateChange,
   renderFormExtension,
   renderMailExtension,
 }: PluginCardActionsProps) {
@@ -226,6 +232,8 @@ export function PluginCardActions({
   tRef.current = t;
 
   const [localClick, setLocalClick] = useState<GhostCardLocalClick | null>(null);
+  const [inFlightClick, setInFlightClick] = useState<GhostCardLocalClick | null>(null);
+  const [leaseActive, setLeaseActive] = useState(false);
   const [confirmRequest, setConfirmRequest] = useState<PluginPageConfirm | null>(null);
   const [polledModelPicker, setPolledModelPicker] = useState<PluginModelPickerRequest | null>(null);
   const [previewLinkIntents, setPreviewLinkIntents] = useState<
@@ -246,6 +254,8 @@ export function PluginCardActions({
   onToastRef.current = onToast;
   const onRevalidateRef = useRef(onRevalidate);
   onRevalidateRef.current = onRevalidate;
+  const onInteractionStateChangeRef = useRef(onInteractionStateChange);
+  onInteractionStateChangeRef.current = onInteractionStateChange;
   const leaseRef = useRef<GhostCardLeaseController | null>(null);
   const inFlightClickRef = useRef<GhostCardLocalClick | null>(null);
   const promptDraftsRef = useRef<Map<string, string>>(new Map());
@@ -310,12 +320,15 @@ export function PluginCardActions({
           void lease.answerDirectory(request.id, null);
           onToastRef.current?.(tRef.current('ghostCard.openInDesktop'), 'info');
         },
+        onActiveChange: (active) => setLeaseActive(active),
       },
     });
     leaseRef.current = lease;
+    setLeaseActive(false);
     setPreviewLinkIntents([]);
     return () => {
       if (leaseRef.current === lease) leaseRef.current = null;
+      setLeaseActive(false);
       lease.dispose();
     };
   }, [deviceId, pluginId]);
@@ -353,13 +366,13 @@ export function PluginCardActions({
 
   useEffect(() => {
     if (!localClick) return;
-    const inFlight = inFlightClickRef.current === localClick;
-    const checkRelease = () => {
+    const inFlight = inFlightClick === localClick || inFlightClickRef.current === localClick;
+    const checkRelease = (now: number) => {
       if (
         shouldReleaseGhostCardLocalClick(localClick, {
           revision: revisionRef.current,
           host: pendingRef.current,
-          now: inFlight ? localClick.startedAt : Date.now(),
+          now,
         })
       ) {
         setLocalClick((prev) => (prev === localClick ? null : prev));
@@ -367,17 +380,17 @@ export function PluginCardActions({
       }
       return false;
     };
-    if (checkRelease()) return;
+    if (checkRelease(inFlight ? localClick.startedAt : Date.now())) return;
     if (inFlight) return;
     const remainingMs = Math.max(
       0,
       localClick.startedAt + GHOST_CARD_PENDING_LEGACY_MS - Date.now(),
     );
     const timer = setTimeout(() => {
-      checkRelease();
+      checkRelease(Date.now());
     }, remainingMs);
     return () => clearTimeout(timer);
-  }, [localClick, pending, revision]);
+  }, [inFlightClick, localClick, pending, revision]);
 
   useEffect(() => {
     setPromptModal((prev) => (prev && prev.revision !== revision ? null : prev));
@@ -422,20 +435,46 @@ export function PluginCardActions({
     return stop;
   }, [mailKey, mailPendingDeadline]);
 
-  useEffect(() => {
-    return () => {
-      inFlightClickRef.current = null;
-    };
-  }, []);
-
+  const activeLocalClick = inFlightClick ?? localClick;
   const busyState = useMemo(
-    () => resolveGhostCardBusy(localClick, pending),
-    [localClick, pending],
+    () => resolveGhostCardBusy(activeLocalClick, pending),
+    [activeLocalClick, pending],
   );
   const pendingNotice = useMemo(
     () => (busyState ? null : ghostCardPendingNotice(pending)),
     [busyState, pending],
   );
+  const keepInteractionMounted = Boolean(
+    leaseActive ||
+      inFlightClick ||
+      localClick ||
+      confirmRequest ||
+      polledModelPicker ||
+      modalBusy ||
+      previewLinkIntents.length > 0,
+  );
+  const hasVisibleInteractionUi = Boolean(
+    busyState || pendingNotice || previewLinkIntents.length > 0,
+  );
+
+  useLayoutEffect(() => {
+    onInteractionStateChangeRef.current?.({
+      keepMounted: keepInteractionMounted,
+      visible: hasVisibleInteractionUi,
+    });
+  }, [hasVisibleInteractionUi, keepInteractionMounted]);
+
+  useEffect(() => {
+    return () => {
+      onInteractionStateChangeRef.current?.({ keepMounted: false, visible: false });
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      inFlightClickRef.current = null;
+    };
+  }, []);
   const plainLines = useMemo(
     () =>
       fallbackText
@@ -498,6 +537,7 @@ export function PluginCardActions({
         ...(pendingRef.current?.clickId ? { seenClickId: pendingRef.current.clickId } : {}),
       };
       inFlightClickRef.current = click;
+      setInFlightClick(click);
       setLocalClick(click);
       try {
         await leaseRef.current.dispatchAction({
@@ -510,6 +550,7 @@ export function PluginCardActions({
         });
         if (inFlightClickRef.current === click) {
           inFlightClickRef.current = null;
+          setInFlightClick((prev) => (prev === click ? null : prev));
           const delivered: GhostCardLocalClick = { ...click, startedAt: Date.now() };
           setLocalClick((prev) => (prev === click ? delivered : prev));
         }
@@ -517,6 +558,7 @@ export function PluginCardActions({
       } catch {
         if (inFlightClickRef.current === click) {
           inFlightClickRef.current = null;
+          setInFlightClick((prev) => (prev === click ? null : prev));
         }
         setLocalClick((prev) => (prev === click ? null : prev));
         onToastRef.current?.(t('ghostCard.actionFailed'), 'error');
@@ -571,13 +613,34 @@ export function PluginCardActions({
   ) : undefined;
 
   const locked = !online || busyState !== null;
+  const busyActionPresent = Boolean(
+    busyState &&
+      (parsed.structured
+        ? hasVisibleStructuredBusyAction(
+            parsed.structured,
+            parsed.items,
+            plainLines,
+            busyState.actionId,
+          )
+        : parsed.items.some((item) => {
+            if (item.id === busyState.actionId) return !item.url;
+            return Boolean(
+              item.clearAction &&
+                !item.clearAction.selected &&
+                item.clearAction.id === busyState.actionId,
+            );
+          })),
+  );
+  const orphanBusyLabel =
+    busyState && !busyActionPresent ? busyState.label || t('ghostCard.status.running') : null;
   const noticeText = busyState?.slow
     ? t('ghostCard.actionSlow')
     : pendingNotice
       ? pendingNotice.kind === 'rejected'
         ? pendingNotice.note || t('ghostCard.actionFailed')
         : t('ghostCard.actionUnconfirmed')
-      : null;
+      : orphanBusyLabel;
+  const noticeBusy = Boolean(busyState?.slow || (!pendingNotice && orphanBusyLabel));
 
   const modals = (
     <>
@@ -725,6 +788,9 @@ export function PluginCardActions({
         {previewBanner}
         {noticeText && (
           <div className="nara-gcard-pending-bar" role="status" aria-live="polite">
+            {noticeBusy && (
+              <span className="nara-gcard-breathe-dot is-tone-running" aria-hidden="true" />
+            )}
             <span>{noticeText}</span>
           </div>
         )}
@@ -773,6 +839,27 @@ export function PluginCardActions({
     ? mailSendRemainingFraction(parsed.mail, countdownNow)
     : 0;
   const bodyHasMarkdown = Boolean(fallbackText && fallbackText.trim() && plainLines.length === 0);
+  const hasVisibleGenericBody = Boolean(
+    title ||
+      prState ||
+      settingsAction ||
+      (parsed.mail && !suppressDuplicateMailBody) ||
+      bodyHasMarkdown ||
+      parsed.prStatus.length > 0 ||
+      settingsOpen ||
+      parsed.mail ||
+      (parsed.form && parsed.form.length > 0) ||
+      parsed.taskArchive ||
+      previewBanner ||
+      noticeText ||
+      leftFooter.length > 0 ||
+      rightFooter.length > 0 ||
+      liveBadge,
+  );
+
+  if (!hasVisibleGenericBody) {
+    return <>{modals}</>;
+  }
 
   return (
     <div className="nara-gcard-generic">
@@ -1031,6 +1118,9 @@ export function PluginCardActions({
 
       {noticeText && (
         <div className="nara-gcard-pending-bar" role="status" aria-live="polite">
+          {noticeBusy && (
+            <span className="nara-gcard-breathe-dot is-tone-running" aria-hidden="true" />
+          )}
           <span>{noticeText}</span>
         </div>
       )}

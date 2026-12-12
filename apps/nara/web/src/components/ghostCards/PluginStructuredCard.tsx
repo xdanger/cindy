@@ -325,18 +325,11 @@ export function CardActionControl({
   );
 }
 
-export function PluginStructuredCard({
-  lines,
-  structured,
-  items,
-  liveStatus,
-  busyAction,
-  busyLabel,
-  locked,
-  resolveLinkHref,
-  onTriggerAction,
-}: PluginStructuredCardProps) {
-  const { t } = useI18n();
+function buildStructuredCardLayout(
+  structured: StructuredParts,
+  items: readonly StructuredAction[],
+  lines: readonly string[],
+) {
   const byId = new Map<string, StructuredAction>(items.map((action) => [action.id, action]));
   const placed = new Set<string>();
   for (const block of structured.details ?? []) {
@@ -344,7 +337,9 @@ export function PluginStructuredCard({
     if ('row' in block && block.row.action) placed.add(block.row.action);
   }
 
-  const outsideDetails = items.filter((action) => action.zone !== 'details' && !placed.has(action.id));
+  const outsideDetails = items.filter(
+    (action) => action.zone !== 'details' && !placed.has(action.id),
+  );
   const title = lines[0];
   const subLines = lines.slice(1);
   const titleLink = findCardTitleLink(outsideDetails, title);
@@ -366,6 +361,101 @@ export function PluginStructuredCard({
   const unplaced = items.filter((action) => action.zone === 'details' && !placed.has(action.id));
   if (unplaced.length) units.push(...controlUnits(unplaced));
   if (looseSettings.length) units.push(...controlUnits(looseSettings));
+
+  return {
+    byId,
+    title,
+    subLines,
+    titleLink,
+    settings,
+    disclosure,
+    iconButtons,
+    footerLeftButtons,
+    footerRightButtons,
+    units,
+  };
+}
+
+export function hasVisibleStructuredBusyAction(
+  structured: StructuredParts,
+  items: readonly StructuredAction[],
+  lines: readonly string[],
+  actionId: string,
+): boolean {
+  const layout = buildStructuredCardLayout(structured, items, lines);
+  const matchesAction = (action: StructuredAction | undefined): boolean =>
+    Boolean(action && !action.url && action.id === actionId);
+  if (matchesAction(layout.settings) || matchesAction(layout.disclosure)) return true;
+  if (
+    layout.iconButtons.some(matchesAction) ||
+    layout.footerLeftButtons.some(matchesAction) ||
+    layout.footerRightButtons.some(matchesAction)
+  ) {
+    return true;
+  }
+  for (const unit of layout.units) {
+    if (unit.kind === 'text') continue;
+    if (unit.kind === 'row') {
+      if (unit.row.action && matchesAction(layout.byId.get(unit.row.action))) return true;
+      if (unit.children.some((child) => child.action && matchesAction(layout.byId.get(child.action)))) {
+        return true;
+      }
+      continue;
+    }
+    if (unit.kind === 'inline') {
+      if (matchesAction(unit.action)) return true;
+      continue;
+    }
+    if (unit.kind === 'buttons') {
+      if (unit.actions.some(matchesAction)) return true;
+      continue;
+    }
+    if (unit.kind === 'segment') {
+      if (unit.actions.some(matchesAction) || matchesAction(unit.accessory)) return true;
+      continue;
+    }
+    if (unit.kind === 'toggle') {
+      if (matchesAction(unit.action) || matchesAction(unit.accessory)) return true;
+      continue;
+    }
+    if (unit.kind === 'picker') {
+      if (matchesAction(unit.action) || matchesAction(unit.accessory)) return true;
+      if (
+        unit.action.clearAction &&
+        !unit.action.clearAction.selected &&
+        unit.action.clearAction.id === actionId
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function PluginStructuredCard({
+  lines,
+  structured,
+  items,
+  liveStatus,
+  busyAction,
+  busyLabel,
+  locked,
+  resolveLinkHref,
+  onTriggerAction,
+}: PluginStructuredCardProps) {
+  const { t } = useI18n();
+  const {
+    byId,
+    title,
+    subLines,
+    titleLink,
+    settings,
+    disclosure,
+    iconButtons,
+    footerLeftButtons,
+    footerRightButtons,
+    units,
+  } = buildStructuredCardLayout(structured, items, lines);
 
   const isDisabled = (action: StructuredAction) =>
     action.disabled ||
@@ -714,7 +804,8 @@ export function PluginStructuredCard({
                     {unit.action.clearAction && !unit.action.clearAction.selected && (
                       <button
                         type="button"
-                        className="nara-gcard-icon-btn"
+                        aria-busy={busyAction === unit.action.clearAction.id || undefined}
+                        className={`nara-gcard-icon-btn ${busyAction === unit.action.clearAction.id ? 'is-busy' : ''}`}
                         disabled={
                           unit.action.disabled || locked || busyAction === unit.action.clearAction.id
                         }

@@ -49,9 +49,19 @@ interface SyntaxNode {
   position?: { start: { offset?: number }; end: { offset?: number } };
 }
 
-const blockParser = unified().use(remarkParse).use(MARKDOWN_SYNTAX_PLUGINS).freeze();
+function buildBlockParser() {
+  return unified().use(remarkParse).use(MARKDOWN_SYNTAX_PLUGINS).freeze();
+}
 
-const topLevel = (text: string): SyntaxNode[] => (blockParser.parse(text) as SyntaxNode).children ?? [];
+let blockParser: ReturnType<typeof buildBlockParser> | null = null;
+
+function getBlockParser() {
+  if (!blockParser) blockParser = buildBlockParser();
+  return blockParser;
+}
+
+const topLevel = (text: string): SyntaxNode[] =>
+  (getBlockParser().parse(text) as SyntaxNode).children ?? [];
 
 function sameSyntax(a: unknown, b: unknown): boolean {
   if (a === b) return true;

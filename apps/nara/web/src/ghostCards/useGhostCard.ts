@@ -319,8 +319,11 @@ export function usePluginResultCard(params: UsePluginResultCardParams) {
       (snapshot.status === 'error' || snapshot.refreshFailed);
     const updatedAt = snapshotUpdatedAtRef.current;
     const prRefreshDue =
-      livePr && (updatedAt === 0 || now - updatedAt >= PLUGIN_RESOURCE_PR_REFRESH_MS);
-    const refreshLivePr = becameVisible && prRefreshDue;
+      livePr &&
+      snapshot.nextRetryAt === null &&
+      updatedAt > 0 &&
+      now - updatedAt >= PLUGIN_RESOURCE_PR_REFRESH_MS;
+    const refreshLivePr = (becameVisible || firstActiveMount) && prRefreshDue;
     if (
       snapshot.status === 'idle' ||
       snapshot.stale ||

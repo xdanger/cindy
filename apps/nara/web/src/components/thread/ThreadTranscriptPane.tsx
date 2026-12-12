@@ -148,7 +148,11 @@ function FilteredTurnFold({
   if (!filteredRow) return null;
   if (
     cardIds.length > 0 &&
-    !filteredRow.children.some((child) => child.item.kind === 'activity')
+    !filteredRow.children.some(
+      (child) =>
+        child.item.kind === 'activity' ||
+        (child.item.kind === 'assistant' && child.item.failedAttempt === true),
+    )
   ) {
     return <>{filteredRow.children.map((child) => renderChild(child, false))}</>;
   }

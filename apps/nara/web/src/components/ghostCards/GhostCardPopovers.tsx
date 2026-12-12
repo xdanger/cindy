@@ -223,10 +223,11 @@ export function GhostCardModelPickerModal({
       if (item.offline || seen.has(item.id)) continue;
       if (!allowRemote && item.agentDeviceId) continue;
       seen.add(item.id);
+      const providerId = item.providerId.trim();
+      if (!providerId) continue;
       const harness =
         item.harnesses.find((h) => h.id === item.defaultHarness) ?? item.harnesses[0];
       const agentKind = normalizeAgentKind(harness?.id ?? item.defaultHarness);
-      const providerId = item.providerId || agentKind;
       const wireModel = harness?.wireModelId || item.modelId;
       const itemDeviceId = item.agentDeviceId?.trim() || '';
       const routeKey = `${itemDeviceId}\0${agentKind}\0${providerId}\0${wireModel}`;
@@ -276,6 +277,12 @@ export function GhostCardModelPickerModal({
       onClose={onCancel}
       footer={
         <>
+          {busy && (
+            <span className="nara-gcard-modal-busy" role="status" aria-live="polite">
+              <span className="nara-gcard-breathe-dot is-tone-running" aria-hidden="true" />
+              <span>{t('ghostCard.status.running')}</span>
+            </span>
+          )}
           {onClear && (
             <button
               type="button"

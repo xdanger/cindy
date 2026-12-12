@@ -11,11 +11,21 @@ import {
   createGhostCardStore,
   type GhostCardStore,
 } from '../../ghostCards/ghostCardCache';
-import { usePluginIdentity, usePluginResultCard } from '../../ghostCards/useGhostCard';
+import {
+  clearGhostCardCache,
+  ghostCardStore,
+  usePluginIdentity,
+  usePluginResultCard,
+} from '../../ghostCards/useGhostCard';
+import {
+  GhostCardRegistryProvider,
+  useGhostCardDisplayRecords,
+} from '../../ghostCards/ghostCardRegistry';
 import { I18nProvider } from '../../i18n';
 import { api } from '../../api';
 import * as runnerCatalogModule from '../../useRunnerModelCatalog';
 import { GhostCardPolledModelPicker } from './GhostCardPopovers';
+import { GhostToolCard } from './GhostToolCard';
 import { PluginCardActions } from './PluginCardActions';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -2553,6 +2563,816 @@ describe('PluginCardActions lifecycle and badges', () => {
         delete (document as { visibilityState?: string }).visibilityState;
       }
       store.dispose();
+    }
+  });
+
+  it('keeps actions locked across mid-flight revision changes, refreshes overdue cached PR cards on remount, and filters empty-provider fallback models with busy indicator', async () => {
+    vi.useFakeTimers();
+    const invokeFlight = createDeferred<{ effects: never[] }>();
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_dev, req) => {
+      if (req.actionId === 'open-interaction') {
+        return { effects: [], result: { pageId: 'page-lock-rev' } };
+      }
+      if (req.collectionId === 'plugin-results') {
+        return invokeFlight.promise;
+      }
+      return { effects: [] };
+    });
+
+    const cardProps = (revision: string) => ({
+      data: {
+        pluginId: 'github',
+        revision,
+        items: [{ id: 'actions:follow', label: 'Enable notifications', disabled: false }],
+      },
+      deviceId: 'dev-lock-rev',
+      sessionId: 'sess-1',
+      callId: 'call-lock-rev',
+      online: true,
+      visible: true,
+      fallbackText: 'Deploy Staging',
+    });
+
+    mount(<PluginCardActions {...cardProps('rev-1')} />);
+    const btn = container?.querySelector('button') as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+
+    await act(async () => {
+      btn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect((container?.querySelector('button') as HTMLButtonElement).disabled).toBe(true);
+
+    mount(<PluginCardActions {...cardProps('rev-2')} />);
+    expect((container?.querySelector('button') as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      invokeFlight.resolve({ effects: [] });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect((container?.querySelector('button') as HTMLButtonElement).disabled).toBe(false);
+
+    let prCalls = 0;
+    const store: GhostCardStore = createGhostCardStore({
+      remoteResourceGet: vi.fn(async () => {
+        prCalls += 1;
+        return {
+          ref: {
+            collectionId: 'plugin-results',
+            kind: 'card',
+            id: JSON.stringify(['sess-1', 'call-pr-reopen']),
+          },
+          revision: `rev-pr-${prCalls}`,
+          blocks: [
+            {
+              id: 'actions',
+              primitive: 'plugin-card-actions',
+              fallbackMarkdown: '',
+              data: {
+                pluginId: 'github',
+                revision: `rev-pr-${prCalls}`,
+                items: [
+                  {
+                    id: 'link:0',
+                    label: 'PR #482',
+                    url: 'https://github.com/makecindy/cindy/pull/482',
+                    prState: 'open',
+                    disabled: false,
+                  },
+                ],
+              },
+            },
+          ],
+        };
+      }),
+      remoteResourceList: vi.fn(async () => ({ items: [] })),
+      subscribeEvents: () => () => undefined,
+    });
+
+    function PrReopenProbe() {
+      const card = usePluginResultCard({
+        deviceId: 'dev-pr-reopen',
+        sessionId: 'sess-1',
+        callId: 'call-pr-reopen',
+        online: true,
+        visible: true,
+        store,
+      });
+      return <div data-rev={card.revision ?? ''} />;
+    }
+
+    mount(<PrReopenProbe />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(prCalls).toBe(1);
+
+    mount(<div />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PLUGIN_RESOURCE_PR_REFRESH_MS + 5_000);
+    });
+    mount(<PrReopenProbe />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(prCalls).toBe(2);
+
+    let backoffCalls = 0;
+    const backoffStore: GhostCardStore = createGhostCardStore({
+      remoteResourceGet: vi.fn(async () => {
+        backoffCalls += 1;
+        if (backoffCalls === 1) {
+          return {
+            ref: {
+              collectionId: 'plugin-results',
+              kind: 'card',
+              id: JSON.stringify(['sess-1', 'call-pr-backoff']),
+            },
+            revision: 'rev-pr-bo-1',
+            blocks: [
+              {
+                id: 'actions',
+                primitive: 'plugin-card-actions',
+                fallbackMarkdown: '',
+                data: {
+                  pluginId: 'github',
+                  revision: 'rev-pr-bo-1',
+                  items: [
+                    {
+                      id: 'link:0',
+                      label: 'PR #482',
+                      url: 'https://github.com/makecindy/cindy/pull/482',
+                      prState: 'open',
+                      disabled: false,
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        }
+        throw new Error('Temporary PR error');
+      }),
+      remoteResourceList: vi.fn(async () => ({ items: [] })),
+      subscribeEvents: () => () => undefined,
+    });
+    function PrBackoffProbe() {
+      const card = usePluginResultCard({
+        deviceId: 'dev-pr-backoff',
+        sessionId: 'sess-1',
+        callId: 'call-pr-backoff',
+        online: true,
+        visible: true,
+        store: backoffStore,
+      });
+      return <div data-rev={card.revision ?? ''} />;
+    }
+    mount(<PrBackoffProbe />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(backoffCalls).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PLUGIN_RESOURCE_PR_REFRESH_MS);
+    });
+    expect(backoffCalls).toBe(2);
+
+    mount(<div />);
+    mount(<PrBackoffProbe />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(backoffCalls).toBe(2);
+
+    mount(<div />);
+    store.dispose();
+    backoffStore.dispose();
+
+    vi.spyOn(runnerCatalogModule, 'useRunnerModelCatalog').mockReturnValue({
+      loading: false,
+      catalog: {
+        primaryItems: [
+          {
+            id: 'fallback-empty-provider',
+            displayName: 'Unknown Fallback',
+            providerId: '',
+            providerName: '',
+            modelId: 'mystery-model',
+            defaultHarness: 'claude-code',
+            harnesses: [{ id: 'claude-code', label: 'Claude Code', wireModelId: 'mystery-model' }],
+            offline: false,
+          },
+          {
+            id: 'real-provider',
+            displayName: 'Claude Sonnet',
+            providerId: 'anthropic',
+            providerName: 'Anthropic',
+            modelId: 'claude-sonnet-4-6',
+            defaultHarness: 'claude-code',
+            harnesses: [
+              { id: 'claude-code', label: 'Claude Code', wireModelId: 'claude-sonnet-4-6' },
+            ],
+            offline: false,
+          },
+        ],
+        otherItems: [],
+      },
+    } as unknown as ReturnType<typeof runnerCatalogModule.useRunnerModelCatalog>);
+
+    mount(
+      <GhostCardPolledModelPicker
+        deviceId="dev-1"
+        request={{
+          requestId: 'mp-busy',
+          pluginId: 'github',
+          ghostName: 'GitHub',
+          allowRemote: false,
+          expiresAt: Date.now() + 60_000,
+        }}
+        busy
+        onAnswer={vi.fn()}
+      />,
+    );
+    const options = Array.from(document.body.querySelectorAll('[role="option"]'));
+    expect(options.length).toBe(1);
+    expect(options[0]?.textContent).toContain('Claude Sonnet');
+    expect(document.body.querySelector('.nara-gcard-modal-busy[role="status"]')).not.toBeNull();
+  });
+
+  it('shows card-level running progress when a mid-flight revision replaces the clicked action', async () => {
+    const invokeFlight = createDeferred<{ effects: never[] }>();
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_dev, req) => {
+      if (req.actionId === 'open-interaction') {
+        return { effects: [], result: { pageId: 'page-orphan-busy' } };
+      }
+      if (req.collectionId === 'plugin-results') {
+        return invokeFlight.promise;
+      }
+      return { effects: [] };
+    });
+
+    mount(
+      <PluginCardActions
+        data={{
+          pluginId: 'github',
+          revision: 'rev-1',
+          items: [{ id: 'actions:follow', label: 'Enable notifications', disabled: false }],
+        }}
+        deviceId="dev-orphan-busy"
+        sessionId="sess-1"
+        callId="call-orphan-busy"
+        online
+        visible
+        fallbackText="Deploy Staging"
+      />,
+    );
+
+    const btn = container?.querySelector('button') as HTMLButtonElement;
+    await act(async () => {
+      btn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container?.querySelector('.nara-gcard-pending-bar')).toBeNull();
+
+    mount(
+      <PluginCardActions
+        data={{
+          pluginId: 'github',
+          revision: 'rev-2',
+          items: [{ id: 'actions:other', label: 'Different action', disabled: false }],
+        }}
+        deviceId="dev-orphan-busy"
+        sessionId="sess-1"
+        callId="call-orphan-busy"
+        online
+        visible
+        fallbackText="Deploy Staging"
+      />,
+    );
+
+    const pendingBar = container?.querySelector('.nara-gcard-pending-bar[role="status"]');
+    expect(pendingBar).not.toBeNull();
+    expect(pendingBar?.querySelector('.nara-gcard-breathe-dot')).not.toBeNull();
+    expect((container?.querySelector('button') as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      invokeFlight.resolve({ effects: [] });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container?.querySelector('.nara-gcard-pending-bar')).toBeNull();
+    expect((container?.querySelector('button') as HTMLButtonElement).disabled).toBe(false);
+
+    const clearFlight = createDeferred<{ effects: never[] }>();
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_dev, req) => {
+      if (req.actionId === 'open-interaction') {
+        return { effects: [], result: { pageId: 'page-clear-hide' } };
+      }
+      if (req.collectionId === 'plugin-results') {
+        return clearFlight.promise;
+      }
+      return { effects: [] };
+    });
+
+    const modelCardData = (revision: string, clearSelected: boolean) => ({
+      pluginId: 'github',
+      revision,
+      prSettings: { title: 'PR Settings', lines: [] },
+      items: [
+        {
+          id: 'prset:modelPick',
+          label: 'Follow model',
+          disabled: false,
+          displayParts: ['Claude Opus'],
+          clearAction: {
+            id: 'prset:modelTask',
+            label: 'Follow current task',
+            selected: clearSelected,
+          },
+        },
+      ],
+    });
+
+    mount(
+      <PluginCardActions
+        data={modelCardData('rev-clr-1', false)}
+        deviceId="dev-orphan-busy"
+        sessionId="sess-1"
+        callId="call-clear-hide"
+        online
+        visible
+        fallbackText="#482 PR"
+      />,
+    );
+    const clearBtn = container?.querySelector(
+      'button[aria-label="Follow current task"]',
+    ) as HTMLButtonElement;
+    expect(clearBtn).not.toBeNull();
+
+    await act(async () => {
+      clearBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container?.querySelector('.nara-gcard-pending-bar')).toBeNull();
+
+    mount(
+      <PluginCardActions
+        data={modelCardData('rev-clr-2', true)}
+        deviceId="dev-orphan-busy"
+        sessionId="sess-1"
+        callId="call-clear-hide"
+        online
+        visible
+        fallbackText="#482 PR"
+      />,
+    );
+    expect(container?.querySelector('button[aria-label="Follow current task"]')).toBeNull();
+    const clearPendingBar = container?.querySelector('.nara-gcard-pending-bar[role="status"]');
+    expect(clearPendingBar).not.toBeNull();
+    expect(clearPendingBar?.querySelector('.nara-gcard-breathe-dot')).not.toBeNull();
+
+    await act(async () => {
+      clearFlight.resolve({ effects: [] });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container?.querySelector('.nara-gcard-pending-bar')).toBeNull();
+
+    vi.useFakeTimers();
+    const ackFlight = createDeferred<{ effects: never[] }>();
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_dev, req) => {
+      if (req.actionId === 'open-interaction') {
+        return { effects: [], result: { pageId: 'page-ack-midflight' } };
+      }
+      if (req.collectionId === 'plugin-results') {
+        return ackFlight.promise;
+      }
+      return { effects: [] };
+    });
+
+    const ackCardProps = (pending?: {
+      clickId: string;
+      actionId: string;
+      phase: 'pending';
+    }) => ({
+      data: {
+        pluginId: 'github',
+        revision: 'rev-same',
+        ...(pending ? { pending } : {}),
+        items: [{ id: 'actions:follow', label: 'Enable notifications', disabled: false }],
+      },
+      deviceId: 'dev-orphan-busy',
+      sessionId: 'sess-1',
+      callId: 'call-ack-midflight',
+      online: true,
+      visible: true,
+      fallbackText: 'Deploy Staging',
+    });
+
+    mount(<PluginCardActions {...ackCardProps()} />);
+    const ackBtn = container?.querySelector('button') as HTMLButtonElement;
+    await act(async () => {
+      ackBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect((container?.querySelector('button') as HTMLButtonElement).disabled).toBe(true);
+
+    mount(
+      <PluginCardActions
+        {...ackCardProps({
+          clickId: 'click-ack-mid-1',
+          actionId: 'actions:follow',
+          phase: 'pending',
+        })}
+      />,
+    );
+    mount(<PluginCardActions {...ackCardProps()} />);
+    expect((container?.querySelector('button') as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      ackFlight.resolve({ effects: [] });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect((container?.querySelector('button') as HTMLButtonElement).disabled).toBe(false);
+
+    mount(
+      <PluginCardActions
+        data={{
+          pluginId: 'github',
+          revision: 'rev-loose-picker',
+          pending: {
+            clickId: 'click-loose-clr-1',
+            actionId: 'prset:modelTask',
+            phase: 'pending',
+          },
+          structured: {
+            status: 'running',
+          },
+          items: [
+            {
+              id: 'prset:modelPick',
+              label: 'Follow model',
+              disabled: false,
+              modelSelect: true,
+              displayParts: ['Claude Opus'],
+              clearAction: {
+                id: 'prset:modelTask',
+                label: 'Follow current task',
+                selected: false,
+              },
+            },
+          ],
+        }}
+        deviceId="dev-orphan-busy"
+        sessionId="sess-1"
+        callId="call-loose-picker"
+        online
+        visible
+        fallbackText="Deploy Staging"
+      />,
+    );
+    expect(container?.querySelector('.nara-gcard-structured')).not.toBeNull();
+    const looseClearBtn = container?.querySelector(
+      'button[aria-label="Follow current task"]',
+    ) as HTMLButtonElement;
+    expect(looseClearBtn).not.toBeNull();
+    expect(looseClearBtn.classList.contains('is-busy')).toBe(true);
+    expect(container?.querySelector('.nara-gcard-pending-bar')).toBeNull();
+  });
+
+  it('preserves distinct anchored media, fallback suppression, and collapses empty spawn wrappers without unmounting', async () => {
+    clearGhostCardCache();
+    const rootUrl = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const anchoredUrl = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const spawnUrl = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    let spawnFetchCount = 0;
+
+    vi.spyOn(api, 'subscribeEvents').mockImplementation(() => () => undefined);
+    vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async () => ({
+      url: 'blob:test-anchored',
+      mimeType: 'image/png',
+      size: 12,
+    }));
+    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async (_dev, req) => {
+      const collectionId = req.ref?.collectionId ?? req.collectionId;
+      const id = req.ref?.id ?? req.id ?? '';
+      if (collectionId === 'plugin-identities') {
+        return {
+          ref: { collectionId: 'plugin-identities', kind: 'plugin', id },
+          revision: 'id-1',
+          blocks: [{ id: 'name', primitive: 'text', fallbackMarkdown: 'Media' }],
+        };
+      }
+      if (id === JSON.stringify(['sess-dedupe', 'call-root-media'])) {
+        return {
+          ref: { collectionId: 'plugin-results', kind: 'card', id },
+          revision: 'rev-root',
+          blocks: [
+            {
+              id: 'img-root',
+              primitive: 'image',
+              fallbackMarkdown: '',
+              data: { url: rootUrl },
+            },
+          ],
+        };
+      }
+      if (id === JSON.stringify(['sess-dedupe', 'call-root-media::sp:1'])) {
+        spawnFetchCount += 1;
+        return {
+          ref: { collectionId: 'plugin-results', kind: 'card', id },
+          revision: 'rev-spawn',
+          blocks: [
+            {
+              id: 'spawn-img',
+              primitive: 'image',
+              fallbackMarkdown: '',
+              data: { url: spawnUrl },
+            },
+          ],
+        };
+      }
+      return null;
+    });
+    vi.spyOn(api, 'remoteResourceList').mockImplementation(async () => ({
+      items: [
+        {
+          ref: {
+            collectionId: 'plugin-results',
+            kind: 'card',
+            id: JSON.stringify(['sess-dedupe', 'call-root-media::sp:1']),
+          },
+          revision: 'rev-spawn',
+          blocks: [],
+        },
+      ],
+    }));
+
+    const mediaContext = {
+      executorId: 'dev-dedupe',
+      executorOnline: true,
+      sessionId: 'sess-dedupe',
+    };
+
+    function RegistryProbe() {
+      const records = useGhostCardDisplayRecords(['call-root-media']);
+      const rec = records['call-root-media'];
+      return (
+        <div
+          data-probe-state={rec?.state ?? 'none'}
+          data-probe-media={rec ? [...rec.mediaUrls].join(',') : ''}
+        />
+      );
+    }
+
+    const renderTree = (assistantRenderedMediaUrls: string[]) => (
+      <GhostCardRegistryProvider scopeKey="sess-dedupe">
+        <GhostToolCard
+          item={{
+            kind: 'ghost_card',
+            key: 'gc-dedupe',
+            callId: 'call-root-media',
+            pluginId: 'media',
+            placement: 'inline',
+            anchoredMedia: [{ kind: 'image', url: anchoredUrl }],
+            assistantRenderedMediaUrls,
+          }}
+          executorId="dev-dedupe"
+          executorOnline
+          sessionId="sess-dedupe"
+          visible
+          mediaContext={mediaContext}
+          onPreviewImage={vi.fn()}
+        />
+        <RegistryProbe />
+      </GhostCardRegistryProvider>
+    );
+
+    try {
+      mount(renderTree([rootUrl]));
+      await act(async () => {
+        for (let i = 0; i < 20; i += 1) {
+          await Promise.resolve();
+        }
+      });
+
+      expect(container?.querySelector('.nara-gcard-anchored-media')).not.toBeNull();
+      expect(container?.querySelector('.nara-gcard-root .nara-gcard-surface')).toBeNull();
+      expect(container?.querySelector('.nara-gcard-anchor')?.classList.contains('is-empty')).toBe(
+        false,
+      );
+      const spawnBefore = container?.querySelector('.nara-gcard-spawn-child');
+      expect(spawnBefore).not.toBeNull();
+      expect(spawnFetchCount).toBe(1);
+
+      mount(renderTree([rootUrl, anchoredUrl]));
+      await act(async () => {
+        for (let i = 0; i < 20; i += 1) {
+          await Promise.resolve();
+        }
+      });
+
+      expect(container?.querySelector('.nara-gcard-root')).toBeNull();
+      const spawnAfter = container?.querySelector('.nara-gcard-spawn-child');
+      expect(spawnAfter).toBe(spawnBefore);
+      expect(spawnFetchCount).toBe(1);
+      expect(container?.querySelector('.nara-gcard-anchor')?.classList.contains('is-empty')).toBe(
+        false,
+      );
+      const probe = container?.querySelector('[data-probe-state]');
+      expect(probe?.getAttribute('data-probe-state')).toBe('none');
+      expect(probe?.getAttribute('data-probe-media')).toBe(rootUrl);
+
+      mount(renderTree([rootUrl, anchoredUrl, spawnUrl]));
+      await act(async () => {
+        for (let i = 0; i < 20; i += 1) {
+          await Promise.resolve();
+        }
+      });
+
+      expect(container?.querySelector('.nara-gcard-spawn-child')).toBeNull();
+      expect(container?.querySelector('.nara-gcard-anchor')?.classList.contains('is-empty')).toBe(
+        true,
+      );
+      expect(spawnFetchCount).toBe(1);
+
+      mount(renderTree([rootUrl, anchoredUrl]));
+      await act(async () => {
+        for (let i = 0; i < 20; i += 1) {
+          await Promise.resolve();
+        }
+      });
+
+      expect(container?.querySelector('.nara-gcard-spawn-child')).not.toBeNull();
+      expect(container?.querySelector('.nara-gcard-anchor')?.classList.contains('is-empty')).toBe(
+        false,
+      );
+      expect(spawnFetchCount).toBe(1);
+    } finally {
+      mount(<div />);
+      clearGhostCardCache();
+    }
+  });
+
+  it('keeps PluginCardActions mounted across mid-flight revisions that empty actions on a deduplicated media card', async () => {
+    clearGhostCardCache();
+    const rootUrl = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+    let cardRevision: 'rev-1' | 'rev-2' | 'rev-3' = 'rev-1';
+    const invokeFlight = createDeferred<{ effects: never[] }>();
+    const closedPages: string[] = [];
+    let emitDelayedConfirm = false;
+
+    vi.spyOn(api, 'subscribeEvents').mockImplementation(() => () => undefined);
+    vi.spyOn(api, 'remoteResourceList').mockImplementation(async () => ({ items: [] }));
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_dev, req) => {
+      if (req.actionId === 'open-interaction') {
+        return { effects: [], result: { pageId: 'page-keep-alive' } };
+      }
+      if (req.actionId === 'poll') {
+        return {
+          effects: [],
+          result: {
+            events: [],
+            notifications: [],
+            confirms: emitDelayedConfirm
+              ? [
+                  {
+                    id: 'cfm-delayed',
+                    pluginId: 'media',
+                    title: 'Confirm upscale',
+                    message: 'Proceed with render?',
+                  },
+                ]
+              : [],
+          },
+        };
+      }
+      if (req.actionId === 'close') {
+        closedPages.push((req.input as { pageId?: string }).pageId ?? '');
+        return { effects: [] };
+      }
+      if (req.collectionId === 'plugin-results') {
+        return invokeFlight.promise;
+      }
+      return { effects: [] };
+    });
+    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async (_dev, req) => {
+      const collectionId = req.ref?.collectionId ?? req.collectionId;
+      const id = req.ref?.id ?? req.id ?? '';
+      if (collectionId === 'plugin-identities') {
+        return {
+          ref: { collectionId: 'plugin-identities', kind: 'plugin', id },
+          revision: 'id-1',
+          blocks: [{ id: 'name', primitive: 'text', fallbackMarkdown: 'Media' }],
+        };
+      }
+      if (id === JSON.stringify(['sess-keep', 'call-keep'])) {
+        const items =
+          cardRevision === 'rev-1'
+            ? [{ id: 'media:upscale', label: 'Upscale', disabled: false }]
+            : cardRevision === 'rev-2'
+              ? []
+              : [{ id: 'media:download', label: 'Download', disabled: false }];
+        return {
+          ref: { collectionId: 'plugin-results', kind: 'card', id },
+          revision: cardRevision,
+          blocks: [
+            { id: 'img-1', primitive: 'image', fallbackMarkdown: '', data: { url: rootUrl } },
+            {
+              id: 'actions',
+              primitive: 'plugin-card-actions',
+              fallbackMarkdown: '',
+              data: { pluginId: 'media', revision: cardRevision, items },
+            },
+          ],
+        };
+      }
+      return null;
+    });
+
+    try {
+      mount(
+        <GhostToolCard
+          item={{
+            kind: 'ghost_card',
+            key: 'gc-keep',
+            callId: 'call-keep',
+            pluginId: 'media',
+            placement: 'inline',
+            assistantRenderedMediaUrls: [rootUrl],
+          }}
+          executorId="dev-keep"
+          executorOnline
+          sessionId="sess-keep"
+          visible
+          mediaContext={{ executorId: 'dev-keep', executorOnline: true, sessionId: 'sess-keep' }}
+          onPreviewImage={vi.fn()}
+        />,
+      );
+      await act(async () => {
+        for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      });
+
+      const upscaleBtn = container?.querySelector('button.nara-gcard-btn') as HTMLButtonElement;
+      expect(upscaleBtn).not.toBeNull();
+
+      await act(async () => {
+        upscaleBtn.click();
+        for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      });
+      expect(closedPages).toEqual([]);
+
+      cardRevision = 'rev-2';
+      await act(async () => {
+        ghostCardStore.handleRemoteResourcesChanged('dev-keep', 'plugin-results');
+        for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      });
+
+      expect(container?.querySelector('.nara-gcard-surface')).not.toBeNull();
+      expect(container?.querySelector('button.nara-gcard-btn')).toBeNull();
+      expect(container?.querySelector('.nara-gcard-pending-bar[role="status"]')).not.toBeNull();
+      expect(closedPages).toEqual([]);
+
+      emitDelayedConfirm = true;
+      await act(async () => {
+        invokeFlight.resolve({ effects: [] });
+        for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      });
+      expect(closedPages).toEqual([]);
+      expect(container?.querySelector('.nara-gcard-pill')).toBeNull();
+      expect(container?.querySelector('.nara-gcard-anchor')?.classList.contains('is-empty')).toBe(
+        true,
+      );
+      expect(
+        container?.querySelector('.nara-gcard-root')?.classList.contains('is-lease-only'),
+      ).toBe(true);
+      expect(document.body.textContent).toContain('Confirm upscale');
+
+      cardRevision = 'rev-3';
+      await act(async () => {
+        ghostCardStore.handleRemoteResourcesChanged('dev-keep', 'plugin-results');
+        for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      });
+      const downloadBtn = container?.querySelector('button.nara-gcard-btn') as HTMLButtonElement;
+      expect(downloadBtn).not.toBeNull();
+      expect(downloadBtn.disabled).toBe(false);
+    } finally {
+      mount(<div />);
+      clearGhostCardCache();
     }
   });
 });

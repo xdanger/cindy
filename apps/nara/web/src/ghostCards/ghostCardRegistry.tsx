@@ -57,13 +57,13 @@ export function createGhostCardLoadedRegistry(): GhostCardLoadedRegistry {
   return {
     report(callId, state, mediaUrls) {
       const prev = records.get(callId) ?? EMPTY_DISPLAY_RECORD;
-      if (state === null) {
+      const nextUrls = mediaUrls ? [...new Set(mediaUrls)].sort() : [];
+      if (state === null && nextUrls.length === 0) {
         if (prev.state === null && prev.mediaUrls.size === 0) return;
         records.delete(callId);
         notify();
         return;
       }
-      const nextUrls = mediaUrls ? [...new Set(mediaUrls)].sort() : [];
       if (prev.state === state && sameMediaSet(prev.mediaUrls, nextUrls)) return;
       records.set(callId, {
         state,
@@ -106,7 +106,7 @@ export function filterGhostCardToolMedia(
     const record = records[entry.ghostCardId];
     if (!record) return true;
     if (record.state === 'superseded') return false;
-    return !(record.state === 'rendered' && record.mediaUrls.has(entry.url));
+    return !record.mediaUrls.has(entry.url);
   });
 }
 
