@@ -42,14 +42,15 @@ const TEST_AUTH = {
 };
 
 async function waitFor(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
-  const start = Date.now();
+  let elapsed = 0;
   while (!predicate()) {
-    if (Date.now() - start > timeoutMs) {
+    if (elapsed > timeoutMs) {
       throw new Error('Timed out waiting for condition');
     }
     await act(async () => {
-      await new Promise((r) => setTimeout(r, 40));
+      await vi.advanceTimersByTimeAsync(50);
     });
+    elapsed += 50;
   }
 }
 
@@ -238,6 +239,7 @@ describe('Upgraded interactive remote cards', () => {
   let root: Root;
 
   beforeEach(() => {
+    vi.useFakeTimers();
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     localStorage.clear();
     clearAllInteractionDrafts();
@@ -252,6 +254,7 @@ describe('Upgraded interactive remote cards', () => {
     });
     container.remove();
     clearAllInteractionDrafts();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -542,6 +545,12 @@ describe('Upgraded interactive remote cards', () => {
         onResolve={async () => undefined}
       />,
     );
+    const spoofOpenBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Show this step'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      spoofOpenBtn.click();
+    });
     await waitFor(() =>
       (container.textContent ?? '').includes('authorization identity changed'),
     );
@@ -558,6 +567,12 @@ describe('Upgraded interactive remote cards', () => {
         onResolve={async () => undefined}
       />,
     );
+    const picOpenBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Show this step'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      picOpenBtn.click();
+    });
     await waitFor(() => container.querySelector('img.nara-icard-picture-img') !== null);
     const picImg = container.querySelector('img.nara-icard-picture-img') as HTMLImageElement | null;
     expect(picImg).not.toBeNull();
@@ -932,6 +947,12 @@ describe('Upgraded interactive remote cards', () => {
         onResolve={async () => undefined}
       />,
     );
+    const aspectOpenBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Show this step'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      aspectOpenBtn.click();
+    });
     await waitFor(() => container.querySelector('img.nara-icard-picture-img') !== null);
     const firstInvokeCount = invokeCount;
 
@@ -1096,7 +1117,7 @@ describe('Upgraded interactive remote cards', () => {
       />,
     );
     await act(async () => {
-      await new Promise((r) => setTimeout(r, 80));
+      await vi.advanceTimersByTimeAsync(100);
     });
     expect(visHelloCount).toBe(0);
 
@@ -1197,6 +1218,12 @@ describe('Upgraded interactive remote cards', () => {
         onResolve={async () => undefined}
       />,
     );
+    const raceOpenBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Show this step'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      raceOpenBtn.click();
+    });
     await waitFor(() => typeof releaseExchange === 'function');
     const switchedFormReq = makeHandoffReq({
       requestId: 'req-handoff-race',
@@ -1221,7 +1248,7 @@ describe('Upgraded interactive remote cards', () => {
     });
     releaseExchange();
     await act(async () => {
-      await new Promise((r) => setTimeout(r, 40));
+      await vi.advanceTimersByTimeAsync(50);
     });
     expect(raceEmail.value).toBe('race@example.com');
     const raceSubmit = container.querySelector('button[data-handoff-submit]') as HTMLButtonElement;
@@ -1319,6 +1346,12 @@ describe('Upgraded interactive remote cards', () => {
         onResolve={async () => undefined}
       />,
     );
+    const seqOpenBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Show this step'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      seqOpenBtn.click();
+    });
     await waitFor(() => container.querySelector('img.nara-icard-picture-img') !== null);
     const img1 = container.querySelector('img.nara-icard-picture-img') as HTMLImageElement;
     const btn1 = container.querySelector('button.nara-icard-picture-btn') as HTMLButtonElement;
@@ -1475,5 +1508,380 @@ describe('Upgraded interactive remote cards', () => {
     expect(container.textContent).not.toContain('callback on the computer');
     expect(container.querySelector('.nara-icard-quiet-link')).toBeNull();
     loopbackDemo.host.dispose();
+  });
+
+  it('pauses plugin_setup OAuth status polling while hidden and resumes without cancelling', async () => {
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    const oauthReq = makePluginSetupReq({
+      requestId: 'req-plugin-pause-poll',
+      steps: [
+        {
+          id: 'step-oauth',
+          title: 'GitHub OAuth',
+          description: 'Connect your GitHub account.',
+          phase: 'pending',
+          action: { kind: 'oauth_connect', id: 'oauth_connect:github' },
+        },
+      ],
+    });
+    const demo = makeDemoHostFor(oauthReq, 'runner-pause-1');
+    let exchangeCount = 0;
+    const trackedInvoke = async (deviceId: string, raw: unknown) => {
+      if ((raw as { op?: string })?.op === 'exchange') exchangeCount += 1;
+      return demo.invoke(deviceId, raw);
+    };
+
+    await mount(
+      <InteractionCard
+        entry={{ request: oauthReq }}
+        executorId="runner-pause-1"
+        executorOnline={true}
+        active={true}
+        authIdentity={TEST_AUTH}
+        pluginOauthInvoke={trackedInvoke}
+        onResolve={async () => undefined}
+      />,
+    );
+
+    const connectBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Connect account'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      connectBtn.click();
+    });
+    await waitFor(() => (container.textContent ?? '').includes('NARA-8421'));
+
+    const openPageBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Open authorization page'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      openPageBtn.click();
+    });
+    await waitFor(() => demo.pushed.length >= 1);
+
+    await mount(
+      <InteractionCard
+        entry={{ request: oauthReq }}
+        executorId="runner-pause-1"
+        executorOnline={true}
+        active={false}
+        authIdentity={TEST_AUTH}
+        pluginOauthInvoke={trackedInvoke}
+        onResolve={async () => undefined}
+      />,
+    );
+    const exchangesWhileHiddenStart = exchangeCount;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    expect(exchangeCount).toBe(exchangesWhileHiddenStart);
+
+    const prevVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await mount(
+      <InteractionCard
+        entry={{ request: oauthReq }}
+        executorId="runner-pause-1"
+        executorOnline={true}
+        active={true}
+        authIdentity={TEST_AUTH}
+        pluginOauthInvoke={trackedInvoke}
+        onResolve={async () => undefined}
+      />,
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(exchangeCount).toBe(exchangesWhileHiddenStart);
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await waitFor(() => {
+      const last = (demo.pushed[demo.pushed.length - 1]?.payload as { request?: InteractionRequest })
+        ?.request;
+      return (last?.steps?.[0] as { phase?: string } | undefined)?.phase === 'satisfied';
+    });
+    expect(exchangeCount).toBeGreaterThan(exchangesWhileHiddenStart);
+
+    if (prevVisibility) {
+      Object.defineProperty(document, 'visibilityState', prevVisibility);
+    } else {
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    }
+    demo.host.dispose();
+
+    const secretReq = makePluginSetupReq({
+      requestId: 'req-plugin-secret-hidden',
+      steps: [
+        {
+          id: 'step-secret',
+          title: 'Webhook secret',
+          description: 'Stored encrypted on host.',
+          phase: 'pending',
+          action: {
+            kind: 'inline_form',
+            id: 'inline_form:webhook_secret',
+            form: {
+              fields: [{ label: 'Secret token', description: '', maxLength: 64 }],
+            },
+          },
+        },
+      ],
+    });
+    const secretDemo = makeDemoHostFor(secretReq, 'runner-secret-hidden');
+    await mount(
+      <InteractionCard
+        entry={{ request: secretReq }}
+        executorId="runner-secret-hidden"
+        executorOnline={true}
+        active={true}
+        authIdentity={TEST_AUTH}
+        pluginOauthInvoke={secretDemo.invoke}
+        onResolve={async () => undefined}
+      />,
+    );
+    const secInput = container.querySelector('input[type="password"]') as HTMLInputElement;
+    const secForm = secInput.closest('form') as HTMLFormElement;
+    await act(async () => {
+      setInputValue(secInput, 'whsec_hidden_delivery');
+    });
+    await act(async () => {
+      secForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await mount(
+      <InteractionCard
+        entry={{ request: secretReq }}
+        executorId="runner-secret-hidden"
+        executorOnline={true}
+        active={false}
+        authIdentity={TEST_AUTH}
+        pluginOauthInvoke={secretDemo.invoke}
+        onResolve={async () => undefined}
+      />,
+    );
+    await waitFor(() => {
+      const last = (secretDemo.pushed[secretDemo.pushed.length - 1]?.payload as {
+        request?: InteractionRequest;
+      })?.request;
+      return (last?.steps?.[0] as { phase?: string } | undefined)?.phase === 'satisfied';
+    });
+    secretDemo.host.dispose();
+  });
+
+  it('requires explicit per-card activation even when holder matches shared deviceId, renders and gates Live View in picture and QR footers, and preserves exact-ID dedupe without swallowing ID-less post-handoff reads', async () => {
+    const sharedHolderPicReq = makeHandoffReq({
+      requestId: 'req-handoff-shared-tab',
+      revision: 1,
+      picture: true,
+      liveView: true,
+      holder: { deviceId: TEST_AUTH.deviceId, name: 'Cindy Web', platform: 'desktop' },
+      controls: [{ id: '__picture_text', kind: 'text', label: 'Field', contentType: 'text' }],
+    });
+    const sharedDemo = makeDemoHostFor(sharedHolderPicReq, 'runner-shared-1');
+    let sharedHelloCount = 0;
+    let holdTapCallback = false;
+    let releaseTapCallback!: () => void;
+    const sharedInvoke = async (deviceId: string, raw: unknown) => {
+      const op = (raw as { op?: string })?.op;
+      if (op === 'hello') sharedHelloCount += 1;
+      if (op === 'exchange' && holdTapCallback) {
+        holdTapCallback = false;
+        await new Promise<void>((resolve) => {
+          releaseTapCallback = resolve;
+        });
+      }
+      return sharedDemo.invoke(deviceId, raw);
+    };
+    const liveViewCalls: Array<{ requestId: string; title?: string }> = [];
+
+    await mount(
+      <InteractionCard
+        entry={{ request: sharedHolderPicReq }}
+        executorId="runner-shared-1"
+        executorOnline={true}
+        active={true}
+        authIdentity={TEST_AUTH}
+        pluginOauthInvoke={sharedInvoke}
+        onOpenHandoffLiveView={(requestId, title) => {
+          liveViewCalls.push({ requestId, title });
+        }}
+        onResolve={async () => undefined}
+      />,
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(sharedHelloCount).toBe(0);
+    const openSharedBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Show this step'),
+    ) as HTMLButtonElement | undefined;
+    expect(openSharedBtn).toBeDefined();
+
+    const picLiveViewBtn = [...container.querySelectorAll('button.nara-icard-quiet-link')].find(
+      (b) => b.textContent?.includes('Live View'),
+    ) as HTMLButtonElement | undefined;
+    expect(picLiveViewBtn).toBeDefined();
+    expect(picLiveViewBtn!.disabled).toBe(false);
+    await act(async () => {
+      picLiveViewBtn!.click();
+    });
+    expect(liveViewCalls).toEqual([{ requestId: 'req-handoff-shared-tab', title: 'Chrome' }]);
+
+    await act(async () => {
+      openSharedBtn!.click();
+    });
+    await waitFor(() => container.querySelector('img.nara-icard-picture-img') !== null);
+    const shownImg = container.querySelector('img.nara-icard-picture-img') as HTMLImageElement;
+    const shownBtn = container.querySelector('button.nara-icard-picture-btn') as HTMLButtonElement;
+    vi.spyOn(shownImg, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 200,
+      height: 100,
+      right: 200,
+      bottom: 100,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    holdTapCallback = true;
+    await act(async () => {
+      shownBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 100, clientY: 50 }));
+    });
+    const sendingLiveBtn = [...container.querySelectorAll('button.nara-icard-quiet-link')].find(
+      (b) => b.textContent?.includes('Live View'),
+    ) as HTMLButtonElement | undefined;
+    expect(sendingLiveBtn?.disabled).toBe(true);
+    if (typeof releaseTapCallback === 'function') releaseTapCallback();
+
+    await mount(
+      <InteractionCard
+        entry={{ request: sharedHolderPicReq }}
+        executorId="runner-shared-1"
+        executorOnline={false}
+        active={true}
+        authIdentity={TEST_AUTH}
+        pluginOauthInvoke={sharedInvoke}
+        onOpenHandoffLiveView={(requestId, title) => {
+          liveViewCalls.push({ requestId, title });
+        }}
+        onResolve={async () => undefined}
+      />,
+    );
+    const offlinePicLiveBtn = [...container.querySelectorAll('button.nara-icard-quiet-link')].find(
+      (b) => b.textContent?.includes('Live View'),
+    ) as HTMLButtonElement | undefined;
+    expect(offlinePicLiveBtn?.disabled).toBe(true);
+
+    await mount(
+      <InteractionCard
+        entry={{
+          request: {
+            ...sharedHolderPicReq,
+            holder: { deviceId: 'other-phone', name: 'Phone', platform: 'mobile' },
+          },
+        }}
+        executorId="runner-shared-1"
+        executorOnline={true}
+        active={true}
+        authIdentity={TEST_AUTH}
+        onOpenHandoffLiveView={(requestId, title) => {
+          liveViewCalls.push({ requestId, title });
+        }}
+        onResolve={async () => undefined}
+      />,
+    );
+    expect(
+      [...container.querySelectorAll('button.nara-icard-quiet-link')].some((b) =>
+        b.textContent?.includes('Live View'),
+      ),
+    ).toBe(false);
+
+    liveViewCalls.length = 0;
+    const qrLiveReq = makeHandoffReq({
+      requestId: 'req-handoff-qr-live',
+      revision: 1,
+      picture: true,
+      qr: 'scan',
+      liveView: true,
+      controls: [],
+    });
+    await mount(
+      <InteractionCard
+        entry={{ request: qrLiveReq }}
+        executorId="runner-shared-1"
+        executorOnline={true}
+        active={true}
+        authIdentity={TEST_AUTH}
+        onOpenHandoffLiveView={(requestId, title) => {
+          liveViewCalls.push({ requestId, title });
+        }}
+        onResolve={async () => undefined}
+      />,
+    );
+    const qrLiveBtn = [...container.querySelectorAll('button.nara-icard-quiet-link')].find((b) =>
+      b.textContent?.includes('Live View'),
+    ) as HTMLButtonElement | undefined;
+    expect(qrLiveBtn).toBeDefined();
+    await act(async () => {
+      qrLiveBtn!.click();
+    });
+    expect(liveViewCalls).toEqual([{ requestId: 'req-handoff-qr-live', title: 'Chrome' }]);
+    sharedDemo.host.dispose();
+
+    const dedupeItems = buildTranscriptItems(
+      [
+        { id: 'u1', role: 'user', content: 'Sign in and read README', createdAt: 1_000 },
+        {
+          id: 't1',
+          toolUseId: 'tu-overlap-1',
+          role: 'tool_use',
+          content: { toolName: 'Read', input: { path: '/a/README.md' } },
+          createdAt: 1_500,
+        },
+        {
+          id: 'tr1',
+          toolUseId: 'tu-overlap-1',
+          role: 'tool_result',
+          content: 'ok',
+          createdAt: 1_600,
+        },
+        {
+          id: 'h1',
+          clientId: 'input-handoff-result:req-h-dedupe',
+          role: 'user',
+          content:
+            '[UI_ACTION_TRIGGER][Input handoff ended] status=succeeded steps=1 origin=https://github.com answered_on="Cindy Web"',
+          createdAt: 2_000,
+        },
+      ],
+      {
+        text: '',
+        thinking: '',
+        tools: [
+          {
+            toolUseId: 'tu-overlap-1',
+            name: 'Read',
+            input: { path: '/a/README.md' },
+          },
+          {
+            name: 'Read',
+            input: { path: '/b/README.md' },
+          },
+        ],
+      },
+      true,
+    );
+    const allActivitySteps = dedupeItems.flatMap((item) =>
+      item.kind === 'activity' ? item.steps : [],
+    );
+    expect(allActivitySteps.map((s) => s.filePath)).toEqual(['/a/README.md', '/b/README.md']);
+    expect(allActivitySteps.filter((s) => s.toolUseId === 'tu-overlap-1')).toHaveLength(1);
+    expect(dedupeItems.some((item) => item.kind === 'input_handoff_record')).toBe(true);
   });
 });

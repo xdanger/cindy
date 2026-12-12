@@ -47,6 +47,10 @@ export function clearPersistedTurnSinceUser(index: PersistedTurnIndex): void {
   index.thinkingByIdSinceUser.clear();
 }
 
+export function clearPersistedTurnSignaturesSinceUser(index: PersistedTurnIndex): void {
+  index.toolsBySigSinceUser.clear();
+}
+
 export function indexPersistedAssistant(index: PersistedTurnIndex, msg: RawMessage, ev: AssistantFlatEvent): void {
   if (typeof msg.id === 'string' && msg.id) index.assistantById.set(msg.id, ev);
   if (typeof msg.clientId === 'string' && msg.clientId) index.assistantById.set(msg.clientId, ev);

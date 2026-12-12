@@ -22,6 +22,7 @@ import {
   placeAnsweredQuestionsAtReplies,
 } from './flatten';
 import {
+  clearPersistedTurnSignaturesSinceUser,
   clearPersistedTurnSinceUser,
   createPersistedTurnIndex,
   indexPersistedAssistant,
@@ -162,7 +163,7 @@ function flattenPersistedMessages(
         if (!ev.pending) clearPersistedTurnSinceUser(index);
       } else if (ev.kind === 'input_handoff_record') {
         if (msgClientId) ev.clientId = msgClientId;
-        clearPersistedTurnSinceUser(index);
+        clearPersistedTurnSignaturesSinceUser(index);
       } else if (ev.kind === 'mcp_app' || ev.kind === 'route_divider') {
         if (msgClientId) ev.clientId = msgClientId;
       } else if (ev.kind === 'assistant') {

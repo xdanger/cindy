@@ -184,6 +184,7 @@ export function InteractionCard({
         req={req}
         executorId={executorId}
         executorOnline={executorOnline}
+        active={active}
         authIdentity={authIdentity}
         pluginOauthInvoke={pluginOauthInvoke}
         onOpenRemoteDesktop={onOpenRemoteDesktop}

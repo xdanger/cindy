@@ -274,11 +274,11 @@ export function InputHandoffInteractionCard({
   } | null>(null);
 
   const stepKey = snapshot ? inputHandoffStepKey(snapshot) : '';
+  const pictureEngageKey = snapshot ? `${executorId ?? ''}:${snapshot.requestId}` : '';
   const pictureRevisionKey =
     snapshot?.picture === true ? `${executorId ?? ''}:${snapshot.requestId}:${snapshot.revision}` : '';
   const pictureRevisionKeyRef = useRef(pictureRevisionKey);
   pictureRevisionKeyRef.current = pictureRevisionKey;
-  const snapshotRequestId = snapshot?.requestId ?? '';
   const snapshotTerminal = snapshot?.terminal === true;
 
   const abortInFlight = useCallback(() => {
@@ -305,7 +305,7 @@ export function InputHandoffInteractionCard({
     setAcceptedStep(null);
     setFormOverrideFor(null);
     setOpenedPictureFor(null);
-  }, [abortInFlight, snapshotRequestId]);
+  }, [abortInFlight, pictureEngageKey]);
 
   useEffect(() => {
     if (snapshotTerminal) {
@@ -533,15 +533,7 @@ export function InputHandoffInteractionCard({
       });
   }, [abortInFlight, executorId, mapRemoteError, pictureRevisionKey, runEncryptedHandoff, snapshot, stepKey]);
 
-  const heldHere = Boolean(
-    snapshot?.holder &&
-      !snapshot.holder.local &&
-      authIdentity?.deviceId &&
-      snapshot.holder.deviceId === authIdentity.deviceId,
-  );
-  const pictureEngaged = Boolean(
-    snapshot && (heldHere || openedPictureFor === snapshot.requestId),
-  );
+  const pictureEngaged = Boolean(snapshot && openedPictureFor === pictureEngageKey);
 
   const canAutoLoadPicture =
     surfaceVisible &&
@@ -591,6 +583,7 @@ export function InputHandoffInteractionCard({
     acceptedStep.key === stepKey &&
     snapshot.revision <= acceptedStep.revision;
   const busy = submitting || sending;
+  const liveViewBusy = busy || pictureState === 'sending';
   const remoteInputAvailable =
     snapshot.remoteInput === true && Boolean(executorId) && Boolean(authIdentity) && executorOnline;
   const place = inputHandoffPlace(snapshot.source);
@@ -607,7 +600,7 @@ export function InputHandoffInteractionCard({
   const decide = async (action: HandoffDecisionAction) => {
     setLocalError(null);
     if (action === 'picture' || (action === 'claim' && snapshot.picture === true)) {
-      setOpenedPictureFor(snapshot.requestId);
+      setOpenedPictureFor(pictureEngageKey);
     }
     const decisionPictureKey = pictureRevisionKey;
     const hadPictureSession = pictureInFlightRef.current || pictureResolverRef.current !== null;
@@ -635,7 +628,7 @@ export function InputHandoffInteractionCard({
   };
 
   const openPictureExplicitly = () => {
-    setOpenedPictureFor(snapshot.requestId);
+    setOpenedPictureFor(pictureEngageKey);
     if (!startedRef.current) {
       startedRef.current = true;
       claimQuietly();
@@ -782,6 +775,12 @@ export function InputHandoffInteractionCard({
   const openRemoteDesktopAction =
     snapshot.liveView === true && !snapshot.terminal && onOpenHandoffLiveView
       ? () => {
+          if (sendingRef.current) return;
+          if (pictureInFlightRef.current || pictureResolverRef.current) {
+            abortInFlight();
+            setPicture(null);
+            setPictureState('idle');
+          }
           claimQuietly();
           onOpenHandoffLiveView(
             snapshot.requestId,
@@ -1127,35 +1126,50 @@ export function InputHandoffInteractionCard({
       </div>
     );
     footerContent = (
-      <div className="nara-icard-footer-actions">
-        <button
-          type="button"
-          className="nara-icard-btn is-ghost"
-          disabled={busy}
-          onClick={() => decide('cancel')}
-        >
-          {t('thread.interaction.handoff.action.skip')}
-        </button>
-        {snapshot.accountVerification ? (
+      <>
+        {openRemoteDesktopAction ? (
           <button
             type="button"
-            className="nara-icard-btn is-secondary"
-            disabled={busy}
-            onClick={() => decide('refresh')}
+            className="nara-icard-quiet-link"
+            disabled={liveViewBusy || !executorOnline}
+            onClick={openRemoteDesktopAction}
           >
-            {t('thread.interaction.handoff.action.refresh')}
+            <Monitor size={12} aria-hidden="true" />
+            <span>{t('thread.interaction.handoff.action.liveView')}</span>
           </button>
         ) : (
+          <span />
+        )}
+        <div className="nara-icard-footer-actions">
           <button
             type="button"
-            className="nara-icard-btn is-primary"
+            className="nara-icard-btn is-ghost"
             disabled={busy}
-            onClick={() => decide('done')}
+            onClick={() => decide('cancel')}
           >
-            {t('thread.interaction.handoff.action.done')}
+            {t('thread.interaction.handoff.action.skip')}
           </button>
-        )}
-      </div>
+          {snapshot.accountVerification ? (
+            <button
+              type="button"
+              className="nara-icard-btn is-secondary"
+              disabled={busy}
+              onClick={() => decide('refresh')}
+            >
+              {t('thread.interaction.handoff.action.refresh')}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="nara-icard-btn is-primary"
+              disabled={busy}
+              onClick={() => decide('done')}
+            >
+              {t('thread.interaction.handoff.action.done')}
+            </button>
+          )}
+        </div>
+      </>
     );
   } else if (snapshot.phase === 'ready' && pictureMode) {
     const picSrc = picture ? `data:${picture.mime};base64,${picture.data}` : null;
@@ -1282,14 +1296,27 @@ export function InputHandoffInteractionCard({
     );
     footerContent = (
       <>
-        <button
-          type="button"
-          className="nara-icard-quiet-link"
-          disabled={busy}
-          onClick={() => decide('refresh')}
-        >
-          {t('thread.interaction.handoff.action.backToForm')}
-        </button>
+        <div className="nara-icard-quiet-links">
+          <button
+            type="button"
+            className="nara-icard-quiet-link"
+            disabled={busy}
+            onClick={() => decide('refresh')}
+          >
+            {t('thread.interaction.handoff.action.backToForm')}
+          </button>
+          {openRemoteDesktopAction && (
+            <button
+              type="button"
+              className="nara-icard-quiet-link"
+              disabled={liveViewBusy || !executorOnline}
+              onClick={openRemoteDesktopAction}
+            >
+              <Monitor size={12} aria-hidden="true" />
+              <span>{t('thread.interaction.handoff.action.liveView')}</span>
+            </button>
+          )}
+        </div>
         <div className="nara-icard-footer-actions">
           <button
             type="button"
@@ -1574,7 +1601,7 @@ export function InputHandoffInteractionCard({
           <button
             type="button"
             className="nara-icard-quiet-link"
-            disabled={busy || !executorOnline}
+            disabled={liveViewBusy || !executorOnline}
             onClick={openRemoteDesktopAction}
           >
             <Monitor size={12} aria-hidden="true" />

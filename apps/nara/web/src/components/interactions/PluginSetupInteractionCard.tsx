@@ -226,6 +226,7 @@ export function PluginSetupInteractionCard({
   req,
   executorId,
   executorOnline = true,
+  active = true,
   authIdentity,
   pluginOauthInvoke,
   onOpenRemoteDesktop,
@@ -238,6 +239,7 @@ export function PluginSetupInteractionCard({
   req: InteractionRequest;
   executorId?: string;
   executorOnline?: boolean;
+  active?: boolean;
   authIdentity?: WebPluginAuthIdentity | null;
   pluginOauthInvoke?: (deviceId: string, raw: unknown) => Promise<unknown>;
   onOpenRemoteDesktop?: () => void;
@@ -274,6 +276,30 @@ export function PluginSetupInteractionCard({
   const authRef = useRef(authIdentity);
   onlineRef.current = executorOnline;
   authRef.current = authIdentity;
+
+  const [docVisible, setDocVisible] = useState(
+    () => typeof document === 'undefined' || document.visibilityState !== 'hidden',
+  );
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisibilityChange = () => {
+      setDocVisible(document.visibilityState !== 'hidden');
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, []);
+  const surfaceVisible = active && docVisible;
+  const surfaceVisibleRef = useRef(surfaceVisible);
+  surfaceVisibleRef.current = surfaceVisible;
+  const resumePollWaiterRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (surfaceVisible && resumePollWaiterRef.current) {
+      const wake = resumePollWaiterRef.current;
+      resumePollWaiterRef.current = null;
+      wake();
+    }
+  }, [surfaceVisible]);
 
   const [secretValues, setSecretValues] = useState<Record<string, string>>({});
   const [hostValues, setHostValues] = useState<Record<string, string>>({});
@@ -315,6 +341,11 @@ export function PluginSetupInteractionCard({
     opGenRef.current += 1;
     runningRef.current = false;
     clearOauthExpiryTimer();
+    if (resumePollWaiterRef.current) {
+      const wake = resumePollWaiterRef.current;
+      resumePollWaiterRef.current = null;
+      wake();
+    }
     if (oauthOpenRejectRef.current) {
       oauthOpenRejectRef.current(new Error('OAUTH_CANCELLED'));
       oauthOpenRejectRef.current = null;
@@ -488,6 +519,7 @@ export function PluginSetupInteractionCard({
         ...(secretInput !== undefined ? { inputSecret: secretInput } : {}),
         ...(connectionInput !== undefined ? { inputConnection: connectionInput } : {}),
         clearInput: () => {
+          if (!aliveRef.current || generation !== opGenRef.current) return;
           setSecretValues((prev) => {
             const next = { ...prev };
             delete next[stepAction.stepId];
@@ -505,6 +537,39 @@ export function PluginSetupInteractionCard({
           });
         },
         assertCurrent,
+        ...(stepAction.kind === 'oauth'
+          ? {
+              pause: async () => {
+                assertCurrent();
+                if (!surfaceVisibleRef.current) {
+                  await new Promise<void>((resolve) => {
+                    resumePollWaiterRef.current = resolve;
+                  });
+                  assertCurrent();
+                  return;
+                }
+                await new Promise<void>((resolve) => {
+                  const wake = () => {
+                    window.clearTimeout(timer);
+                    if (resumePollWaiterRef.current === wake) resumePollWaiterRef.current = null;
+                    resolve();
+                  };
+                  const timer = window.setTimeout(() => {
+                    if (resumePollWaiterRef.current === wake) resumePollWaiterRef.current = null;
+                    resolve();
+                  }, 500);
+                  resumePollWaiterRef.current = wake;
+                });
+                assertCurrent();
+                if (!surfaceVisibleRef.current) {
+                  await new Promise<void>((resolve) => {
+                    resumePollWaiterRef.current = resolve;
+                  });
+                  assertCurrent();
+                }
+              },
+            }
+          : {}),
         onAuthorizationOffer: async (offer) => {
           assertCurrent();
           await new Promise<void>((resolve, reject) => {
