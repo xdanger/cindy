@@ -16,6 +16,7 @@ import {
   resolveDesktopMediaTarget,
   type DesktopMediaContext,
 } from '../../desktopMedia';
+import { resolveLinkedFilePreviewTarget, type FilePreviewTarget } from '../../filePreview';
 import { useI18n } from '../../i18n';
 import {
   mediaSizeKey,
@@ -479,6 +480,7 @@ export function UserMessageAttachments({
   cacheScope,
   visible = true,
   onPreviewImage,
+  onPreviewFile,
 }: {
   images?: readonly TranscriptUserImage[];
   files?: readonly TranscriptUserFile[];
@@ -491,6 +493,7 @@ export function UserMessageAttachments({
   cacheScope?: string;
   visible?: boolean;
   onPreviewImage: (target: LightboxImageTarget) => void;
+  onPreviewFile?: (target: FilePreviewTarget) => void;
 }) {
   const { locale } = useI18n();
   const hasImages = Boolean(images && images.length > 0);
@@ -524,6 +527,43 @@ export function UserMessageAttachments({
               kindHint: 'file',
             });
             if (resolved.kind === 'desktop-file' || resolved.kind === 'desktop-image') {
+              const mediaKind = resolved.kind === 'desktop-file' ? resolved.mediaKind : 'file';
+              const previewTarget =
+                onPreviewFile && resolved.kind === 'desktop-file'
+                  ? resolveLinkedFilePreviewTarget(
+                      { fetchUrl: resolved.fetchUrl, fileName: file.name, mediaKind },
+                      mediaContext,
+                    )
+                  : null;
+              if (previewTarget && previewTarget.kind !== 'binary' && onPreviewFile) {
+                return (
+                  <button
+                    key={`${file.path || file.name}-${idx}`}
+                    type="button"
+                    className="nara-msg-attach-chip is-downloadable"
+                    onClick={() => onPreviewFile(previewTarget)}
+                    title={
+                      file.size
+                        ? `${file.name} · ${formatAttachmentBytes(file.size, locale)}`
+                        : file.name
+                    }
+                  >
+                    <span className="nara-msg-attach-chip-icon" aria-hidden="true">
+                      <MediaCategoryIcon
+                        category={categorizeAttachment(file.name)}
+                        mediaKind={mediaKind}
+                        size={12.5}
+                      />
+                    </span>
+                    <span className="nara-msg-attach-chip-name">{file.name}</span>
+                    {file.size ? (
+                      <span className="nara-msg-attach-chip-size">
+                        {formatAttachmentBytes(file.size, locale)}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              }
               return (
                 <DesktopFileDownloadButton
                   key={`${file.path || file.name}-${idx}`}
@@ -533,7 +573,7 @@ export function UserMessageAttachments({
                   fileName={file.name}
                   size={file.size}
                   sha256={file.sha256}
-                  mediaKind={resolved.kind === 'desktop-file' ? resolved.mediaKind : 'file'}
+                  mediaKind={mediaKind}
                   variant="chip"
                 />
               );

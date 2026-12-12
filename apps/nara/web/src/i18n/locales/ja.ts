@@ -458,6 +458,16 @@ const ja: MessageCatalog = {
   'filePreview.outline': 'アウトライン',
   'filePreview.rowsShown': '{total} 行中、最初の {shown} 行',
   'filePreview.columnsShown': '{total} 列中、最初の {shown} 列',
+  'filePreview.pageCountOne': '1 ページ',
+  'filePreview.pageCount': '{count} ページ',
+  'filePreview.pdfPrevPage': '前のページ',
+  'filePreview.pdfNextPage': '次のページ',
+  'filePreview.pdfPageNumber': 'ページ番号',
+  'filePreview.pdfFitWidth': '幅に合わせる',
+  'filePreview.pdfFitPage': 'ページに合わせる',
+  'filePreview.pdfPassword': 'PDF のパスワードを入力',
+  'filePreview.pdfWrongPassword': 'パスワードが正しくありません。もう一度お試しください',
+  'filePreview.pdfUnlock': 'ロック解除',
 
   // Answer Components
   'richAnswer.invalidImageReference': '画像の参照先が無効なため、表示できません。',

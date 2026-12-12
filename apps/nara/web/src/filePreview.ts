@@ -5,6 +5,8 @@
  * device applies its own path policy and refuses anything over the preview limit before sending.
  */
 import { HTML_PREVIEW_CSP, withHtmlPreviewCsp } from '@cindy/maker-shared/file-preview';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils';
 import { api } from './api';
 import { extractFileExt } from './attachments';
 import {
@@ -20,25 +22,29 @@ import { getThreadTabsState, type ThreadFeatureTab, type ThreadTabsMap } from '.
 export const FILE_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
 /** Standalone offline HTML files (e.g. bundled interactive pages) can be several megabytes. */
 export const HTML_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
+export const PDF_PREVIEW_MAX_BYTES = 30 * 1024 * 1024;
 /** Markdown beyond this opens as source: laying out a huge document would stall the page. */
 export const MARKDOWN_RENDER_MAX_CHARS = 400_000;
 
 const BINARY_SNIFF_BYTES = 8_000;
+const PDF_HEADER_SNIFF_BYTES = 1_024;
 
 const MARKDOWN_EXTS: ReadonlySet<string> = new Set(['.md', '.markdown', '.mdx']);
 const HTML_EXTS: ReadonlySet<string> = new Set(['.html', '.htm']);
+const PDF_EXTS: ReadonlySet<string> = new Set(['.pdf']);
 
-/** Formats that are never text, so they skip the fetch and go straight to a download. */
+/** Formats that are never previewed inline, so they skip the fetch and go straight to a download. */
 const BINARY_EXTS: ReadonlySet<string> = new Set([
-  '.pdf', '.zip', '.gz', '.tgz', '.tar', '.tar.gz', '.bz2', '.xz', '.7z', '.rar',
+  '.zip', '.gz', '.tgz', '.tar', '.tar.gz', '.bz2', '.xz', '.7z', '.rar',
   '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.key', '.pages', '.numbers',
   '.exe', '.dll', '.so', '.dylib', '.bin', '.wasm', '.class', '.jar', '.dmg', '.iso',
   '.woff', '.woff2', '.ttf', '.otf', '.eot', '.sqlite', '.db', '.psd', '.heic', '.tiff',
+  '.glb', '.usdz', '.fbx', '.stl',
 ]);
 
 export interface FilePreviewTarget {
-  /** `image` goes to the image viewer, `text` is read and drawn, `binary` can only be downloaded. */
-  kind: 'image' | 'text' | 'binary';
+  /** `image` goes to the image viewer, `text` and `pdf` are read and drawn, `binary` can only be downloaded. */
+  kind: 'image' | 'text' | 'pdf' | 'binary';
   /** Device media URL for the file, without a size limit. */
   fetchUrl: string;
   fileName: string;
@@ -129,9 +135,14 @@ export function resolveLinkedFilePreviewTarget(
   ctx: DesktopMediaContext,
 ): FilePreviewTarget | null {
   if (ctx.remoteHostId?.trim()) return null;
-  const binary =
-    (resolved.mediaKind ?? 'file') !== 'file' || BINARY_EXTS.has(extractFileExt(resolved.fileName));
-  return targetFor(resolved.fetchUrl, resolved.fileName, binary ? 'binary' : 'text', ctx, resolved.line);
+  const ext = extractFileExt(resolved.fileName);
+  const kind: FilePreviewTarget['kind'] =
+    (resolved.mediaKind ?? 'file') !== 'file' || BINARY_EXTS.has(ext)
+      ? 'binary'
+      : PDF_EXTS.has(ext)
+        ? 'pdf'
+        : 'text';
+  return targetFor(resolved.fetchUrl, resolved.fileName, kind, ctx, resolved.line);
 }
 
 const FILE_TAB_PREFIX = 'file:';
@@ -194,10 +205,12 @@ export function withFileTabLine(tab: ThreadFeatureTab, line: number | undefined)
 /** The file a `file` tab shows, or null for a tab that does not say where its file is. */
 export function resolveFileTabTarget(tab: ThreadFeatureTab, ctx: DesktopMediaContext): FilePreviewTarget | null {
   const { url, name, kind } = tab.params ?? {};
-  if (tab.kind !== 'file' || !url || !name || (kind !== 'text' && kind !== 'binary')) return null;
-  // An SSH task's text files cannot be read, wherever the tab came from.
+  if (tab.kind !== 'file' || !url || !name || (kind !== 'text' && kind !== 'pdf' && kind !== 'binary')) {
+    return null;
+  }
   if (ctx.remoteHostId?.trim()) return null;
-  return targetFor(url, name, kind, ctx, fileTabLine(tab));
+  const resolvedKind = kind === 'binary' && PDF_EXTS.has(extractFileExt(name)) ? 'pdf' : kind;
+  return targetFor(url, name, resolvedKind, ctx, fileTabLine(tab));
 }
 
 /** How a text file is drawn when it is not shown as plain source. */
@@ -213,7 +226,52 @@ export function tableDelimiterFor(fileName: string): string | null {
 export type FilePreviewContent = { kind: 'text'; text: string } | { kind: 'binary' };
 export type LoadedFilePreviewContent =
   | { kind: 'text'; text: string; bytes: Uint8Array; mimeType: string }
+  | { kind: 'pdf'; blob: Blob; size: number; mimeType: string; fingerprint: string }
   | { kind: 'binary' };
+
+function startsWithPdfHeader(bytes: Uint8Array): boolean {
+  let i = 0;
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    i = 3;
+  }
+  while (
+    i < bytes.length &&
+    (bytes[i] === 0x20 || bytes[i] === 0x09 || bytes[i] === 0x0a || bytes[i] === 0x0d)
+  ) {
+    i += 1;
+  }
+  return (
+    i + 7 < bytes.length &&
+    bytes[i] === 0x25 &&
+    bytes[i + 1] === 0x50 &&
+    bytes[i + 2] === 0x44 &&
+    bytes[i + 3] === 0x46 &&
+    bytes[i + 4] === 0x2d &&
+    bytes[i + 5]! >= 0x30 &&
+    bytes[i + 5]! <= 0x39 &&
+    bytes[i + 6] === 0x2e &&
+    bytes[i + 7]! >= 0x30 &&
+    bytes[i + 7]! <= 0x39
+  );
+}
+
+function hasPdfEof(bytes: Uint8Array): boolean {
+  const start = Math.max(0, bytes.length - PDF_HEADER_SNIFF_BYTES);
+  const tail = new TextDecoder('latin1').decode(bytes.subarray(start));
+  return tail.includes('%%EOF');
+}
+
+async function fingerprintBytes(bytes: Uint8Array): Promise<string> {
+  if (typeof crypto !== 'undefined' && crypto.subtle?.digest) {
+    try {
+      const digest = await crypto.subtle.digest('SHA-256', bytes as BufferSource);
+      return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    } catch {
+      return bytesToHex(sha256(bytes));
+    }
+  }
+  return bytesToHex(sha256(bytes));
+}
 
 function escapeHtmlAttr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
@@ -307,6 +365,7 @@ export async function loadFilePreviewContent(
   fetchUrl: string,
   signal: AbortSignal,
   maxBytes = FILE_PREVIEW_MAX_BYTES,
+  options?: { expectPdf?: boolean },
 ): Promise<LoadedFilePreviewContent> {
   let fetched: Awaited<ReturnType<typeof api.fetchRemoteMedia>>;
   try {
@@ -328,13 +387,37 @@ export async function loadFilePreviewContent(
     const bytes = new Uint8Array(await response.arrayBuffer());
     signal.throwIfAborted();
     if (bytes.length > maxBytes) throw new FilePreviewOversizeError();
+    const rawMime = fetched.mimeType || response.headers.get('content-type') || 'application/octet-stream';
+    const isPdfMime = rawMime.toLowerCase().split(';')[0]!.trim() === 'application/pdf';
+    if (options?.expectPdf || isPdfMime) {
+      const fingerprint = await fingerprintBytes(bytes);
+      signal.throwIfAborted();
+      return {
+        kind: 'pdf',
+        blob: new Blob([bytes], { type: 'application/pdf' }),
+        size: bytes.length,
+        mimeType: 'application/pdf',
+        fingerprint,
+      };
+    }
     const decoded = decodeFilePreviewBytes(bytes);
+    if (startsWithPdfHeader(bytes) && (decoded.kind === 'binary' || hasPdfEof(bytes))) {
+      const fingerprint = await fingerprintBytes(bytes);
+      signal.throwIfAborted();
+      return {
+        kind: 'pdf',
+        blob: new Blob([bytes], { type: 'application/pdf' }),
+        size: bytes.length,
+        mimeType: 'application/pdf',
+        fingerprint,
+      };
+    }
     if (decoded.kind === 'binary') return decoded;
     return {
       kind: 'text',
       text: decoded.text,
       bytes,
-      mimeType: fetched.mimeType || response.headers.get('content-type') || 'application/octet-stream',
+      mimeType: rawMime,
     };
   } finally {
     fetched.revoke?.();

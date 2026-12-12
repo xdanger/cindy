@@ -1300,6 +1300,16 @@ export const en = {
   'filePreview.outline': 'Outline',
   'filePreview.rowsShown': 'First {shown} of {total} rows',
   'filePreview.columnsShown': 'First {shown} of {total} columns',
+  'filePreview.pageCountOne': '1 page',
+  'filePreview.pageCount': '{count} pages',
+  'filePreview.pdfPrevPage': 'Previous page',
+  'filePreview.pdfNextPage': 'Next page',
+  'filePreview.pdfPageNumber': 'Page number',
+  'filePreview.pdfFitWidth': 'Fit width',
+  'filePreview.pdfFitPage': 'Fit page',
+  'filePreview.pdfPassword': 'Enter the PDF password',
+  'filePreview.pdfWrongPassword': 'Incorrect password, try again',
+  'filePreview.pdfUnlock': 'Unlock',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'This image reference is invalid.',

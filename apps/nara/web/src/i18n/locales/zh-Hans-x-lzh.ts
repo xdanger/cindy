@@ -458,6 +458,16 @@ const zhHansLzh: MessageCatalog = {
   'filePreview.outline': '纲目',
   'filePreview.rowsShown': '示其前 {shown} 行，凡 {total} 行',
   'filePreview.columnsShown': '示其前 {shown} 列，凡 {total} 列',
+  'filePreview.pageCountOne': '一页',
+  'filePreview.pageCount': '凡 {count} 页',
+  'filePreview.pdfPrevPage': '前页',
+  'filePreview.pdfNextPage': '后页',
+  'filePreview.pdfPageNumber': '页码',
+  'filePreview.pdfFitWidth': '适宽',
+  'filePreview.pdfFitPage': '适页',
+  'filePreview.pdfPassword': '输入 PDF 密码',
+  'filePreview.pdfWrongPassword': '密码有误，请再试',
+  'filePreview.pdfUnlock': '启封',
 
   // Answer Components
   'richAnswer.invalidImageReference': '图之引用无效，未能示之。',

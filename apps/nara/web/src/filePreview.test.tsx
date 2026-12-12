@@ -37,6 +37,8 @@ vi.hoisted(() => {
 
 import { api } from './api';
 import { ActivityGroup } from './components/ActivityGroup';
+import { UserMessageAttachments } from './components/ComposerAttachments';
+import { ToolMediaStrip } from './components/DesktopMediaViews';
 import { FilePreviewModal } from './components/FilePreviewModal';
 import { FileTabPreview } from './components/FilePreviewPane';
 import { MarkdownProse } from './components/MarkdownProse';
@@ -45,7 +47,9 @@ import { SOURCE_CHUNK_LINES, highlightSource, languageForFence, languageForFile,
 import {
   FILE_PREVIEW_MAX_BYTES,
   HTML_PREVIEW_MAX_BYTES,
+  PDF_PREVIEW_MAX_BYTES,
   fileTabForTarget,
+  loadFilePreviewContent,
   prepareHtmlPreviewSrcDoc,
   resolveFilePreviewTarget,
   resolveFileTabTarget,
@@ -72,7 +76,8 @@ describe('resolveFilePreviewTarget', () => {
     ['Makefile', { kind: 'text', markdown: false, fileName: 'Makefile', dir: '' }],
     ['/etc/hosts', { kind: 'text', fileName: 'hosts', dir: '/etc' }],
     ['shots/home.png', { kind: 'image', fileName: 'home.png' }],
-    ['out/report.pdf', { kind: 'binary', markdown: false }],
+    ['out/report.pdf', { kind: 'pdf', markdown: false }],
+    ['dist/app.zip', { kind: 'binary', markdown: false }],
     ['out/clip.mp4', { kind: 'binary' }],
   ])('opens %s in the right viewer', (filePath, expected) => {
     expect(resolveFilePreviewTarget(filePath, CTX)).toMatchObject(expected);
@@ -106,6 +111,7 @@ describe('resolveFilePreviewTarget', () => {
 describe('a file as a thread tab', () => {
   it.each([
     ['docs/notes.md', 'notes.md'],
+    ['out/report.pdf', 'report.pdf'],
     ['dist/app.zip', 'app.zip'],
     ['/etc/hosts', 'hosts'],
   ])('names the tab for %s by the file, keeps its path out of the URL, and finds the file again', (filePath, name) => {
@@ -141,6 +147,23 @@ describe('a file as a thread tab', () => {
     // An SSH task's text files cannot be read, so its tab has nothing to show either.
     const tab = fileTabForTarget(resolveFilePreviewTarget('docs/notes.md', CTX)!);
     expect(resolveFileTabTarget(tab, { ...CTX, remoteHostId: 'host-1' })).toBeNull();
+  });
+
+  it('upgrades persisted legacy binary tabs for .pdf files to pdf preview', () => {
+    const legacyPdfTab = {
+      id: 'file:legacy1',
+      kind: 'file' as const,
+      title: 'statement.pdf',
+      params: {
+        url: 'xdt-file://open?path=%2FUsers%2Falice%2Fdemo%2Fstatement.pdf',
+        name: 'statement.pdf',
+        kind: 'binary',
+      },
+    };
+    expect(resolveFileTabTarget(legacyPdfTab, CTX)).toMatchObject({
+      kind: 'pdf',
+      fileName: 'statement.pdf',
+    });
   });
 });
 
@@ -680,19 +703,196 @@ describe('opening a step file', () => {
     expect(container.querySelector('.nara-file-preview-source')?.textContent).toBe('hi');
   });
 
-  it('does not fetch a format that is never text', async () => {
+  it('does not fetch a format that is never previewed and updates the empty-state download button on error', async () => {
     const fetchMedia = vi.spyOn(api, 'fetchRemoteMedia');
-    await openViewer('out/report.pdf');
+    await openViewer('dist/app.zip');
     expect(container.querySelector('.nara-file-preview-status')?.textContent).toContain('No preview for this file type');
     expect(fetchMedia).not.toHaveBeenCalled();
     // The download above the file is there for a file that cannot be drawn, too.
     const download = container.querySelector<HTMLButtonElement>(
-      '.nara-file-preview-actions button[aria-label="Download report.pdf"]',
+      '.nara-file-preview-actions button[aria-label="Download app.zip"]',
     )!;
     expect(download.disabled).toBe(false);
     fetchMedia.mockRejectedValue(new Error('stop'));
     await act(async () => download.click());
-    expect(new URL(fetchMedia.mock.calls[0]![1]).searchParams.get('path')).toBe('/Users/alice/demo/out/report.pdf');
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(new URL(fetchMedia.mock.calls[0]![1]).searchParams.get('path')).toBe('/Users/alice/demo/dist/app.zip');
+    const emptyBtn = container.querySelector<HTMLButtonElement>('.nara-file-preview-status .nara-fp-download-btn')!;
+    expect(emptyBtn.title).toBe('Download failed, try again');
+    expect(emptyBtn.getAttribute('aria-label')).toBe('Download failed, try again');
+    expect(emptyBtn.textContent).toContain('Download failed, try again');
+  });
+
+  it('loads .pdf files up to PDF_PREVIEW_MAX_BYTES, promotes sniffed extensionless PDFs, ignores source files with PDF strings, reuses blob on download, and retries failed PDF revalidation on return', async () => {
+    vi.useFakeTimers();
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const createdBlobs: Blob[] = [];
+    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      createdBlobs.push(blob as Blob);
+      return 'blob:pdf-dl';
+    });
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      const sourceWithPdfLiteral = new TextEncoder().encode("const sample = '%PDF-1.4\\n%%EOF';\n");
+      serveFile(sourceWithPdfLiteral);
+      const sourceResult = await loadFilePreviewContent(
+        'dev-mac',
+        'xdt-file://open?path=%2FUsers%2Falice%2Fdemo%2Ffixture.ts',
+        new AbortController().signal,
+      );
+      expect(sourceResult.kind).toBe('text');
+
+      const pdfBytes = new TextEncoder().encode('%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n');
+      const { fetchMedia } = serveFile(pdfBytes);
+
+      const sniffed = await loadFilePreviewContent(
+        'dev-mac',
+        'xdt-file://open?path=%2FUsers%2Falice%2Fdemo%2Fdownload',
+        new AbortController().signal,
+      );
+      expect(sniffed.kind).toBe('pdf');
+      if (sniffed.kind === 'pdf') {
+        expect(sniffed.size).toBe(pdfBytes.length);
+        expect(sniffed.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+      }
+
+      const origSubtle = crypto.subtle;
+      Object.defineProperty(crypto, 'subtle', { value: undefined, configurable: true });
+      try {
+        const bufA = new Uint8Array(12_000);
+        bufA.set(new TextEncoder().encode('%PDF-1.4\n'), 0);
+        const bufB = bufA.slice();
+        bufB[5_003] = 0x42;
+        serveFile(bufA);
+        const a = await loadFilePreviewContent('dev-mac', 'xdt-file://open?path=%2Fa.pdf', new AbortController().signal, PDF_PREVIEW_MAX_BYTES, { expectPdf: true });
+        serveFile(bufB);
+        const b = await loadFilePreviewContent('dev-mac', 'xdt-file://open?path=%2Fa.pdf', new AbortController().signal, PDF_PREVIEW_MAX_BYTES, { expectPdf: true });
+        expect(a.kind === 'pdf' && b.kind === 'pdf' && a.fingerprint !== b.fingerprint).toBe(true);
+      } finally {
+        Object.defineProperty(crypto, 'subtle', { value: origSubtle, configurable: true });
+      }
+
+      const served = serveFile(pdfBytes);
+      await renderFileTab('out/report.pdf', { active: true });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(served.fetchMedia).toHaveBeenCalledTimes(1);
+      expect(new URL(served.fetchMedia.mock.calls[0]![1]).searchParams.get('maxBytes')).toBe(String(PDF_PREVIEW_MAX_BYTES));
+
+      await renderFileTab('out/report.pdf', { active: false });
+      vi.advanceTimersByTime(5_000);
+      await renderFileTab('out/report.pdf', { active: true });
+      expect(served.fetchMedia).toHaveBeenCalledTimes(1);
+
+      served.fetchMedia.mockRejectedValueOnce(new Error('DEVICE_LINK_TIMEOUT'));
+      await renderFileTab('out/report.pdf', { active: true, agentRunning: true });
+      await renderFileTab('out/report.pdf', { active: true, agentRunning: false });
+      expect(served.fetchMedia).toHaveBeenCalledTimes(2);
+
+      await renderFileTab('out/report.pdf', { active: false });
+      await renderFileTab('out/report.pdf', { active: true });
+      expect(served.fetchMedia).toHaveBeenCalledTimes(3);
+
+      let rejectInFlight!: (err: Error) => void;
+      served.fetchMedia.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectInFlight = reject;
+          }),
+      );
+      served.fetchMedia.mockRejectedValueOnce(new Error('DEVICE_LINK_TIMEOUT'));
+      await renderFileTab('out/report.pdf', { active: true, agentRunning: true });
+      await renderFileTab('out/report.pdf', { active: true, agentRunning: false });
+      expect(served.fetchMedia).toHaveBeenCalledTimes(4);
+      await renderFileTab('out/report.pdf', { active: true, agentRunning: true });
+      await renderFileTab('out/report.pdf', { active: true, agentRunning: false });
+      await act(async () => {
+        rejectInFlight(new Error('DEVICE_LINK_TIMEOUT'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(served.fetchMedia).toHaveBeenCalledTimes(5);
+
+      const dlBtn = container.querySelector<HTMLButtonElement>(
+        '.nara-file-preview-actions button[aria-label="Download report.pdf"]',
+      )!;
+      await act(async () => {
+        dlBtn.click();
+        await Promise.resolve();
+      });
+      expect(served.fetchMedia).toHaveBeenCalledTimes(5);
+      expect(createdBlobs).toHaveLength(1);
+      expect(createdBlobs[0]!.size).toBe(pdfBytes.length);
+      expect(fetchMedia).toHaveBeenCalled();
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens PDF and text chips from UserMessageAttachments and ToolMediaStrip via preview while keeping binary chips on direct download', async () => {
+    const onPreviewFile = vi.fn();
+    const fetchMedia = vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('stop'));
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <div>
+            <UserMessageAttachments
+              files={[
+                { name: 'contract.pdf', path: '/Users/alice/demo/contract.pdf', size: 1200 },
+                { name: 'archive.zip', path: '/Users/alice/demo/archive.zip', size: 3400 },
+              ]}
+              executorId={CTX.executorId}
+              executorOnline={true}
+              workingDir={CTX.workingDir}
+              projectDir={CTX.projectDir}
+              sessionId={CTX.sessionId}
+              onPreviewImage={() => undefined}
+              onPreviewFile={onPreviewFile}
+            />
+            <ToolMediaStrip
+              media={[
+                { kind: 'file', url: '/Users/alice/demo/output.pdf', name: 'Quarterly Report' },
+                { kind: 'file', url: '/Users/alice/demo/bundle.zip', name: 'bundle.zip' },
+                { kind: 'file', url: '/Users/alice/demo/model.glb', name: '3D model' },
+                { kind: 'file', url: '/Users/alice/demo/render.png', name: 'render.png' },
+              ]}
+              mediaContext={CTX}
+              visible={true}
+              onPreviewImage={() => undefined}
+              onPreviewFile={onPreviewFile}
+            />
+          </div>
+        </I18nProvider>,
+      );
+    });
+
+    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('button.nara-msg-attach-chip'));
+    expect(buttons).toHaveLength(6);
+    expect(buttons[2]!.textContent).toContain('Quarterly Report');
+    act(() => buttons[0]!.click());
+    act(() => buttons[2]!.click());
+    expect(onPreviewFile.mock.calls.map(([t]) => [t.fileName, t.kind])).toEqual([
+      ['contract.pdf', 'pdf'],
+      ['output.pdf', 'pdf'],
+    ]);
+    expect(fetchMedia).not.toHaveBeenCalled();
+
+    await act(async () => buttons[1]!.click());
+    await act(async () => buttons[4]!.click());
+    await act(async () => buttons[5]!.click());
+    expect(fetchMedia).toHaveBeenCalledTimes(3);
+    expect(new URL(fetchMedia.mock.calls[0]![1]).searchParams.get('path')).toBe('/Users/alice/demo/archive.zip');
+    expect(new URL(fetchMedia.mock.calls[1]![1]).searchParams.get('path')).toBe('/Users/alice/demo/model.glb');
+    expect(new URL(fetchMedia.mock.calls[2]![1]).searchParams.get('path')).toBe('/Users/alice/demo/render.png');
   });
 
   // Basis: Clicking an `.html` link in assistant Markdown or opening an `.html` file must render it

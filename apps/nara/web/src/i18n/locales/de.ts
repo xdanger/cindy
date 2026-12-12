@@ -458,6 +458,16 @@ const de: MessageCatalog = {
   'filePreview.outline': 'Gliederung',
   'filePreview.rowsShown': 'Erste {shown} von {total} Zeilen',
   'filePreview.columnsShown': 'Erste {shown} von {total} Spalten',
+  'filePreview.pageCountOne': '1 Seite',
+  'filePreview.pageCount': '{count} Seiten',
+  'filePreview.pdfPrevPage': 'Vorherige Seite',
+  'filePreview.pdfNextPage': 'Nächste Seite',
+  'filePreview.pdfPageNumber': 'Seitenzahl',
+  'filePreview.pdfFitWidth': 'An Breite anpassen',
+  'filePreview.pdfFitPage': 'An Seite anpassen',
+  'filePreview.pdfPassword': 'PDF-Passwort eingeben',
+  'filePreview.pdfWrongPassword': 'Falsches Passwort, bitte erneut versuchen',
+  'filePreview.pdfUnlock': 'Entsperren',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'Dieser Bildverweis ist ungültig.',

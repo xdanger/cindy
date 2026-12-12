@@ -458,6 +458,16 @@ const zhTW: MessageCatalog = {
   'filePreview.outline': '大綱',
   'filePreview.rowsShown': '顯示前 {shown} 列，共 {total} 列',
   'filePreview.columnsShown': '顯示前 {shown} 欄，共 {total} 欄',
+  'filePreview.pageCountOne': '1 頁',
+  'filePreview.pageCount': '{count} 頁',
+  'filePreview.pdfPrevPage': '上一頁',
+  'filePreview.pdfNextPage': '下一頁',
+  'filePreview.pdfPageNumber': '頁碼',
+  'filePreview.pdfFitWidth': '適應寬度',
+  'filePreview.pdfFitPage': '適應頁面',
+  'filePreview.pdfPassword': '輸入 PDF 密碼',
+  'filePreview.pdfWrongPassword': '密碼不正確，請重試',
+  'filePreview.pdfUnlock': '解鎖',
 
   // Answer Components
   'richAnswer.invalidImageReference': '圖片引用無效，無法顯示。',

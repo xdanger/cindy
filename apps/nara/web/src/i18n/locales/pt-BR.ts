@@ -458,6 +458,16 @@ const ptBR: MessageCatalog = {
   'filePreview.outline': 'Sumário',
   'filePreview.rowsShown': 'Primeiras {shown} de {total} linhas',
   'filePreview.columnsShown': 'Primeiras {shown} de {total} colunas',
+  'filePreview.pageCountOne': '1 página',
+  'filePreview.pageCount': '{count} páginas',
+  'filePreview.pdfPrevPage': 'Página anterior',
+  'filePreview.pdfNextPage': 'Próxima página',
+  'filePreview.pdfPageNumber': 'Número da página',
+  'filePreview.pdfFitWidth': 'Ajustar à largura',
+  'filePreview.pdfFitPage': 'Ajustar à página',
+  'filePreview.pdfPassword': 'Digite a senha do PDF',
+  'filePreview.pdfWrongPassword': 'Senha incorreta, tente novamente',
+  'filePreview.pdfUnlock': 'Desbloquear',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'A referência desta imagem é inválida.',

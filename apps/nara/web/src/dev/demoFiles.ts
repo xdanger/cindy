@@ -177,6 +177,109 @@ export const DEMO_FILE_TEXT: Readonly<Record<string, string>> = {
   ).join('\n'),
 };
 
+function pdfEscape(text: string): string {
+  return text.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+}
+
+function buildDemoPdfBytes(): Uint8Array {
+  const page1Stream = [
+    '0.95 0.94 0.98 rg 48 692 516 56 re f',
+    '0.24 0.18 0.44 rg 48 692 5 56 re f',
+    '0.10 0.08 0.18 rg',
+    'BT /F2 18 Tf 66 724 Td (Zero-Knowledge E2EE Architecture Summary) Tj ET',
+    '0.35 0.33 0.43 rg',
+    'BT /F1 10 Tf 66 704 Td (RunCindy / Nara Demo Document  |  2 pages) Tj ET',
+    '0.12 0.10 0.20 rg',
+    'BT /F2 13 Tf 48 656 Td (1. Core Design Goals) Tj ET',
+    'BT /F1 11 Tf 48 634 Td (The browser generates a static Noise key pair inside core.wasm on first sign-in.) Tj ET',
+    'BT /F1 11 Tf 48 616 Td (Every RPC frame and media transfer is end-to-end encrypted before reaching the relay.) Tj ET',
+    'BT /F1 11 Tf 48 598 Td (The Cloudflare Worker only validates short-lived tickets and pipes opaque ciphertext.) Tj ET',
+    'BT /F2 13 Tf 48 560 Td (2. Three-Step Handshake) Tj ET',
+    'BT /F1 11 Tf 64 538 Td (Step 1: Browser -> Device  |  ephemeral public key) Tj ET',
+    'BT /F1 11 Tf 64 520 Td (Step 2: Device -> Browser  |  ephemeral key + encrypted static key) Tj ET',
+    'BT /F1 11 Tf 64 502 Td (Step 3: Browser -> Device  |  encrypted static key + session payload) Tj ET',
+    '0.88 0.86 0.93 RG 1 w 48 476 m 564 476 l S',
+    'BT /F2 13 Tf 48 446 Td (3. File Preview Pipeline) Tj ET',
+    'BT /F1 11 Tf 48 424 Td (Files stream over device-link:media:fetch with device-side path and size enforcement.) Tj ET',
+    'BT /F1 11 Tf 48 406 Td (PDF documents render lazily page by page with native text selection and local download.) Tj ET',
+    '0.45 0.43 0.52 rg',
+    'BT /F1 9 Tf 48 54 Td (Page 1 of 2  -  e2ee-architecture-summary.pdf) Tj ET',
+  ].join('\n');
+
+  const page2Stream = [
+    '0.10 0.08 0.18 rg',
+    'BT /F2 16 Tf 48 730 Td (Verification & Key Rotation Checklist) Tj ET',
+    '0.88 0.86 0.93 RG 1 w 48 716 m 564 716 l S',
+    '0.12 0.10 0.20 rg',
+    'BT /F1 11 Tf 48 688 Td ([x] Private keys remain non-extractable CryptoKeys in IndexedDB.) Tj ET',
+    'BT /F1 11 Tf 48 666 Td ([x] Tickets expire after 60 seconds and cannot replay across devices.) Tj ET',
+    'BT /F1 11 Tf 48 644 Td ([x] Removing a paired device rotates keys and invalidates old sessions.) Tj ET',
+    'BT /F1 11 Tf 48 622 Td ([x] Frame padding rounds chunks to 64-byte boundaries on the wire.) Tj ET',
+    'BT /F2 13 Tf 48 576 Td (Latency Summary (p50 / p95 / p99)) Tj ET',
+    'BT /F1 11 Tf 64 552 Td (us-west:      41 ms /  88 ms / 132 ms) Tj ET',
+    'BT /F1 11 Tf 64 534 Td (eu-central:   96 ms / 180 ms / 262 ms) Tj ET',
+    'BT /F1 11 Tf 64 516 Td (ap-northeast: 118 ms / 231 ms / 340 ms) Tj ET',
+    '0.45 0.43 0.52 rg',
+    `BT /F1 9 Tf 48 54 Td (${pdfEscape('Page 2 of 2  -  e2ee-architecture-summary.pdf')}) Tj ET`,
+  ].join('\n');
+
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R /F2 8 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R /F2 8 0 R >> >> /Contents 6 0 R >>',
+    `<< /Length ${page1Stream.length} >>\nstream\n${page1Stream}\nendstream`,
+    `<< /Length ${page2Stream.length} >>\nstream\n${page2Stream}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>',
+  ];
+
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [encoder.encode('%PDF-1.4\n')];
+  const offsets: number[] = [0];
+  let byteOffset = chunks[0]!.length;
+
+  for (let i = 0; i < objects.length; i += 1) {
+    offsets.push(byteOffset);
+    const body = encoder.encode(`${i + 1} 0 obj\n${objects[i]}\nendobj\n`);
+    chunks.push(body);
+    byteOffset += body.length;
+  }
+
+  const xrefOffset = byteOffset;
+  const xrefLines = [
+    `xref\n0 ${objects.length + 1}\n`,
+    '0000000000 65535 f \n',
+    ...offsets.slice(1).map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`),
+    `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`,
+  ];
+  const trailerBytes = encoder.encode(xrefLines.join(''));
+  chunks.push(trailerBytes);
+  byteOffset += trailerBytes.length;
+
+  const out = new Uint8Array(byteOffset);
+  let cursor = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, cursor);
+    cursor += chunk.length;
+  }
+  return out;
+}
+
+let cachedDemoPdfBytes: Uint8Array | null = null;
+
+export function demoFilePdf(url: string): Uint8Array | null {
+  if (!url.startsWith('xdt-file://')) return null;
+  try {
+    const path = new URL(url).searchParams.get('path') ?? '';
+    if (path.split('/').pop() !== 'e2ee-architecture-summary.pdf') return null;
+    cachedDemoPdfBytes ??= buildDemoPdfBytes();
+    return cachedDemoPdfBytes;
+  } catch {
+    return null;
+  }
+}
+
 export function demoFileText(url: string): string | null {
   if (!url.startsWith('xdt-file://')) return null;
   try {

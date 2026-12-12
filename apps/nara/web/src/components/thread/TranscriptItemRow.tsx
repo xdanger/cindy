@@ -635,6 +635,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
         cacheScope={item.key}
         visible={visible}
         onPreviewImage={onPreviewImage}
+        onPreviewFile={onOpenFile}
       />
     ) : null;
     const sender = item.sender;
@@ -772,6 +773,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
               visible={visible}
               cacheScope={cacheScope}
               onPreviewImage={onPreviewImage}
+              onPreviewFile={onOpenFile}
             />
           )}
           headless={headless}
@@ -786,6 +788,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
             visible={visible}
             cacheScope={item.key}
             onPreviewImage={onPreviewImage}
+            onPreviewFile={onOpenFile}
           />
         )}
       </div>
@@ -843,6 +846,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
                 cacheScope={item.key}
                 visible={visible}
                 onPreviewImage={onPreviewImage}
+                onPreviewFile={onOpenFile}
               />
             )
           }
