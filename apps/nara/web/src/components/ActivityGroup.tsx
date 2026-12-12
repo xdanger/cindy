@@ -651,10 +651,12 @@ export function ActivityGroup({
       }
     }
     if (!hydratedFullSteps) {
-      if (steps.length > 0 && hydratedPreviewSteps) {
+      if (steps.length > 0 && (hydratedPreviewSteps || cachedPreviewBySource)) {
         const enriched = steps.map((step) => {
           if (!isDeferredWorkLineStep(step)) return step;
-          const match = findHydratedStepMatch(step.sourceKey!, hydratedPreviewSteps);
+          const match =
+            findHydratedStepMatch(step.sourceKey!, hydratedPreviewSteps) ??
+            cachedPreviewBySource?.get(step.sourceKey!);
           return match ? enrichWorkLineStep(step, match) : step;
         });
         return { effectiveSteps: enriched, currentMatchedWorkLineIds: currentMatched };
