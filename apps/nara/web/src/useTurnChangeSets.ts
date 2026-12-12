@@ -29,6 +29,21 @@ function isUnsupportedChannelError(error: unknown): boolean {
   return /CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|not registered|No handler/i.test(String(error));
 }
 
+function sameChangeSetSummaryVersion(
+  a: TurnChangeSetSummary,
+  b: TurnChangeSetSummary,
+): boolean {
+  return (
+    a.completedAt === b.completedAt &&
+    a.state === b.state &&
+    a.workspaceState === b.workspaceState &&
+    a.fileCount === b.fileCount &&
+    a.additions === b.additions &&
+    a.deletions === b.deletions &&
+    a.files.length === b.files.length
+  );
+}
+
 async function listTurnChangeSets(
   deviceId: string,
   sessionId: string,
@@ -110,9 +125,12 @@ export function useTurnChangeSets({
     let listLoaded = false;
     let listUnsupported = false;
     let listInFlight = false;
+    let refreshQueued = false;
     let retryAttempt = 0;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    const pushedDuringLoad = new Map<string, TurnChangeSetSummary>();
+    const initialPushes = new Map<string, TurnChangeSetSummary>();
+    let activeFetchPushes: Map<string, TurnChangeSetSummary> | null = null;
+    let lastCommittedById = new Map<string, TurnChangeSetSummary>();
 
     const isVisible = () =>
       typeof document === 'undefined' || document.visibilityState !== 'hidden';
@@ -124,22 +142,27 @@ export function useTurnChangeSets({
       }
     };
 
-    const scheduleRetry = () => {
-      if (cancelled || listLoaded || listUnsupported || !isVisible()) return;
+    const scheduleRetry = (forceRefresh: boolean) => {
+      if (cancelled || listUnsupported || !isVisible()) return;
+      if (!forceRefresh && listLoaded) return;
       if (retryAttempt >= LIST_RETRY_BACKOFF_MS.length) return;
       clearRetryTimer();
       const delay = LIST_RETRY_BACKOFF_MS[retryAttempt]!;
       retryAttempt += 1;
       retryTimer = setTimeout(() => {
         retryTimer = undefined;
-        void fetchList();
+        void fetchList(forceRefresh);
       }, delay);
     };
 
-    const fetchList = async () => {
-      if (cancelled || listLoaded || listUnsupported || listInFlight || !isVisible()) return;
+    const fetchList = async (forceRefresh = false) => {
+      if (cancelled || listUnsupported || listInFlight || !isVisible()) return;
+      if (!forceRefresh && listLoaded) return;
       listInFlight = true;
       clearRetryTimer();
+      const wasLoaded = listLoaded;
+      const inFlightPushes = new Map<string, TurnChangeSetSummary>();
+      activeFetchPushes = inFlightPushes;
       try {
         const summaries = await listTurnChangeSets(deviceId, sessionId);
         if (cancelled || scopeRef.current !== scopeKey) return;
@@ -149,18 +172,55 @@ export function useTurnChangeSets({
         for (const item of summaries) {
           mergedById.set(item.id, item);
         }
-        for (const [id, pushed] of pushedDuringLoad) {
+        if (!wasLoaded) {
+          for (const [id, pushed] of initialPushes) {
+            const existing = mergedById.get(id);
+            if (!existing || pushed.completedAt >= existing.completedAt) {
+              mergedById.set(id, pushed);
+            }
+          }
+          initialPushes.clear();
+        }
+        for (const [id, pushed] of inFlightPushes) {
           const existing = mergedById.get(id);
           if (!existing || pushed.completedAt >= existing.completedAt) {
             mergedById.set(id, pushed);
           }
         }
-        setState((prev) => ({
-          scopeKey,
-          summaries: [...mergedById.values()],
-          detailsById: prev.scopeKey === scopeKey ? prev.detailsById : {},
-          detailErrorById: prev.scopeKey === scopeKey ? prev.detailErrorById : {},
-        }));
+        const invalidatedIds = new Set<string>();
+        for (const [id, prevSummary] of lastCommittedById) {
+          const nextSummary = mergedById.get(id);
+          if (!nextSummary || !sameChangeSetSummaryVersion(prevSummary, nextSummary)) {
+            invalidatedIds.add(id);
+            const detailKey = `${scopeKey}\u0000${id}`;
+            detailGenRef.current.set(detailKey, (detailGenRef.current.get(detailKey) ?? 0) + 1);
+            inFlightDetailRef.current.delete(detailKey);
+          }
+        }
+        lastCommittedById = mergedById;
+        if (invalidatedIds.size > 0) {
+          setLoadingDetailId((cur) => (cur && invalidatedIds.has(cur) ? null : cur));
+        }
+        setState((prev) => {
+          const prevDetails = prev.scopeKey === scopeKey ? prev.detailsById : {};
+          const prevErrors = prev.scopeKey === scopeKey ? prev.detailErrorById : {};
+          let nextDetails = prevDetails;
+          let nextErrors = prevErrors;
+          if (invalidatedIds.size > 0) {
+            nextDetails = { ...prevDetails };
+            nextErrors = { ...prevErrors };
+            for (const id of invalidatedIds) {
+              delete nextDetails[id];
+              delete nextErrors[id];
+            }
+          }
+          return {
+            scopeKey,
+            summaries: [...mergedById.values()],
+            detailsById: nextDetails,
+            detailErrorById: nextErrors,
+          };
+        });
       } catch (error) {
         if (cancelled || scopeRef.current !== scopeKey) return;
         if (isUnsupportedChannelError(error)) {
@@ -171,22 +231,33 @@ export function useTurnChangeSets({
             ? prev
             : {
                 scopeKey,
-                summaries: [...pushedDuringLoad.values()],
+                summaries: [...initialPushes.values()],
                 detailsById: {},
                 detailErrorById: {},
               },
         );
-        scheduleRetry();
+        scheduleRetry(forceRefresh);
       } finally {
+        if (activeFetchPushes === inFlightPushes) {
+          activeFetchPushes = null;
+        }
         listInFlight = false;
+        if (refreshQueued && !cancelled && !listUnsupported && isVisible()) {
+          refreshQueued = false;
+          void fetchList(true);
+        }
       }
     };
 
     recoverListRef.current = () => {
-      if (cancelled || listLoaded || listUnsupported || !isVisible()) return;
+      if (cancelled || listUnsupported || !isVisible()) return;
       retryAttempt = 0;
       clearRetryTimer();
-      void fetchList();
+      if (listInFlight) {
+        refreshQueued = true;
+        return;
+      }
+      void fetchList(true);
     };
 
     const onVisibilityChange = () => {
@@ -201,7 +272,7 @@ export function useTurnChangeSets({
       document.addEventListener('visibilitychange', onVisibilityChange);
     }
 
-    void fetchList();
+    void fetchList(false);
 
     const off = api.subscribeEvents((event) => {
       if (cancelled || event.type !== 'remote-push') return;
@@ -216,10 +287,19 @@ export function useTurnChangeSets({
       }
       const nextSummary = parseTurnChangeSetSummary(push.summary);
       if (!nextSummary) return;
-      const prevPushed = pushedDuringLoad.get(nextSummary.id);
-      if (!prevPushed || nextSummary.completedAt >= prevPushed.completedAt) {
-        pushedDuringLoad.set(nextSummary.id, nextSummary);
+      if (!listLoaded) {
+        const prevPushed = initialPushes.get(nextSummary.id);
+        if (!prevPushed || nextSummary.completedAt >= prevPushed.completedAt) {
+          initialPushes.set(nextSummary.id, nextSummary);
+        }
       }
+      if (activeFetchPushes) {
+        const prevInFlight = activeFetchPushes.get(nextSummary.id);
+        if (!prevInFlight || nextSummary.completedAt >= prevInFlight.completedAt) {
+          activeFetchPushes.set(nextSummary.id, nextSummary);
+        }
+      }
+      lastCommittedById.set(nextSummary.id, nextSummary);
       const detailKey = `${scopeKey}\u0000${nextSummary.id}`;
       detailGenRef.current.set(detailKey, (detailGenRef.current.get(detailKey) ?? 0) + 1);
       inFlightDetailRef.current.delete(detailKey);

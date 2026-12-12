@@ -217,4 +217,86 @@ describe('useTurnChangeSets', () => {
 
     expect(latestController!.detailsById['cs-1']?.additions).toBe(99);
   });
+
+  it('reconciles already-loaded change sets on visibility restore and turn completion while preserving concurrent pushes', async () => {
+    let resolveVisibilityRefresh!: (value: unknown) => void;
+    mocks.gitReviewRemoteOp
+      .mockResolvedValueOnce({ ok: true, result: [makeSummary('cs-1', 100)] })
+      .mockResolvedValueOnce({
+        ok: true,
+        result: [{ ...makeSummary('cs-1', 100), additions: 2, diffs: [] }],
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveVisibilityRefresh = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        result: [
+          { ...makeSummary('cs-1', 150), additions: 7 },
+          makeSummary('cs-missed', 160),
+          makeSummary('cs-live', 200),
+          makeSummary('cs-turn-end', 300),
+        ],
+      });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    activeContainer = container;
+    activeRoot = createRoot(container);
+    act(() => activeRoot!.render(<Harness running={true} />));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toBe('cs-1');
+
+    const initialDetail = await act(async () => latestController!.loadDetail('cs-1'));
+    expect(initialDetail?.additions).toBe(2);
+
+    Object.defineProperty(document, 'visibilityState', {
+      value: 'visible',
+      configurable: true,
+    });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    act(() => {
+      mocks.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'maker:turn-change-set:updated',
+          payload: {
+            sessionId: 'sess-1',
+            summary: makeSummary('cs-live', 200),
+          },
+        },
+      });
+    });
+
+    await act(async () => {
+      resolveVisibilityRefresh({
+        ok: true,
+        result: [
+          { ...makeSummary('cs-1', 150), additions: 7 },
+          makeSummary('cs-missed', 160),
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toBe('cs-1,cs-missed,cs-live');
+    expect(latestController!.detailsById['cs-1']).toBeUndefined();
+
+    act(() => activeRoot!.render(<Harness running={false} />));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toBe('cs-1,cs-missed,cs-live,cs-turn-end');
+  });
 });

@@ -1,7 +1,7 @@
 import { insertUnsentInputs } from '@cindy/maker-shared/agent-input-projection';
 import { stringifyPersistedUserContent } from './attachments';
 import { buildTranscriptItems, type TranscriptItem } from './transcriptModel';
-import type { TranscriptRow } from './turnFold';
+import { isTurnBoundary, type TranscriptRow } from './turnFold';
 import type { ThreadInputProjection, UnsentQueuedInput } from './types';
 
 type UserItem = Extract<TranscriptItem, { kind: 'user' }>;
@@ -74,8 +74,10 @@ export function unsentTimelineRow(entry: UnsentQueuedInput): UnsentTimelineRow {
 }
 
 function turnStartMs(row: TimelineRow): number {
-  if (row.kind !== 'item' || row.item.kind !== 'user' || row.item.delivery === 'steer') return NaN;
-  return row.item.createdAtMs ?? NaN;
+  if (row.kind !== 'item' || !isTurnBoundary(row.item)) return NaN;
+  return row.item.kind === 'user' || row.item.kind === 'system_card'
+    ? (row.item.createdAtMs ?? NaN)
+    : NaN;
 }
 
 function unsentReceivedMs(row: TimelineRow): number {

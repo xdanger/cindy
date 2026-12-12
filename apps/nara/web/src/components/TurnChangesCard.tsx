@@ -60,10 +60,7 @@ function FileDiffBody({ diff }: { diff: TurnFileDiff }) {
         {diff.hunks.map((hunk) => (
           <div key={hunk.index} className="nara-turnchanges-hunk">
             {hunk.header && (
-              <div className="nara-turnchanges-hunk-head">
-                {hunk.header}
-                {hunk.section ? ` ${hunk.section}` : ''}
-              </div>
+              <div className="nara-turnchanges-hunk-head">{hunk.header}</div>
             )}
             <div className="nara-turnchanges-lines">
               {hunk.lines.map((line) => (

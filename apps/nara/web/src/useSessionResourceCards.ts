@@ -36,6 +36,7 @@ interface Snapshot {
   scope: object | undefined;
   resources: SessionResource[];
   supported: boolean;
+  known: boolean;
   failed: boolean;
   stale?: boolean;
 }
@@ -98,6 +99,7 @@ export function useSessionResourceCards({
   const buddies = useContext(BuddyLookupContext);
 
   const normalizedSource = source?.trim() || undefined;
+  const requiresControls = normalizedSource === 'cindy-make';
   const enabled = Boolean(deviceId && !isSharedTaskPeer(deviceId) && sessionId && normalizedSource);
   const binding = JSON.stringify([deviceId ?? '', sessionId ?? '', normalizedSource ?? '', locale]);
   const scope = useMemo(
@@ -203,6 +205,7 @@ export function useSessionResourceCards({
               binding,
               scope,
               supported: true,
+              known: true,
               failed: true,
               resources:
                 fulfilled.length > 0
@@ -238,6 +241,7 @@ export function useSessionResourceCards({
             binding,
             scope,
             supported: collections.length > 0,
+            known: collections.length > 0,
             failed: false,
             resources: fulfilled,
           });
@@ -246,13 +250,18 @@ export function useSessionResourceCards({
         if (valid() && generation === expected) {
           ready.current = false;
           setPendingConfirm((prev) => (prev && prev.binding === binding ? null : prev));
-          setState((previous) => ({
-            binding,
-            scope,
-            supported: true,
-            failed: true,
-            resources: previous?.binding === binding ? previous.resources : [],
-          }));
+          setState((previous) => {
+            const wasKnown = previous?.binding === binding && previous.known;
+            const isKnown = Boolean(collections?.length) || wasKnown || requiresControls;
+            return {
+              binding,
+              scope,
+              supported: isKnown,
+              known: isKnown,
+              failed: isKnown,
+              resources: previous?.binding === binding ? previous.resources : [],
+            };
+          });
         }
       } finally {
         reading = false;
@@ -351,7 +360,18 @@ export function useSessionResourceCards({
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
     };
-  }, [enabled, scope, binding, connected, active, deviceId, sessionId, normalizedSource, locale]);
+  }, [
+    enabled,
+    requiresControls,
+    scope,
+    binding,
+    connected,
+    active,
+    deviceId,
+    sessionId,
+    normalizedSource,
+    locale,
+  ]);
 
   const visible = enabled && state?.binding === binding ? state : undefined;
   const fresh = Boolean(
@@ -509,19 +529,20 @@ export function useSessionResourceCards({
     [navigateToSessionId],
   );
 
+  const controlsActive = enabled && (visible ? visible.known : requiresControls);
+
   return {
     resources: visible?.resources ?? [],
     supported: visible?.supported === true,
-    handlesSession: enabled && visible?.supported !== false,
+    handlesSession: controlsActive,
     fresh,
     readOnly,
     connected,
     pending: pendingId,
     pendingConfirm: activePendingConfirm,
-    failed: visible?.failed === true || actionError === binding,
+    failed: (controlsActive && visible?.failed === true) || actionError === binding,
     blocked:
-      enabled &&
-      visible?.supported !== false &&
+      controlsActive &&
       (!visible ||
         visible.scope !== scope ||
         !connected ||

@@ -10,6 +10,7 @@ import { isMessageDeepLink, parseSessionCardDeepLink } from '../messageLinks';
 import { buildTranscriptItems } from '../transcriptModel';
 import { buildTranscriptRows } from '../turnFold';
 import type { RawMessage } from '../types';
+import { placeUnsentRows, unsentTimelineRow } from '../unsentInputs';
 import { parseSystemCardMessage } from './systemCards';
 import { collectGeneratedFilesByTurn, placeTurnChangeSets } from './turnSummaries';
 import {
@@ -356,7 +357,7 @@ describe('user origin & turn summary parsers', () => {
         deletions: 0,
       },
     ]);
-    expect(placedChanges.get('a1')?.id).toBe('cs-1');
+    expect(placedChanges.get('a1')?.map((s) => s.id)).toEqual(['cs-1']);
   });
 
   it('parses session-card deep links for SessionHandoffCard', () => {
@@ -620,8 +621,8 @@ describe('user origin & turn summary parsers', () => {
         deletions: 0,
       },
     ]);
-    expect(placed.get('a-batch')?.id).toBe('cs-batch');
-    expect(placed.get('a-vt')?.id).toBe('cs-voice');
+    expect(placed.get('a-batch')?.map((s) => s.id)).toEqual(['cs-batch']);
+    expect(placed.get('a-vt')?.map((s) => s.id)).toEqual(['cs-voice']);
   });
 
   it('removes files deleted later in the same turn from generated files', () => {
@@ -768,5 +769,139 @@ describe('user origin & turn summary parsers', () => {
     expect(meta.canForkRow[assistantIdx]).toBe(true);
     expect(meta.lastCompletedAssistantIndex).toBe(assistantIdx);
     expect(meta.growingAssistantIndex).toBe(-1);
+  });
+
+  it('preserves multiple change sets per turn and anchors persisted auto_resume continuation change sets', () => {
+    const messages: RawMessage[] = [
+      { id: 'u1', clientId: 'u1', role: 'user', content: 'Refactor handler' },
+      {
+        id: 'f1',
+        clientId: 'f1',
+        role: 'assistant',
+        content: 'Partial attempt',
+        agentMeta: { failedSamplingAttempt: true },
+      },
+      {
+        id: 'ar1',
+        clientId: 'retry-u1-1',
+        role: 'user',
+        content: '[UI_ACTION_TRIGGER] continue',
+        agentMeta: {
+          autoResume: true,
+          autoResumeInfo: { reason: 'network-recovery', attempt: 1, maxAttempts: 3 },
+        },
+      },
+      { id: 'a1', clientId: 'a1', role: 'assistant', content: 'Finished refactoring.' },
+    ];
+    const rows = buildTranscriptRows(buildTranscriptItems(messages), false);
+    const makeSummary = (id: string, anchorClientId: string, createdAt: number, completedAt: number) => ({
+      id,
+      sessionId: 'sess-retry',
+      anchorClientId,
+      provider: 'claude-code',
+      providerTurnId: null,
+      cwd: '/workspace',
+      state: 'complete' as const,
+      workspaceState: 'applied' as const,
+      isReversible: true,
+      incompleteReasons: [],
+      createdAt,
+      completedAt,
+      files: [{ id: `${id}.ts`, path: `${id}.ts`, oldPath: null, status: 'modified' as const, additions: 1, deletions: 0 }],
+      fileCount: 1,
+      additions: 1,
+      deletions: 0,
+    });
+    const placed = placeTurnChangeSets(rows, [
+      makeSummary('cs-second', 'u1', 20, 25),
+      makeSummary('cs-first', 'u1', 10, 15),
+      makeSummary('cs-resume', 'retry-u1-1', 30, 35),
+    ]);
+    expect(placed.get('a1')?.map((s) => s.id)).toEqual(['cs-first', 'cs-second', 'cs-resume']);
+  });
+
+  it('scopes generated-file tool results to execution boundaries when toolUseIds are reused', () => {
+    const messages: RawMessage[] = [
+      { id: 'u1', clientId: 'u1', role: 'user', content: 'Turn 1' },
+      {
+        id: 'tu1',
+        role: 'tool_use',
+        toolUseId: 'reused-id',
+        content: JSON.stringify({ toolName: 'Write', input: { file_path: 'first.md', content: 'ok' } }),
+      },
+      { id: 'tr1', role: 'tool_result', toolUseId: 'reused-id', content: 'ok' },
+      { id: 'a1', clientId: 'a1', role: 'assistant', content: 'First done.' },
+      { id: 'u2', clientId: 'u2', role: 'user', content: 'Turn 2' },
+      {
+        id: 'tu2',
+        role: 'tool_use',
+        toolUseId: 'reused-id',
+        content: JSON.stringify({ toolName: 'Write', input: { file_path: 'failed.md', content: 'bad' } }),
+      },
+      {
+        id: 'tr2',
+        role: 'tool_result',
+        toolUseId: 'reused-id',
+        content: JSON.stringify({ is_error: true, content: 'permission denied' }),
+      },
+      { id: 'a2', clientId: 'a2', role: 'assistant', content: 'Second failed.' },
+      {
+        id: 'ar1',
+        clientId: 'retry-u2',
+        role: 'user',
+        content: '[UI_ACTION_TRIGGER] continue',
+        agentMeta: {
+          autoResume: true,
+          autoResumeInfo: { reason: 'network-recovery', attempt: 1, maxAttempts: 3 },
+        },
+      },
+      {
+        id: 'tu3',
+        role: 'tool_use',
+        toolUseId: 'reused-id',
+        content: JSON.stringify({ toolName: 'Write', input: { file_path: 'unfinished.md', content: '...' } }),
+      },
+    ];
+    const rows = buildTranscriptRows(buildTranscriptItems(messages), false);
+    const generated = collectGeneratedFilesByTurn(messages, rows);
+    expect(generated.get('a1')?.map((f) => f.path)).toEqual(['first.md']);
+    expect(generated.get('a2')).toBeUndefined();
+    for (const files of generated.values()) {
+      expect(files.map((f) => f.path)).not.toContain('failed.md');
+      expect(files.map((f) => f.path)).not.toContain('unfinished.md');
+    }
+  });
+
+  it('orders unsent inputs chronologically before voice-call-task turn boundaries', () => {
+    const messages: RawMessage[] = [
+      { id: 'u1', clientId: 'u1', role: 'user', content: 'First prompt', createdAt: 1_700_000_001_000 },
+      { id: 'a1', clientId: 'a1', role: 'assistant', content: 'First reply', createdAt: 1_700_000_001_500 },
+      {
+        id: 'vt1',
+        clientId: 'voice-task:call-1:req-9',
+        role: 'user',
+        content: 'Voice follow-up',
+        createdAt: 1_700_000_003_000,
+        agentMeta: {
+          autoReviewUserText: {
+            kind: 'agent-request',
+            request: { clientId: 'req-9', sessionId: 'sess-unsent', userText: 'Voice follow-up' },
+          },
+        },
+      },
+      { id: 'a2', clientId: 'a2', role: 'assistant', content: 'Voice reply', createdAt: 1_700_000_003_500 },
+    ];
+    const items = buildTranscriptItems(messages, null, false, { sessionId: 'sess-unsent' });
+    const rows = buildTranscriptRows(items, false);
+    const unsent = unsentTimelineRow({
+      generation: 1,
+      receivedAt: 1_700_000_002_000,
+      reason: 'stopped',
+      item: { clientId: 'u-unsent', text: 'Stopped draft' },
+    });
+    const placed = placeUnsentRows(rows, [unsent]);
+    const keys = placed.map((row) => (row.kind === 'item' ? row.item.key : row.key));
+    expect(keys.indexOf('unsent:u-unsent')).toBeGreaterThan(keys.indexOf('a1'));
+    expect(keys.indexOf('unsent:u-unsent')).toBeLessThan(keys.indexOf('vt1'));
   });
 });

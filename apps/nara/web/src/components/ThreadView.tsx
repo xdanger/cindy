@@ -1349,7 +1349,7 @@ export function ThreadView({
           queuePause={queuePause}
           withdrawingEditClientId={withdrawingEditClientId}
           canWithdrawQueuedInput={Boolean(onWithdrawQueuedInput)}
-          canSteerQueuedInput={Boolean(onSteerQueuedInput)}
+          canSteerQueuedInput={Boolean(onSteerQueuedInput) && !sessionResources.blocked}
           canRemoveQueuedInput={Boolean(onRemoveQueuedInput)}
           useQueueDropdownMenu={useQueueDropdownMenu}
           queueMove={queueMove}
@@ -1444,7 +1444,7 @@ export function ThreadView({
         )}
       </div>
 
-      {queueEditor.openQueueMenu && (
+      {queueEditor.openQueueMenu && acceptsInput && (
         <ThreadQueueItemMenu
           openQueueMenu={queueEditor.openQueueMenu}
           queueEditor={queueEditor}
@@ -1456,7 +1456,7 @@ export function ThreadView({
           hasUploadingAttachments={attachments.hasUploading}
           hasFailedAttachments={attachments.hasFailed}
           canWithdrawQueuedInput={Boolean(onWithdrawQueuedInput)}
-          canSteerQueuedInput={Boolean(onSteerQueuedInput)}
+          canSteerQueuedInput={Boolean(onSteerQueuedInput) && !sessionResources.blocked}
           canRemoveQueuedInput={Boolean(onRemoveQueuedInput)}
         />
       )}

@@ -465,4 +465,64 @@ describe('SessionResourceCards', () => {
     });
     expect(container.textContent).not.toContain('Reset preview branch?');
   });
+
+  it('never blocks ordinary non-cindy-make chats before discovery, offline, or when manifest fails', async () => {
+    let resolveManifest!: (value: unknown) => void;
+    mocks.remoteResourceManifest.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveManifest = resolve;
+        }),
+    );
+
+    const container = mount(<Harness source="desktop" connected={true} />);
+    expect(container.querySelector('[data-testid="blocked"]')?.textContent).toBe('no');
+    expect(container.querySelector('[data-testid="session-resource-cards"]')).toBeNull();
+
+    await act(async () => {
+      resolveManifest({ protocolVersion: 1, collections: [] });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="blocked"]')?.textContent).toBe('no');
+
+    mocks.remoteResourceManifest.mockRejectedValueOnce(new Error('transport timeout'));
+    act(() => activeRoot!.render(<Harness sessionId="sess-sched" source="scheduler" connected={true} />));
+    await flushMicrotasks();
+    expect(container.querySelector('[data-testid="blocked"]')?.textContent).toBe('no');
+    expect(container.querySelector('[data-testid="session-resource-cards"]')).toBeNull();
+
+    act(() => activeRoot!.render(<Harness sessionId="sess-off" source="desktop" connected={false} />));
+    await flushMicrotasks();
+    expect(container.querySelector('[data-testid="blocked"]')?.textContent).toBe('no');
+    expect(container.querySelector('[data-testid="session-resource-cards"]')).toBeNull();
+  });
+
+  it('activates blocking for non-cindy-make sources only after a matching collection is discovered', async () => {
+    mocks.remoteResourceManifest.mockResolvedValue({
+      protocolVersion: 1,
+      collections: [
+        { id: 'custom-col', resourceKind: 'custom-session', placement: 'session:custom-plugin' },
+      ],
+    });
+    mocks.remoteResourceGet.mockResolvedValue(
+      makeResource({
+        ref: { collectionId: 'custom-col', kind: 'custom-session', id: 'sess-custom' },
+        blocks: [
+          {
+            id: 'controls',
+            primitive: 'session-controls',
+            fallbackMarkdown: 'Busy building.',
+            data: { input: 'busy', busy: true },
+          },
+        ],
+      }),
+    );
+
+    const container = mount(<Harness sessionId="sess-custom" source="custom-plugin" connected={true} />);
+    expect(container.querySelector('[data-testid="blocked"]')?.textContent).toBe('no');
+    await flushMicrotasks();
+    expect(container.querySelector('[data-testid="blocked"]')?.textContent).toBe('yes');
+    expect(container.textContent).toContain('Busy building.');
+  });
 });

@@ -337,9 +337,29 @@ const CONTEXT_LOCALIZER_KEY_MAP: Readonly<Record<string, MessageKey>> = {
   'session.presentation.controls.context.estimate.other': 'systemCard.context.estimate.other',
 };
 
+const CONTEXT_CATEGORY_KEY_MAP: Readonly<Record<string, MessageKey>> = {
+  'System prompt': 'systemCard.context.category.systemPrompt',
+  'System tools': 'systemCard.context.category.systemTools',
+  '[ANT-ONLY] System tools': 'systemCard.context.category.systemTools',
+  'MCP tools': 'systemCard.context.category.mcpTools',
+  'MCP tools (deferred)': 'systemCard.context.category.mcpToolsDeferred',
+  'System tools (deferred)': 'systemCard.context.category.systemToolsDeferred',
+  'Custom agents': 'systemCard.context.category.customAgents',
+  'Memory files': 'systemCard.context.category.memoryFiles',
+  Skills: 'systemCard.context.category.skills',
+  Messages: 'systemCard.context.category.messages',
+  'Autocompact buffer': 'systemCard.context.category.autocompactBuffer',
+  'Compact buffer': 'systemCard.context.category.compactBuffer',
+  'Free space': 'systemCard.context.category.freeSpace',
+};
+
 function ContextCard({ card }: { card: TranscriptSystemCard }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const localizeCategory = (name: string) => {
+    const key = CONTEXT_CATEGORY_KEY_MAP[name];
+    return key ? t(key) : name;
+  };
   const usage = asRecord(card.data.usage) ?? card.data;
   const errorText = readStr(card.data.error);
 
@@ -460,7 +480,7 @@ function ContextCard({ card }: { card: TranscriptSystemCard }) {
                       background: contextBarColor(cat.name, cat.color),
                       opacity: cat.name === 'Free space' ? 0.22 : 1,
                     }}
-                    title={`${cat.name}: ${formatContextTokens(cat.tokens)}`}
+                    title={`${localizeCategory(cat.name)}: ${formatContextTokens(cat.tokens)}`}
                   />
                 );
               })
@@ -488,7 +508,7 @@ function ContextCard({ card }: { card: TranscriptSystemCard }) {
                       }}
                       aria-hidden="true"
                     />
-                    <span>{cat.name}</span>
+                    <span>{localizeCategory(cat.name)}</span>
                   </span>
                   <span className="nara-syscard-meta-num">{formatContextTokens(cat.tokens)}</span>
                   <span className="nara-syscard-ctx-pct">

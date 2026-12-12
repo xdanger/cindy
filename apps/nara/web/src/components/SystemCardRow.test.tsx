@@ -837,4 +837,127 @@ describe('Chat origin & summary cards', () => {
     act(() => toggle.click());
     expect(onLoadDetail).toHaveBeenCalledTimes(2);
   });
+
+  it('renders TurnChangesCard hunk headers once without duplicating section names', () => {
+    const mediaContext = {
+      executorId: 'dev-1',
+      executorOnline: true,
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      sessionId: 'sess-1',
+      remoteHostId: null,
+    };
+    const summary: TurnChangeSetSummary = {
+      id: 'cs-hunk',
+      sessionId: 'sess-1',
+      anchorClientId: 'u1',
+      provider: 'claude-code',
+      providerTurnId: null,
+      cwd: '/workspace/cindy',
+      state: 'complete',
+      workspaceState: 'applied',
+      isReversible: true,
+      incompleteReasons: [],
+      createdAt: 1,
+      completedAt: 2,
+      files: [{ id: 'f1', path: 'src/run.ts', oldPath: null, status: 'modified', additions: 1, deletions: 0 }],
+      fileCount: 1,
+      additions: 1,
+      deletions: 0,
+    };
+    const container = render(
+      <TurnChangesCard
+        summary={summary}
+        detail={{
+          ...summary,
+          diffs: [
+            {
+              id: 'f1',
+              path: 'src/run.ts',
+              oldPath: null,
+              status: 'modified',
+              additions: 1,
+              deletions: 0,
+              isBinary: false,
+              isTooLarge: false,
+              rawPatch: '',
+              error: null,
+              hunks: [
+                {
+                  index: 0,
+                  header: '@@ -1,2 +1,3 @@ function run()',
+                  oldStart: 1,
+                  oldLines: 2,
+                  newStart: 1,
+                  newLines: 3,
+                  section: 'function run()',
+                  lines: [
+                    {
+                      index: 0,
+                      type: 'add',
+                      content: 'return true;',
+                      oldLineNumber: null,
+                      newLineNumber: 2,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        }}
+        mediaContext={mediaContext}
+        onLoadDetail={vi.fn().mockResolvedValue(null)}
+      />,
+    );
+    const toggle = container.querySelector('.nara-turnchanges-toggle') as HTMLButtonElement;
+    act(() => toggle.click());
+    const hunkHeader = container.querySelector('.nara-turnchanges-hunk-head');
+    expect(hunkHeader?.textContent).toBe('@@ -1,2 +1,3 @@ function run()');
+  });
+
+  it('localizes known context-usage category names and tooltips while preserving unknown categories', () => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    try {
+      const container = render(
+        <SystemCardRow
+          itemKey="ctx-zh"
+          executorId="dev-1"
+          executorOnline={true}
+          card={{
+            cardType: 'context',
+            data: {
+              usage: {
+                totalTokens: 20_000,
+                rawMaxTokens: 100_000,
+                categories: [
+                  { name: 'System prompt', tokens: 8_000 },
+                  { name: 'Memory files', tokens: 4_000 },
+                  { name: 'Custom vendor bucket', tokens: 8_000 },
+                  { name: 'Free space', tokens: 80_000 },
+                ],
+              },
+            },
+          }}
+        />,
+      );
+      const segments = [...container.querySelectorAll('.nara-syscard-bar-seg')];
+      expect(segments.map((seg) => seg.getAttribute('title'))).toEqual([
+        '系统提示词: 8K',
+        '记忆文件: 4K',
+        'Custom vendor bucket: 8K',
+        '剩余可用: 80K',
+      ]);
+      const toggle = container.querySelector('.nara-syscard-toggle') as HTMLButtonElement;
+      act(() => toggle.click());
+      expect(container.textContent).toContain('系统提示词');
+      expect(container.textContent).toContain('记忆文件');
+      expect(container.textContent).toContain('剩余可用');
+      expect(container.textContent).toContain('Custom vendor bucket');
+      expect(container.textContent).not.toContain('System prompt');
+      expect(container.textContent).not.toContain('Memory files');
+      expect(container.textContent).not.toContain('Free space');
+    } finally {
+      localStorage.removeItem(LOCALE_STORAGE_KEY);
+    }
+  });
 });

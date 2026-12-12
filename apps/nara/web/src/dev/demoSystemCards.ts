@@ -467,7 +467,7 @@ export function buildDemoTurnChangeSet(now: number): {
         hunks: [
           {
             index: 0,
-            header: '@@ -24,7 +24,11 @@',
+            header: '@@ -24,7 +24,11 @@ export function SessionResourceCards',
             oldStart: 24,
             oldLines: 7,
             newStart: 24,

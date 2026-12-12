@@ -18,6 +18,7 @@ import {
   resultSaysFailed,
 } from './contentParsing';
 import { placeAnsweredQuestionsAtReplies } from './flatten';
+import { isUserTurnBoundaryMessage } from './turnUsage';
 import type { TranscriptItem } from './types';
 
 export interface GeneratedFileEntry {
@@ -237,6 +238,18 @@ function extractToolArtifactsFromMessage(
   return { ops, sources };
 }
 
+function isToolResultBoundaryMessage(
+  msg: RawMessage,
+  pairedReplies: ReadonlySet<RawMessage>,
+): boolean {
+  if (pairedReplies.has(msg)) return true;
+  const meta = asRecord(msg.agentMeta);
+  if (meta?.autoResume === true || readString(meta?.systemCardType) === 'auto-resume') {
+    return true;
+  }
+  return isUserTurnBoundaryMessage(msg);
+}
+
 function getExtractedMessageArtifacts(
   messages: readonly RawMessage[],
 ): readonly ExtractedMessageArtifacts[] {
@@ -249,20 +262,36 @@ function getExtractedMessageArtifacts(
   ) {
     return cached.entries;
   }
-  const { ordered } = placeAnsweredQuestionsAtReplies(messages);
-  const resultsById = collectToolResultsById(ordered);
-  const entries: ExtractedMessageArtifacts[] = ordered.map((msg, idx) => {
-    const msgKey = msg.id || msg.clientId || `msg-${idx}`;
-    const msgClientId =
-      typeof msg.clientId === 'string' && msg.clientId.trim() ? msg.clientId.trim() : undefined;
-    const { ops, sources } = extractToolArtifactsFromMessage(msg, resultsById);
-    return {
-      msgKey,
-      ...(msgClientId ? { msgClientId } : {}),
-      ops,
-      sources,
-    };
-  });
+  const { ordered, pairedReplies } = placeAnsweredQuestionsAtReplies(messages);
+  const segments: Array<{ start: number; messages: RawMessage[] }> = [];
+  let currentSegment: { start: number; messages: RawMessage[] } | null = null;
+  for (let idx = 0; idx < ordered.length; idx += 1) {
+    const msg = ordered[idx]!;
+    if (!currentSegment || isToolResultBoundaryMessage(msg, pairedReplies)) {
+      currentSegment = { start: idx, messages: [msg] };
+      segments.push(currentSegment);
+    } else {
+      currentSegment.messages.push(msg);
+    }
+  }
+  const entries: ExtractedMessageArtifacts[] = [];
+  for (const segment of segments) {
+    const resultsById = collectToolResultsById(segment.messages);
+    for (let offset = 0; offset < segment.messages.length; offset += 1) {
+      const msg = segment.messages[offset]!;
+      const idx = segment.start + offset;
+      const msgKey = msg.id || msg.clientId || `msg-${idx}`;
+      const msgClientId =
+        typeof msg.clientId === 'string' && msg.clientId.trim() ? msg.clientId.trim() : undefined;
+      const { ops, sources } = extractToolArtifactsFromMessage(msg, resultsById);
+      entries.push({
+        msgKey,
+        ...(msgClientId ? { msgClientId } : {}),
+        ops,
+        sources,
+      });
+    }
+  }
   extractedMessagesCache.set(messages, {
     length: messages.length,
     first: messages[0],
@@ -331,6 +360,14 @@ function resolveTurnTailRowKeys(rows: readonly TranscriptRow[]): {
       }
       continue;
     }
+    if (row.kind === 'item' && row.item.kind === 'auto_resume') {
+      if (row.item.clientId) {
+        currentAnchorClientIds.add(row.item.clientId);
+      }
+      replyKey = null;
+      lastKey = row.item.key;
+      continue;
+    }
     const key = rowAnchorKey(row);
     lastKey = key;
     if (row.kind === 'item' && isReplyItem(row.item)) {
@@ -397,17 +434,34 @@ export function collectGeneratedFilesByTurn(
 export function placeTurnChangeSets(
   rows: readonly TranscriptRow[],
   summaries: readonly TurnChangeSetSummary[],
-): Map<string, TurnChangeSetSummary> {
-  const placed = new Map<string, TurnChangeSetSummary>();
+): Map<string, TurnChangeSetSummary[]> {
+  const placed = new Map<string, TurnChangeSetSummary[]>();
   if (summaries.length === 0) return placed;
   const { byUserClientId } = resolveTurnTailRowKeys(rows);
   for (const summary of summaries) {
     if (!hasReviewableTurnChanges(summary)) continue;
     const targetKey = byUserClientId.get(summary.anchorClientId);
     if (!targetKey) continue;
-    const prev = placed.get(targetKey);
-    if (!prev || summary.completedAt >= prev.completedAt) {
-      placed.set(targetKey, summary);
+    const list = placed.get(targetKey);
+    if (!list) {
+      placed.set(targetKey, [summary]);
+      continue;
+    }
+    const existingIdx = list.findIndex((item) => item.id === summary.id);
+    if (existingIdx >= 0) {
+      if (summary.completedAt >= list[existingIdx]!.completedAt) {
+        list[existingIdx] = summary;
+      }
+    } else {
+      list.push(summary);
+    }
+  }
+  for (const list of placed.values()) {
+    if (list.length > 1) {
+      list.sort(
+        (a, b) =>
+          a.createdAt - b.createdAt || a.completedAt - b.completedAt || a.id.localeCompare(b.id),
+      );
     }
   }
   return placed;

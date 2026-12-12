@@ -53,7 +53,7 @@ export interface ThreadTranscriptPaneProps {
   tailPendingSends: readonly PendingSend[];
   startedTasksByKey: ReadonlyMap<string, StartedTask[]>;
   generatedFilesByKey?: ReadonlyMap<string, GeneratedFileEntry[]>;
-  turnChangeSetsByKey?: ReadonlyMap<string, TurnChangeSetSummary>;
+  turnChangeSetsByKey?: ReadonlyMap<string, readonly TurnChangeSetSummary[]>;
   turnChanges?: TurnChangeSetsController;
   canEnableOrcaTeam?: boolean;
   orcaTeamActive?: boolean;
@@ -237,8 +237,8 @@ export function ThreadTranscriptPane({
   const renderTrailingTurnCards = (key: string, includeStartedTasks: boolean) => {
     const tasks = includeStartedTasks ? startedTasksByKey.get(key) : undefined;
     const generatedFiles = generatedFilesByKey?.get(key);
-    const changeSet = turnChangeSetsByKey?.get(key);
-    if (!tasks && !generatedFiles?.length && !changeSet) return null;
+    const changeSets = turnChangeSetsByKey?.get(key);
+    if (!tasks && !generatedFiles?.length && !changeSets?.length) return null;
     return (
       <>
         {tasks && <StartedTaskLinks tasks={tasks} executorId={activeThread.executorId} />}
@@ -249,17 +249,20 @@ export function ThreadTranscriptPane({
             onOpenFile={onOpenFile}
           />
         )}
-        {changeSet && turnChanges && (
-          <TurnChangesCard
-            summary={changeSet}
-            detail={turnChanges.detailsById[changeSet.id]}
-            loadingDetail={turnChanges.loadingDetailId === changeSet.id}
-            detailError={turnChanges.detailErrorById[changeSet.id]}
-            mediaContext={threadMediaContext}
-            onLoadDetail={turnChanges.loadDetail}
-            onOpenFile={onOpenFile}
-          />
-        )}
+        {changeSets &&
+          turnChanges &&
+          changeSets.map((changeSet) => (
+            <TurnChangesCard
+              key={changeSet.id}
+              summary={changeSet}
+              detail={turnChanges.detailsById[changeSet.id]}
+              loadingDetail={turnChanges.loadingDetailId === changeSet.id}
+              detailError={turnChanges.detailErrorById[changeSet.id]}
+              mediaContext={threadMediaContext}
+              onLoadDetail={turnChanges.loadDetail}
+              onOpenFile={onOpenFile}
+            />
+          ))}
       </>
     );
   };

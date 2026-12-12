@@ -197,13 +197,17 @@ export function useQueuedItemEditor({
 
   useEffect(() => {
     if (!openQueueMenu) return;
+    if (inputBlocked || !activeThread.executorOnline) {
+      setOpenQueueMenu(null);
+      return;
+    }
     const stillQueued = inputProjection?.pendingQueue.some(
       (item) => item.clientId === openQueueMenu.clientId,
     );
     if (!stillQueued) {
       setOpenQueueMenu(null);
     }
-  }, [inputProjection?.pendingQueue, openQueueMenu]);
+  }, [activeThread.executorOnline, inputBlocked, inputProjection?.pendingQueue, openQueueMenu]);
 
   const abortAndReleaseTempLock = useCallback((onlyIfNotThreadId?: string) => {
     editAbortControllerRef.current?.abort();
@@ -769,6 +773,7 @@ export function useQueuedItemEditor({
       item.nonSteerable ||
       !onSteerQueuedInput ||
       !activeThread.executorOnline ||
+      inputBlockedRef.current ||
       steeringClientId !== null ||
       withdrawingEditClientId !== null ||
       removingClientId !== null
