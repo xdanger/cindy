@@ -1,14 +1,19 @@
 import type { ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import {
   ORCA_EXECUTION_DEVICES_CHANNEL,
+  PLUGIN_COLLECTION,
+  PLUGIN_OAUTH_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS,
   REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
+  REMOTE_RESOURCE_LIST_CHANNEL,
   REMOTE_RESOURCE_MANIFEST_CHANNEL,
   type DesktopVideoIceConfig,
   type RemoteActionInvokeRequest,
   type RemoteActionInvokeResponse,
+  type RemoteCollectionListRequest,
+  type RemoteCollectionListResponse,
   type RemoteDesktopRequest,
   type RemoteResource,
   type RemoteResourceGetRequest,
@@ -79,7 +84,8 @@ export type EndpointTimeoutKey =
   | 'orcaWorkerArchiveRpc'
   | 'orcaWorkerArchiveInvoke'
   | 'remoteDesktopRpc'
-  | 'mcpAppsOpenRpc';
+  | 'mcpAppsOpenRpc'
+  | 'pluginOauthRpc';
 
 export type EndpointTimeoutTable = Readonly<Record<EndpointTimeoutKey, number>>;
 
@@ -824,6 +830,15 @@ export const HOST_ENDPOINTS = {
     timeout: 'runnerInvoke',
     invokeTimeout: 'runnerInvoke',
   }),
+  remoteResourceList: deviceEndpoint<
+    [deviceId: string, request: RemoteCollectionListRequest],
+    RemoteCollectionListResponse | null
+  >({
+    channel: REMOTE_RESOURCE_LIST_CHANNEL,
+    retryOnFailover: true,
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
+  }),
   remoteResourceGet: deviceEndpoint<
     [deviceId: string, request: RemoteResourceGetRequest],
     RemoteResource | null
@@ -840,6 +855,23 @@ export const HOST_ENDPOINTS = {
     channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
     timeout: 'runnerInvoke',
     invokeTimeout: 'runnerInvoke',
+    invokeOptions: (_deviceId, request) =>
+      request.collectionId === PLUGIN_COLLECTION ? { noResultCache: true } : undefined,
+  }),
+  pluginOauthRequest: deviceEndpoint<
+    [deviceId: string, request: unknown, opts?: { timeoutMs?: number }],
+    unknown
+  >({
+    channel: PLUGIN_OAUTH_CHANNEL,
+    payload: (request) => [request],
+    timeout: 'pluginOauthRpc',
+    invokeOptions: (_deviceId, _request, opts) => ({
+      noResultCache: true,
+      timeoutMs:
+        typeof opts?.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+          ? opts.timeoutMs
+          : 125_000,
+    }),
   }),
   mcpAppsInvoke: deviceEndpoint<
     [

@@ -34,7 +34,8 @@ function parseDirectNaraSettingsSection(rawUrl: string): SettingsSection | null 
 }
 
 function mapRemoteSettingsTabToNaraSection(tab: string): SettingsSection | null {
-  if (tab === 'mcp' || tab === 'plugins' || tab === 'ghosts') return 'mcp';
+  if (tab === 'plugins' || tab === 'ghosts') return 'plugins';
+  if (tab === 'mcp') return 'mcp';
   if (tab === 'appearance') return 'appearance';
   if (tab === 'shortcuts') return 'shortcuts';
   if (tab === 'general') return 'general';

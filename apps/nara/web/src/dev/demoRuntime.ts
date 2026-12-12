@@ -3,17 +3,21 @@ import {
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   MODEL_FAVORITES_GET,
   ORCA_EXECUTION_DEVICES_CHANNEL,
+  PLUGIN_COLLECTION,
+  PLUGIN_OAUTH_CHANNEL,
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
+  REMOTE_RESOURCE_LIST_CHANNEL,
   REMOTE_RESOURCE_MANIFEST_CHANNEL,
   SESSION_DELETE_STATUS_CHANNEL,
   SESSION_SYNC_CHANNEL,
   SHARED_TASK_HOST_CHANNEL,
   TASK_MIGRATION_CHANNEL,
   type RemoteActionInvokeRequest,
+  type RemoteCollectionListRequest,
   type RemoteDesktopRequest,
   type RemoteResourceGetRequest,
   type SharedTaskHostCommand,
@@ -104,6 +108,7 @@ import { DEMO_CLARA_AVATAR_URL, createDemoBuddySettings } from './demoBuddySetti
 import { demoFileText } from './demoFiles';
 import { createDemoMcpManagement } from './demoMcpManagement';
 import { createDemoMcpAppsHost } from './demoMcpApps';
+import { createDemoPluginsHost } from './demoPlugins';
 import { DEMO_USAGE_PROVIDERS, createDemoUsageInvoke } from './demoProviderUsage';
 import { buildDemoProviders } from './demoProviders';
 import { applyDemoQueueMove, applyDemoTailRecovery, applyDemoUnsentMutation } from './demoQueue';
@@ -577,6 +582,13 @@ function createDemoController(
   const prReads = new Map<string, number>();
   const mcpManagement = createDemoMcpManagement();
   const mcpAppsHost = createDemoMcpAppsHost();
+  const demoPluginsHost = createDemoPluginsHost({
+    onCollectionChanged: (changedDeviceId) => {
+      pushRemote(changedDeviceId, REMOTE_RESOURCE_CHANGED_CHANNEL, {
+        collectionId: PLUGIN_COLLECTION,
+      });
+    },
+  });
   const backgroundCommands = new Map<string, Array<Record<string, unknown>>>([
     [
       'runner-studio::sess-stream',
@@ -1280,12 +1292,36 @@ function createDemoController(
       }
       case 'local-db:bots:list':
         return buddySettings.listRawBots(deviceId);
-      case REMOTE_RESOURCE_MANIFEST_CHANNEL:
-        return buddySettings.handleManifest(deviceId);
-      case REMOTE_RESOURCE_GET_CHANNEL:
-        return buddySettings.handleGet(deviceId, args[0] as RemoteResourceGetRequest);
-      case REMOTE_RESOURCE_INVOKE_CHANNEL:
-        return buddySettings.handleInvoke(deviceId, args[0] as RemoteActionInvokeRequest);
+      case REMOTE_RESOURCE_MANIFEST_CHANNEL: {
+        const base = buddySettings.handleManifest(deviceId);
+        return {
+          ...base,
+          collections: [...base.collections, demoPluginsHost.pluginCollectionDescriptor(deviceId)],
+        };
+      }
+      case REMOTE_RESOURCE_LIST_CHANNEL: {
+        const req = args[0] as RemoteCollectionListRequest;
+        if (req?.collectionId === PLUGIN_COLLECTION) {
+          return demoPluginsHost.handleList(deviceId);
+        }
+        return { collectionId: req?.collectionId ?? '', revision: '0', items: [] };
+      }
+      case REMOTE_RESOURCE_GET_CHANNEL: {
+        const req = args[0] as RemoteResourceGetRequest;
+        if (req?.ref?.collectionId === PLUGIN_COLLECTION) {
+          return demoPluginsHost.handleGet(deviceId, req);
+        }
+        return buddySettings.handleGet(deviceId, req);
+      }
+      case REMOTE_RESOURCE_INVOKE_CHANNEL: {
+        const req = args[0] as RemoteActionInvokeRequest;
+        if (req?.collectionId === PLUGIN_COLLECTION) {
+          return demoPluginsHost.handleInvoke(deviceId, req);
+        }
+        return buddySettings.handleInvoke(deviceId, req);
+      }
+      case PLUGIN_OAUTH_CHANNEL:
+        return demoPluginsHost.handlePluginOauth(deviceId, args[0]);
       case 'maker:create-session': {
         const body = (args[0] ?? {}) as Record<string, unknown>;
         const runner = runners.find((r) => r.deviceId === deviceId) ?? runners[0];

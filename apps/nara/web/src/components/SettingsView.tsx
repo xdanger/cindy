@@ -18,6 +18,7 @@ import {
   Moon,
   Palette,
   Plug,
+  Puzzle,
   RefreshCw,
   RotateCcw,
   Search,
@@ -29,6 +30,7 @@ import {
 } from 'lucide-react';
 import { McpSettings } from './McpSettings';
 import { OverlayPanelModal, type OverlayPanelNavItem } from './OverlayPanelModal';
+import { PluginsSettings } from './PluginsSettings';
 import { permissionModeLabelKey } from './PermissionPicker';
 import {
   SETTINGS_PERMISSION_MODES,
@@ -52,9 +54,9 @@ import {
   type MessageKey,
 } from '../i18n';
 import type { InstallHintKind, NotificationCapability, ThemeMode } from '../pwa';
-import type { SettingsSection } from '../router';
+import type { PluginPageRouteSurface, SettingsSection } from '../router';
 import type { DeviceManage } from '../mcpSettings';
-import type { RunnerDevice } from '../types';
+import type { AuthState, RunnerDevice } from '../types';
 import {
   SHORTCUT_CATEGORIES,
   SHORTCUT_DEFINITIONS,
@@ -105,8 +107,15 @@ function handleRadioGroupKeyDown<T>(
 
 export function SettingsView({
   section,
+  selectedPluginRunnerId,
+  selectedPluginId,
+  auth,
   runners,
   onManageDevice,
+  onSelectPlugin,
+  onClearPluginSelection,
+  onOpenPluginSurface,
+  onToast,
   theme,
   palette,
   textSize,
@@ -140,8 +149,15 @@ export function SettingsView({
   onClose,
 }: {
   section: SettingsSection;
+  selectedPluginRunnerId?: string;
+  selectedPluginId?: string;
+  auth: AuthState;
   runners: readonly RunnerDevice[];
   onManageDevice: DeviceManage;
+  onSelectPlugin: (runnerId: string, pluginId: string) => void;
+  onClearPluginSelection: () => void;
+  onOpenPluginSurface: (runnerId: string, pluginId: string, surface: PluginPageRouteSurface) => void;
+  onToast?: (message: string, kind?: 'info' | 'error') => void;
   theme: ThemeMode;
   palette: ColorPaletteId;
   textSize: TextSize;
@@ -330,6 +346,12 @@ export function SettingsView({
       title: t('settings.tab.appearance'),
     },
     {
+      id: 'plugins',
+      label: t('settings.tab.plugins'),
+      icon: <Puzzle size={15} />,
+      title: t('settings.tab.plugins'),
+    },
+    {
       id: 'mcp',
       label: t('settings.tab.mcp'),
       icon: <Plug size={15} />,
@@ -347,11 +369,13 @@ export function SettingsView({
   const activeTitle =
     section === 'appearance'
       ? t('settings.tab.appearance')
-      : section === 'mcp'
-        ? t('settings.tab.mcp')
-        : section === 'shortcuts'
-          ? t('settings.tab.shortcuts')
-          : t('settings.tab.general');
+      : section === 'plugins'
+        ? t('settings.tab.plugins')
+        : section === 'mcp'
+          ? t('settings.tab.mcp')
+          : section === 'shortcuts'
+            ? t('settings.tab.shortcuts')
+            : t('settings.tab.general');
 
   return (
     <OverlayPanelModal
@@ -781,6 +805,19 @@ export function SettingsView({
               </div>
             </section>
           </div>
+        )}
+
+        {section === 'plugins' && (
+          <PluginsSettings
+            runners={runners}
+            auth={auth}
+            selectedRunnerId={selectedPluginRunnerId}
+            selectedPluginId={selectedPluginId}
+            onSelectPlugin={onSelectPlugin}
+            onClearSelection={onClearPluginSelection}
+            onOpenPluginSurface={onOpenPluginSurface}
+            onToast={onToast}
+          />
         )}
 
         {section === 'mcp' && <McpSettings runners={runners} manage={onManageDevice} />}

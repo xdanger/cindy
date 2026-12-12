@@ -1,0 +1,230 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest';
+import type { PluginPageDocument } from '@cindy/device-link';
+import { mountPluginSandbox, normalizePluginExternalUrl } from './pluginSandboxFrame';
+import {
+  PLUGIN_PAGE_SANDBOX_CSP,
+  PLUGIN_SANDBOX_CSP,
+  preparePluginPageSrcdoc,
+  preparePluginSettingsSrcdoc,
+} from './pluginSandboxHtml';
+import type { PluginSettingsDocument } from './pluginSettingsClient';
+import { readPluginSandboxTheme } from './pluginTheme';
+
+describe('pluginSandboxHtml & URL guard', () => {
+  it('prepares plugin page srcdoc with strict CSP, stripped head directives, and normalized cindy-ghost assets', () => {
+    const encoder = new TextEncoder();
+    const doc: PluginPageDocument = {
+      pageId: 'page-1',
+      pluginId: 'cindy-github',
+      title: 'GitHub',
+      surface: 'mainView',
+      entry: 'pages/index.html',
+      channels: ['updates'],
+      files: [
+        { path: 'pages/index.html', mime: 'text/html', size: 10 },
+        { path: 'pages/app.css', mime: 'text/css', size: 10 },
+        { path: 'pages/app.js', mime: 'text/javascript', size: 10 },
+      ],
+    };
+    const rawHtml = [
+      '<!doctype html><html><head>',
+      '<base href="https://evil.example.com/">',
+      '<meta http-equiv="Content-Security-Policy" content="default-src *">',
+      '<link rel="stylesheet" href="cindy-ghost://cindy-github/pages/app.css">',
+      '</head><body>',
+      '<script type="module" src="cindy-ghost://cindy-github/pages/app.js"></script>',
+      '</body></html>',
+    ].join('');
+
+    const html = preparePluginPageSrcdoc(
+      doc,
+      {
+        entryHtml: rawHtml,
+        files: new Map<string, Uint8Array>([
+          ['pages/index.html', encoder.encode(rawHtml)],
+          ['pages/app.css', encoder.encode('.gh{color:var(--text-primary)}')],
+          ['pages/app.js', encoder.encode('window.cindyMobile.setNavigation(false, "GitHub");')],
+        ]),
+        mimeByFile: new Map<string, string>([
+          ['pages/index.html', 'text/html'],
+          ['pages/app.css', 'text/css'],
+          ['pages/app.js', 'text/javascript'],
+        ]),
+        base64ByPath: {
+          'pages/app.css': { mime: 'text/css', base64: 'Lmdoe2NvbG9yOnZhcigtLXRleHQtcHJpbWFyeSl9' },
+          'pages/app.js': { mime: 'text/javascript', base64: 'Y29uc29sZS5sb2coMSk=' },
+        },
+      },
+      readPluginSandboxTheme(),
+    );
+
+    expect(html.startsWith('<!doctype html><meta http-equiv="Content-Security-Policy"')).toBe(true);
+    expect(html).toContain(PLUGIN_PAGE_SANDBOX_CSP);
+    expect(html).toContain('media-src data: blob:');
+    expect(html).toContain('img[src],video[src],audio[src],source[src]');
+    expect(html).toContain('"pages/app.css"');
+    expect(html).toContain('"pages/app.js"');
+    expect(html).not.toContain('evil.example.com');
+    expect(html).not.toContain("default-src *");
+    expect(html).toContain('<style>.gh{color:var(--text-primary)}</style>');
+    expect(html).toContain('<script type="importmap">');
+    expect(html).toContain('data-cindy-plugin-page');
+    const pageBoot = /<script data-cindy-plugin-page>([\s\S]*?)<\/script>/.exec(html);
+    expect(pageBoot?.[1]).toBeTruthy();
+    expect(pageBoot?.[1]).toContain('let active=false;');
+    expect(pageBoot?.[1]).toContain("document.documentElement.dataset.mobile='true';");
+    expect(pageBoot?.[1]).toContain('flushRenderedUnread');
+    expect(() => new Function(pageBoot![1]!)).not.toThrow();
+
+    const namespacedHtml = preparePluginPageSrcdoc(
+      { ...doc, pluginId: '_ns__acme__canvas' },
+      {
+        entryHtml:
+          '<!doctype html><html><head><link rel="stylesheet" href="cindy-ghost://canvas/pages/app.css"></head><body></body></html>',
+        files: new Map<string, Uint8Array>([
+          [
+            'pages/index.html',
+            encoder.encode(
+              '<!doctype html><html><head><link rel="stylesheet" href="cindy-ghost://canvas/pages/app.css"></head><body></body></html>',
+            ),
+          ],
+          ['pages/app.css', encoder.encode('.canvas{display:block}')],
+        ]),
+        mimeByFile: new Map<string, string>([
+          ['pages/index.html', 'text/html'],
+          ['pages/app.css', 'text/css'],
+        ]),
+        base64ByPath: {},
+      },
+      readPluginSandboxTheme(),
+      { manifestId: 'canvas' },
+    );
+    expect(namespacedHtml).toContain('<style>.canvas{display:block}</style>');
+    expect(namespacedHtml).toContain('"allowedHosts":["_ns__acme__canvas","canvas"]');
+  });
+
+  it('prepares plugin settings srcdoc with strict CSP, stripped directives, and hardened bootstrap', () => {
+    const encoder = new TextEncoder();
+    const doc: PluginSettingsDocument = {
+      pageId: 'set-1',
+      pluginId: 'cindy-feishu',
+      manifestId: 'cindy-feishu',
+      name: 'Feishu',
+      entry: 'settings/index.html',
+      files: [{ path: 'settings/index.html', mime: 'text/html', size: 10 }],
+    };
+    const rawHtml =
+      '<!doctype html><html><head><meta http-equiv="refresh" content="0;url=https://evil.example"></head><body><form><input type="password" name="token"></form></body></html>';
+
+    const html = preparePluginSettingsSrcdoc(
+      doc,
+      {
+        entryHtml: rawHtml,
+        files: new Map<string, Uint8Array>([['settings/index.html', encoder.encode(rawHtml)]]),
+        mimeByFile: new Map<string, string>([['settings/index.html', 'text/html']]),
+        base64ByPath: {},
+      },
+      readPluginSandboxTheme(),
+    );
+
+    expect(html.startsWith('<!doctype html><meta http-equiv="Content-Security-Policy"')).toBe(true);
+    expect(html).toContain(PLUGIN_SANDBOX_CSP);
+    expect(html).not.toContain('http-equiv="refresh"');
+    expect(html).toContain('data-cindy-plugin-settings');
+    expect(html).toContain('Credential values cannot use BroadcastChannel');
+    const settingsBoot = /<script data-cindy-plugin-settings>([\s\S]*?)<\/script>/.exec(html);
+    expect(settingsBoot?.[1]).toBeTruthy();
+    expect(() => new Function(settingsBoot![1]!)).not.toThrow();
+  });
+
+  it('validates external URLs and blocks loopback, credentials, and unsafe schemes', () => {
+    expect(normalizePluginExternalUrl('https://github.com/settings/apps')).toBe(
+      'https://github.com/settings/apps',
+    );
+    expect(normalizePluginExternalUrl('http://example.com', { allowHttp: false })).toBeNull();
+    expect(normalizePluginExternalUrl('http://example.com', { allowHttp: true })).toBe(
+      'http://example.com/',
+    );
+    expect(normalizePluginExternalUrl('https://localhost:3000/cb')).toBeNull();
+    expect(normalizePluginExternalUrl('https://127.0.0.1:8080/cb')).toBeNull();
+    expect(normalizePluginExternalUrl('https://[::1]/cb')).toBeNull();
+    expect(normalizePluginExternalUrl('https://user:pass@github.com')).toBeNull();
+    expect(normalizePluginExternalUrl('javascript:alert(1)')).toBeNull();
+    expect(normalizePluginExternalUrl('data:text/html,<script>1</script>')).toBeNull();
+  });
+
+  it('reports boot and guest-readiness timeouts from mountPluginSandbox and cleans up timers on dispose', () => {
+    vi.useFakeTimers();
+    (globalThis as { __NARA_SANDBOX_ORIGIN__?: string }).__NARA_SANDBOX_ORIGIN__ =
+      'https://sandbox.test';
+    try {
+      const iframe = document.createElement('iframe');
+      document.body.appendChild(iframe);
+      const onError = vi.fn();
+      const ctrl = mountPluginSandbox({
+        iframe,
+        html: '<!doctype html><html></html>',
+        colorScheme: 'light',
+        bootTimeoutMs: 50,
+        guestReadyTimeoutMs: 50,
+        onMessage: vi.fn(),
+        onError,
+      });
+      vi.advanceTimersByTime(60);
+      expect(onError).toHaveBeenCalledWith('PLUGIN_SANDBOX_BOOT_TIMEOUT');
+      ctrl.dispose();
+
+      const onError2 = vi.fn();
+      const ctrl2 = mountPluginSandbox({
+        iframe,
+        html: '<!doctype html><html></html>',
+        colorScheme: 'light',
+        bootTimeoutMs: 100,
+        guestReadyTimeoutMs: 60,
+        onMessage: vi.fn(),
+        onError: onError2,
+      });
+      const fragment = new URL(iframe.src).hash.slice(1);
+      const bridgeKey = new URLSearchParams(fragment).get('bridgeKey')!;
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://sandbox.test',
+          source: iframe.contentWindow,
+          data: { bridgeKey, type: 'cindy:sandbox-proxy-ready' },
+        }),
+      );
+      vi.advanceTimersByTime(70);
+      expect(onError2).toHaveBeenCalledWith('PLUGIN_SANDBOX_READY_TIMEOUT');
+      ctrl2.dispose();
+
+      const visDesc = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'hidden',
+      });
+      const onError3 = vi.fn();
+      const ctrl3 = mountPluginSandbox({
+        iframe,
+        html: '<!doctype html><html></html>',
+        colorScheme: 'light',
+        bootTimeoutMs: 50,
+        guestReadyTimeoutMs: 50,
+        onMessage: vi.fn(),
+        onError: onError3,
+      });
+      vi.advanceTimersByTime(200);
+      expect(onError3).not.toHaveBeenCalled();
+      ctrl3.dispose();
+      if (visDesc) {
+        Object.defineProperty(document, 'visibilityState', visDesc);
+      } else {
+        delete (document as { visibilityState?: unknown }).visibilityState;
+      }
+      iframe.remove();
+    } finally {
+      delete (globalThis as { __NARA_SANDBOX_ORIGIN__?: unknown }).__NARA_SANDBOX_ORIGIN__;
+      vi.useRealTimers();
+    }
+  });
+});
