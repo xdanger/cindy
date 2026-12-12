@@ -15,10 +15,68 @@ concurrency:
 
 env:
   WRANGLER_SEND_METRICS: 'false'
+  NARA_SPARSE_PATHS: |
+    /package.json
+    /pnpm-lock.yaml
+    /pnpm-workspace.yaml
+    /.npmrc
+    /.github/actions/nara-setup/
+    /.github/workflows/nara-ci.yml
+    /.github/workflows/nara-deploy.yml
+    /apps/*/package.json
+    /apps/mobile/modules/*/package.json
+    /packages/*/package.json
+    /apps/nara/
+    /packages/agent-net/
+    /packages/agent-net-core/
+    !/packages/agent-net-core/sim/
+    /packages/agent-net-protocol/
+    /packages/agent-net-relay/
+    /packages/auth-client/
+    /packages/device-link/
+    /packages/device-link-protocol/
+    /packages/device-link-relay/
+    /packages/device-link-sharing/
+    /packages/maker-shared/
+    /packages/model-compat/
+    /packages/model-providers/
+    /dependency-patches/
+    /config/
+    /i18n/glossary.json
+    /scripts/shared/glossary-rules.mjs
 
 jobs:
-  nara-ci:
-    name: nara-ci
+  test:
+    name: test (${{ matrix.shard }}/2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - name: Checkout Nara workspace closure
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.NARA_SPARSE_PATHS }}
+
+      - name: Setup Nara dependencies
+        uses: ./.github/actions/nara-setup
+        with:
+          install-wrangler: 'false'
+          save-pnpm-store: ${{ matrix.shard == 1 }}
+
+      - name: Run Nara unit tests
+        working-directory: apps/nara
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: pnpm exec vitest run --shard="${SHARD}/2"
+
+  build:
+    name: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -28,43 +86,13 @@ jobs:
           filter: blob:none
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /package.json
-            /pnpm-lock.yaml
-            /pnpm-workspace.yaml
-            /.npmrc
-            /.github/actions/nara-setup/
-            /.github/workflows/nara-ci.yml
-            /.github/workflows/nara-deploy.yml
-            /apps/*/package.json
-            /apps/mobile/modules/*/package.json
-            /packages/*/package.json
-            /apps/nara/
-            /packages/agent-net/
-            /packages/agent-net-core/
-            !/packages/agent-net-core/sim/
-            /packages/agent-net-protocol/
-            /packages/agent-net-relay/
-            /packages/auth-client/
-            /packages/device-link/
-            /packages/device-link-protocol/
-            /packages/device-link-relay/
-            /packages/device-link-sharing/
-            /packages/maker-shared/
-            /packages/model-compat/
-            /packages/model-providers/
-            /dependency-patches/
-            /config/
-            /i18n/glossary.json
-            /scripts/shared/glossary-rules.mjs
+          sparse-checkout: ${{ env.NARA_SPARSE_PATHS }}
 
       - name: Setup Nara dependencies and Wrangler
         uses: ./.github/actions/nara-setup
         with:
           install-wrangler: 'true'
-
-      - name: Run Nara unit tests
-        run: pnpm --filter @cindy/nara test
+          save-pnpm-store: 'false'
 
       - name: Typecheck & build web bundle
         run: |
@@ -91,3 +119,22 @@ jobs:
       - name: Dry-run Cloudflare Worker bundle
         working-directory: apps/nara
         run: wrangler deploy --dry-run
+
+  nara-ci:
+    name: nara-ci
+    needs: [test, build]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify required Nara checks succeeded
+        env:
+          NEEDS_RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          node -e '
+            const results = JSON.parse(process.env.NEEDS_RESULTS ?? "null");
+            if (!Array.isArray(results) || results.length !== 2 || !results.every((r) => r === "success")) {
+              console.error("Upstream Nara CI jobs did not all succeed:", results);
+              process.exit(1);
+            }
+          '
