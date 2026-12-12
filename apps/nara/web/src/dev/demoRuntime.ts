@@ -2166,7 +2166,7 @@ function createDemoController(
                 ...s,
                 running: false,
                 hasActiveFailure: false,
-                activeFailure: null,
+                activeFailures: null,
                 lastFiredAt: now,
                 lastFinishedAt: now + 2_500,
                 latestRunStatus: 'success',

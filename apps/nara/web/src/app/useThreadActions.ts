@@ -289,20 +289,20 @@ export function useThreadActions({
       limit?: number,
     ) => {
       shared.setSchedules((prev) =>
-        prev.map((item) =>
-          item.id === scheduleId
-            ? {
-                ...item,
-                ...(runs
-                  ? resolveScheduleActiveFailure(runs, limit ?? runs.length + 1, item)
-                  : {}),
-                latestRunStatus: latest.status,
-                latestRunAt: latest.firedAt,
-                latestRunSessionId: latest.sessionId,
-                latestRunThreadId: latest.threadId,
-              }
-            : item,
-        ),
+        prev.map((item) => {
+          if (item.id !== scheduleId) return item;
+          const { pendingFailureReconcile: _cleared, ...base } = item;
+          return {
+            ...base,
+            ...(runs
+              ? resolveScheduleActiveFailure(runs, limit ?? runs.length + 1, item)
+              : {}),
+            latestRunStatus: latest.status,
+            latestRunAt: latest.firedAt,
+            latestRunSessionId: latest.sessionId,
+            latestRunThreadId: latest.threadId,
+          };
+        }),
       );
     },
     [shared],

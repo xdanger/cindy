@@ -496,7 +496,7 @@ describe('Nara schedules model & Amp-style formatting', () => {
     const discoveredFromHistory = {
       ...quietOnly,
       hasActiveFailure: true,
-      activeFailure: { runId: 'older-read-fail', firedAt: 1_000, source: 'history' as const },
+      activeFailures: { execution: { runId: 'older-read-fail', firedAt: 1_000 } },
     };
     const refreshedSparseEqual = parseRemoteSchedule(
       { id: 'sch-quiet', name: 'Quiet', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 3_000, lastFiredAt: 3_000 },
@@ -530,8 +530,175 @@ describe('Nara schedules model & Amp-style formatting', () => {
       { summaryOnly: true, previous: discoveredFromHistory },
     )!;
     expect(refreshedNewerQuiet.hasActiveFailure).toBe(true);
-    expect(refreshedNewerQuiet.activeFailure?.runId).toBe('older-read-fail');
+    expect(refreshedNewerQuiet.activeFailures).toEqual({
+      execution: { runId: 'older-read-fail', firedAt: 1_000 },
+    });
     expect(isScheduleInFailedState(refreshedNewerQuiet)).toBe(true);
+
+    for (const status of ['aborted', 'running', 'skipped'] as const) {
+      const nonRecoveringSummary = parseScheduleSidebarIndex(
+        {
+          runs: [
+            {
+              runId: `newer-${status}`,
+              scheduleId: 'sch-quiet',
+              status,
+              firedAt: 5_000,
+            },
+          ],
+          inflightRunIds: status === 'running' ? ['newer-running'] : [],
+        },
+        'dev-1',
+      ).byScheduleId.get('sch-quiet')!;
+      const refreshedNonRecovering = parseRemoteSchedule(
+        { id: 'sch-quiet', name: 'Quiet', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 5_000, lastFiredAt: 5_000 },
+        executor,
+        nonRecoveringSummary,
+        { summaryOnly: true, previous: discoveredFromHistory },
+      )!;
+      expect(refreshedNonRecovering.hasActiveFailure).toBe(true);
+      expect(refreshedNonRecovering.activeFailures).toEqual({
+        execution: { runId: 'older-read-fail', firedAt: 1_000 },
+      });
+      expect(isScheduleInFailedState(refreshedNonRecovering)).toBe(true);
+    }
+
+    const sidebarSessionlessExecSummary = parseScheduleSidebarIndex(
+      {
+        runs: [
+          {
+            runId: 'exec-sessionless',
+            scheduleId: 'sch-sessionless',
+            status: 'failed',
+            firedAt: 1_000,
+            errorMsg: 'script crashed',
+          },
+        ],
+        inflightRunIds: [],
+      },
+      'dev-1',
+    ).byScheduleId.get('sch-sessionless')!;
+    const sidebarSessionlessExec = parseRemoteSchedule(
+      { id: 'sch-sessionless', name: 'Sessionless', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 1_000, lastFiredAt: 1_000 },
+      executor,
+      sidebarSessionlessExecSummary,
+    )!;
+    expect(sidebarSessionlessExec.hasActiveFailure).toBe(true);
+    expect(sidebarSessionlessExec.activeFailures).toEqual({
+      execution: { runId: 'exec-sessionless', firedAt: 1_000 },
+    });
+
+    const afterReadAndQuietSummary = parseScheduleSidebarIndex(
+      {
+        runs: [
+          {
+            runId: 'quiet-after-read',
+            scheduleId: 'sch-sessionless',
+            status: 'failed',
+            firedAt: 2_000,
+            preRunBlocked: true,
+            preRunTransientQuiet: true,
+          },
+        ],
+        inflightRunIds: [],
+      },
+      'dev-1',
+    ).byScheduleId.get('sch-sessionless')!;
+    const afterReadAndQuiet = parseRemoteSchedule(
+      { id: 'sch-sessionless', name: 'Sessionless', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 2_000, lastFiredAt: 2_000 },
+      executor,
+      afterReadAndQuietSummary,
+      {
+        summaryOnly: true,
+        previous: {
+          ...sidebarSessionlessExec,
+          unreadCount: 0,
+          unreadFailedCount: 0,
+          pendingReadCount: 0,
+        },
+      },
+    )!;
+    expect(afterReadAndQuiet.hasActiveFailure).toBe(true);
+    expect(afterReadAndQuiet.activeFailures).toEqual({
+      execution: { runId: 'exec-sessionless', firedAt: 1_000 },
+    });
+    expect(isScheduleInFailedState(afterReadAndQuiet)).toBe(true);
+
+    const newerPrecheckSummary = parseScheduleSidebarIndex(
+      {
+        runs: [
+          {
+            runId: 'precheck-newer',
+            scheduleId: 'sch-sessionless',
+            status: 'failed',
+            firedAt: 3_000,
+            preRunBlocked: true,
+          },
+        ],
+        inflightRunIds: [],
+      },
+      'dev-1',
+    ).byScheduleId.get('sch-sessionless')!;
+    const withBothSlots = parseRemoteSchedule(
+      { id: 'sch-sessionless', name: 'Sessionless', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 3_000, lastFiredAt: 3_000 },
+      executor,
+      newerPrecheckSummary,
+      { summaryOnly: true, previous: afterReadAndQuiet },
+    )!;
+    expect(withBothSlots.activeFailures).toEqual({
+      execution: { runId: 'exec-sessionless', firedAt: 1_000 },
+      precheck: { runId: 'precheck-newer', firedAt: 3_000 },
+    });
+
+    const healthyCheckAfterBoth = parseScheduleSidebarIndex(
+      {
+        runs: [
+          {
+            runId: 'healthy-skip',
+            scheduleId: 'sch-sessionless',
+            status: 'skipped',
+            firedAt: 4_000,
+            preRunHookResult: { decision: 'skip', checkSucceeded: true },
+          },
+        ],
+        inflightRunIds: [],
+      },
+      'dev-1',
+    ).byScheduleId.get('sch-sessionless')!;
+    const afterHealthyCheck = parseRemoteSchedule(
+      { id: 'sch-sessionless', name: 'Sessionless', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 4_000, lastFiredAt: 4_000 },
+      executor,
+      healthyCheckAfterBoth,
+      { summaryOnly: true, previous: withBothSlots },
+    )!;
+    expect(afterHealthyCheck.hasActiveFailure).toBe(true);
+    expect(afterHealthyCheck.activeFailures).toEqual({
+      execution: { runId: 'exec-sessionless', firedAt: 1_000 },
+    });
+
+    const successAfterExec = parseScheduleSidebarIndex(
+      {
+        runs: [
+          {
+            runId: 'ok-final',
+            scheduleId: 'sch-sessionless',
+            status: 'success',
+            firedAt: 5_000,
+          },
+        ],
+        inflightRunIds: [],
+      },
+      'dev-1',
+    ).byScheduleId.get('sch-sessionless')!;
+    const afterSuccess = parseRemoteSchedule(
+      { id: 'sch-sessionless', name: 'Sessionless', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 5_000, lastFiredAt: 5_000 },
+      executor,
+      successAfterExec,
+      { summaryOnly: true, previous: afterHealthyCheck },
+    )!;
+    expect(afterSuccess.hasActiveFailure).toBe(false);
+    expect(afterSuccess.activeFailures).toBeNull();
+    expect(isScheduleInFailedState(afterSuccess)).toBe(false);
 
     const recoveredOlderFailureSummary = parseScheduleSidebarIndex(
       {
@@ -564,11 +731,8 @@ describe('Nara schedules model & Amp-style formatting', () => {
         unreadCount: 0,
         unreadFailedCount: 0,
         hasActiveFailure: true,
-        activeFailure: {
-          runId: 'older-precheck-fail',
-          firedAt: 2_000,
-          recoverableByCheck: true,
-          source: 'history',
+        activeFailures: {
+          precheck: { runId: 'older-precheck-fail', firedAt: 2_000 },
         },
         latestRunStatus: 'aborted',
         latestRunAt: 5_000,
@@ -583,6 +747,7 @@ describe('Nara schedules model & Amp-style formatting', () => {
       { summaryOnly: true, previous: abortedPrevHistory },
     )!;
     expect(refreshedRecoveredOlder.hasActiveFailure).toBe(false);
+    expect(refreshedRecoveredOlder.activeFailures).toBeNull();
     expect(refreshedRecoveredOlder.unreadCount).toBe(0);
     expect(refreshedRecoveredOlder.pendingReadCount).toBe(1);
     expect(isScheduleInFailedState(refreshedRecoveredOlder)).toBe(false);
@@ -612,6 +777,139 @@ describe('Nara schedules model & Amp-style formatting', () => {
     ).byScheduleId.get('sch-blocked-top')!;
     expect(sidebarTopLevelBlockedRecovered.hasActiveFailure).toBe(false);
     expect(sidebarTopLevelBlockedRecovered.unreadFailedCount).toBe(0);
+
+    const interruptedRunSummary = parseScheduleSidebarIndex(
+      {
+        runs: [
+          {
+            runId: 'run-settled',
+            scheduleId: 'sch-settle',
+            status: 'interrupted',
+            firedAt: 7_000,
+          },
+        ],
+        inflightRunIds: [],
+      },
+      'dev-1',
+    ).byScheduleId.get('sch-settle')!;
+    const interruptedSched = parseRemoteSchedule(
+      { id: 'sch-settle', name: 'Settled', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 7_000, lastFiredAt: 7_000 },
+      executor,
+      interruptedRunSummary,
+    )!;
+    expect(interruptedSched.hasActiveFailure).toBe(true);
+    expect(interruptedSched.activeFailures).toEqual({
+      execution: { runId: 'run-settled', firedAt: 7_000 },
+    });
+
+    const settledSuccessSummary = parseScheduleSidebarIndex(
+      {
+        runs: [
+          {
+            runId: 'run-settled',
+            scheduleId: 'sch-settle',
+            status: 'success',
+            firedAt: 7_000,
+            finishedAt: 7_500,
+          },
+        ],
+        inflightRunIds: [],
+      },
+      'dev-1',
+    ).byScheduleId.get('sch-settle')!;
+    const settledSched = parseRemoteSchedule(
+      { id: 'sch-settle', name: 'Settled', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 7_500, lastFiredAt: 7_000 },
+      executor,
+      settledSuccessSummary,
+      { summaryOnly: true, previous: interruptedSched },
+    )!;
+    expect(settledSched.hasActiveFailure).toBe(false);
+    expect(settledSched.activeFailures).toBeNull();
+    expect(isScheduleInFailedState(settledSched)).toBe(false);
+
+    const abortedSameRunSummary = parseScheduleSidebarIndex(
+      {
+        runs: [
+          {
+            runId: 'run-settled',
+            scheduleId: 'sch-settle',
+            status: 'aborted',
+            firedAt: 7_000,
+            finishedAt: 7_400,
+          },
+        ],
+        inflightRunIds: [],
+      },
+      'dev-1',
+    ).byScheduleId.get('sch-settle')!;
+    const abortedSameRunSched = parseRemoteSchedule(
+      { id: 'sch-settle', name: 'Settled', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 7_400, lastFiredAt: 7_000 },
+      executor,
+      abortedSameRunSummary,
+      { summaryOnly: true, previous: interruptedSched },
+    )!;
+    expect(abortedSameRunSched.hasActiveFailure).toBe(false);
+    expect(abortedSameRunSched.activeFailures).toBeNull();
+    expect(isScheduleInFailedState(abortedSameRunSched)).toBe(false);
+
+    const recoveredQuietSummary = parseScheduleSidebarIndex(
+      {
+        runs: [
+          {
+            runId: 'quiet-b',
+            scheduleId: 'sch-quiet-rec',
+            status: 'failed',
+            firedAt: 3_000,
+            preRunBlocked: true,
+            preRunTransientQuiet: true,
+            failureRecovered: true,
+          },
+        ],
+        inflightRunIds: [],
+      },
+      'dev-1',
+    ).byScheduleId.get('sch-quiet-rec')!;
+    const prevPrecheckAndExec = parseRemoteSchedule(
+      { id: 'sch-quiet-rec', name: 'Quiet rec', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 2_000 },
+      executor,
+      {
+        running: false,
+        unreadCount: 0,
+        unreadFailedCount: 0,
+        hasActiveFailure: true,
+        activeFailures: {
+          execution: { runId: 'exec-e', firedAt: 500 },
+          precheck: { runId: 'precheck-a', firedAt: 1_000 },
+        },
+        latestRunStatus: 'failed',
+        latestRunAt: 2_000,
+        latestRunSessionId: 'sess-1',
+        sessionIds: new Set(['sess-1']),
+      },
+    )!;
+    const afterRecoveredQuiet = parseRemoteSchedule(
+      { id: 'sch-quiet-rec', name: 'Quiet rec', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 3_000, lastFiredAt: 3_000 },
+      executor,
+      recoveredQuietSummary,
+      { summaryOnly: true, previous: prevPrecheckAndExec },
+    )!;
+    expect(afterRecoveredQuiet.hasActiveFailure).toBe(true);
+    expect(afterRecoveredQuiet.activeFailures).toEqual({
+      execution: { runId: 'exec-e', firedAt: 500 },
+    });
+
+    const prevPrecheckOnly = {
+      ...prevPrecheckAndExec,
+      activeFailures: { precheck: { runId: 'precheck-a', firedAt: 1_000 } },
+    };
+    const afterRecoveredQuietPrecheckOnly = parseRemoteSchedule(
+      { id: 'sch-quiet-rec', name: 'Quiet rec', status: 'active', cronExpr: '*/5 * * * *', updatedAt: 3_000, lastFiredAt: 3_000 },
+      executor,
+      recoveredQuietSummary,
+      { summaryOnly: true, previous: prevPrecheckOnly },
+    )!;
+    expect(afterRecoveredQuietPrecheckOnly.hasActiveFailure).toBe(false);
+    expect(afterRecoveredQuietPrecheckOnly.activeFailures).toBeNull();
   });
 
   it('parses preRunTransientQuiet, preRunBlocked, and precheckContext from schedule runs', () => {
@@ -677,20 +975,20 @@ describe('Nara schedules model & Amp-style formatting', () => {
     expect(hasActiveScheduleRunFailure([runs[0]!, runs[2]!])).toBe(true);
     expect(resolveScheduleActiveFailure([runs[0]!, runs[1]!], 8, { hasActiveFailure: true })).toEqual({
       hasActiveFailure: false,
-      activeFailure: null,
+      activeFailures: null,
     });
     expect(
       resolveScheduleActiveFailure([runs[0]!, runs[1]!], 2, {
         hasActiveFailure: true,
-        activeFailure: { runId: 'older-exec', firedAt: 1_000, source: 'history' },
+        activeFailures: { execution: { runId: 'older-exec', firedAt: 1_000 } },
       }),
     ).toEqual({
       hasActiveFailure: true,
-      activeFailure: { runId: 'older-exec', firedAt: 1_000, source: 'history' },
+      activeFailures: { execution: { runId: 'older-exec', firedAt: 1_000 } },
     });
     expect(resolveScheduleActiveFailure([runs[0]!, runs[1]!], 2, { hasActiveFailure: false })).toEqual({
       hasActiveFailure: false,
-      activeFailure: null,
+      activeFailures: null,
     });
 
     const withSuccess = parseScheduleRuns(
@@ -702,7 +1000,37 @@ describe('Nara schedules model & Amp-style formatting', () => {
     );
     expect(resolveScheduleActiveFailure(withSuccess, 2, { hasActiveFailure: true })).toEqual({
       hasActiveFailure: false,
-      activeFailure: null,
+      activeFailures: null,
+    });
+
+    const inWindowPrecheckOnly = parseScheduleRuns(
+      [
+        {
+          id: 'r-precheck-in-window',
+          scheduleId: 'sch-1',
+          firedAt: 3_000,
+          status: 'failed',
+          preRunBlocked: true,
+        },
+        {
+          id: 'r-skip-in-window',
+          scheduleId: 'sch-1',
+          firedAt: 2_000,
+          status: 'skipped',
+        },
+      ],
+      'dev-1',
+    );
+    const preservedWithNewerPrecheck = resolveScheduleActiveFailure(inWindowPrecheckOnly, 2, {
+      hasActiveFailure: true,
+      activeFailures: { execution: { runId: 'r-older-exec', firedAt: 500 } },
+    });
+    expect(preservedWithNewerPrecheck).toEqual({
+      hasActiveFailure: true,
+      activeFailures: {
+        execution: { runId: 'r-older-exec', firedAt: 500 },
+        precheck: { runId: 'r-precheck-in-window', firedAt: 3_000 },
+      },
     });
 
     const fullWindowRecoveredPrecheck = parseScheduleRuns(
@@ -710,14 +1038,14 @@ describe('Nara schedules model & Amp-style formatting', () => {
         {
           id: 'r-healthy',
           scheduleId: 'sch-1',
-          firedAt: 3_000,
+          firedAt: 4_000,
           status: 'skipped',
           preRunHookResult: { decision: 'skip', checkSucceeded: true },
         },
         {
-          id: 'r-top-blocked',
+          id: 'r-precheck-in-window',
           scheduleId: 'sch-1',
-          firedAt: 2_000,
+          firedAt: 3_000,
           status: 'failed',
           preRunBlocked: true,
           errorMsg: 'custom blocked error',
@@ -728,49 +1056,53 @@ describe('Nara schedules model & Amp-style formatting', () => {
     expect(fullWindowRecoveredPrecheck[1]?.failureKind).toBe('precheck');
     expect(hasActiveScheduleRunFailure(fullWindowRecoveredPrecheck)).toBe(false);
     expect(
-      resolveScheduleActiveFailure(fullWindowRecoveredPrecheck, 2, {
-        hasActiveFailure: true,
-        activeFailure: {
-          runId: 'r-top-blocked',
-          firedAt: 2_000,
-          recoverableByCheck: true,
-          source: 'history',
-        },
-      }),
+      resolveScheduleActiveFailure(fullWindowRecoveredPrecheck, 2, preservedWithNewerPrecheck),
     ).toEqual({
-      hasActiveFailure: false,
-      activeFailure: null,
+      hasActiveFailure: true,
+      activeFailures: {
+        execution: { runId: 'r-older-exec', firedAt: 500 },
+      },
     });
     expect(
       resolveScheduleActiveFailure(fullWindowRecoveredPrecheck, 2, {
         hasActiveFailure: true,
-        activeFailure: {
-          runId: 'r-older-precheck',
-          firedAt: 500,
-          recoverableByCheck: true,
-          source: 'history',
+        activeFailures: {
+          precheck: { runId: 'r-precheck-in-window', firedAt: 3_000 },
         },
       }),
     ).toEqual({
       hasActiveFailure: false,
-      activeFailure: null,
+      activeFailures: null,
     });
     expect(
       resolveScheduleActiveFailure(fullWindowRecoveredPrecheck, 2, {
         hasActiveFailure: true,
-        activeFailure: {
-          runId: 'r-older-exec',
-          firedAt: 500,
-          source: 'history',
+        activeFailures: {
+          precheck: { runId: 'r-older-precheck', firedAt: 500 },
+        },
+      }),
+    ).toEqual({
+      hasActiveFailure: false,
+      activeFailures: null,
+    });
+    expect(
+      resolveScheduleActiveFailure(fullWindowRecoveredPrecheck, 2, {
+        hasActiveFailure: true,
+        activeFailures: {
+          execution: { runId: 'r-older-exec', firedAt: 500 },
         },
       }),
     ).toEqual({
       hasActiveFailure: true,
-      activeFailure: {
-        runId: 'r-older-exec',
-        firedAt: 500,
-        source: 'history',
+      activeFailures: {
+        execution: { runId: 'r-older-exec', firedAt: 500 },
       },
+    });
+    expect(
+      resolveScheduleActiveFailure(fullWindowRecoveredPrecheck, 3, preservedWithNewerPrecheck),
+    ).toEqual({
+      hasActiveFailure: false,
+      activeFailures: null,
     });
 
     const spoofedMergedSkip = parseScheduleRuns(

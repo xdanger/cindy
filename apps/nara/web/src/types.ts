@@ -881,11 +881,14 @@ export interface ScheduleRunEntry {
   prCheckDiagnosis?: PrCheckDiagnosis;
 }
 
-export interface ScheduleActiveFailureRef {
+export interface ScheduleFailureCursor {
   runId: string;
   firedAt: number;
-  recoverableByCheck?: true;
-  source?: 'sidebar' | 'history';
+}
+
+export interface ScheduleActiveFailures {
+  execution?: ScheduleFailureCursor;
+  precheck?: ScheduleFailureCursor;
 }
 
 export interface UnifiedSchedule {
@@ -928,7 +931,8 @@ export interface UnifiedSchedule {
   unreadFailedCount: number;
   pendingReadCount?: number;
   hasActiveFailure?: boolean;
-  activeFailure?: ScheduleActiveFailureRef | null;
+  activeFailures?: ScheduleActiveFailures | null;
+  pendingFailureReconcile?: true;
   latestRunStatus: ScheduleRunStatus | null;
   latestRunAt: number | null;
   latestRunSessionId: string | null;
