@@ -250,7 +250,7 @@ export interface ThreadAggregatorContext {
   readonly lastConnectable: Map<string, boolean>;
   readonly runnerPresenceEpoch: Map<string, number>;
   readonly runnerSyncedPresenceEpoch: Map<string, number>;
-  readonly lastRunningCompactDetail: Map<string, string>;
+  readonly lastRunningProgressFingerprint: Map<string, string>;
   readonly runnerAliasesCache: Map<string, ParsedProjectAliases>;
   readonly runnerRecentWorkdirsCache: Map<string, string[]>;
   readonly liveSyncedStatuses: Set<string>;

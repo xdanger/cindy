@@ -183,22 +183,29 @@ function applySessionActivityPush(
     ctx.runnerSyncedPresenceEpoch.get(push.deviceId) ===
       (ctx.runnerPresenceEpoch.get(push.deviceId) ?? 0);
   const explicitPushRunningAt = running ? readPositiveTimeMs(push.lastActivityAtMs) : undefined;
-  const prevCompactDetail = ctx.lastRunningCompactDetail.get(key);
+  const runningProgressFingerprint =
+    push.workingPhase.length > 0 || push.compactDetail.length > 0
+      ? `${push.workingPhase}\0${push.compactDetail}`
+      : '';
+  const prevFingerprint = ctx.lastRunningProgressFingerprint.get(key);
+  const isFirstRunningAfterInFlightClear =
+    inFlight !== null && inFlight.clearedRunningSeq > 0 && !inFlight.running;
   const isFreshUnstampedProgress =
     running &&
     explicitPushRunningAt === undefined &&
-    ((hasLiveActiveBaseline &&
-      thread !== undefined &&
-      (!thread.running ||
-        (push.compactDetail.length > 0 && push.compactDetail !== prevCompactDetail))) ||
-      (inFlight !== null && inFlight.clearedRunningSeq > 0));
+    (isFirstRunningAfterInFlightClear ||
+      ((hasLiveActiveBaseline || (inFlight !== null && inFlight.clearedRunningSeq > 0)) &&
+        ((thread !== undefined && !thread.running && !(inFlight !== null && inFlight.running)) ||
+          (prevFingerprint !== undefined &&
+            runningProgressFingerprint.length > 0 &&
+            runningProgressFingerprint !== prevFingerprint))));
   const fallbackRunningAt = isFreshUnstampedProgress ? now : undefined;
   if (running) {
-    if (push.compactDetail.length > 0) {
-      ctx.lastRunningCompactDetail.set(key, push.compactDetail);
+    if (runningProgressFingerprint.length > 0) {
+      ctx.lastRunningProgressFingerprint.set(key, runningProgressFingerprint);
     }
   } else {
-    ctx.lastRunningCompactDetail.delete(key);
+    ctx.lastRunningProgressFingerprint.delete(key);
   }
   const currentPending = thread
     ? thread.pendingInteractionCount
@@ -253,7 +260,10 @@ function applySessionActivityPush(
         ? readPositiveTimeMs(inFlight.runningActivityAt)
         : undefined;
       const prevExplicit = inFlight.running && Boolean(inFlight.hasExplicitRunningActivityAt);
-      inFlight.runningReceivedAtMs = now;
+      inFlight.runningReceivedAtMs =
+        inFlight.running && inFlight.runningReceivedAtMs !== undefined
+          ? inFlight.runningReceivedAtMs
+          : now;
       if (explicitPushRunningAt !== undefined) {
         inFlight.runningActivityAt =
           prevExplicit && prevInFlightAt !== undefined
@@ -794,7 +804,7 @@ function applySessionPatchedPush(
   if (patchStatus === 'archived' && thread && thread.status !== 'archived') {
     thread.status = 'archived';
     delete thread.runningActivityAt;
-    ctx.lastRunningCompactDetail.delete(key);
+    ctx.lastRunningProgressFingerprint.delete(key);
     ctx.liveTouchedThreads.add(key);
     changed = true;
   } else if (patchStatus === 'active' && thread && thread.status !== 'active') {

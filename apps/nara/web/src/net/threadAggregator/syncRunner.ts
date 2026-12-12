@@ -371,8 +371,12 @@ export async function syncSingleRunner(
       ctx.pendingForceRefreshKeys.delete(syncKey);
     }
     ctx.liveSyncedStatuses.add(syncKey);
-    if (status === 'active' && activeFetchOk && !presenceInvalidated) {
-      ctx.runnerSyncedPresenceEpoch.set(runner.deviceId, presenceEpochBeforeFetch);
+    if (status === 'active') {
+      if (activeFetchOk && !presenceInvalidated) {
+        ctx.runnerSyncedPresenceEpoch.set(runner.deviceId, presenceEpochBeforeFetch);
+      } else {
+        ctx.runnerSyncedPresenceEpoch.delete(runner.deviceId);
+      }
     }
     if (aliasesResult.fetchOk) ctx.liveSyncedAliasRunners.add(runner.deviceId);
     if (workdirsResult.fetchOk) ctx.liveSyncedWorkdirRunners.add(runner.deviceId);

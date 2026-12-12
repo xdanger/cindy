@@ -5229,6 +5229,7 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
   });
 
   it('reconciles in-flight maker:list-active snapshots against concurrent session-activity pushes', async () => {
+    let clock = NOW - 2_000;
     const runners = [makeRunner('dev-1', 'Mac Studio', true)];
     const pendingActive: Array<{ resolve: (rows: Record<string, unknown>[]) => void }> = [];
     const controller: ThreadControllerPort = {
@@ -5254,7 +5255,7 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
       }),
     };
 
-    const agg = new BrowserThreadAggregator(controller, () => NOW);
+    const agg = new BrowserThreadAggregator(controller, () => clock);
     const inFlight = agg.syncAll({ status: 'active' });
     await vi.waitFor(() => {
       expect(pendingActive).toHaveLength(1);
@@ -5285,6 +5286,12 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
       phase: 'running',
       compactDetail: 'New turn',
     });
+    clock = NOW;
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-restarted',
+      phase: 'running',
+      compactDetail: 'New turn',
+    });
     agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
       sessionId: 's-from-error',
       phase: 'running',
@@ -5305,7 +5312,7 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
     expect(agg.getCachedThread('dev-1::s-finished')?.running).toBe(false);
     expect(agg.getCachedThread('dev-1::s-finished')?.runningActivityAt).toBeUndefined();
     expect(agg.getCachedThread('dev-1::s-restarted')?.running).toBe(true);
-    expect(agg.getCachedThread('dev-1::s-restarted')?.runningActivityAt).toBe(NOW);
+    expect(agg.getCachedThread('dev-1::s-restarted')?.runningActivityAt).toBe(NOW - 2_000);
     expect(agg.getCachedThread('dev-1::s-from-error')?.running).toBe(true);
     expect(agg.getCachedThread('dev-1::s-from-error')?.runningActivityAt).toBe(NOW);
   });
@@ -5356,6 +5363,16 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
     const agg = new BrowserThreadAggregator(controller, () => clock);
     const first = await agg.syncAll({ status: 'active' });
     expect(first.threads.find((t) => t.sessionId === 's-host-run')?.runningActivityAt).toBe(NOW - 30 * 60_000);
+
+    clock = NOW - 45_000;
+    agg.applyRemotePush('dev-host', 'local-db:sessions:activity', {
+      sessionId: 's-host-run',
+      phase: 'running',
+      workingPhase: 'thinking',
+      compactDetail: 'Initial replay',
+      attention: false,
+    });
+    expect(agg.getCachedThread('dev-host::s-host-run')?.runningActivityAt).toBe(NOW - 30 * 60_000);
 
     clock = NOW - 30_000;
     agg.applyRemotePush('dev-host', 'local-db:sessions:activity', {
@@ -5444,10 +5461,27 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
     agg.markExecutorOnline('dev-1', false);
     agg.markExecutorOnline('dev-1', true, { becameConnectable: true });
 
+    await agg.syncAll({ status: 'active' });
+    expect(agg.getCachedThread('dev-1::s-stalled')?.runningActivityAt).toBe(NOW - 10 * HOUR);
+
+    clock = NOW - 20_000;
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-stalled',
+      phase: 'running',
+      workingPhase: 'tool',
+      compactDetail: 'Waiting on build',
+      attention: false,
+    });
+    expect(agg.getCachedThread('dev-1::s-stalled')?.runningActivityAt).toBe(NOW - 10 * HOUR);
+
+    agg.markExecutorOnline('dev-1', false);
+    agg.markExecutorOnline('dev-1', true, { becameConnectable: true });
+
     clock = NOW - 30_000;
     agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
       sessionId: 's-stalled',
       phase: 'running',
+      workingPhase: 'tool',
       compactDetail: 'Waiting on build',
       attention: false,
     });
@@ -5461,6 +5495,7 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
     agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
       sessionId: 's-stalled',
       phase: 'running',
+      workingPhase: 'tool',
       compactDetail: 'Waiting on build',
       attention: false,
     });
@@ -5576,5 +5611,266 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
       running: false,
     });
     expect(agg.getCachedThread('dev-1::s-run')?.runningActivityAt).toBeUndefined();
+  });
+
+  it('invalidates live active baseline when maker:list-active fails so replays do not stamp now', async () => {
+    let clock = NOW - 60_000;
+    let failActive = false;
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [
+            { id: 's-stalled', title: 'Stalled Run', updatedAt: NOW - 10 * HOUR, createdAt: NOW - 12 * HOUR },
+          ];
+        }
+        if (channel === 'maker:list-active') {
+          if (failActive) throw new Error('active fetch failed');
+          return [
+            {
+              sessionId: 's-stalled',
+              isTurnRunning: true,
+              activityPhase: 'running',
+              activityLastActivityAtMs: NOW - 10 * HOUR,
+            },
+          ];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => clock);
+    await agg.syncAll({ status: 'active' });
+    expect(agg.getCachedThread('dev-1::s-stalled')?.runningActivityAt).toBe(NOW - 10 * HOUR);
+
+    failActive = true;
+    await agg.syncAll({ status: 'active' });
+    expect(agg.getCachedThread('dev-1::s-stalled')?.running).toBe(false);
+    expect(agg.getCachedThread('dev-1::s-stalled')?.runningActivityAt).toBeUndefined();
+
+    clock = NOW;
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-stalled',
+      phase: 'running',
+      workingPhase: 'tool',
+      compactDetail: 'Waiting on build',
+      attention: false,
+    });
+    expect(agg.getCachedThread('dev-1::s-stalled')?.running).toBe(true);
+    expect(agg.getCachedThread('dev-1::s-stalled')?.runningActivityAt).toBeUndefined();
+
+    failActive = false;
+    await agg.syncAll({ status: 'active' });
+    expect(agg.getCachedThread('dev-1::s-stalled')?.runningActivityAt).toBe(NOW - 10 * HOUR);
+  });
+
+  it('tracks workingPhase changes without compactDetail changes and preserves confirmed in-flight unstamped progress over older snapshots', async () => {
+    let clock = NOW - 60_000;
+    let holdActive = false;
+    const pendingActive: Array<{ resolve: (rows: Record<string, unknown>[]) => void }> = [];
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [
+            { id: 's-live', title: 'Live Run', updatedAt: NOW - 10 * HOUR, createdAt: NOW - 12 * HOUR },
+          ];
+        }
+        if (channel === 'maker:list-active') {
+          const rows = [
+            {
+              sessionId: 's-live',
+              isTurnRunning: true,
+              activityPhase: 'running',
+              activityLastActivityAtMs: NOW - 20_000,
+            },
+          ];
+          if (holdActive) {
+            return new Promise<Record<string, unknown>[]>((resolve) => {
+              pendingActive.push({ resolve });
+            });
+          }
+          return rows;
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => clock);
+    await agg.syncAll({ status: 'active' });
+    expect(agg.getCachedThread('dev-1::s-live')?.runningActivityAt).toBe(NOW - 20_000);
+
+    clock = NOW - 18_000;
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-live',
+      phase: 'running',
+      workingPhase: 'starting',
+      compactDetail: '',
+      attention: false,
+    });
+    expect(agg.getCachedThread('dev-1::s-live')?.runningActivityAt).toBe(NOW - 20_000);
+
+    clock = NOW - 15_000;
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-live',
+      phase: 'running',
+      workingPhase: 'thinking',
+      compactDetail: '',
+      attention: false,
+    });
+    expect(agg.getCachedThread('dev-1::s-live')?.runningActivityAt).toBe(NOW - 15_000);
+
+    await agg.syncAll({ status: 'active' });
+    expect(agg.getCachedThread('dev-1::s-live')?.runningActivityAt).toBe(NOW - 15_000);
+
+    clock = NOW - 12_000;
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-live',
+      phase: 'running',
+      workingPhase: 'thinking',
+      compactDetail: '',
+      attention: false,
+    });
+    expect(agg.getCachedThread('dev-1::s-live')?.runningActivityAt).toBe(NOW - 15_000);
+
+    holdActive = true;
+    const inFlightSync = agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(pendingActive).toHaveLength(1);
+    });
+
+    clock = NOW - 5_000;
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-live',
+      phase: 'running',
+      workingPhase: 'tool',
+      compactDetail: '',
+      attention: false,
+    });
+    expect(agg.getCachedThread('dev-1::s-live')?.runningActivityAt).toBe(NOW - 5_000);
+
+    pendingActive.shift()!.resolve([
+      {
+        sessionId: 's-live',
+        isTurnRunning: true,
+        activityPhase: 'running',
+        activityLastActivityAtMs: NOW - 20_000,
+      },
+    ]);
+    await inFlightSync;
+    expect(agg.getCachedThread('dev-1::s-live')?.runningActivityAt).toBe(NOW - 5_000);
+
+    clock = NOW;
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-live',
+      phase: 'running',
+      workingPhase: 'tool',
+      compactDetail: '',
+      attention: false,
+    });
+    expect(agg.getCachedThread('dev-1::s-live')?.runningActivityAt).toBe(NOW - 5_000);
+  });
+
+  it('syncs lastConnectable and presence epochs across authoritative device catalog online and offline transitions', async () => {
+    let runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    let holdActive = false;
+    const pendingActive: Array<{ resolve: (rows: Record<string, unknown>[]) => void }> = [];
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [
+            { id: 's-cat', title: 'Catalog Run', updatedAt: NOW - 10 * HOUR, createdAt: NOW - 12 * HOUR },
+          ];
+        }
+        if (channel === 'maker:list-active') {
+          const rows = [
+            {
+              sessionId: 's-cat',
+              isTurnRunning: true,
+              activityPhase: 'running',
+              activityLastActivityAtMs: NOW - 30_000,
+            },
+          ];
+          if (holdActive) {
+            return new Promise<Record<string, unknown>[]>((resolve) => {
+              pendingActive.push({ resolve });
+            });
+          }
+          return rows;
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => NOW);
+    await agg.syncAll({ status: 'active' });
+    expect(agg.getCachedThread('dev-1::s-cat')?.runningActivityAt).toBe(NOW - 30_000);
+
+    agg.markExecutorOnline('dev-1', false);
+    expect(agg.getCachedThread('dev-1::s-cat')).toMatchObject({
+      executorOnline: false,
+      running: false,
+    });
+
+    runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    await agg.syncAll({ status: 'active' });
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-cat',
+      phase: 'running',
+      workingPhase: 'tool',
+      compactDetail: 'Initial catalog replay',
+      attention: false,
+    });
+    expect(agg.getCachedThread('dev-1::s-cat')?.runningActivityAt).toBe(NOW - 30_000);
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-cat',
+      phase: 'running',
+      workingPhase: 'responding',
+      compactDetail: 'Recovered via catalog',
+      attention: false,
+    });
+    expect(agg.getCachedThread('dev-1::s-cat')).toMatchObject({
+      executorOnline: true,
+      running: true,
+      runningActivityAt: NOW,
+    });
+
+    holdActive = true;
+    const inFlightSync = agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(pendingActive).toHaveLength(1);
+    });
+
+    runners = [makeRunner('dev-1', 'Mac Studio', false)];
+    agg.applyDirectoryRunners(runners, true);
+    expect(agg.getCachedThread('dev-1::s-cat')).toMatchObject({
+      executorOnline: false,
+      running: false,
+    });
+    expect(agg.getCachedThread('dev-1::s-cat')?.runningActivityAt).toBeUndefined();
+
+    pendingActive.shift()!.resolve([
+      {
+        sessionId: 's-cat',
+        isTurnRunning: true,
+        activityPhase: 'running',
+        activityLastActivityAtMs: NOW - 5_000,
+      },
+    ]);
+    await inFlightSync;
+    expect(agg.getCachedThread('dev-1::s-cat')).toMatchObject({
+      executorOnline: false,
+      running: false,
+    });
+    expect(agg.getCachedThread('dev-1::s-cat')?.runningActivityAt).toBeUndefined();
   });
 });

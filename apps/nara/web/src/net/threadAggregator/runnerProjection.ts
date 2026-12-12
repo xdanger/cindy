@@ -492,8 +492,6 @@ function buildUnifiedThread(
   const inFlightRunningAt = hasNewerRunning
     ? (readPositiveTimeMs(inFlight.runningActivityAt) ?? transitionedToRunningMidFlightAt)
     : undefined;
-  const hasExplicitInFlightRunningAt =
-    hasNewerRunning && Boolean(inFlight.hasExplicitRunningActivityAt);
   const prevRunningAt =
     !clearedRunningMidFlight && prev?.running ? readPositiveTimeMs(prev.runningActivityAt) : undefined;
   const fallbackTurnStartAt =
@@ -505,17 +503,19 @@ function buildUnifiedThread(
     prevRunningAt !== undefined && fallbackTurnStartAt !== undefined
       ? Math.max(prevRunningAt, fallbackTurnStartAt)
       : (prevRunningAt ?? fallbackTurnStartAt);
+  const baseRunningAt =
+    snapshotRunningAt !== undefined
+      ? prevRunningAt !== undefined
+        ? Math.max(prevRunningAt, snapshotRunningAt)
+        : snapshotRunningAt
+      : fallbackHostRunningAt;
   const runningActivityAt =
     params.executorOnline && effectiveStatus === 'active' && running && !worktreeProvisioningFailed
-      ? snapshotRunningAt !== undefined
-        ? hasExplicitInFlightRunningAt && inFlightRunningAt !== undefined
-          ? Math.max(inFlightRunningAt, snapshotRunningAt)
-          : snapshotRunningAt
-        : inFlightRunningAt !== undefined
-          ? fallbackHostRunningAt !== undefined
-            ? Math.max(inFlightRunningAt, fallbackHostRunningAt)
-            : inFlightRunningAt
-          : fallbackHostRunningAt
+      ? inFlightRunningAt !== undefined
+        ? baseRunningAt !== undefined
+          ? Math.max(inFlightRunningAt, baseRunningAt)
+          : inFlightRunningAt
+        : baseRunningAt
       : undefined;
 
   const modelGroupRouteName = asTrimmedStringOrNull(row.modelGroupRouteName);
@@ -800,7 +800,7 @@ export function reconcileRunnerThreads(
         ctx.lastKnownInteractionIds.delete(item.key);
       }
       if (!thread.running) {
-        ctx.lastRunningCompactDetail.delete(item.key);
+        ctx.lastRunningProgressFingerprint.delete(item.key);
       }
     }
   }

@@ -445,6 +445,18 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
           runtime.emitLocal({ type: 'thread-live-state', data: liveSnap });
         }
       }
+    } else if (ev.type === 'devices' && ev.data && typeof ev.data === 'object') {
+      const snap = ev.data as {
+        runners?: import('../../types').RunnerDevice[];
+        directoryConfirmed?: boolean;
+        directoryComplete?: boolean;
+      };
+      if (Array.isArray(snap.runners) && snap.directoryConfirmed !== false) {
+        runtime.aggregator.applyDirectoryRunners?.(
+          snap.runners,
+          snap.directoryComplete !== false,
+        );
+      }
     } else if (ev.type === 'presence' && ev.data && typeof ev.data === 'object') {
       const snap = ev.data as {
         deviceId?: string;

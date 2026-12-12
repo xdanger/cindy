@@ -1,6 +1,7 @@
 import type { TaskTag } from '@cindy/maker-shared';
 import type {
   BuddyProfile,
+  RunnerDevice,
   RunnerProjectOption,
   ThreadsResponse,
   UnifiedThread,
@@ -36,6 +37,7 @@ import {
   suspendErrorAttentionExpiry,
 } from './threadAggregator/state';
 import { syncAllDetailed } from './threadAggregator/syncAll';
+import { applyDirectoryToCache } from './threadAggregator/syncDirectory';
 import type {
   AggregatorCacheHydration,
   AggregatorRunnerMetaSnapshot,
@@ -143,6 +145,10 @@ export class BrowserThreadAggregator {
     opts?: { becameConnectable?: boolean },
   ): void {
     markExecutorOnline(this.ctx, deviceId, online, opts);
+  }
+
+  applyDirectoryRunners(runners: readonly RunnerDevice[], directoryComplete: boolean): void {
+    applyDirectoryToCache(this.ctx, runners, directoryComplete);
   }
 
   getRunnerCooldownOverrideEpoch(): number {

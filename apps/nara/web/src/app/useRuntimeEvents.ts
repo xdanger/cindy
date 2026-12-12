@@ -811,7 +811,31 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
                 ? mergePartialRunners(prev, snap.runners!)
                 : snap.runners!,
             );
-            shared.setRunnersFreshTracked(true, isCompleteDirectorySnapshot(snap));
+            const completeDir = isCompleteDirectorySnapshot(snap);
+            const runnerOnlineById = new Map(
+              snap.runners!.map((r) => [r.deviceId, Boolean(r.online && r.remoteControlEnabled)]),
+            );
+            let hasAffected = false;
+            const nextThreads = shared.threadsRef.current.map((t) => {
+              const listedOnline = runnerOnlineById.get(t.executorId);
+              if (listedOnline === false || (listedOnline === undefined && completeDir)) {
+                if (!t.executorOnline && !t.running && t.runningActivityAt === undefined) return t;
+                hasAffected = true;
+                const { runningActivityAt: _runningActivityAt, ...rest } = t;
+                return { ...rest, executorOnline: false, running: false };
+              }
+              if (listedOnline === true && !t.executorOnline) {
+                hasAffected = true;
+                const { runningActivityAt: _runningActivityAt, ...rest } = t;
+                return { ...rest, executorOnline: true, running: false };
+              }
+              return t;
+            });
+            if (hasAffected) {
+              shared.threadsRef.current = nextThreads;
+              shared.setThreads(nextThreads);
+            }
+            shared.setRunnersFreshTracked(true, completeDir);
             shared.setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
             shared.directoryEvidenceEpochRef.current = ++shared.presenceEpochRef.current;
             shared.setPresenceCheck((prev) =>
@@ -913,23 +937,34 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             ),
           );
           if (!snap.online || snap.remoteControlEnabled === false) {
-            shared.setThreads((prev) => {
-              let hasAffected = false;
-              const next = prev.map((t) => {
-                if (t.executorId !== snap.deviceId) return t;
-                hasAffected = true;
-                const { runningActivityAt: _runningActivityAt, ...rest } = t;
-                return { ...rest, executorOnline: false, running: false };
-              });
-              if (!hasAffected) return prev;
-              shared.threadsRef.current = next;
-              return next;
+            let hasAffected = false;
+            const nextThreads = shared.threadsRef.current.map((t) => {
+              if (t.executorId !== snap.deviceId) return t;
+              hasAffected = true;
+              const { runningActivityAt: _runningActivityAt, ...rest } = t;
+              return { ...rest, executorOnline: false, running: false };
             });
+            if (hasAffected) {
+              shared.threadsRef.current = nextThreads;
+              shared.setThreads(nextThreads);
+            }
             shared.setSchedules((prev) =>
               prev.map((s) =>
                 s.executorId === snap.deviceId ? { ...s, executorOnline: false, running: false } : s,
               ),
             );
+          } else {
+            let hasAffected = false;
+            const nextThreads = shared.threadsRef.current.map((t) => {
+              if (t.executorId !== snap.deviceId || t.executorOnline) return t;
+              hasAffected = true;
+              const { runningActivityAt: _runningActivityAt, ...rest } = t;
+              return { ...rest, executorOnline: true, running: false };
+            });
+            if (hasAffected) {
+              shared.threadsRef.current = nextThreads;
+              shared.setThreads(nextThreads);
+            }
           }
         }
         if (snap?.connectivityChanged !== false) {

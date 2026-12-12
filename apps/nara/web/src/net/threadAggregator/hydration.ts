@@ -219,10 +219,13 @@ export function markExecutorOnline(
     clearLivePatchesForRunner(ctx, deviceId);
     clearLiveInteractionsForRunner(ctx, deviceId);
     clearInFlightThreadActivityForRunner(ctx, deviceId);
+    if (!online) {
+      ctx.runnerSyncedPresenceEpoch.delete(deviceId);
+    }
     const keyPrefix = `${deviceId}::`;
-    for (const key of ctx.lastRunningCompactDetail.keys()) {
+    for (const key of ctx.lastRunningProgressFingerprint.keys()) {
       if (key.startsWith(keyPrefix)) {
-        ctx.lastRunningCompactDetail.delete(key);
+        ctx.lastRunningProgressFingerprint.delete(key);
       }
     }
   }
@@ -235,8 +238,11 @@ export function markExecutorOnline(
         executorOnline: false,
         running: false,
       });
-    } else {
-      thread.executorOnline = true;
+    } else if (!thread.executorOnline) {
+      ctx.cache.set(key, {
+        ...thread,
+        executorOnline: true,
+      });
     }
   }
   for (const buddy of ctx.buddyCache.values()) {
@@ -394,7 +400,7 @@ export function applyLocalThreadPatch(
     thread.status = patch.status;
     if (patch.status === 'archived') {
       delete thread.runningActivityAt;
-      ctx.lastRunningCompactDetail.delete(threadId);
+      ctx.lastRunningProgressFingerprint.delete(threadId);
     }
   }
   if (liveFields.title !== undefined) {

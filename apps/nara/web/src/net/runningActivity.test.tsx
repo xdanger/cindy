@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useRef } from 'react';
+import { act, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
@@ -121,6 +121,10 @@ describe('running activity live events and hover timestamp', () => {
       buddiesRef: { current: [] },
       setBuddies: vi.fn(),
       setRunners: vi.fn(),
+      runnersFreshRef: { current: true },
+      setRunnersFreshTracked: vi.fn(),
+      setRunnersDirectoryComplete: vi.fn(),
+      directoryEvidenceEpochRef: { current: 0 },
       setSchedules: vi.fn(),
       setSyncDiag: vi.fn(),
       setPresenceCheck: vi.fn(),
@@ -151,7 +155,9 @@ describe('running activity live events and hover timestamp', () => {
         tRef: { current: (key) => key },
         threadTabsRef: { current: {} },
         setThreadTabsByThread: vi.fn(),
-        session: {} as never,
+        session: {
+          pendingSubscribeThreadIdRef: { current: null },
+        } as never,
         sync: {
           scheduleThreadsSync: vi.fn(),
           scheduleSchedulesSync: vi.fn(),
@@ -191,6 +197,7 @@ describe('running activity live events and hover timestamp', () => {
       clearConfirmedSubscriptionsForDevice: vi.fn(),
       clearValidatedAnchorsForDevice: vi.fn(),
       dropLiveGenerations: vi.fn(),
+      flushPendingOfflineRevalidationsForDevice: vi.fn(),
       prewarmedPrRefs: new Set(),
       inFlightPrRefsPrewarm: new Set(),
       cachedRunners: [RUNNER],
@@ -354,6 +361,101 @@ describe('running activity live events and hover timestamp', () => {
     expect(threadsRef.current.find((t) => t.sessionId === 's-long')?.updatedAt).toBe(NOW - 10 * HOUR);
 
     act(() => {
+      controllerListener?.({
+        type: 'presence',
+        data: {
+          deviceId: 'dev-1',
+          online: true,
+          remoteControlEnabled: true,
+          becameConnectable: true,
+        },
+      });
+    });
+    expect(threadsRef.current.find((t) => t.sessionId === 's-long')).toMatchObject({
+      executorOnline: true,
+      running: false,
+      updatedAt: NOW - 10 * HOUR,
+    });
+    expect(threadsRef.current.find((t) => t.sessionId === 's-long')?.runningActivityAt).toBeUndefined();
+
+    act(() => {
+      controllerListener?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:activity',
+          payload: {
+            sessionId: 's-long',
+            phase: 'running',
+            workingPhase: 'tool',
+            compactDetail: 'Reconnect replay without timestamp',
+            attention: false,
+          },
+        },
+      });
+    });
+    expect(threadsRef.current.find((t) => t.sessionId === 's-long')).toMatchObject({
+      executorOnline: true,
+      running: true,
+    });
+    expect(threadsRef.current.find((t) => t.sessionId === 's-long')?.runningActivityAt).toBeUndefined();
+
+    act(() => {
+      controllerListener?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:activity',
+          payload: {
+            sessionId: 's-long',
+            phase: 'running',
+            workingPhase: 'responding',
+            compactDetail: 'Fresh timestamped progress',
+            lastActivityAtMs: NOW + 60_000,
+            attention: false,
+          },
+        },
+      });
+    });
+    expect(threadsRef.current.find((t) => t.sessionId === 's-long')).toMatchObject({
+      executorOnline: true,
+      running: true,
+      runningActivityAt: NOW + 60_000,
+    });
+
+    act(() => {
+      controllerListener?.({
+        type: 'devices',
+        data: {
+          runners: [{ ...RUNNER, online: false }],
+          directoryConfirmed: true,
+          directoryComplete: true,
+        },
+      });
+    });
+    expect(threadsRef.current.find((t) => t.sessionId === 's-long')).toMatchObject({
+      executorOnline: false,
+      running: false,
+    });
+    expect(threadsRef.current.find((t) => t.sessionId === 's-long')?.runningActivityAt).toBeUndefined();
+
+    act(() => {
+      controllerListener?.({
+        type: 'devices',
+        data: {
+          runners: [{ ...RUNNER, online: true, remoteControlEnabled: true }],
+          directoryConfirmed: true,
+          directoryComplete: true,
+        },
+      });
+    });
+    expect(threadsRef.current.find((t) => t.sessionId === 's-long')).toMatchObject({
+      executorOnline: true,
+      running: false,
+    });
+    expect(threadsRef.current.find((t) => t.sessionId === 's-long')?.runningActivityAt).toBeUndefined();
+
+    act(() => {
       root?.unmount();
       root = null;
     });
@@ -397,6 +499,217 @@ describe('running activity live events and hover timestamp', () => {
       );
     });
     expect(document.body.querySelector('.nara-thread-hover-time')?.textContent).toBe('10 hours ago');
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it('applies presence online and offline updates synchronously before batched running activity pushes under real React state', async () => {
+    let emitEvent: ((event: NaraRuntimeEvent) => void) | null = null;
+    apiMocks.subscribeEvents.mockImplementation((listener) => {
+      emitEvent = listener;
+      return () => {
+        emitEvent = null;
+      };
+    });
+
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => [RUNNER]),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [
+            { id: 's-batch', title: 'Batched', status: 'active', updatedAt: NOW - 10 * HOUR, createdAt: NOW - 12 * HOUR },
+          ];
+        }
+        return [];
+      }),
+    };
+    const agg = new BrowserThreadAggregator(controller, () => Date.now());
+    const initial = await agg.syncAll({ status: 'active' });
+    agg.markExecutorOnline('dev-1', false);
+
+    const storeApplyRemotePush = vi.fn();
+    let latestThreads: UnifiedThread[] = [];
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    function RealStateHarness() {
+      const [threads, setThreads] = useState<UnifiedThread[]>(() =>
+        initial.threads.map((t) => ({ ...t, executorOnline: false, running: false })),
+      );
+      const threadsRef = useRef<UnifiedThread[]>(threads);
+      threadsRef.current = threads;
+      latestThreads = threads;
+
+      const [, setRunners] = useState<RunnerDevice[]>([RUNNER]);
+      const [, setBuddies] = useState([]);
+      const [, setSchedules] = useState([]);
+      const [, setLiveOnlineDeviceIds] = useState<Set<string>>(() => new Set());
+      const leaveDeletedThreadRef = useRef(vi.fn());
+      const sharedRef = useRef({
+        threadsRef,
+        setThreads,
+        buddiesRef: { current: [] },
+        setBuddies,
+        setRunners,
+        runnersFreshRef: { current: true },
+        setRunnersFreshTracked: vi.fn(),
+        setRunnersDirectoryComplete: vi.fn(),
+        directoryEvidenceEpochRef: { current: 0 },
+        setSchedules,
+        setSyncDiag: vi.fn(),
+        setPresenceCheck: vi.fn(),
+        setLiveOnlineDeviceIds,
+        recentPresenceByDeviceRef: { current: new Map() },
+        presenceEpochRef: { current: 0 },
+        controllerStatusRef: { current: 'online' },
+        diagSeqRef: { current: 1 },
+        orcaRosterWorkerThreadIdsRef: { current: new Set<string>() },
+        authScopeKeyRef: { current: 'global:u1:org1' },
+        statusModeRef: { current: 'active' as const },
+      });
+
+      useRuntimeEvents({
+        shared: sharedRef.current as never,
+        store: {
+          getTargetThreadId: () => null,
+          applyRemotePush: storeApplyRemotePush,
+        } as unknown as ThreadSessionStore,
+        liveInteractionIds: new LiveInteractionIds(),
+        unsentRetryTracker: {} as never,
+        tRef: { current: (key) => key },
+        threadTabsRef: { current: {} },
+        setThreadTabsByThread: vi.fn(),
+        session: {
+          pendingSubscribeThreadIdRef: { current: null },
+        } as never,
+        sync: {
+          scheduleThreadsSync: vi.fn(),
+          scheduleSchedulesSync: vi.fn(),
+        } as never,
+        notifications: {
+          resolveThreadNotificationMeta: (id: string) => ({ title: id, url: `/threads/${id}` }),
+          notificationTrackerRef: { current: new ThreadNotificationTracker(() => Date.now()) },
+          getNotificationContext: () => ({
+            enabled: false,
+            permission: 'default' as const,
+            tabLeadership: 'leader' as const,
+            isVisible: true,
+            hasFocus: true,
+            viewedThreadId: null,
+          }),
+          handleOpenNotificationRef: { current: vi.fn() },
+          notificationsEnabledRef: { current: false },
+          readReceiptGateRef: { current: new ReadReceiptGate() },
+          setReadReceiptTick: vi.fn(),
+          setThreadActiveAttention: vi.fn(),
+        } as never,
+        pending: {} as never,
+        leaveDeletedThreadRef,
+      });
+      return null;
+    }
+
+    let controllerListener: ((ev: BrowserControllerEvent) => void) | null = null;
+    bindControllerEvents({
+      controller: {
+        onEvent: (listener: (ev: BrowserControllerEvent) => void) => {
+          controllerListener = listener;
+        },
+      },
+      aggregator: agg,
+      applyRemotePushToLocalCache: vi.fn(),
+      clearConfirmedSubscriptionsForDevice: vi.fn(),
+      clearValidatedAnchorsForDevice: vi.fn(),
+      dropLiveGenerations: vi.fn(),
+      flushPendingOfflineRevalidationsForDevice: vi.fn(),
+      prewarmedPrRefs: new Set(),
+      inFlightPrRefsPrewarm: new Set(),
+      cachedRunners: [RUNNER],
+      deviceConfigs: { handleRemotePush: vi.fn(), handleDevicePresence: vi.fn() },
+      invalidateUsageProviderList: vi.fn(),
+      liveThreads: { applyRemotePushResult: () => ({ snapshot: null, stale: false }) },
+      emitLocal: vi.fn(),
+      emit: (ev: NaraRuntimeEvent) => {
+        emitEvent?.(ev);
+      },
+    } as never);
+
+    act(() => {
+      root.render(<RealStateHarness />);
+    });
+
+    act(() => {
+      controllerListener?.({
+        type: 'presence',
+        data: {
+          deviceId: 'dev-1',
+          online: true,
+          remoteControlEnabled: true,
+          becameConnectable: true,
+        },
+      });
+      controllerListener?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:activity',
+          payload: {
+            sessionId: 's-batch',
+            phase: 'running',
+            workingPhase: 'tool',
+            compactDetail: 'Batched live run',
+            lastActivityAtMs: NOW + 15_000,
+            attention: false,
+          },
+        },
+      });
+    });
+
+    expect(latestThreads.find((t) => t.sessionId === 's-batch')).toMatchObject({
+      executorOnline: true,
+      running: true,
+      runningActivityAt: NOW + 15_000,
+    });
+    expect(storeApplyRemotePush).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      controllerListener?.({
+        type: 'presence',
+        data: {
+          deviceId: 'dev-1',
+          online: false,
+          remoteControlEnabled: true,
+        },
+      });
+      controllerListener?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:activity',
+          payload: {
+            sessionId: 's-batch',
+            phase: 'running',
+            workingPhase: 'tool',
+            compactDetail: 'Batched stale run',
+            lastActivityAtMs: NOW + 30_000,
+            attention: false,
+          },
+        },
+      });
+    });
+
+    expect(latestThreads.find((t) => t.sessionId === 's-batch')).toMatchObject({
+      executorOnline: false,
+      running: false,
+    });
+    expect(latestThreads.find((t) => t.sessionId === 's-batch')?.runningActivityAt).toBeUndefined();
+    expect(storeApplyRemotePush).toHaveBeenCalledTimes(1);
 
     act(() => {
       root.unmount();
