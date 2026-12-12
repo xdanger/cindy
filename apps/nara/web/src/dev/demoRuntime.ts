@@ -110,6 +110,7 @@ import type {
 import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpdate';
 import { DEMO_CLARA_AVATAR_URL, createDemoBuddySettings } from './demoBuddySettings';
 import { demoFilePdf, demoFileText } from './demoFiles';
+import { createDemoGhostCardController } from './demoGhostCards';
 import { createDemoMcpManagement } from './demoMcpManagement';
 import { createDemoMcpAppsHost } from './demoMcpApps';
 import { createDemoPluginOauthHost } from './demoPluginOauth';
@@ -590,6 +591,9 @@ function createDemoController(
   const sharedTasks = new Map<string, { sharedTaskId: string; title: string }>();
   const prReads = new Map<string, number>();
   const mcpManagement = createDemoMcpManagement();
+  const ghostCards = createDemoGhostCardController((devId, ch, payload) =>
+    pushRemote(devId, ch, payload),
+  );
   const mcpAppsHost = createDemoMcpAppsHost();
   const backgroundCommands = new Map<string, Array<Record<string, unknown>>>([
     [
@@ -1324,14 +1328,20 @@ function createDemoController(
       }
       case REMOTE_RESOURCE_LIST_CHANNEL: {
         const req = args[0] as RemoteCollectionListRequest;
+        const listed = ghostCards.handleList(deviceId, req);
+        if (listed !== undefined) return listed;
         return demoSessionResources.list(req);
       }
       case REMOTE_RESOURCE_GET_CHANNEL: {
         const req = args[0] as RemoteResourceGetRequest;
+        const cardRes = ghostCards.handleGet(deviceId, req);
+        if (cardRes !== undefined) return cardRes;
         return demoSessionResources.get(req) ?? buddySettings.handleGet(deviceId, req);
       }
       case REMOTE_RESOURCE_INVOKE_CHANNEL: {
         const req = args[0] as RemoteActionInvokeRequest;
+        const cardRes = ghostCards.handleInvoke(deviceId, req);
+        if (cardRes !== undefined) return cardRes;
         return (
           demoSessionResources.invoke(deviceId, req) ?? buddySettings.handleInvoke(deviceId, req)
         );

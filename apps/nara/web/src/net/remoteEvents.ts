@@ -84,7 +84,14 @@ export type DecodedRemotePush =
   | PushBase<'orca-worker-changed', { readonly leadSessionId: string; readonly leadThreadId: string }>
   | PushBase<'schedule-event', { readonly eventType: string; readonly scheduleId: string | undefined; readonly payload: Record<string, unknown> }>
   | PushBase<'controlled-plugin-engines-changed', { readonly sourceDeviceId: string | undefined }>
-  | PushBase<'remote-resources-changed', { readonly collectionId: string | undefined; readonly resourceRefs?: readonly RemoteResourceRef[] }>
+  | PushBase<
+      'remote-resources-changed',
+      {
+        readonly collectionId: string | undefined;
+        readonly revision: string | undefined;
+        readonly resourceRefs?: readonly RemoteResourceRef[];
+      }
+    >
   | ThreadPush<'turn-change-set-updated', { readonly summary: Record<string, unknown> }>
   | PushBase<'subscription-accounts-changed', { readonly change: string | undefined; readonly providerId: string }>
   | PushBase<'new-maker-draft-changed' | 'project-order-changed' | 'unknown', { readonly payload: unknown }>
@@ -343,7 +350,8 @@ export function decodeRemotePush(
       const parsed = parseRemoteResourceChangedPayload(payload);
       return makePush('remote-resources-changed', deviceId, channel, sid, {
         collectionId: parsed?.collectionId ?? (typeof p?.collectionId === 'string' ? p.collectionId : undefined),
-        ...(parsed?.resourceRefs ? { resourceRefs: parsed.resourceRefs } : {}),
+        revision: parsed?.revision,
+        resourceRefs: parsed?.resourceRefs,
       });
     }
     case 'maker:turn-change-set:updated': {

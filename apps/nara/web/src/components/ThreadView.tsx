@@ -1243,9 +1243,11 @@ export function ThreadView({
           <>
             <ThreadTranscriptPane
           activeThread={activeThread}
+          accountScope={accountScope}
           buddyId={buddyId}
           workScope={workScope}
           isChatTabActive={isChatTabActive}
+          chatSurfaceVisible={chatSurfaceVisible && !panelCovered}
           surfaceCovered={!chatSurfaceVisible || panelCovered}
           hasPendingInteraction={pendingInteractions.length > 0 || hasAnyBlockingInteraction}
           inTurn={inTurn}
@@ -1277,6 +1279,7 @@ export function ThreadView({
           hasMutateUnsentHandler={Boolean(onMutateUnsentInput)}
           onPreviewImage={setLightboxImage}
           onOpenAutomationById={onOpenAutomationById}
+          onToast={onToast}
           resolveMessageSenderHome={resolveMessageSenderHome}
           onLoadWorkDetails={onLoadWorkDetails}
           workDetailsInvalidationRev={workDetailsInvalidationRev}

@@ -38,6 +38,7 @@ export interface TranscriptToolMedia {
   kind: 'image' | 'video' | 'audio' | 'file';
   url: string;
   name?: string;
+  ghostCardId?: string;
 }
 
 export interface TranscriptTurnUsage {
@@ -105,6 +106,24 @@ export type TranscriptItem =
       key: string;
       clientId?: string;
       app: McpAppHistory;
+    }
+  | {
+      kind: 'ghost_card';
+      key: string;
+      callId: string;
+      placement: 'inline' | 'turn-end';
+      anchorOnly?: boolean;
+      toolUseId?: string;
+      toolName?: string;
+      rawInput?: unknown;
+      pluginId?: string;
+      pluginNamespace?: string | null;
+      pluginName?: string;
+      step?: ActivityStep;
+      fallbackMedia?: readonly TranscriptToolMedia[];
+      anchoredMedia?: readonly TranscriptToolMedia[];
+      assistantRenderedMediaUrls?: readonly string[];
+      anchoredCallIds?: readonly string[];
     }
   | {
       kind: 'ask_user';

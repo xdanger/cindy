@@ -21,6 +21,10 @@ import {
   buildDemoFailedAttemptsMessages,
   buildDemoPluginRowsMessages,
 } from './demoPluginRows';
+import {
+  DEMO_GHOST_CARDS_SESSION_ID,
+  buildDemoGhostCardsMessages,
+} from './demoGhostCards';
 import { DEMO_RICH_ANSWER } from './demoRichAnswer';
 import {
   DEMO_SYSTEM_CARDS_SESSION_ID,
@@ -2096,6 +2100,34 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
         createdAt: now - 9 * 60 * 1000,
       },
     ],
+  });
+
+  addRecord({
+    thread: {
+      id: `runner-studio::${DEMO_GHOST_CARDS_SESSION_ID}`,
+      sessionId: DEMO_GHOST_CARDS_SESSION_ID,
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'GitHub Actions & PR cards',
+      preview: 'Deploy Staging is on job 3 of 4, Release Check hit an E2E failure, and PR #482 is ready.',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      status: 'active',
+      pinned: true,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 6 * 60 * 1000,
+      updatedAt: now - 5 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: buildDemoGhostCardsMessages(now),
   });
 
   addRecord({
