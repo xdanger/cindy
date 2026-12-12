@@ -36,6 +36,7 @@ export interface GhostCardFormProps {
   showEnlarge?: boolean;
   onChangeField: (name: string, value: string, related?: Record<string, string>) => void;
   onChangeValues: (nextValues: Record<string, string>) => void;
+  onSubmitBlockedChange?: (blocked: boolean) => void;
   onAttachFile?: (file: File) => void;
   onEnlarge?: () => void;
   onPreviewImage?: (target: LightboxImageTarget) => void;
@@ -207,6 +208,7 @@ export function GhostCardForm({
   showEnlarge = true,
   onChangeField,
   onChangeValues,
+  onSubmitBlockedChange,
   onAttachFile,
   onEnlarge,
   onPreviewImage,
@@ -214,6 +216,9 @@ export function GhostCardForm({
   const { t } = useI18n();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [localLightbox, setLocalLightbox] = useState<LightboxImageTarget | null>(null);
+  const hasVisibleBodyHtml = fields.some(
+    (candidate) => candidate.kind === 'mail-html' && candidate.name === 'bodyHtml',
+  );
 
   const handlePreviewImage = (target: LightboxImageTarget) => {
     if (onPreviewImage) {
@@ -313,7 +318,7 @@ export function GhostCardForm({
                       visible={visible}
                       readOnly={readOnly}
                       disabled={disabled || uploadingAttachment}
-                      canInsert={canInsertMailImage(values, file)}
+                      canInsert={hasVisibleBodyHtml && canInsertMailImage(values, file)}
                       onInsert={() => {
                         const next = insertMailImage(values, field.name, file.key);
                         if (next !== values) onChangeValues(next);
@@ -350,6 +355,7 @@ export function GhostCardForm({
               disabled={disabled || readOnly}
               readOnly={readOnly}
               defaultExpanded={group.length === 1 && !readOnly}
+              onOverflowChange={onSubmitBlockedChange}
               onChange={(name, value) => onChangeField(name, value)}
             />
           );

@@ -10,6 +10,7 @@ import {
 } from '../../ghostCards/ghostCardCache';
 import {
   createGhostCardLeaseController,
+  GhostCardDispatchCancelledError,
   type GhostCardLeaseController,
 } from './ghostCardLease';
 
@@ -205,6 +206,10 @@ export class GhostCardFormSession {
 
   hasUnconfirmedChange(): boolean {
     return this.unconfirmedChange;
+  }
+
+  hasPendingChange(): boolean {
+    return Boolean(this.pendingDebounce) || this.activeChangeOps.size > 0;
   }
 
   hasInFlightAction(): boolean {
@@ -483,17 +488,22 @@ export class GhostCardFormSession {
       return false;
     }
 
-    const seq = (this.sendSeq += 1);
-    const pushedFields: string[] = [];
-    for (const [fieldName, state] of this.dirtyFields.entries()) {
-      if (state.gen > expectedGen) continue;
-      const val = snapshot[fieldName] ?? '';
-      const last = state.sentQueue[state.sentQueue.length - 1];
-      if (!last || last.value !== val) {
-        state.sentQueue.push({ value: val, seq });
-        pushedFields.push(fieldName);
+    let sentValues: Record<string, string> = snapshot;
+    let sentGen = expectedGen;
+    let pushedSeq = 0;
+    let pushedFields: string[] = [];
+
+    const rollbackPushed = () => {
+      if (pushedFields.length === 0) return;
+      for (const fieldName of pushedFields) {
+        const state = this.dirtyFields.get(fieldName);
+        if (!state) continue;
+        const idx = state.sentQueue.findIndex((entry) => entry.seq === pushedSeq);
+        if (idx >= 0) state.sentQueue.splice(idx, 1);
       }
-    }
+      pushedFields = [];
+      pushedSeq = 0;
+    };
 
     const dispatchWithLease = async (targetLease: GhostCardLeaseController): Promise<void> => {
       await targetLease.dispatchAction({
@@ -504,6 +514,35 @@ export class GhostCardFormSession {
         formValues: snapshot,
         formChange: true,
         formKey: actionId,
+        beforeInvoke: () => {
+          if (
+            this.disposed ||
+            this.retired ||
+            this.readOnly ||
+            this.formKey !== expectedFormKey ||
+            !this.isCurrentlyOnline()
+          ) {
+            return null;
+          }
+          rollbackPushed();
+          sentValues = { ...this.values };
+          sentGen = Math.max(expectedGen, this.changeGen);
+          pushedSeq = (this.sendSeq += 1);
+          pushedFields = [];
+          for (const [fieldName, state] of this.dirtyFields.entries()) {
+            if (state.gen > sentGen) continue;
+            const val = sentValues[fieldName] ?? '';
+            const last = state.sentQueue[state.sentQueue.length - 1];
+            if (!last || last.value !== val) {
+              state.sentQueue.push({ value: val, seq: pushedSeq });
+              pushedFields.push(fieldName);
+            }
+          }
+          return {
+            revision: this.hostRevision,
+            formValues: sentValues,
+          };
+        },
       });
     };
 
@@ -523,6 +562,7 @@ export class GhostCardFormSession {
         ) {
           throw err;
         }
+        rollbackPushed();
         const replacement = this.pickActiveLease();
         if (replacement && replacement !== activeLease) {
           await dispatchWithLease(replacement);
@@ -540,32 +580,32 @@ export class GhostCardFormSession {
       if (this.disposed || this.retired || this.formKey !== expectedFormKey) {
         return false;
       }
-      if (expectedGen > this.ackedGen) {
-        this.ackedGen = expectedGen;
+      if (sentGen > this.ackedGen) {
+        this.ackedGen = sentGen;
       }
       for (const [fieldName, state] of [...this.dirtyFields.entries()]) {
         if (
           state.gen <= this.ackedGen &&
           state.sentQueue.length === 0 &&
-          this.hostValues[fieldName] === snapshot[fieldName]
+          this.hostValues[fieldName] === sentValues[fieldName]
         ) {
           this.dirtyFields.delete(fieldName);
         }
       }
-      if (this.changeGen === expectedGen) {
+      if (this.changeGen === sentGen) {
         this.unconfirmedChange = false;
         this.syncError = false;
       }
       this.publishSnapshot();
       return true;
-    } catch {
-      for (const fieldName of pushedFields) {
-        const state = this.dirtyFields.get(fieldName);
-        if (!state) continue;
-        const idx = state.sentQueue.findIndex((entry) => entry.seq === seq);
-        if (idx >= 0) state.sentQueue.splice(idx, 1);
-      }
-      if (!this.disposed && !this.retired && this.formKey === expectedFormKey) {
+    } catch (err) {
+      rollbackPushed();
+      if (
+        !(err instanceof GhostCardDispatchCancelledError && this.readOnly) &&
+        !this.disposed &&
+        !this.retired &&
+        this.formKey === expectedFormKey
+      ) {
         this.unconfirmedChange = true;
         this.syncError = true;
         this.publishSnapshot();

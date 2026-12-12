@@ -1030,7 +1030,7 @@ export function FilePreviewPane({
           prev.executorId === executorId &&
           prev.absDir === target.absDir &&
           prev.htmlSource === text &&
-          prev.result.failedCount === 0 &&
+          prev.result.transientFailedCount === 0 &&
           prev.result.bundledCount > 0,
       );
     };
@@ -1042,7 +1042,7 @@ export function FilePreviewPane({
     })
       .then((result) => {
         if (controller.signal.aborted) return;
-        if (result.failedCount > 0 && canPreserveWorkingBundle()) {
+        if (result.transientFailedCount > 0 && canPreserveWorkingBundle()) {
           staleRef.current = true;
           return;
         }
@@ -1067,7 +1067,13 @@ export function FilePreviewPane({
           executorId,
           absDir: target.absDir,
           htmlSource: text,
-          result: { html: text, bundledCount: 0, failedCount: 1, skippedCount: 0 },
+          result: {
+            html: text,
+            bundledCount: 0,
+            failedCount: 1,
+            transientFailedCount: 1,
+            skippedCount: 0,
+          },
         });
       });
     return () => {

@@ -480,6 +480,12 @@ export function PluginCardActions({
   const [enlargedMailOpen, setEnlargedMailOpen] = useState(false);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const [uploadError, setUploadError] = useState('');
+  const [formSubmitBlocked, setFormSubmitBlocked] = useState(false);
+  const formSubmitBlockedRef = useRef(false);
+  const handleFormSubmitBlockedChange = useCallback((blocked: boolean) => {
+    formSubmitBlockedRef.current = blocked;
+    setFormSubmitBlocked(blocked);
+  }, []);
 
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
@@ -613,8 +619,19 @@ export function PluginCardActions({
     if (mailReadOnly) {
       uploadAbortRef.current?.abort();
       uploadAbortRef.current = null;
+      if (formSubmitBlockedRef.current) {
+        formSubmitBlockedRef.current = false;
+        setFormSubmitBlocked(false);
+      }
     }
   }, [mailReadOnly]);
+
+  useEffect(() => {
+    if (formSubmitBlockedRef.current) {
+      formSubmitBlockedRef.current = false;
+      setFormSubmitBlocked(false);
+    }
+  }, [formKey]);
 
   useLayoutEffect(() => {
     if (!formSession) {
@@ -1004,6 +1021,9 @@ export function PluginCardActions({
       if (action.submit && !hasWireFormRef.current) {
         return false;
       }
+      if (action.submit && !extra?.mailAttachment && formSubmitBlockedRef.current) {
+        return false;
+      }
       const targetRevision = extra?.expectedRevision ?? revisionRef.current;
       if (extra?.expectedRevision !== undefined && extra.expectedRevision !== revisionRef.current) {
         return false;
@@ -1017,6 +1037,11 @@ export function PluginCardActions({
       const clickedMailKey = parsedMailRef.current?.key;
       const clickedHasForm = hasWireFormRef.current;
       const session = formSessionRef.current;
+      const hadPendingFlush = Boolean(
+        !extra?.skipFlush && clickedChangeAction && session?.hasPendingChange(),
+      );
+      const allowRevisionRebase =
+        extra?.expectedRevision === undefined && (Boolean(action.submit) || hadPendingFlush);
       const clickedValuesSignature = action.submit
         ? JSON.stringify(session ? session.getValues() : latestFormValuesRef.current)
         : null;
@@ -1050,6 +1075,7 @@ export function PluginCardActions({
       const isStaleForInvoke = () =>
         !mountedRef.current ||
         !onlineRef.current ||
+        (action.submit && !extra?.mailAttachment && formSubmitBlockedRef.current) ||
         hasFormChanged() ||
         hasReviewedValuesChanged() ||
         !isCardActionStillAvailable(
@@ -1058,7 +1084,7 @@ export function PluginCardActions({
           mailReadOnlyRef.current,
           action,
         ) ||
-        (extra?.expectedRevision !== undefined && extra.expectedRevision !== revisionRef.current);
+        (!allowRevisionRebase && revisionRef.current !== targetRevision);
       const cancelStaleClick = () => {
         if (inFlightClickRef.current === click) {
           inFlightClickRef.current = null;
@@ -1106,7 +1132,7 @@ export function PluginCardActions({
         if (!activeLease) {
           throw new Error('Card unavailable');
         }
-        let dispatchRevision = extra?.expectedRevision ?? revisionRef.current;
+        let dispatchRevision = allowRevisionRebase ? revisionRef.current : targetRevision;
         const dispatchValues = session ? session.getValues() : latestFormValuesRef.current;
         await activeLease.dispatchAction({
           sessionId,
@@ -1120,7 +1146,7 @@ export function PluginCardActions({
           ...(extra?.mailAttachment ? { mailAttachment: extra.mailAttachment } : {}),
           beforeInvoke: () => {
             if (isStaleForInvoke()) return null;
-            dispatchRevision = extra?.expectedRevision ?? revisionRef.current;
+            dispatchRevision = allowRevisionRebase ? revisionRef.current : targetRevision;
             const latestValues = session ? session.getValues() : latestFormValuesRef.current;
             return {
               revision: dispatchRevision,
@@ -1325,6 +1351,19 @@ export function PluginCardActions({
             );
           })),
   );
+  const suppressDuplicateMailBody = Boolean(
+    parsed.mail && hasExternalBody && !parsed.form?.length && !renderMailExtension,
+  );
+  const showNativeMailCard = Boolean(
+    (parsed.mail || parsed.legacyMail) && !suppressDuplicateMailBody && !renderMailExtension,
+  );
+  const mailHeaderShowsFormSyncError = Boolean(
+    showNativeMailCard &&
+      parsed.mail &&
+      !mailReadOnly &&
+      !parsed.mail.pendingSend &&
+      !formChangePending,
+  );
   const orphanBusyLabel =
     busyState && !busyActionPresent ? busyState.label || t('ghostCard.status.running') : null;
   const noticeText = busyState?.slow
@@ -1333,11 +1372,12 @@ export function PluginCardActions({
       ? pendingNotice.kind === 'rejected'
         ? pendingNotice.note || t('ghostCard.actionFailed')
         : t('ghostCard.actionUnconfirmed')
-      : formSyncError
+      : formSyncError && !mailHeaderShowsFormSyncError
         ? t('ghostCard.formSyncFailed')
         : orphanBusyLabel;
   const noticeBusy = Boolean(
-    busyState?.slow || (!pendingNotice && !formSyncError && orphanBusyLabel),
+    busyState?.slow ||
+      (!pendingNotice && !(formSyncError && !mailHeaderShowsFormSyncError) && orphanBusyLabel),
   );
 
   const modals = (
@@ -1501,18 +1541,22 @@ export function PluginCardActions({
               expanded={expanded}
               onChangeField={handleFormFieldChange}
               onChangeValues={handleFormValuesChange}
+              onSubmitBlockedChange={handleFormSubmitBlockedChange}
               onPreviewImage={onPreviewImage}
             />
           )
       : null;
 
   if (parsed.structured) {
+    const structuredItems = formSubmitBlocked
+      ? parsed.items.map((item) => (item.submit ? { ...item, disabled: true } : item))
+      : parsed.items;
     return (
       <>
         <PluginStructuredCard
           lines={plainLines}
           structured={parsed.structured}
-          items={parsed.items}
+          items={structuredItems}
           liveStatus={liveBadge}
           busyAction={busyState?.actionId}
           busyLabel={busyState?.label}
@@ -1535,12 +1579,6 @@ export function PluginCardActions({
     );
   }
 
-  const suppressDuplicateMailBody = Boolean(
-    parsed.mail && hasExternalBody && !parsed.form?.length && !renderMailExtension,
-  );
-  const showNativeMailCard = Boolean(
-    (parsed.mail || parsed.legacyMail) && !suppressDuplicateMailBody && !renderMailExtension,
-  );
   const title =
     plainLines[0] ??
     (parsed.mail && !suppressDuplicateMailBody && !showNativeMailCard
@@ -1580,10 +1618,11 @@ export function PluginCardActions({
       const isMailSend = Boolean(parsed.mail && action.id === `mail:send:${parsed.mail.key}`);
       const isReadOnlyBlocked =
         mailReadOnly && !isMailActionAllowedWhileReadOnly(parsed.mail, historyMail, action.id);
+      const isSubmitOverflowBlocked = Boolean(action.submit && formSubmitBlocked);
       return {
         ...action,
         ...(isMailSend ? { primary: true } : {}),
-        ...(isReadOnlyBlocked ? { disabled: true } : {}),
+        ...(isReadOnlyBlocked || isSubmitOverflowBlocked ? { disabled: true } : {}),
       };
     });
   const leftFooter = footerItems.filter((action) => !action.primary && !action.danger);
@@ -1873,12 +1912,15 @@ export function PluginCardActions({
             online={online}
             visible={visible}
             busy={busyState !== null}
+            formChangePending={formChangePending}
+            formSyncError={formSyncError}
             expanded={expanded}
             mailUpload={parsed.mailUpload}
             uploadingAttachment={uploadingAttachment || sessionAttachPending}
             uploadError={uploadError}
             onChangeField={handleFormFieldChange}
             onChangeValues={handleFormValuesChange}
+            onSubmitBlockedChange={handleFormSubmitBlockedChange}
             onAttachFile={(file) => void handleAttachMailFile(file)}
             onEnlarge={!expanded && parsed.mail ? handleOpenEnlargedMail : undefined}
             onPreviewImage={onPreviewImage}

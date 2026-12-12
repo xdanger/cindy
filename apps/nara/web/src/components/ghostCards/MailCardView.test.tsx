@@ -1473,4 +1473,144 @@ describe('MailCardView & PluginCardActions mail states', () => {
     renderDraft('r3');
     expect(inlineSend().disabled).toBe(false);
   });
+
+  it('surfaces recipient overflow before allowing send and reflects pending/failed saves in mail status', async () => {
+    vi.useFakeTimers();
+    let releaseChange!: () => void;
+    let failChange = false;
+    const dispatchedActions: string[] = [];
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_deviceId, req) => {
+      if ((req.resourceRef?.collectionId ?? req.collectionId) === PLUGIN_COLLECTION) {
+        if (req.actionId === 'open-interaction') return { effects: [], result: { pageId: 'p-status' } };
+        if (req.actionId === 'poll') return { effects: [], result: { events: [], notifications: [], confirms: [] } };
+        return { effects: [] };
+      }
+      dispatchedActions.push(req.actionId);
+      if (req.actionId === `mail:change:${MAIL_KEY}`) {
+        await new Promise<void>((resolve) => {
+          releaseChange = resolve;
+        });
+        if (failChange) throw new Error('network error');
+      }
+      return { effects: [] };
+    });
+
+    const longExisting = Array.from(
+      { length: 250 },
+      (_, idx) => `member${idx}@very-long-recipient-domain-example.com`,
+    ).join(', ');
+    const draft = makeMailCard({
+      state: 'draft',
+      status: 'Saved',
+      fields: [
+        { name: 'to', label: 'To', value: longExisting, kind: 'recipients' },
+        { name: 'cc', label: 'Cc', value: '', kind: 'recipients' },
+        { name: 'bcc', label: 'Bcc', value: '', kind: 'recipients' },
+        { name: 'subject', label: 'Subject', value: 'Status Test' },
+        { name: 'body', label: 'Body', value: 'Body' },
+      ],
+    });
+    mount(
+      <PluginCardActions
+        data={{
+          pluginId: 'mail',
+          revision: 'r1',
+          changeAction: `mail:change:${MAIL_KEY}`,
+          form: draft.fields,
+          mail: draft,
+          items: [{ id: `mail:send:${MAIL_KEY}`, label: 'Send', primary: true, submit: true, disabled: false }],
+        }}
+        deviceId="dev-status"
+        sessionId="sess-status"
+        callId="call-status"
+        online
+        visible
+      />,
+    );
+
+    const pill = () => container!.querySelector('.nara-gcard-mail-state-pill')!;
+    expect(pill().textContent).toContain('Saved');
+
+    const subjectInput = container!.querySelector<HTMLInputElement>('input[aria-label="Subject"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(subjectInput, 'Status Test Updated');
+      subjectInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(pill().textContent).toContain('Saving…');
+    expect(pill().querySelector('.nara-gcard-breathe-dot')).not.toBeNull();
+    expect(pill().textContent).not.toContain('Saved');
+
+    failChange = true;
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      releaseChange();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(pill().textContent).toContain('Couldn’t save changes');
+    expect(pill().className).toContain('is-tone-bad');
+    expect(pill().textContent).not.toContain('Saved');
+    expect(container!.querySelector('.nara-gcard-pending-bar')).toBeNull();
+
+    failChange = false;
+    act(() => {
+      setter.call(subjectInput, 'Status Test Fixed');
+      subjectInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(pill().textContent).toContain('Saving…');
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      releaseChange();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(pill().textContent).toContain('Saved');
+
+    const expandRcpt = container!.querySelector<HTMLButtonElement>('button.nara-gcard-rcpt-toggle')!;
+    act(() => {
+      expandRcpt.click();
+    });
+    const toInput = container!.querySelector<HTMLInputElement>('input[aria-label="To"]')!;
+    const sendBtn = () => container!.querySelector<HTMLButtonElement>('button.nara-gcard-btn.is-primary')!;
+    const extraAddresses = Array.from(
+      { length: 200 },
+      (_, idx) => `extra${idx}@very-long-recipient-domain-example.com`,
+    ).join('\n');
+    const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, 'clipboardData', {
+      value: { getData: () => extraAddresses },
+    });
+    act(() => {
+      toInput.dispatchEvent(pasteEvent);
+    });
+    expect(container!.textContent).toContain('Recipient list exceeds limit');
+    expect(toInput.value).toContain('extra0@very-long-recipient-domain-example.com');
+    expect(sendBtn().disabled).toBe(true);
+
+    dispatchedActions.length = 0;
+    await act(async () => {
+      sendBtn().click();
+      await Promise.resolve();
+    });
+    expect(dispatchedActions).toEqual([]);
+
+    act(() => {
+      setter.call(toInput, '');
+      toInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(container!.textContent).not.toContain('Recipient list exceeds limit');
+    expect(sendBtn().disabled).toBe(false);
+  });
 });

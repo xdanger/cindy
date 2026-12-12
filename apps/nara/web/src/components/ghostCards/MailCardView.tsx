@@ -20,12 +20,15 @@ export interface MailCardViewProps {
   online: boolean;
   visible: boolean;
   busy: boolean;
+  formChangePending?: boolean;
+  formSyncError?: boolean;
   expanded?: boolean;
   mailUpload?: boolean;
   uploadingAttachment?: boolean;
   uploadError?: string;
   onChangeField: (name: string, value: string, related?: Record<string, string>) => void;
   onChangeValues: (nextValues: Record<string, string>) => void;
+  onSubmitBlockedChange?: (blocked: boolean) => void;
   onAttachFile?: (file: File) => void;
   onEnlarge?: () => void;
   onPreviewImage?: (target: LightboxImageTarget) => void;
@@ -57,12 +60,15 @@ export function MailCardView({
   online,
   visible,
   busy,
+  formChangePending = false,
+  formSyncError = false,
   expanded = false,
   mailUpload = false,
   uploadingAttachment = false,
   uploadError,
   onChangeField,
   onChangeValues,
+  onSubmitBlockedChange,
   onAttachFile,
   onEnlarge,
   onPreviewImage,
@@ -104,13 +110,27 @@ export function MailCardView({
     mail.state === 'unconfirmed' ||
     mail.state === 'deleting';
   const formDisabled = busy || uploadingAttachment || !online || lockedForEdit;
-  const statusText = mailCardStatus(mail, countdownNow);
+  const showLocalSaving = !lockedForEdit && !mail.pendingSend && formChangePending;
+  const showLocalSyncError =
+    !lockedForEdit && !mail.pendingSend && !formChangePending && formSyncError;
+  const statusText = showLocalSaving
+    ? t('ghostCard.formSaving')
+    : showLocalSyncError
+      ? t('ghostCard.formSyncFailed')
+      : mailCardStatus(mail, countdownNow);
+  const statusTone = showLocalSaving
+    ? 'is-tone-running'
+    : showLocalSyncError
+      ? 'is-tone-bad'
+      : mailStateTone(mail.state);
   const remainingFraction = mail.pendingSend
     ? mailSendRemainingFraction(mail, countdownNow)
     : 0;
   const hasAttachmentsField = effectiveFields.some((field) => field.kind === 'mail-attachments');
   const isActiveTransition =
-    mail.state === 'syncing' || mail.state === 'sending' || mail.state === 'deleting';
+    showLocalSaving ||
+    (!showLocalSyncError &&
+      (mail.state === 'syncing' || mail.state === 'sending' || mail.state === 'deleting'));
 
   return (
     <div className={`nara-gcard-mail ${expanded ? 'is-expanded' : ''}`} data-mail-state={mail.state}>
@@ -127,7 +147,7 @@ export function MailCardView({
         <div className="nara-gcard-mail-header-end">
           {statusText && !mail.pendingSend && (
             <span
-              className={`nara-gcard-mail-state-pill ${mailStateTone(mail.state)}`}
+              className={`nara-gcard-mail-state-pill ${statusTone}`}
               role="status"
               aria-live="polite"
             >
@@ -168,6 +188,7 @@ export function MailCardView({
         showEnlarge={false}
         onChangeField={onChangeField}
         onChangeValues={onChangeValues}
+        onSubmitBlockedChange={onSubmitBlockedChange}
         onAttachFile={onAttachFile}
         onPreviewImage={onPreviewImage}
       />

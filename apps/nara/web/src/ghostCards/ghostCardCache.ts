@@ -1061,6 +1061,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
       async (): Promise<{
         resource: RemoteResource | null;
         resolvedCallId: string;
+        supersededCallIds: string[];
         chainAborted: boolean;
       }> => {
         let currentId = parts.resourceId;
@@ -1068,6 +1069,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           parts.deviceId,
           buildResourceRequest(currentId),
         );
+        const supersededCallIds: string[] = [];
         if (
           resource &&
           parts.followMailReplacement &&
@@ -1083,7 +1085,12 @@ export function createGhostCardStore(transport: GhostCardTransport) {
               getDeviceEpoch(parts.deviceId) !== expectedDeviceEpoch ||
               !isConsumerActive()
             ) {
-              return { resource: null, resolvedCallId: currentId, chainAborted: true };
+              return {
+                resource: null,
+                resolvedCallId: currentId,
+                supersededCallIds,
+                chainAborted: true,
+              };
             }
             const nextId = card.mail.supersededBy;
             if (visited.has(nextId) || visited.size >= MAX_MAIL_REPLACEMENT_HOPS) {
@@ -1091,6 +1098,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
                 code: 'NOT_FOUND',
               });
             }
+            supersededCallIds.push(currentId);
             visited.add(nextId);
             const activeEntry = resources.get(key);
             if (activeEntry && activeEntry.readSeq === readSeq) {
@@ -1121,7 +1129,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             card = nextCard;
           }
         }
-        return { resource, resolvedCallId: currentId, chainAborted: false };
+        return { resource, resolvedCallId: currentId, supersededCallIds, chainAborted: false };
       },
     )
       .then((outcome) => {
@@ -1157,7 +1165,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           }
           return;
         }
-        const { resource, resolvedCallId } = outcome.value;
+        const { resource, resolvedCallId, supersededCallIds } = outcome.value;
         if (
           clearEpoch !== expectedClearEpoch ||
           getDeviceEpoch(parts.deviceId) !== expectedDeviceEpoch
@@ -1192,12 +1200,29 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           notifyResource(key);
           return;
         }
+        const prevResolved = current.resolvedResourceId;
         const superseded =
           parts.collectionId === 'plugin-results' && isSupersededCardBlocks(resource.blocks);
         const hidden =
           superseded &&
           !(parts.collectionId === 'plugin-results' && isSupersededMailCardBlocks(resource.blocks));
         current.resolvedResourceId = resolvedCallId;
+        if (parts.collectionId === 'plugin-results' && parts.kind === 'card') {
+          if (superseded) {
+            notifyCardUnavailable(parts.deviceId, parts.sessionId, parts.resourceId);
+            if (resolvedCallId && resolvedCallId !== parts.resourceId) {
+              notifyCardUnavailable(parts.deviceId, parts.sessionId, resolvedCallId);
+            }
+          }
+          for (const supersededId of supersededCallIds) {
+            if (supersededId !== resolvedCallId || superseded) {
+              notifyCardUnavailable(parts.deviceId, parts.sessionId, supersededId);
+            }
+          }
+          if (prevResolved && prevResolved !== resolvedCallId) {
+            notifyCardUnavailable(parts.deviceId, parts.sessionId, prevResolved);
+          }
+        }
         current.snapshot = {
           status: 'ready',
           resource,

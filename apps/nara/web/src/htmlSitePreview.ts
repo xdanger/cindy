@@ -1,6 +1,12 @@
 import { api } from './api';
 import { normalizeAbsolutePath } from './desktopMedia';
 import {
+  FilePreviewGoneError,
+  FilePreviewOversizeError,
+  isFilePreviewGoneRefusal,
+  isFilePreviewOversizeRefusal,
+} from './filePreview';
+import {
   encodeBytesBase64,
   jsDataModuleUrl,
   rewriteEsModuleSpecifiers,
@@ -54,6 +60,7 @@ export interface HtmlSiteBundleResult {
   html: string;
   bundledCount: number;
   failedCount: number;
+  transientFailedCount: number;
   skippedCount: number;
 }
 
@@ -539,19 +546,31 @@ export async function defaultFetchSiteFile(
   executorId: string,
   params: Parameters<SiteFileFetcher>[0],
 ): Promise<Uint8Array | null> {
-  const fetched = await api.fetchRemoteMedia(executorId, params.fetchUrl, {
-    thumbnail: false,
-    maxBytes: params.maxBytes,
-    signal: params.signal,
-  });
+  let fetched: Awaited<ReturnType<typeof api.fetchRemoteMedia>>;
+  try {
+    fetched = await api.fetchRemoteMedia(executorId, params.fetchUrl, {
+      thumbnail: false,
+      maxBytes: params.maxBytes,
+      signal: params.signal,
+    });
+  } catch (error) {
+    if (isFilePreviewOversizeRefusal(error)) throw new FilePreviewOversizeError();
+    if (isFilePreviewGoneRefusal(error)) throw new FilePreviewGoneError();
+    throw error;
+  }
   try {
     params.signal.throwIfAborted();
-    if (fetched.size > params.maxBytes) return null;
+    if (fetched.size > params.maxBytes) throw new FilePreviewOversizeError();
     const response = await fetch(fetched.url, { signal: params.signal });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      if (response.status === 404 || response.status === 403 || response.status === 410) {
+        throw new FilePreviewGoneError();
+      }
+      throw new Error(`HTTP ${response.status}`);
+    }
     const bytes = new Uint8Array(await response.arrayBuffer());
     params.signal.throwIfAborted();
-    if (bytes.byteLength > params.maxBytes) return null;
+    if (bytes.byteLength > params.maxBytes) throw new FilePreviewOversizeError();
     return bytes;
   } finally {
     fetched.revoke?.();
@@ -584,7 +603,7 @@ export async function bundleHtmlSiteForPreview(params: {
 
   const rootRefs = collectHtmlRootRefs(html);
   if (!baseDir || !normalizeAbsolutePath(baseDir) || rootRefs.length === 0) {
-    return { html, bundledCount: 0, failedCount: 0, skippedCount: 0 };
+    return { html, bundledCount: 0, failedCount: 0, transientFailedCount: 0, skippedCount: 0 };
   }
 
   const decoder = new TextDecoder('utf-8');
@@ -597,6 +616,7 @@ export async function bundleHtmlSiteForPreview(params: {
   let totalBytes = 0;
   let reservedBytes = 0;
   let failedCount = 0;
+  let transientFailedCount = 0;
   const budgetWaiters: Array<() => void> = [];
 
   const notifyBudgetWaiters = () => {
@@ -662,6 +682,7 @@ export async function bundleHtmlSiteForPreview(params: {
       let released = false;
       let bytes: Uint8Array | null = null;
       let failed = false;
+      let fetchError: unknown = null;
       try {
         try {
           bytes = await fetchFile({
@@ -671,13 +692,30 @@ export async function bundleHtmlSiteForPreview(params: {
             maxBytes: capBytes,
             signal,
           });
-        } catch {
+        } catch (error) {
           failed = true;
+          fetchError = error;
         }
         reservedBytes = Math.max(0, reservedBytes - capBytes);
         released = true;
         if (signal.aborted) return;
-        if (failed || !bytes) {
+        if (failed) {
+          if (
+            fetchError instanceof FilePreviewOversizeError ||
+            isFilePreviewOversizeRefusal(fetchError)
+          ) {
+            skippedAssets.add(item.relPath);
+            continue;
+          }
+          failedCount += 1;
+          if (
+            !(fetchError instanceof FilePreviewGoneError || isFilePreviewGoneRefusal(fetchError))
+          ) {
+            transientFailedCount += 1;
+          }
+          continue;
+        }
+        if (!bytes) {
           failedCount += 1;
           continue;
         }
@@ -717,7 +755,7 @@ export async function bundleHtmlSiteForPreview(params: {
   }
 
   if (signal.aborted) {
-    return { html, bundledCount: 0, failedCount: 0, skippedCount: 0 };
+    return { html, bundledCount: 0, failedCount: 0, transientFailedCount: 0, skippedCount: 0 };
   }
 
   const maxAddedChars = Math.max(0, maxOutputChars - html.length);
@@ -1173,6 +1211,7 @@ export async function bundleHtmlSiteForPreview(params: {
     html: out,
     bundledCount: emittedAssets.size,
     failedCount,
+    transientFailedCount,
     skippedCount: skippedAssets.size,
   };
 }

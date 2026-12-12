@@ -307,7 +307,7 @@ describe('GhostCardForm & PluginCardActions form lifecycle', () => {
       { name: 'notes', label: 'Notes', value: 'Initial note', multiline: true },
       { name: 'advanced', label: 'Advanced', value: 'Rollback', collapsed: true },
       { name: 'secret', label: 'Secret', value: 'hidden-val', kind: 'hidden' },
-      { name: 'bodyHtml', label: 'Body', value: '<p>Hello</p>', kind: 'hidden' },
+      { name: 'bodyHtml', label: 'Body', value: '<p>Hello</p>', kind: 'mail-html' },
       { name: 'attachmentItems', label: 'Attachments', value: attachments, kind: 'mail-attachments' },
     ];
     let values = Object.fromEntries(fields.map((f) => [f.name, f.value]));
@@ -363,6 +363,24 @@ describe('GhostCardForm & PluginCardActions form lifecycle', () => {
       removePdfBtn!.click();
     });
     expect(JSON.parse(values.attachmentItems!)).toHaveLength(1);
+
+    const plainTextFields: GhostCardFormField[] = [
+      { name: 'body', label: 'Body', value: 'Plain text', multiline: true },
+      { name: 'bodyHtml', label: 'Body', value: '<p>Hidden</p>', kind: 'hidden' },
+      { name: 'attachmentItems', label: 'Attachments', value: attachments, kind: 'mail-attachments' },
+    ];
+    mount(
+      <GhostCardForm
+        fields={plainTextFields}
+        values={Object.fromEntries(plainTextFields.map((f) => [f.name, f.value]))}
+        disabled={false}
+        deviceId="dev-1"
+        online={false}
+        onChangeField={vi.fn()}
+        onChangeValues={vi.fn()}
+      />,
+    );
+    expect(container!.querySelector('button[aria-label="Insert inline"]')).toBeNull();
   });
 
   it('debounces formChange with formKey, preserves local typing across host revisions, flushes before submit, and retries after reconnect', async () => {
@@ -1665,5 +1683,212 @@ describe('GhostCardForm & PluginCardActions form lifecycle', () => {
       await Promise.resolve();
     });
     expect(changePayloads).toEqual([{ title: 'Dual Retry' }]);
+  });
+
+  it('rebases passive formChange across lease open, cancels stale non-form toggles, and retires superseded non-mail deliveries', async () => {
+    vi.useFakeTimers();
+    let releaseLease!: () => void;
+    const dispatched: Array<{ actionId: string; input: Record<string, unknown> }> = [];
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'remoteResourceList').mockResolvedValue({
+      collectionId: 'plugin-results',
+      revision: '1',
+      items: [],
+    });
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_deviceId, req) => {
+      if ((req.resourceRef?.collectionId ?? req.collectionId) === PLUGIN_COLLECTION) {
+        if (req.actionId === 'open-interaction') {
+          await new Promise<void>((resolve) => {
+            releaseLease = resolve;
+          });
+          return { effects: [], result: { pageId: 'p-rebase' } };
+        }
+        if (req.actionId === 'poll') return { effects: [], result: { events: [], notifications: [], confirms: [] } };
+        return { effects: [] };
+      }
+      dispatched.push({
+        actionId: req.actionId,
+        input: (req.input ?? {}) as Record<string, unknown>,
+      });
+      return { effects: [] };
+    });
+
+    const renderDualFieldForm = (revision: string, toValue: string, subjectValue: string) =>
+      mount(
+        <PluginCardActions
+          data={{
+            pluginId: 'mail',
+            revision,
+            changeAction: 'form:change',
+            form: [
+              { name: 'to', label: 'To', value: toValue },
+              { name: 'subject', label: 'Subject', value: subjectValue },
+            ],
+            items: [],
+          }}
+          deviceId="dev-rebase"
+          sessionId="sess-rebase"
+          callId="call-rebase"
+          online
+          visible
+        />,
+      );
+
+    renderDualFieldForm('r1', 'alice@cindy.app', 'Old Subject');
+    const subjectInput = () =>
+      container!.querySelector('input[aria-label="Subject"]') as HTMLInputElement;
+    act(() => setInputValue(subjectInput(), 'New Subject'));
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    renderDualFieldForm('r2', 'bob@cindy.app', 'Old Subject');
+
+    await act(async () => {
+      releaseLease();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]?.input).toMatchObject({
+      revision: 'r2',
+      formChange: true,
+      formValues: {
+        to: 'bob@cindy.app',
+        subject: 'New Subject',
+      },
+    });
+
+    dispatched.length = 0;
+    const renderToggleCard = (revision: string, on: boolean) =>
+      mount(
+        <PluginCardActions
+          data={{
+            pluginId: 'github',
+            revision,
+            items: [
+              {
+                id: 'prset:toggle',
+                label: 'Auto-merge',
+                disabled: false,
+                toggle: { title: 'Auto-merge', on },
+              },
+            ],
+          }}
+          deviceId="dev-toggle"
+          sessionId="sess-toggle"
+          callId="call-toggle"
+          online
+          visible
+        />,
+      );
+
+    renderToggleCard('r1', false);
+    const switchBtn = container!.querySelector<HTMLButtonElement>('button[role="switch"]')!;
+    await act(async () => {
+      switchBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    renderToggleCard('r2', true);
+
+    await act(async () => {
+      releaseLease();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(dispatched).toEqual([]);
+
+    let cardSuperseded = false;
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_deviceId, req) => {
+      if ((req.resourceRef?.collectionId ?? req.collectionId) === PLUGIN_COLLECTION) {
+        if (req.actionId === 'open-interaction') return { effects: [], result: { pageId: 'p-sup' } };
+        if (req.actionId === 'poll') return { effects: [], result: { events: [], notifications: [], confirms: [] } };
+        return { effects: [] };
+      }
+      throw new Error('autosave failed');
+    });
+    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async () => ({
+      ref: {
+        collectionId: 'plugin-results',
+        kind: 'card',
+        id: JSON.stringify(['sess-sup', 'call-sup-1']),
+      },
+      revision: cardSuperseded ? 'r2' : 'r1',
+      display: { title: 'Form' },
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'github',
+            revision: cardSuperseded ? 'r2' : 'r1',
+            ...(cardSuperseded ? { supersededBy: 'call-sup-2' } : {}),
+            changeAction: 'form:change',
+            form: [{ name: 'version', label: 'Version', value: 'V1' }],
+            items: [],
+          },
+        },
+      ],
+    }));
+
+    mount(
+      <GhostToolCard
+        item={{
+          kind: 'ghost_card',
+          id: 'gc-sup',
+          callId: 'call-sup-1',
+          placement: 'inline',
+          turnIndex: 0,
+          createdAt: 1000,
+        }}
+        executorId="dev-sup"
+        executorOnline
+        sessionId="sess-sup"
+        visible
+        mediaContext={{ executorId: 'dev-sup', executorOnline: true }}
+        onPreviewImage={vi.fn()}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const supInput = container!.querySelector('input[aria-label="Version"]') as HTMLInputElement;
+    act(() => setInputValue(supInput, 'V2-unsaved'));
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const supScope = JSON.stringify(['dev-sup', 'sess-sup']);
+    expect(await pendingGhostCardFormDelivery(supScope)).toBe(false);
+
+    cardSuperseded = true;
+    await act(async () => {
+      await ghostCardStore.fetchResource(
+        {
+          accountScope: 'default',
+          deviceId: 'dev-sup',
+          sessionId: 'sess-sup',
+          resourceId: 'call-sup-1',
+          collectionId: 'plugin-results',
+          kind: 'card',
+        },
+        { force: true },
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(pendingGhostCardFormDelivery(supScope)).toBeUndefined();
   });
 });

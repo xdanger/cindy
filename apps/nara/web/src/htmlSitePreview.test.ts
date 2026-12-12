@@ -468,5 +468,23 @@ describe('FilePreviewPane multi-file HTML site integration', () => {
     expect(smallResult.bundledCount).toBe(4);
     expect(smallResult.skippedCount).toBe(0);
     expect(smallResult.failedCount).toBe(0);
+    expect(smallResult.transientFailedCount).toBe(0);
+
+    const classified = await bundleHtmlSiteForPreview({
+      html,
+      baseDir: '/workspace/error-kinds',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      fetchFile: async ({ relPath }) => {
+        if (relPath === 'a.css') return encoder.encode('body{color:green}');
+        if (relPath === 'b.css') throw new Error('[MEDIA_SOURCE_MISSING] gone');
+        if (relPath === 'c.css') throw new Error('TOO_LARGE');
+        throw new Error('DEVICE_LINK_TIMEOUT');
+      },
+    });
+    expect(classified.bundledCount).toBe(1);
+    expect(classified.skippedCount).toBe(1);
+    expect(classified.failedCount).toBe(2);
+    expect(classified.transientFailedCount).toBe(1);
   });
 });

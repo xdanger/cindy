@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import {
   GHOST_CARD_FORM_MAX_VALUE,
@@ -82,11 +82,15 @@ function RecipientChipInput({
   field,
   disabled,
   readOnly,
+  overflow,
+  onOverflowChange,
   onChange,
 }: {
   field: GhostCardFormField;
   disabled: boolean;
   readOnly: boolean;
+  overflow: boolean;
+  onOverflowChange: (name: string, overflow: boolean) => void;
   onChange: (name: string, value: string) => void;
 }) {
   const { t } = useI18n();
@@ -95,18 +99,34 @@ function RecipientChipInput({
   const entries = ghostCardRecipients(field.value);
   const hasInvalid = entries.some((entry) => !isValidRecipientAddress(entry.address));
 
+  useEffect(() => {
+    if (readOnly && overflow) {
+      onOverflowChange(field.name, false);
+    }
+  }, [field.name, onOverflowChange, overflow, readOnly]);
+
+  useEffect(
+    () => () => {
+      onOverflowChange(field.name, false);
+    },
+    [field.name, onOverflowChange],
+  );
+
   const commitText = (raw: string, nextDraft = ''): boolean => {
     const incoming = ghostCardRecipients(raw);
     if (incoming.length === 0) {
       setDraft(nextDraft);
+      onOverflowChange(field.name, false);
       return true;
     }
     const next = [...entries, ...incoming];
     const serialized = serializeRecipients(next);
     if (serialized.length > GHOST_CARD_FORM_MAX_VALUE) {
+      onOverflowChange(field.name, true);
       return false;
     }
     setDraft(nextDraft);
+    onOverflowChange(field.name, false);
     onChange(field.name, serialized);
     return true;
   };
@@ -115,12 +135,20 @@ function RecipientChipInput({
     if (disabled || readOnly) return;
     const next = entries.filter((_, idx) => idx !== index);
     onChange(field.name, serializeRecipients(next));
+    if (
+      overflow &&
+      (!draft.trim() ||
+        serializeRecipients([...next, ...ghostCardRecipients(draft)]).length <=
+          GHOST_CARD_FORM_MAX_VALUE)
+    ) {
+      onOverflowChange(field.name, false);
+    }
   };
 
   return (
     <div className="nara-gcard-rcpt-editor">
       <div
-        className={`nara-gcard-rcpt-box ${disabled ? 'is-disabled' : ''} ${hasInvalid ? 'is-invalid' : ''}`}
+        className={`nara-gcard-rcpt-box ${disabled ? 'is-disabled' : ''} ${hasInvalid || overflow ? 'is-invalid' : ''}`}
         onClick={() => {
           if (!disabled && !readOnly) inputRef.current?.focus();
         }}
@@ -178,6 +206,14 @@ function RecipientChipInput({
                 }
               } else {
                 setDraft(nextValue);
+                if (
+                  overflow &&
+                  (!nextValue.trim() ||
+                    serializeRecipients([...entries, ...ghostCardRecipients(nextValue)]).length <=
+                      GHOST_CARD_FORM_MAX_VALUE)
+                ) {
+                  onOverflowChange(field.name, false);
+                }
               }
             }}
             onKeyDown={(event) => {
@@ -223,12 +259,20 @@ function RecipientChipInput({
                 recipientDelimiterState(combined).lastTopLevelDelimiterIndex >= 0
               ) {
                 event.preventDefault();
-                commitText(`${before}${pasted.replace(/[\r\n]+/g, ', ')}${after}`);
+                const normalized = `${before}${pasted.replace(/[\r\n]+/g, ', ')}${after}`;
+                if (!commitText(normalized)) {
+                  setDraft(normalized);
+                }
               }
             }}
           />
         )}
       </div>
+      {overflow && !readOnly && (
+        <span className="nara-gcard-rcpt-error" role="alert">
+          {t('ghostCard.recipientTooLong')}
+        </span>
+      )}
       {hasInvalid && !readOnly && (
         <span className="nara-gcard-rcpt-error" role="alert">
           {t('ghostCard.recipientInvalid')}
@@ -243,20 +287,60 @@ export function GhostCardRecipients({
   disabled,
   readOnly = false,
   defaultExpanded = false,
+  onOverflowChange,
   onChange,
 }: {
   fields: GhostCardFormField[];
   disabled: boolean;
   readOnly?: boolean;
   defaultExpanded?: boolean;
+  onOverflowChange?: (overflow: boolean) => void;
   onChange: (name: string, value: string) => void;
 }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [counts, setCounts] = useState<number[]>([]);
   const [needsExpansion, setNeedsExpansion] = useState(false);
+  const [overflowFields, setOverflowFields] = useState<Record<string, boolean>>({});
+  const overflowFieldsRef = useRef<Record<string, boolean>>({});
+  const onOverflowChangeRef = useRef(onOverflowChange);
+  onOverflowChangeRef.current = onOverflowChange;
   const rootRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
+
+  const handleFieldOverflow = useCallback((name: string, nextOverflow: boolean) => {
+    const prev = overflowFieldsRef.current;
+    if (Boolean(prev[name]) === nextOverflow) return;
+    const next = { ...prev };
+    if (nextOverflow) {
+      next[name] = true;
+    } else {
+      delete next[name];
+    }
+    overflowFieldsRef.current = next;
+    setOverflowFields(next);
+    onOverflowChangeRef.current?.(Object.keys(next).length > 0);
+  }, []);
+
+  useEffect(() => {
+    if (readOnly && Object.keys(overflowFieldsRef.current).length > 0) {
+      overflowFieldsRef.current = {};
+      setOverflowFields({});
+      onOverflowChangeRef.current?.(false);
+    }
+  }, [readOnly]);
+
+  useEffect(
+    () => () => {
+      if (Object.keys(overflowFieldsRef.current).length > 0) {
+        overflowFieldsRef.current = {};
+        onOverflowChangeRef.current?.(false);
+      }
+    },
+    [],
+  );
+
+  const hasOverflow = Object.keys(overflowFields).length > 0;
 
   const summaryFields = fields.filter((field) => field.name !== 'bcc' && !field.collapsed);
   const visibleSummaryFields = summaryFields.length > 0 ? summaryFields : fields;
@@ -338,12 +422,15 @@ export function GhostCardRecipients({
                 field={field}
                 disabled={disabled}
                 readOnly={readOnly}
+                overflow={Boolean(overflowFields[field.name])}
+                onOverflowChange={handleFieldOverflow}
                 onChange={onChange}
               />
               {index === 0 && (
                 <button
                   type="button"
                   aria-expanded="true"
+                  disabled={hasOverflow}
                   className="nara-gcard-rcpt-toggle"
                   onClick={() => setExpanded(false)}
                 >
