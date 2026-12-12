@@ -537,6 +537,9 @@ describe('BrowserNaraRuntime & review regressions', () => {
         const agent = Array.isArray(args) ? args[0] : undefined;
         return { hasFastMode: agent === 'claude-code' || agent === 'codex' };
       }
+      if (channel === 'maker:session:create-and-enqueue') {
+        return { status: 'accepted', sessionId: 'sess-new', projection: { pendingQueue: [] } };
+      }
       if (channel === 'maker:create-session') {
         return { sessionId: 'sess-new' };
       }
@@ -573,32 +576,36 @@ describe('BrowserNaraRuntime & review regressions', () => {
       prompt: 'Hello Gemini',
     });
 
-    expect(invokeSpy).toHaveBeenCalledWith('dev-1', 'maker:create-session', [
-      {
-        agentKind: 'acp',
-        model: 'gemini-4-neon',
-        providerId: 'acp-plugin:antigravity:agy',
-        effort: 'high',
-        fastMode: false,
-        permissionMode: 'ask',
-        workingDir: '/work/cindy',
-        workspaceKind: 'project',
-      },
-    ]);
-    const enqueueCall = invokeSpy.mock.calls.find((call) => call[1] === 'maker:input:enqueue');
-    expect(enqueueCall).toBeDefined();
-    expect(enqueueCall?.[2]?.[0]).toBe('sess-new');
-    expect(enqueueCall?.[2]?.[1]).toMatchObject({
-      text: 'Hello Gemini',
-      persistedContent: 'Hello Gemini',
-      createOpts: {
-        agentKind: 'claude-code',
-        workingDir: '/work/cindy',
-        model: 'gemini-4-neon',
-        effort: 'high',
-        fastMode: false,
-        permissionMode: 'ask',
-        providerId: 'acp-plugin:antigravity:agy',
+    const atomicCall = invokeSpy.mock.calls.find(
+      (call) => call[1] === 'maker:session:create-and-enqueue',
+    );
+    expect(atomicCall).toBeDefined();
+    expect(atomicCall?.[0]).toBe('dev-1');
+    expect(atomicCall?.[2]?.[0]).toMatchObject({
+      id: expect.any(String),
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:antigravity:agy',
+      effort: 'high',
+      fastMode: false,
+      permissionMode: 'ask',
+      workingDir: '/work/cindy',
+      workspaceKind: 'project',
+      deferRuntimeStart: true,
+      enqueueOpts: { sendAtMs: expect.any(Number) },
+      firstMessage: {
+        durableDelivery: true,
+        text: 'Hello Gemini',
+        persistedContent: 'Hello Gemini',
+        createOpts: {
+          agentKind: 'claude-code',
+          workingDir: '/work/cindy',
+          model: 'gemini-4-neon',
+          effort: 'high',
+          fastMode: false,
+          permissionMode: 'ask',
+          providerId: 'acp-plugin:antigravity:agy',
+        },
       },
     });
     expect(invokeSpy.mock.calls.some((call) => call[1] === 'maker:send')).toBe(false);
@@ -2097,6 +2104,9 @@ describe('BrowserNaraRuntime & review regressions', () => {
         if (channel === 'local-db:sessions:get') {
           return { id: 's1', agentKind: 'codex', workingDir: '/work/app', model: 'gpt-5' };
         }
+        if (channel === 'maker:session:create-and-enqueue') {
+          return { status: 'accepted', sessionId: 's-new' };
+        }
         if (channel === 'maker:create-session') return { sessionId: 's-new' };
         if (channel === 'maker:input:steer') return true;
         return null;
@@ -2122,7 +2132,10 @@ describe('BrowserNaraRuntime & review regressions', () => {
           prompt: 'first',
           uiLanguage: 'ja',
         });
-        expect(queuedFor('maker:input:enqueue')).toMatchObject({ text: 'first', uiLanguage: 'ja' });
+        const atomicCreateReq = calls
+          .filter((c) => c.channel === 'maker:session:create-and-enqueue')
+          .at(-1)!.args[0] as { firstMessage?: Record<string, unknown> };
+        expect(atomicCreateReq.firstMessage).toMatchObject({ text: 'first', uiLanguage: 'ja' });
 
         await rt.steerQueuedInput('dev-1::s1', { clientId: 'cid-q', text: 'steer', uiLanguage: 'ko' });
         expect(queuedFor('maker:input:steer')).toMatchObject({ text: 'steer', uiLanguage: 'ko' });
@@ -2165,6 +2178,10 @@ describe('BrowserNaraRuntime & review regressions', () => {
           };
         }
         if (channel === 'maker:input:steer') return false;
+        if (channel === 'maker:session:create-and-enqueue') {
+          const req = args[0] as { id?: string } | undefined;
+          return { status: 'accepted', sessionId: req?.id ?? 's-new' };
+        }
         if (channel === 'maker:create-session') return { sessionId: 's-new' };
         return null;
       });
@@ -2220,9 +2237,13 @@ describe('BrowserNaraRuntime & review regressions', () => {
         attachments: [img, doc],
         clientId: 'cid-acp-1',
       });
-      expect(calls.map((c) => c.channel)).toEqual(['maker:create-session', 'maker:input:enqueue']);
-      expect((calls[0]!.args[0] as Record<string, unknown>).id).toBe('pre-gen-sess-1');
-      const createdQueued = calls[1]!.args[1] as Record<string, unknown>;
+      expect(calls.map((c) => c.channel)).toEqual([
+        'maker:session:create-and-enqueue',
+        'maker:input:get-projection',
+      ]);
+      const atomicReq = calls[0]!.args[0] as Record<string, unknown>;
+      expect(atomicReq.id).toBe('pre-gen-sess-1');
+      const createdQueued = atomicReq.firstMessage as Record<string, unknown>;
       expect(createdQueued.clientId).toBe('cid-acp-1');
       expect((createdQueued.createOpts as Record<string, unknown>).agentKind).toBe('claude-code');
       expect((createdQueued.createOpts as Record<string, unknown>).providerId).toBe('acp-plugin:antigravity:agy');
@@ -2441,6 +2462,14 @@ describe('BrowserNaraRuntime & review regressions', () => {
         if (channel === 'maker:input:resume' || channel === 'maker:input:retry-last-error' || channel === 'maker:input:clear-error' || channel === 'maker:input:remove') {
           return { pendingQueue: [], queuePaused: false, error: null, errorRetryText: null };
         }
+        if (channel === 'maker:session:create-and-enqueue') {
+          return {
+            status: 'accepted',
+            sessionId: 's-plain',
+            workDir: '/work/dialogue',
+            projection: { pendingQueue: [], queuePaused: false, error: null, errorRetryText: null },
+          };
+        }
         if (channel === 'maker:create-session') return { sessionId: 's-plain', workDir: '/work/dialogue' };
         return null;
       });
@@ -2516,20 +2545,28 @@ describe('BrowserNaraRuntime & review regressions', () => {
         prompt: '今天星期几？',
         clientId: 'cid-create-1',
       });
-      expect(calls.map((c) => c.channel)).toEqual(['maker:create-session', 'maker:input:enqueue']);
-      expect(calls[1]!.args[1]).toMatchObject({
-        durableDelivery: true,
-        clientId: 'cid-create-1',
-        text: '今天星期几？',
-        persistedContent: '今天星期几？',
-        workingDir: '/work/dialogue',
-        createOpts: {
-          agentKind: 'claude-code',
-          workingDir: '/work/dialogue',
-          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      expect(calls.map((c) => c.channel)).toEqual([
+        'maker:session:create-and-enqueue',
+        'maker:input:get-projection',
+      ]);
+      expect(calls[0]!.args[0]).toMatchObject({
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        workspaceKind: 'dialogue',
+        deferRuntimeStart: true,
+        firstMessage: {
+          durableDelivery: true,
+          clientId: 'cid-create-1',
+          text: '今天星期几？',
+          persistedContent: '今天星期几？',
+          createOpts: {
+            agentKind: 'claude-code',
+            providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          },
         },
+        enqueueOpts: { sendAtMs: expect.any(Number) },
       });
-      expect(calls[1]!.args[2]).toEqual({ sendAtMs: expect.any(Number) });
       expect(calls.some((c) => c.channel === 'maker:send' || c.channel === 'maker:steer')).toBe(false);
 
       // 4. abortThread routes through maker:input:stop with keepQueue + pauseQueue

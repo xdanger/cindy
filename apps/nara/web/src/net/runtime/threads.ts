@@ -13,17 +13,30 @@ import {
 import { readRuntimeLocale, translateRuntime } from '../../i18n/runtimeBridge';
 import {
   confirmRemoteSessionDeletion,
+  isInFlightDeviceLinkError,
   SESSION_DELETE_STATUS_CHANNEL,
   type Topic,
 } from '@cindy/device-link';
 import { patchSessionWithDeleteTarget, type SessionDeleteTarget } from '@cindy/maker-shared';
+import {
+  CREATE_SESSION_AND_ENQUEUE_CHANNEL,
+  formatRemoteError,
+  type CreateSessionAndEnqueueRequest,
+  type CreateSessionAndEnqueueResult,
+} from '@cindy/maker-shared/device-link-contract';
 import { normalizeInputProjection } from '../../inputProjection';
-import { isDeviceMissingChannelError as deviceLacksChannel } from '../channelErrors';
+import { devicePrReadLinkEpoch } from '../../threadPrStatusCache';
+import { randomUuid } from '../browserCrypto';
+import {
+  extractErrorCode,
+  isDeviceMissingChannelError as deviceLacksChannel,
+} from '../channelErrors';
 import {
   DEFAULT_MAX_MESSAGES_PER_THREAD,
   boundThreadMessagesResponse,
   resolveAuthCacheScope,
 } from '../localCache';
+import type { NaraRuntimeEvent } from '../runtimeContract';
 import type { ThreadLiveSnapshot } from '../threadLiveState';
 import type { BrowserThreadAggregator } from '../threads';
 import { makeThreadKey, parseThreadKey } from '../../threadKey';
@@ -33,6 +46,7 @@ import type {
   DeleteMessageResult,
   RawMessage,
   RunnerDevice,
+  ThreadInputProjection,
   ThreadMetaPatch,
   SyncProvenance,
   ThreadsResponse,
@@ -565,9 +579,305 @@ async function resolveCreateWorkingDir(runtime: BrowserRuntimeContext, executorI
   }
 }
 
+type AtomicCreateAgentKind = CreateSessionAndEnqueueRequest['agentKind'];
+
+const MAX_TRACKED_ATOMIC_UNSUPPORTED_EXECUTORS = 128;
+const ATOMIC_CREATE_CHANNEL_UNSUPPORTED_RE =
+  /^(?:\[IPC_ERROR\]\s*)?(?:\[(?:DEVICE_LINK_)?(?:CHANNEL_NOT_ALLOWED|UNKNOWN_CHANNEL)\]|(?:DEVICE_LINK_)?(?:CHANNEL_NOT_ALLOWED|UNKNOWN_CHANNEL)\b|(?:\[NOT_FOUND\]\s+)?no local IPC handler\b)/i;
+const ATOMIC_CREATE_CAPABILITY_UNSUPPORTED_RE =
+  /^(?:\[IPC_ERROR\]\s*)?(?:\[UNSUPPORTED_CAPABILITY\]|UNSUPPORTED_CAPABILITY\b)/;
+
+const atomicCreateUnsupportedByRuntime = new WeakMap<BrowserRuntimeContext, Map<string, string>>();
+
+function isAtomicCreateAgentKind(value: string): value is AtomicCreateAgentKind {
+  return value === 'claude-code' || value === 'codex' || value === 'pi' || value === 'acp';
+}
+
+function resolveAtomicCreateFingerprint(
+  runtime: BrowserRuntimeContext,
+  executorId: string,
+): string {
+  const usageGen = runtime.usageProviderListGen.get(executorId) ?? 0;
+  const deleteEpoch = runtime.recentDeletes.get(executorId) ?? 0;
+  const cachedVersion =
+    runtime.cachedRunners.find((runner) => runner.deviceId === executorId)?.appVersion ?? '';
+  const directoryVersion =
+    runtime.controller
+      .getLatestDirectorySnapshot?.()
+      ?.runners.find((runner) => runner.deviceId === executorId)?.appVersion ?? '';
+  const linked =
+    runtime.controller.getStatusSnapshot?.()?.linkedDeviceIds?.includes(executorId) === true
+      ? '1'
+      : '0';
+  const linkEpoch = devicePrReadLinkEpoch(executorId);
+  return `${runtime.scopeGeneration}:${runtime.leadershipTerm}:${usageGen}:${deleteEpoch}:${linkEpoch}:${linked}:${cachedVersion}|${directoryVersion}`;
+}
+
+function isAtomicCreateUnsupported(
+  runtime: BrowserRuntimeContext,
+  executorId: string,
+  fingerprint: string,
+): boolean {
+  const byExecutor = atomicCreateUnsupportedByRuntime.get(runtime);
+  const recorded = byExecutor?.get(executorId);
+  if (recorded === undefined) return false;
+  if (recorded === fingerprint) return true;
+  byExecutor!.delete(executorId);
+  return false;
+}
+
+function markAtomicCreateUnsupported(
+  runtime: BrowserRuntimeContext,
+  executorId: string,
+  fingerprint: string,
+): void {
+  let byExecutor = atomicCreateUnsupportedByRuntime.get(runtime);
+  if (!byExecutor) {
+    byExecutor = new Map();
+    atomicCreateUnsupportedByRuntime.set(runtime, byExecutor);
+  }
+  if (byExecutor.has(executorId)) {
+    byExecutor.delete(executorId);
+  } else if (byExecutor.size >= MAX_TRACKED_ATOMIC_UNSUPPORTED_EXECUTORS) {
+    const oldest = byExecutor.keys().next().value;
+    if (oldest !== undefined) byExecutor.delete(oldest);
+  }
+  byExecutor.set(executorId, fingerprint);
+}
+
+function clearAtomicCreateUnsupported(runtime: BrowserRuntimeContext, executorId: string): void {
+  atomicCreateUnsupportedByRuntime.get(runtime)?.delete(executorId);
+}
+
+function isAtomicCreateChannelUnsupported(err: unknown): boolean {
+  const formatted = formatRemoteError(err);
+  if (/\bworkingDir not allowed\b/i.test(formatted)) return false;
+  if (deviceLacksChannel(err)) return true;
+  const code = extractErrorCode(err);
+  if (
+    code === 'CHANNEL_NOT_ALLOWED' ||
+    code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' ||
+    code === 'UNKNOWN_CHANNEL'
+  ) {
+    return true;
+  }
+  return ATOMIC_CREATE_CHANNEL_UNSUPPORTED_RE.test(formatted);
+}
+
+function isAtomicCreateCapabilityUnsupported(err: unknown): boolean {
+  if (extractErrorCode(err) === 'UNSUPPORTED_CAPABILITY') return true;
+  return ATOMIC_CREATE_CAPABILITY_UNSUPPORTED_RE.test(formatRemoteError(err));
+}
+
+function isAmbiguousAtomicInvokeError(err: unknown): boolean {
+  if (isTimeoutInvokeError(err)) return true;
+  if (isInFlightDeviceLinkError(err)) return true;
+  return Boolean(
+    err && typeof err === 'object' && (err as { inFlight?: unknown }).inFlight === true,
+  );
+}
+
+function localizeAtomicCreateError(err: unknown, agentKind: AtomicCreateAgentKind): unknown {
+  const localized = localizeWorkingDirError(err);
+  if (!(localized instanceof Error)) return localized;
+  if (/\[AUTH_REQUIRED\]/.test(localized.message)) {
+    localized.message = translateRuntime(
+      agentKind === 'codex'
+        ? 'thread.error.codexAuthRequired'
+        : 'thread.error.piGatewayAuthUnavailable',
+    );
+  }
+  return localized;
+}
+
+function markUncertainAtomicError(err: unknown, agentKind: AtomicCreateAgentKind): Error {
+  const localized = localizeAtomicCreateError(err, agentKind);
+  const uncertain = localized instanceof Error ? localized : new Error(String(localized));
+  (uncertain as Error & { uncertainDelivery?: boolean }).uncertainDelivery = true;
+  return uncertain;
+}
+
+function hasBlockedAtomicProjection(projection: ThreadInputProjection): boolean {
+  return Boolean(
+    projection.error ||
+      projection.queuePaused ||
+      projection.unsentInputs?.length ||
+      projection.autoResumePending ||
+      projection.autoResumeRecovery ||
+      projection.usageLimitWait ||
+      projection.networkRecoveryWait ||
+      projection.tailRecovery,
+  );
+}
+
+function hasVisibleAtomicProjection(projection: ThreadInputProjection): boolean {
+  return projection.pendingQueue.length > 0 || hasBlockedAtomicProjection(projection);
+}
+
+async function subscribeCreatedThread(
+  runtime: BrowserRuntimeContext,
+  executorId: string,
+  sessionId: string,
+  threadId: string,
+  scopeGen: number,
+): Promise<void> {
+  if (runtime.scopeGeneration !== scopeGen) return;
+  await runtime.controller
+    .subscribe(executorId, ['sessions', `session:${sessionId}` as Topic])
+    .then(() => {
+      if (runtime.scopeGeneration !== scopeGen) return;
+      runtime.confirmedThreadSubscriptions.add(threadId);
+      if (!runtime.tabHub.isThreadSubscribed(threadId)) {
+        runtime.creationOnlySubscriptions.add(threadId);
+      }
+    })
+    .catch(() => undefined);
+}
+
+async function reconcileRemoteStopAfterAtomicAcceptance(
+  runtime: BrowserRuntimeContext,
+  executorId: string,
+  sessionId: string,
+  threadId: string,
+  clientId: string,
+  scopeGen: number,
+): Promise<{ confirmed: boolean; error?: unknown }> {
+  if (runtime.disposed || runtime.scopeGeneration !== scopeGen) {
+    return { confirmed: false };
+  }
+  let removeErr: unknown;
+  let removeRaw: unknown = null;
+  try {
+    removeRaw = await runtime.controller.invoke<unknown>(executorId, 'maker:input:remove', [
+      sessionId,
+      clientId,
+      { durableDelivery: true },
+    ]);
+  } catch (err) {
+    removeErr = err;
+  }
+  if (runtime.disposed || runtime.scopeGeneration !== scopeGen) {
+    return { confirmed: false };
+  }
+  const removeCancelled = Boolean(
+    removeRaw &&
+      typeof removeRaw === 'object' &&
+      (removeRaw as { inputDeliveryCancelled?: unknown }).inputDeliveryCancelled === true,
+  );
+  let stopErr: unknown;
+  let stopRaw: unknown = null;
+  let stopSucceeded = false;
+  try {
+    stopRaw = await runtime.controller.invoke<unknown>(executorId, 'maker:input:stop', [
+      sessionId,
+      { keepQueue: true, pauseQueue: true, stopRequestId: randomUuid() },
+    ]);
+    stopSucceeded = true;
+  } catch (err) {
+    stopErr = err;
+  }
+  if (runtime.disposed || runtime.scopeGeneration !== scopeGen) {
+    return { confirmed: false };
+  }
+  const stopProjection = normalizeInputProjection(stopRaw);
+  const removeProjection = normalizeInputProjection(removeRaw);
+  const projection = stopProjection ?? removeProjection;
+  if (projection) {
+    const snap = runtime.liveThreads.applyInputProjection(threadId, projection);
+    if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
+  }
+  const stillQueuedInStop = Boolean(
+    stopProjection?.pendingQueue.some((item) => item.clientId === clientId) ||
+      stopProjection?.unsentInputs?.some((entry) => entry.item.clientId === clientId),
+  );
+  if (
+    removeCancelled ||
+    (!removeErr && stopSucceeded) ||
+    (stopSucceeded && Boolean(stopProjection) && !stillQueuedInStop)
+  ) {
+    return { confirmed: true };
+  }
+  return { confirmed: false, error: stopErr ?? removeErr };
+}
+
+function reconcileAtomicProjectionAfterSubscribe(
+  runtime: BrowserRuntimeContext,
+  executorId: string,
+  sessionId: string,
+  threadId: string,
+  scopeGen: number,
+  initialProjection: ThreadInputProjection | null,
+): void {
+  if (runtime.disposed || runtime.scopeGeneration !== scopeGen) return;
+  const baseProjectionVersion = runtime.liveThreads.getProjectionVersion(threadId);
+  const baseTurnVersion = runtime.liveThreads.getTurnVersion(threadId);
+  const baseHost =
+    initialProjection?.queueSnapshot?.host ??
+    runtime.liveThreads.getSnapshot(threadId)?.inputProjection?.queueSnapshot?.host ??
+    null;
+  let threadCleared = false;
+  const stopClearWatch = runtime.liveThreads.onThreadCleared(threadId, () => {
+    threadCleared = true;
+  });
+  void runtime.controller
+    .invoke<unknown>(executorId, 'maker:input:get-projection', [sessionId])
+    .then((raw) => {
+      if (threadCleared || runtime.disposed || runtime.scopeGeneration !== scopeGen) return;
+      const fresh = normalizeInputProjection(raw);
+      if (!fresh) return;
+      const initSnap = initialProjection?.queueSnapshot;
+      if (
+        initSnap &&
+        fresh.queueSnapshot &&
+        initSnap.host === fresh.queueSnapshot.host &&
+        fresh.queueSnapshot.sequence < initSnap.sequence
+      ) {
+        return;
+      }
+      const currentProj = runtime.liveThreads.getSnapshot(threadId)?.inputProjection ?? null;
+      const currentHost = currentProj?.queueSnapshot?.host ?? null;
+      if (
+        baseHost !== null &&
+        currentHost !== null &&
+        currentHost !== baseHost &&
+        fresh.queueSnapshot?.host === baseHost
+      ) {
+        return;
+      }
+      if (
+        !fresh.queueSnapshot &&
+        runtime.liveThreads.getProjectionVersion(threadId) !== baseProjectionVersion
+      ) {
+        return;
+      }
+      const hadVisible = Boolean(currentProj && hasVisibleAtomicProjection(currentProj));
+      if (!hasVisibleAtomicProjection(fresh) && !hadVisible) return;
+      const turnChanged = runtime.liveThreads.getTurnVersion(threadId) !== baseTurnVersion;
+      const preserveTurnState = turnChanged || !hasBlockedAtomicProjection(fresh);
+      const snap = runtime.liveThreads.applyInputProjection(threadId, fresh, {
+        bumpVersion: Boolean(fresh.queueSnapshot),
+        preserveTurnState,
+      });
+      if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      stopClearWatch();
+    });
+}
+
 async function createThreadLocal(runtime: BrowserRuntimeContext, payload: CreateThreadPayload): Promise<{ threadId: string | null; executorId: string; sessionId: string }> {
   const executorId = payload.executorId.trim();
   if (!executorId) throw new Error(translateRuntime('runtime.errSelectDevice'));
+  const startScopeGen = runtime.scopeGeneration;
+  const assertScopeCurrent = () => {
+    if (runtime.scopeGeneration !== startScopeGen) {
+      throw createRuntimeError('Session changed', {
+        code: 'SESSION_CHANGED',
+        uncertainDelivery: false,
+      });
+    }
+  };
   const agentKind = payload.agentKind?.trim() || 'claude-code';
   const model = payload.model?.trim() || undefined;
   const providerId = payload.providerId?.trim() || undefined;
@@ -583,17 +893,20 @@ async function createThreadLocal(runtime: BrowserRuntimeContext, payload: Create
   const initialStopGen = requestedThreadId
     ? (runtime.threadStopGeneration.get(requestedThreadId) ?? 0)
     : 0;
-  const assertNotStopped = (
-    targetThreadId: string,
-    createdThread?: { threadId: string; executorId: string; sessionId: string },
-  ) => {
+  const isStopped = (targetThreadId: string): boolean => {
     const requestedStopped =
       requestedThreadId !== null &&
       (runtime.threadStopGeneration.get(requestedThreadId) ?? 0) !== initialStopGen;
     const targetStopped =
       targetThreadId !== requestedThreadId &&
       (runtime.threadStopGeneration.get(targetThreadId) ?? 0) > 0;
-    if (requestedStopped || targetStopped) {
+    return requestedStopped || targetStopped;
+  };
+  const assertNotStopped = (
+    targetThreadId: string,
+    createdThread?: { threadId: string; executorId: string; sessionId: string },
+  ) => {
+    if (isStopped(targetThreadId)) {
       throw createRuntimeError('Message cancelled by Stop', {
         code: 'CANCELLED_BY_STOP',
         ...(createdThread ? { createdThread } : {}),
@@ -607,6 +920,275 @@ async function createThreadLocal(runtime: BrowserRuntimeContext, payload: Create
   ).finally(() => {
     if (requestedThreadId) assertNotStopped(requestedThreadId);
   });
+  assertScopeCurrent();
+
+  const hasFirstMessage = Boolean(firstPrompt || attachments.length > 0);
+  if (hasFirstMessage && model && isAtomicCreateAgentKind(agentKind)) {
+    const startFingerprint = resolveAtomicCreateFingerprint(runtime, executorId);
+    if (!isAtomicCreateUnsupported(runtime, executorId, startFingerprint)) {
+      const atomicSessionId = requestedSessionId || randomUuid();
+      const atomicThread = {
+        threadId: makeThreadKey(executorId, atomicSessionId),
+        executorId,
+        sessionId: atomicSessionId,
+      };
+      assertNotStopped(atomicThread.threadId);
+      const queued = buildQueuedMessagePayload({
+        text: firstPrompt,
+        attachments,
+        agentKind,
+        workingDir,
+        model,
+        effort,
+        permissionMode,
+        fastMode,
+        providerId,
+        slashCommandRanges: payload.slashCommandRanges,
+        clientId: payload.clientId,
+        uiLanguage: payload.uiLanguage ?? readRuntimeLocale(),
+      });
+      const atomicRequest: CreateSessionAndEnqueueRequest = {
+        id: atomicSessionId,
+        agentKind,
+        model,
+        ...(providerId ? { providerId } : {}),
+        ...(agentDeviceId ? { agentDeviceId } : {}),
+        ...(effort ? { effort } : {}),
+        ...(fastMode !== undefined ? { fastMode } : {}),
+        ...(permissionMode ? { permissionMode } : {}),
+        ...(workingDir ? { workingDir, workspaceKind: 'project' } : { workspaceKind: 'dialogue' }),
+        deferRuntimeStart: true,
+        firstMessage: { ...queued, durableDelivery: true },
+        enqueueOpts: { sendAtMs: Date.now() },
+      };
+      let dispatchFingerprint = startFingerprint;
+      const invokeOpts = {
+        ...(attachments.length > 0 ? { timeoutMs: attachmentInvokeTimeoutMs(attachments) } : {}),
+        beforeDispatch: () => {
+          assertScopeCurrent();
+          assertNotStopped(atomicThread.threadId);
+          dispatchFingerprint = resolveAtomicCreateFingerprint(runtime, executorId);
+        },
+      };
+      const cancelKey = `${atomicThread.threadId}::${queued.clientId}`;
+      let remoteStopObserved = false;
+      const onRuntimeEvent = (ev: NaraRuntimeEvent) => {
+        if (
+          ev.type === 'thread-live-state' &&
+          ev.data.threadId === atomicThread.threadId &&
+          isStopped(atomicThread.threadId) &&
+          ev.data.inputProjection !== null &&
+          (ev.data.inputProjection.queuePaused === true ||
+            (ev.data.inputProjection.pendingQueue.length === 0 &&
+              !ev.data.inputProjection.unsentInputs?.length &&
+              ev.data.inputProjection.turnInProgress !== true))
+        ) {
+          remoteStopObserved = true;
+        }
+      };
+      const handleStopAfterAtomicAcceptance = async (
+        targetThread: { threadId: string; executorId: string; sessionId: string },
+        alreadyCancelledByRemove: boolean,
+      ): Promise<void> => {
+        const cancelledByRemove =
+          alreadyCancelledByRemove || runtime.cancelledEnqueueClientIds.delete(cancelKey);
+        if (cancelledByRemove || remoteStopObserved) {
+          throw createRuntimeError('Message cancelled by Stop', {
+            code: 'CANCELLED_BY_STOP',
+            createdThread: targetThread,
+          });
+        }
+        if (!isStopped(targetThread.threadId)) return;
+        assertScopeCurrent();
+        const reconciled = await reconcileRemoteStopAfterAtomicAcceptance(
+          runtime,
+          executorId,
+          targetThread.sessionId,
+          targetThread.threadId,
+          queued.clientId,
+          startScopeGen,
+        );
+        assertScopeCurrent();
+        if (reconciled.confirmed) {
+          throw createRuntimeError('Message cancelled by Stop', {
+            code: 'CANCELLED_BY_STOP',
+            createdThread: targetThread,
+          });
+        }
+        const stopFailure =
+          reconciled.error instanceof Error
+            ? reconciled.error
+            : new Error(translateRuntime('runtime.errSendUnconfirmed'));
+        throw Object.assign(stopFailure, {
+          createdThread: targetThread,
+          uncertainDelivery: true,
+        });
+      };
+      runtime.listeners.add(onRuntimeEvent);
+      let fallbackToLegacy = false;
+      let atomicResult: CreateSessionAndEnqueueResult | null = null;
+      try {
+        const untrackPending = runtime.trackPendingEnqueue(atomicThread.threadId, queued.clientId);
+        try {
+          atomicResult = await runtime.controller.invoke<CreateSessionAndEnqueueResult>(
+            executorId,
+            CREATE_SESSION_AND_ENQUEUE_CHANNEL,
+            [atomicRequest],
+            invokeOpts,
+          );
+        } catch (err) {
+          if (err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP') {
+            runtime.cancelledEnqueueClientIds.delete(cancelKey);
+            throw err;
+          }
+          if (err && typeof err === 'object' && (err as { code?: unknown }).code === 'SESSION_CHANGED') {
+            runtime.cancelledEnqueueClientIds.delete(cancelKey);
+            throw err;
+          }
+          const cancelledByRemove = runtime.cancelledEnqueueClientIds.delete(cancelKey);
+          const stoppedDuringFlight = cancelledByRemove || isStopped(atomicThread.threadId);
+          if (isAmbiguousAtomicInvokeError(err)) {
+            assertScopeCurrent();
+            const accepted = await runtime.wasMessageAccepted(
+              executorId,
+              atomicSessionId,
+              queued.clientId,
+            );
+            if (accepted) {
+              await handleStopAfterAtomicAcceptance(atomicThread, cancelledByRemove);
+              await subscribeCreatedThread(
+                runtime,
+                executorId,
+                atomicSessionId,
+                atomicThread.threadId,
+                startScopeGen,
+              );
+              await handleStopAfterAtomicAcceptance(atomicThread, cancelledByRemove);
+              reconcileAtomicProjectionAfterSubscribe(
+                runtime,
+                executorId,
+                atomicSessionId,
+                atomicThread.threadId,
+                startScopeGen,
+                null,
+              );
+              return {
+                threadId: atomicThread.threadId,
+                executorId,
+                sessionId: atomicSessionId,
+              };
+            }
+            if (
+              cancelledByRemove ||
+              runtime.cancelledEnqueueClientIds.delete(cancelKey) ||
+              remoteStopObserved
+            ) {
+              throw createRuntimeError('Message cancelled by Stop', { code: 'CANCELLED_BY_STOP' });
+            }
+            throw markUncertainAtomicError(err, agentKind);
+          }
+          if (stoppedDuringFlight) {
+            throw createRuntimeError('Message cancelled by Stop', { code: 'CANCELLED_BY_STOP' });
+          }
+          if (isAtomicCreateChannelUnsupported(err)) {
+            if (resolveAtomicCreateFingerprint(runtime, executorId) === dispatchFingerprint) {
+              markAtomicCreateUnsupported(runtime, executorId, dispatchFingerprint);
+            }
+            assertScopeCurrent();
+            fallbackToLegacy = true;
+          } else if (isAtomicCreateCapabilityUnsupported(err)) {
+            assertScopeCurrent();
+            fallbackToLegacy = true;
+          } else {
+            throw localizeAtomicCreateError(err, agentKind);
+          }
+        } finally {
+          untrackPending();
+        }
+
+        if (!fallbackToLegacy) {
+          const res = atomicResult;
+          if (res?.status === 'deleted') {
+            runtime.cancelledEnqueueClientIds.delete(cancelKey);
+            throw createRuntimeError(translateRuntime('threadMenu.toast.deleted'), {
+              code: 'SESSION_DELETED',
+              uncertainDelivery: false,
+            });
+          }
+          if (res?.status === 'archived') {
+            runtime.cancelledEnqueueClientIds.delete(cancelKey);
+            throw createRuntimeError(translateRuntime('threadMenu.toast.archived'), {
+              code: 'SESSION_ARCHIVED',
+              uncertainDelivery: false,
+            });
+          }
+          if (!res || typeof res !== 'object' || Array.isArray(res) || res.status !== 'accepted') {
+            runtime.cancelledEnqueueClientIds.delete(cancelKey);
+            throw createRuntimeError(translateRuntime('runtime.errSendUnconfirmed'), {
+              code: 'INVALID_RESPONSE',
+              uncertainDelivery: true,
+            });
+          }
+          clearAtomicCreateUnsupported(runtime, executorId);
+          const sessionId =
+            (typeof res.sessionId === 'string' && res.sessionId.trim()) || atomicSessionId;
+          const resolvedThread = {
+            threadId: makeThreadKey(executorId, sessionId),
+            executorId,
+            sessionId,
+          };
+          await handleStopAfterAtomicAcceptance(resolvedThread, false);
+          const turnVersionBeforeSubscribe = runtime.liveThreads.getTurnVersion(
+            resolvedThread.threadId,
+          );
+          await subscribeCreatedThread(
+            runtime,
+            executorId,
+            sessionId,
+            resolvedThread.threadId,
+            startScopeGen,
+          );
+          const enqueued = normalizeInputProjection(res.projection);
+          if (
+            runtime.scopeGeneration === startScopeGen &&
+            enqueued &&
+            hasVisibleAtomicProjection(enqueued)
+          ) {
+            const turnChanged =
+              runtime.liveThreads.getTurnVersion(resolvedThread.threadId) !==
+              turnVersionBeforeSubscribe;
+            const preserveTurnState = turnChanged || !hasBlockedAtomicProjection(enqueued);
+            const snap = runtime.liveThreads.applyInputProjection(
+              resolvedThread.threadId,
+              enqueued,
+              { preserveTurnState },
+            );
+            if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
+          }
+          await handleStopAfterAtomicAcceptance(resolvedThread, false);
+          reconcileAtomicProjectionAfterSubscribe(
+            runtime,
+            executorId,
+            sessionId,
+            resolvedThread.threadId,
+            startScopeGen,
+            enqueued,
+          );
+          return {
+            threadId: resolvedThread.threadId,
+            executorId,
+            sessionId,
+          };
+        }
+      } finally {
+        runtime.listeners.delete(onRuntimeEvent);
+      }
+      assertScopeCurrent();
+      if (requestedThreadId) assertNotStopped(requestedThreadId);
+    }
+  }
+
+  assertScopeCurrent();
   const createPayload: Record<string, unknown> = {
     ...(requestedSessionId ? { id: requestedSessionId } : {}),
     agentKind,
@@ -627,22 +1209,22 @@ async function createThreadLocal(runtime: BrowserRuntimeContext, payload: Create
     (typeof created?.sessionId === 'string' && created.sessionId) ||
     (typeof created?.id === 'string' && created.id) ||
     '';
-  if (sessionId && (firstPrompt || attachments.length > 0)) {
+  if (sessionId && hasFirstMessage) {
+    assertScopeCurrent();
     const createdThread = {
       threadId: makeThreadKey(executorId, sessionId),
       executorId,
       sessionId,
     };
     assertNotStopped(createdThread.threadId, createdThread);
-    await runtime.controller
-      .subscribe(executorId, ['sessions', `session:${sessionId}` as Topic])
-      .then(() => {
-        runtime.confirmedThreadSubscriptions.add(createdThread.threadId);
-        if (!runtime.tabHub.isThreadSubscribed(createdThread.threadId)) {
-          runtime.creationOnlySubscriptions.add(createdThread.threadId);
-        }
-      })
-      .catch(() => undefined);
+    await subscribeCreatedThread(
+      runtime,
+      executorId,
+      sessionId,
+      createdThread.threadId,
+      startScopeGen,
+    );
+    assertScopeCurrent();
     assertNotStopped(createdThread.threadId, createdThread);
     const resolvedWorkingDir =
       workingDir || (typeof created?.workDir === 'string' ? created.workDir.trim() : '');
