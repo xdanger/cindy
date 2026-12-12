@@ -601,6 +601,7 @@ export interface ThreadInputProjection {
   errorReason?: string | null;
   errorRetryText: string | null;
   errorPersistId?: string | null;
+  errorInstanceId?: string | null;
   tailRecovery?: AgentInputTailRecovery | null;
   queueSnapshot?: { host: string; sequence: number } | null;
   autoResumeRecovery?: ModelRetryProgress;

@@ -86,11 +86,15 @@ import {
 } from './thread/types';
 import { useMessageDeepLink } from './thread/useMessageDeepLink';
 import { useQueuedItemEditor } from './thread/useQueuedItemEditor';
+import { useSafetyRefusalRecovery } from './thread/useSafetyRefusalRecovery';
 import {
   usePendingSendsReconcile,
   useThreadDraftBridge,
 } from './thread/useThreadDraftBridge';
-import { useThreadModelSwitchQueue } from './thread/useThreadModelSwitchQueue';
+import {
+  useThreadModelSwitchQueue,
+  type ModelSwitchSettleOutcome,
+} from './thread/useThreadModelSwitchQueue';
 import {
   useScrollFollowTail,
   useThreadScrollPagination,
@@ -464,6 +468,14 @@ export function ThreadView({
   });
 
   const creationPending = Boolean(pendingCreation);
+  const safetyRefusalCallbacksRef = useRef<{
+    onModelSwitchSucceeded?: (threadId: string, modelId: string) => void;
+    onModelSwitchSettled?: (
+      threadId: string,
+      outcome: ModelSwitchSettleOutcome,
+      modelId?: string,
+    ) => void;
+  }>({});
   const modelQueue = useThreadModelSwitchQueue({
     accountScope,
     activeThread,
@@ -476,6 +488,10 @@ export function ThreadView({
     defaultPermissionMode,
     modelSwitchIntent,
     onSwitchModel,
+    onModelSwitchSucceeded: (threadId, modelId) =>
+      safetyRefusalCallbacksRef.current.onModelSwitchSucceeded?.(threadId, modelId),
+    onModelSwitchSettled: (threadId, outcome, modelId) =>
+      safetyRefusalCallbacksRef.current.onModelSwitchSettled?.(threadId, outcome, modelId),
     onSetPermissionMode,
     setSendError,
     tRef,
@@ -1056,6 +1072,31 @@ export function ThreadView({
   );
   const activeInteractionCollapsed = hasAnyBlockingInteraction && interactionsCollapsed;
   const hideComposerForInteraction = hasAnyBlockingInteraction && !interactionsCollapsed;
+  const safetyRefusal = useSafetyRefusalRecovery({
+    accountScope,
+    activeThread,
+    mountedRef,
+    inputProjection,
+    modelSwitchIntent,
+    isStreaming,
+    inTurn,
+    awaitingTurnStart,
+    autoContinueWaitActive: Boolean(autoContinueWait),
+    acceptsInput,
+    canSwitchModel: modelQueue.canSwitchModel,
+    catalogItems: modelQueue.modelCatalog.allItems,
+    hideComposerForInteraction,
+    modelPickerOpen: modelQueue.modelPickerOpen,
+    setModelPickerOpen: modelQueue.setModelPickerOpen,
+    setPermissionPickerOpen: modelQueue.setPermissionPickerOpen,
+    optimisticModelSelection: modelQueue.optimisticModelSelection,
+    hasPendingModelSwitch: modelQueue.hasPendingModelSwitch,
+    onRetryInputError,
+    setSendError,
+    tRef,
+  });
+  safetyRefusalCallbacksRef.current.onModelSwitchSucceeded = safetyRefusal.noteModelSwitched;
+  safetyRefusalCallbacksRef.current.onModelSwitchSettled = safetyRefusal.noteModelSwitchSettled;
   const queuePause = resolveQueuePauseState(inputProjection);
   const hasComposerAuxStrip = Boolean(
     (pendingCreation?.status === 'error' && pendingCreation.error) ||
@@ -1341,6 +1382,7 @@ export function ThreadView({
           inputProjection={inputProjection}
           autoContinueWait={autoContinueWait}
           inputErrorText={inputErrorText}
+          safetyRefusal={safetyRefusal}
           onCancelAutoContinue={onCancelAutoContinue}
           onRetryInputError={onRetryInputError}
           onClearInputError={onClearInputError}

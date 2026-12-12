@@ -26,6 +26,19 @@
   margin-bottom: 8px;
 }
 
+.nara-input-error-bar.has-pill-action {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.nara-input-error-bar.has-pill-action .nara-input-error-text {
+  flex: 1 1 200px;
+}
+
+.nara-input-error-bar.has-pill-action .nara-input-error-actions {
+  margin-left: auto;
+}
+
 .nara-input-error-text {
   display: inline-flex;
   align-items: center;
@@ -94,6 +107,58 @@
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+.nara-input-error-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--nara-red) 32%, transparent);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
+.nara-input-error-pill:hover:not(:disabled),
+.nara-input-error-pill:focus-visible {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--nara-red) 62%, transparent);
+  color: color-mix(in srgb, var(--nara-red) 96%, var(--nara-fg));
+}
+
+.nara-input-error-pill:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--nara-red) 40%, transparent);
+  outline-offset: 1px;
+}
+
+.nara-input-error-pill:disabled {
+  background: transparent;
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.nara-input-error-pill.is-busy svg {
+  animation: nara-dot-breathe 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-input-error-pill {
+    transition: none;
+  }
+
+  .nara-input-error-pill.is-busy svg {
+    animation: none;
+  }
 }
 
 .nara-task-move-notice {
@@ -853,9 +918,24 @@
   flex-shrink: 0;
 }
 
-.nara-input-icon-btn:hover {
+.nara-input-icon-btn:hover:not(:disabled) {
   background: var(--nara-hover);
   color: var(--nara-fg);
+}
+
+.nara-input-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.nara-input-icon-btn.is-retrying svg {
+  animation: nara-dot-breathe 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-input-icon-btn.is-retrying svg {
+    animation: none;
+  }
 }
 
 .nara-live-meter {

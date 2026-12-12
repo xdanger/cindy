@@ -1,8 +1,10 @@
 import { remoteInputRefusal } from '@cindy/device-link';
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import {
+  isProviderSafetyRefusalError,
   localizeSubscriptionAccountError,
   parseAgentErrorCode,
+  PROVIDER_SAFETY_REFUSAL_REASON,
   REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import { isCompanionModelRequiredError } from './companionModelRequired';
@@ -53,6 +55,7 @@ const AGENT_ERROR_CODE_KEYS: ReadonlyMap<string, MessageKey> = new Map([
 ]);
 
 const ERROR_REASON_KEYS: ReadonlyMap<string, MessageKey> = new Map([
+  [PROVIDER_SAFETY_REFUSAL_REASON, 'thread.error.providerSafetyRefusal'],
   [REQUEST_BUDGET_EXCEEDED_REASON, 'thread.error.requestBudgetExceeded'],
   ['orca_worker_archived_mid_turn', 'thread.error.orcaWorkerArchivedMidTurn'],
   ['session_closed_mid_turn', 'thread.error.sessionClosedMidTurn'],
@@ -112,6 +115,17 @@ export function isCompanionModelRefusal(message: string | null | undefined): boo
   return message ? isCompanionModelRequiredError(stripTransportPrefix(message)) : false;
 }
 
+export function isSafetyRefusalError(
+  message: string | null | undefined,
+  reason?: string | null,
+): boolean {
+  const trimmed = message?.trim();
+  if (!trimmed) return false;
+  const unwrapped = stripTransportPrefix(trimmed);
+  if (isCompanionModelRequiredError(unwrapped)) return false;
+  return isProviderSafetyRefusalError(unwrapped, reason);
+}
+
 export function isMaintenanceRetryError(error: unknown): boolean {
   if (
     error &&
@@ -142,6 +156,9 @@ export function localizeCodedError(
     const unwrapped = stripTransportPrefix(trimmed);
     if (isCompanionModelRequiredError(unwrapped)) {
       return t('thread.companionModelRequired');
+    }
+    if (isProviderSafetyRefusalError(unwrapped, options?.reason)) {
+      return t('thread.error.providerSafetyRefusal');
     }
     if (remoteInputRefusal(unwrapped) === 'maintenanceRetry') {
       return t('thread.error.maintenanceRetry');

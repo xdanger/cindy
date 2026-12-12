@@ -251,7 +251,9 @@ export function applyDemoTailRecovery(
   }
   const {
     tailRecovery: _tailRecovery,
+    errorReason: _errorReason,
     errorPersistId: _errorPersistId,
+    errorInstanceId: _errorInstanceId,
     autoResumePending: _autoResumePending,
     usageLimitWait: _usageLimitWait,
     networkRecoveryWait: _networkRecoveryWait,
