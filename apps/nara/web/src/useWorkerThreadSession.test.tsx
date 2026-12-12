@@ -168,4 +168,220 @@ describe('useWorkerThreadSession send', () => {
     push(false, null);
     expect(latest.current!.liveGeneration).toBeNull();
   });
+
+  it('reconciles a newer host modelSwitchIntent push instead of overwriting it when onSwitchModel resolves', async () => {
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      for (const listener of listeners) {
+        listener({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:sessions:patched',
+            payload: {
+              sessionId: 's-worker',
+              patch: { agentSwitchIntent: null },
+            },
+          },
+        } as NaraRuntimeEvent);
+      }
+      return {
+        deferred: true,
+        hostPatchedDuringSwitch: false,
+        kind: 'switch-agent',
+        intent: {
+          targetAgentKind: 'claude-code',
+          model: 'claude-sonnet-4-5',
+          providerId: 'anthropic',
+        },
+      };
+    });
+
+    act(() => root.render(<Harness />));
+
+    let res: Awaited<ReturnType<UseWorkerThreadSessionResult['onSwitchModel']>> | undefined;
+    await act(async () => {
+      res = await latest.current!.onSwitchModel(workerThread.id, {
+        targetAgentKind: 'claude-code',
+        model: 'claude-sonnet-4-5',
+        providerId: 'anthropic',
+      });
+    });
+
+    expect(latest.current!.modelSwitchIntent).toBeNull();
+    expect(res).toEqual({
+      deferred: true,
+      hostPatchedDuringSwitch: true,
+      kind: 'switch-agent',
+      intent: {
+        targetAgentKind: 'claude-code',
+        model: 'claude-sonnet-4-5',
+        providerId: 'anthropic',
+      },
+    });
+    expect(res?.authoritativeRoute).toBeUndefined();
+  });
+
+  it('builds authoritativeRoute from synchronous host model patch instead of stale render props when clear-intent patch arrives before deferred response', async () => {
+    const refusedWorker: UnifiedThread = {
+      ...workerThread,
+      agentKind: 'cc',
+      model: 'claude-sonnet-5',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+    };
+
+    function RefusedHarness() {
+      latest.current = useWorkerThreadSession({
+        workerThread: refusedWorker,
+        enabled: true,
+        controllerOnline: true,
+      });
+      return null;
+    }
+
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      for (const listener of listeners) {
+        listener({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:sessions:patched',
+            payload: {
+              sessionId: 's-worker',
+              patch: {
+                model: 'claude-opus-5-5',
+                providerId: 'anthropic',
+                agentKind: 'cc',
+                agentSwitchIntent: null,
+              },
+            },
+          },
+        } as NaraRuntimeEvent);
+      }
+      return {
+        deferred: true,
+        hostPatchedDuringSwitch: false,
+        kind: 'switch-agent',
+        intent: {
+          targetAgentKind: 'claude-code',
+          model: 'claude-opus-5-5',
+          providerId: 'anthropic',
+        },
+      };
+    });
+
+    act(() => root.render(<RefusedHarness />));
+
+    let res: Awaited<ReturnType<UseWorkerThreadSessionResult['onSwitchModel']>> | undefined;
+    await act(async () => {
+      res = await latest.current!.onSwitchModel(refusedWorker.id, {
+        targetAgentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+      });
+    });
+
+    expect(latest.current!.modelSwitchIntent).toBeNull();
+    expect(res).toEqual({
+      deferred: true,
+      hostPatchedDuringSwitch: true,
+      authoritativeRoute: {
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+        agentDeviceId: null,
+        agentKind: 'cc',
+      },
+      kind: 'switch-agent',
+      intent: {
+        targetAgentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+      },
+    });
+  });
+
+  it('does not leak previous worker projection or stale cached intent when switching between workers', async () => {
+    const workerB: UnifiedThread = {
+      ...workerThread,
+      id: 'dev-1::s-worker-b',
+      sessionId: 's-worker-b',
+      title: 'Worker B',
+    };
+    const seenProjectionsOnB: Array<ThreadInputProjection | null> = [];
+    let currentWorker = workerThread;
+
+    function SwitchableHarness({ thread }: { thread: UnifiedThread }) {
+      const result = useWorkerThreadSession({
+        workerThread: thread,
+        enabled: true,
+        controllerOnline: true,
+      });
+      latest.current = result;
+      if (thread.id === workerB.id) {
+        seenProjectionsOnB.push(result.inputProjection);
+      }
+      return null;
+    }
+
+    vi.spyOn(api, 'getThreadModelSwitchIntent').mockReturnValue(new Promise(() => undefined));
+    const switchSpy = vi.spyOn(api, 'switchThreadModel').mockResolvedValue({
+      deferred: true,
+      hostPatchedDuringSwitch: false,
+      kind: 'switch-agent',
+      intent: {
+        targetAgentKind: 'claude-code',
+        model: 'claude-sonnet-4-5',
+        providerId: 'anthropic',
+      },
+    });
+
+    act(() => root.render(<SwitchableHarness thread={currentWorker} />));
+
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          type: 'thread-live-state',
+          data: {
+            threadId: workerThread.id,
+            streaming: { active: false, text: '', thinking: '', tools: [], persistId: null },
+            inTurn: false,
+            pendingInteractions: [],
+            inputProjection: executionPausedReceipt,
+            updatedAt: 3_000,
+          },
+        } as NaraRuntimeEvent);
+      }
+    });
+    expect(latest.current!.inputProjection).toEqual(executionPausedReceipt);
+
+    await act(async () => {
+      await latest.current!.onSwitchModel(workerThread.id, {
+        targetAgentKind: 'claude-code',
+        model: 'claude-sonnet-4-5',
+        providerId: 'anthropic',
+      });
+    });
+    expect(latest.current!.modelSwitchIntent?.model).toBe('claude-sonnet-4-5');
+
+    currentWorker = workerB;
+    act(() => root.render(<SwitchableHarness thread={currentWorker} />));
+    expect(seenProjectionsOnB[0]).toBeNull();
+
+    currentWorker = workerThread;
+    act(() => root.render(<SwitchableHarness thread={currentWorker} />));
+    expect(latest.current!.modelSwitchIntent).toBeNull();
+
+    await act(async () => {
+      await latest.current!.onSwitchModel(workerThread.id, {
+        targetAgentKind: 'claude-code',
+        model: 'claude-sonnet-4-5',
+        providerId: 'anthropic',
+      });
+    });
+    expect(switchSpy).toHaveBeenLastCalledWith(
+      workerThread.id,
+      expect.objectContaining({ model: 'claude-sonnet-4-5' }),
+      { pendingIntent: null },
+    );
+  });
 });

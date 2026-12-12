@@ -111,6 +111,7 @@ export function clearMemoryCaches(runtime: BrowserRuntimeContext, opts?: { prese
   runtime.inFlightOlderRevalidations.clear();
   runtime.pendingOfflineRevalidations.clear();
   runtime.sessionModelPatchVersion.clear();
+  runtime.sessionModelHostFieldPatchVersion.clear();
   runtime.sessionModelMutationSeq.clear();
   runtime.sessionModelFieldVersions.clear();
   runtime.activeThreadOps.clear();

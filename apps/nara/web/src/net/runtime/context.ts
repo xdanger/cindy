@@ -206,6 +206,7 @@ export function createRuntimeState(deps: RuntimeStateDeps) {
     inFlightTurnCostPatches: new Map<string, Map<string, Record<string, unknown>>>(),
     inFlightHistoryWorkPatches: new Map<string, HistoryWorkPatch[]>(),
     sessionModelPatchVersion: new Map<string, number>(),
+    sessionModelHostFieldPatchVersion: new Map<string, Map<string, number>>(),
     sessionModelMutationSeq: new Map<string, number>(),
     sessionModelFieldVersions: new Map<string, Map<string, { version: number; value: unknown }>>(),
     threadStopGeneration: new Map<string, number>(),

@@ -244,6 +244,10 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     typeof rec.errorPersistId === 'string' && rec.errorPersistId.trim()
       ? rec.errorPersistId.trim()
       : null;
+  const errorInstanceId =
+    typeof rec.errorInstanceId === 'string' && rec.errorInstanceId.trim()
+      ? rec.errorInstanceId.trim()
+      : null;
   const rawSnapshot = asRecord(rec.queueSnapshot);
   const queueSnapshot =
     rawSnapshot &&
@@ -273,6 +277,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     ...(errorReason ? { errorReason } : {}),
     errorRetryText,
     ...(errorPersistId ? { errorPersistId } : {}),
+    ...(errorInstanceId ? { errorInstanceId } : {}),
     ...(queueSnapshot ? { queueSnapshot } : {}),
     ...(autoResumeRecovery ? { autoResumeRecovery } : {}),
     ...(autoResumePending ? { autoResumePending } : {}),

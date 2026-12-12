@@ -275,5 +275,11 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
         .filter((remote) => !remote.isShare && !remote.offline)
         .map((remote) => ({ deviceId: remote.deviceId, providers: remote.providers })),
     },
+    aliasSources: {
+      base: local.orderedProviders,
+      others: remoteCatalogs
+        .filter((remote) => !remote.offline)
+        .map((remote) => ({ deviceId: remote.deviceId, providers: remote.providers })),
+    },
   };
 }

@@ -1,12 +1,14 @@
 import {
   formatSubscriptionResetTime,
   pluginPoolUnavailableMessage,
+  PROVIDER_SAFETY_REFUSAL_REASON,
   REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import { describe, expect, it, vi } from 'vitest';
 import {
   isCompanionModelRefusal,
   isMaintenanceRetryError,
+  isSafetyRefusalError,
   localizeCodedError,
   MAINTENANCE_RETRY_WIRE_MESSAGE,
   toMaintenanceRetryWireMessage,
@@ -192,6 +194,34 @@ describe('localizeCodedError', () => {
     expect(localizeCodedError('crash', tEn, { reason: 'session_event_loop_crashed' })).toBe(
       en['thread.error.sessionInterrupted'],
     );
+    expect(
+      localizeCodedError('Provider refused output', tEn, { reason: PROVIDER_SAFETY_REFUSAL_REASON }),
+    ).toBe(en['thread.error.providerSafetyRefusal']);
+    expect(localizeCodedError('', tEn, { reason: PROVIDER_SAFETY_REFUSAL_REASON })).toBe(
+      en['thread.error.providerSafetyRefusal'],
+    );
+    expect(
+      localizeCodedError('This content was flagged for possible cybersecurity risk.', tEn),
+    ).toBe(en['thread.error.providerSafetyRefusal']);
+    expect(
+      localizeCodedError('[IPC_ERROR] Error: This content was flagged for possible cybersecurity risk.', tEn),
+    ).toBe(en['thread.error.providerSafetyRefusal']);
+    expect(
+      isSafetyRefusalError('This content was flagged for possible cybersecurity risk.'),
+    ).toBe(true);
+    expect(isSafetyRefusalError('Raw text', PROVIDER_SAFETY_REFUSAL_REASON)).toBe(true);
+    expect(isSafetyRefusalError('ECONNRESET: socket hang up')).toBe(false);
+    expect(
+      localizeCodedError('[PRECONDITION_FAILED] 请先选择已开启的伙伴模型', tEn, {
+        reason: PROVIDER_SAFETY_REFUSAL_REASON,
+      }),
+    ).toBe(en['thread.companionModelRequired']);
+    expect(
+      isSafetyRefusalError(
+        '[PRECONDITION_FAILED] 请先选择已开启的伙伴模型',
+        PROVIDER_SAFETY_REFUSAL_REASON,
+      ),
+    ).toBe(false);
   });
 
   it('detects and localizes MAINTENANCE_RETRY refusals and preserves ordinary errors verbatim', () => {
@@ -242,18 +272,20 @@ describe('localizeCodedError', () => {
 });
 
 describe('projection recoveryKind and transcript error reason preservation', () => {
-  it('preserves recoveryKind and errorReason in normalizeInputProjection', () => {
+  it('preserves recoveryKind, errorReason, and errorInstanceId in normalizeInputProjection', () => {
     expect(
       normalizeInputProjection({
         pendingQueue: [{ clientId: 'cid-1', text: 'hi' }],
         error: 'LAZY_CREATE_FAILED: pi rpc timeout after 15000ms: switch_session',
         errorReason: 'request_budget_exceeded',
+        errorInstanceId: '  inst-1  ',
         recovery: { kind: 'queue-head', clientId: 'cid-1' },
       }),
     ).toMatchObject({
       recoveryKind: 'queue-head',
       recoveryClientId: 'cid-1',
       errorReason: 'request_budget_exceeded',
+      errorInstanceId: 'inst-1',
     });
     expect(
       normalizeInputProjection({
@@ -267,11 +299,13 @@ describe('projection recoveryKind and transcript error reason preservation', () 
     const withoutExtras = normalizeInputProjection({
       pendingQueue: [],
       errorReason: '   ',
+      errorInstanceId: '   ',
       recovery: { kind: 'unknown', clientId: 'cid-3' },
     });
     expect(withoutExtras).not.toHaveProperty('recoveryKind');
     expect(withoutExtras).not.toHaveProperty('recoveryClientId');
     expect(withoutExtras).not.toHaveProperty('errorReason');
+    expect(withoutExtras).not.toHaveProperty('errorInstanceId');
   });
 
   it('preserves reason when flattening and building transcript error items', () => {

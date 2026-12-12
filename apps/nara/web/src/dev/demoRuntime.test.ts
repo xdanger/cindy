@@ -421,8 +421,10 @@ describe('demoRuntime', () => {
         pendingQueue: [],
         queuePaused: true,
         error: 'Rate limit',
+        errorReason: 'provider-safety-refusal',
         errorRetryText: 'Retry prompt',
         errorPersistId: 'err-1',
+        errorInstanceId: 'inst-1',
         autoResumePending: { recoveryAction: 'retry', attempt: 1, maxAttempts: 3 },
         recovery: {
           kind: 'active-turn',
@@ -467,6 +469,9 @@ describe('demoRuntime', () => {
         queueSnapshot: { host: 'demo', sequence: 11 },
       });
       expect(retried?.pendingQueue[0]?.clientId).not.toBe('c-1');
+      expect(retried).not.toHaveProperty('errorReason');
+      expect(retried).not.toHaveProperty('errorInstanceId');
+      expect(retried).not.toHaveProperty('errorPersistId');
       expect(retried).not.toHaveProperty('tailRecovery');
       expect(retried).not.toHaveProperty('autoResumeRecovery');
 
@@ -475,7 +480,9 @@ describe('demoRuntime', () => {
         pendingQueue: [],
         queuePaused: true,
         error: 'Configuration required',
+        errorReason: 'provider-safety-refusal',
         errorRetryText: null,
+        errorInstanceId: 'inst-2',
         autoResumePending: { recoveryAction: 'retry', attempt: 2, maxAttempts: 3 },
         usageLimitWait: { resumeAt: Date.now() + 60_000 },
         networkRecoveryWait: { expiresAt: Date.now() + 60_000, reason: 'network' },
@@ -498,6 +505,8 @@ describe('demoRuntime', () => {
         queuePaused: true,
         queueSnapshot: { host: 'demo', sequence: 13 },
       });
+      expect(cleared).not.toHaveProperty('errorReason');
+      expect(cleared).not.toHaveProperty('errorInstanceId');
       expect(cleared).not.toHaveProperty('tailRecovery');
       expect(cleared).not.toHaveProperty('autoResumeRecovery');
       expect(cleared).not.toHaveProperty('usageLimitWait');

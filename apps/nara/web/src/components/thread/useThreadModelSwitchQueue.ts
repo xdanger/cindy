@@ -25,6 +25,7 @@ import {
   resolveSelectedModel,
   type FallbackModelDisplay,
   type ModelPickerCatalog,
+  type ModelPickerSources,
   type ModelSelectionState,
   type ThreadModelRoute,
 } from '../../modelPicker';
@@ -37,11 +38,13 @@ import {
 } from '../../permissionMode';
 import { CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE } from '../../runtimeErrorCodes';
 import type {
+  AuthoritativeThreadModelRoute,
   SwitchThreadModelPayload,
   SwitchThreadModelResult,
   ThreadModelSwitchIntent,
   UnifiedThread,
 } from '../../types';
+import type { SafetyRefusalModelRoute } from '../../safetyRefusalModel';
 import { useRunnerModelCatalog } from '../../useRunnerModelCatalog';
 import { useRecordRunnerModelNames } from '../useRecordRunnerModelNames';
 import { formatErrorMessage } from './types';
@@ -59,6 +62,16 @@ interface QueuedModelSwitch {
   catalog: ModelPickerCatalog;
 }
 
+export type ModelSwitchSettleOutcome = 'succeeded' | 'option' | 'noop' | 'failed';
+
+export interface ModelSwitchSucceededMeta {
+  hostPatchedDuringSwitch?: boolean;
+  deferred?: boolean;
+  route?: SafetyRefusalModelRoute;
+  authoritativeRoute?: AuthoritativeThreadModelRoute;
+  catalogSources?: ModelPickerSources;
+}
+
 export interface UseThreadModelSwitchQueueParams {
   accountScope: string;
   activeThread: UnifiedThread;
@@ -74,6 +87,18 @@ export interface UseThreadModelSwitchQueueParams {
     threadId: string,
     payload: SwitchThreadModelPayload,
   ) => Promise<SwitchThreadModelResult>;
+  onModelSwitchSucceeded?: (
+    threadId: string,
+    modelId: string,
+    meta?: ModelSwitchSucceededMeta,
+  ) => void;
+  onModelSwitchSettled?: (
+    threadId: string,
+    outcome: ModelSwitchSettleOutcome,
+    modelId?: string,
+    route?: SafetyRefusalModelRoute,
+    catalogSources?: ModelPickerSources,
+  ) => void;
   onSetPermissionMode?: (threadId: string, mode: SharedPermissionMode) => Promise<void>;
   setSendError: Dispatch<SetStateAction<string | null>>;
   tRef: MutableRefObject<(key: MessageKey) => string>;
@@ -138,6 +163,8 @@ export function useThreadModelSwitchQueue({
   defaultPermissionMode,
   modelSwitchIntent,
   onSwitchModel,
+  onModelSwitchSucceeded,
+  onModelSwitchSettled,
   onSetPermissionMode,
   setSendError,
   tRef,
@@ -166,6 +193,10 @@ export function useThreadModelSwitchQueue({
   const queuedModelSwitchesRef = useRef<Map<string, QueuedModelSwitch>>(new Map());
   const onSwitchModelRef = useRef(onSwitchModel);
   onSwitchModelRef.current = onSwitchModel;
+  const onModelSwitchSucceededRef = useRef(onModelSwitchSucceeded);
+  onModelSwitchSucceededRef.current = onModelSwitchSucceeded;
+  const onModelSwitchSettledRef = useRef(onModelSwitchSettled);
+  onModelSwitchSettledRef.current = onModelSwitchSettled;
 
   const isReviewThread = activeThread.source === 'review';
   const isSshCodexThread =
@@ -379,6 +410,10 @@ export function useThreadModelSwitchQueue({
     if (!queued) return;
     queuedModelSwitchesRef.current.delete(targetThreadId);
     if (!mountedRef.current) return;
+    let outcome: ModelSwitchSettleOutcome = 'failed';
+    let settledModelId: string | undefined;
+    let settledRoute: SafetyRefusalModelRoute | undefined;
+    const settledCatalogSources = queued.catalog.aliasSources ?? queued.catalog.sources;
     try {
       const resolved = resolveSelectedModel(queued.selection, queued.catalog);
       const switchFn = onSwitchModelRef.current;
@@ -386,15 +421,41 @@ export function useThreadModelSwitchQueue({
       inFlightModelSwitchThreadsRef.current.add(targetThreadId);
       setThreadFlag(setSwitchingModelThreads, targetThreadId, true);
       if (activeThreadIdRef.current === targetThreadId) setSendError(null);
+      const wireModel = resolved.harness.wireModelId || resolved.item.modelId;
+      const switchedRoute: SafetyRefusalModelRoute = {
+        providerId: resolved.item.providerId || null,
+        agentDeviceId: resolved.item.agentDeviceId ?? null,
+        agentKind: resolved.harness.id,
+      };
+      settledModelId = wireModel;
+      settledRoute = switchedRoute;
       const fastMode = resolved.item.kind === 'plugin' ? false : resolved.speed;
       const res = await switchFn(targetThreadId, {
         targetAgentKind: resolved.harness.id,
-        model: resolved.harness.wireModelId || resolved.item.modelId,
+        model: wireModel,
         providerId: resolved.item.providerId || null,
         agentDeviceId: resolved.item.agentDeviceId ?? null,
         effort: resolved.effort || null,
         fastMode,
       });
+      if (res.superseded || res.intent?.preparation === 'failed') {
+        outcome = 'failed';
+      } else if (res.kind === 'set-model' || res.kind === 'switch-agent') {
+        outcome = 'succeeded';
+        if (mountedRef.current) {
+          onModelSwitchSucceededRef.current?.(targetThreadId, wireModel, {
+            hostPatchedDuringSwitch: res.hostPatchedDuringSwitch === true,
+            deferred: res.deferred === true,
+            route: switchedRoute,
+            authoritativeRoute: res.authoritativeRoute,
+            catalogSources: settledCatalogSources,
+          });
+        }
+      } else if (res.kind === 'set-effort' || res.kind === 'set-fast-mode') {
+        outcome = 'option';
+      } else {
+        outcome = 'noop';
+      }
       if (!res.superseded && queued.executorId) {
         const effectiveSelection: ModelSelectionState = {
           itemId: resolved.item.id,
@@ -410,6 +471,7 @@ export function useThreadModelSwitchQueue({
         });
       }
     } catch (err) {
+      outcome = 'failed';
       if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
         const errCode = (err as { code?: unknown } | null)?.code;
         setSendError(
@@ -422,6 +484,13 @@ export function useThreadModelSwitchQueue({
       inFlightModelSwitchThreadsRef.current.delete(targetThreadId);
       if (mountedRef.current && !queuedModelSwitchesRef.current.has(targetThreadId)) {
         clearThreadModelSwitchUi(targetThreadId);
+        onModelSwitchSettledRef.current?.(
+          targetThreadId,
+          outcome,
+          settledModelId,
+          settledRoute,
+          settledCatalogSources,
+        );
         if (queuedPermissionSwitchesRef.current.has(targetThreadId)) {
           void switchQueue.enqueueLatest(targetThreadId, () => runSwitchesRef.current.permission(targetThreadId));
         }
@@ -564,6 +633,13 @@ export function useThreadModelSwitchQueue({
     ],
   );
 
+  const hasPendingModelSwitch = useCallback(
+    (threadId: string) =>
+      inFlightModelSwitchThreadsRef.current.has(threadId) ||
+      queuedModelSwitchesRef.current.has(threadId),
+    [],
+  );
+
   return {
     modelPickerOpen,
     setModelPickerOpen,
@@ -572,6 +648,7 @@ export function useThreadModelSwitchQueue({
     inFlightModelSwitchThreadsRef,
     inFlightPermissionSwitchThreadsRef,
     queuedPermissionSwitchesRef,
+    hasPendingModelSwitch,
     isReviewThread,
     isSshCodexThread,
     switchingModel,

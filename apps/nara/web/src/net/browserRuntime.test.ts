@@ -6879,6 +6879,205 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt.dispose();
     });
 
+    it('includes authoritativeRoute when a host patch updates the model during switchThreadModel', async () => {
+      const rt = new BrowserNaraRuntime();
+      const intern = rt.state as unknown as {
+        controller: { invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown> };
+        threadMessagesMemCache: Map<string, { session: Record<string, unknown>; messages: unknown[] }>;
+        recordSessionModelFields: (
+          threadId: string,
+          patch: Record<string, unknown>,
+          opts?: { fromHost?: boolean },
+        ) => void;
+      };
+      intern.threadMessagesMemCache.set('dev-1::s-auth-route', {
+        session: {
+          id: 's-auth-route',
+          agentKind: 'codex',
+          model: 'gpt-5.4',
+          providerId: 'openai',
+        },
+        messages: [],
+      });
+      vi.spyOn(intern.controller, 'invoke').mockImplementation(async () => {
+        intern.recordSessionModelFields(
+          'dev-1::s-auth-route',
+          {
+            agentKind: 'codex',
+            model: 'gpt-5.3-codex',
+            providerId: 'openai',
+            agentDeviceId: null,
+          },
+          { fromHost: true },
+        );
+        return { deferred: false };
+      });
+
+      const res = await rt.switchThreadModel('dev-1::s-auth-route', {
+        targetAgentKind: 'codex',
+        model: 'gpt-5.3-codex',
+        providerId: 'openai',
+      });
+      expect(res).toEqual({
+        deferred: false,
+        hostPatchedDuringSwitch: true,
+        authoritativeRoute: {
+          model: 'gpt-5.3-codex',
+          providerId: 'openai',
+          agentDeviceId: null,
+          agentKind: 'codex',
+        },
+        kind: 'set-model',
+        intent: null,
+      });
+
+      rt.dispose();
+    });
+
+    it('does not misclassify stale read field-version sync during switchThreadModel as a host route patch', async () => {
+      const rt = new BrowserNaraRuntime();
+      const intern = rt.state as unknown as {
+        controller: { invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown> };
+        threadMessagesMemCache: Map<string, { session: Record<string, unknown>; messages: unknown[] }>;
+        sessionModelMutationSeq: Map<string, number>;
+        sessionModelFieldVersions: Map<string, Map<string, { version: number; value: unknown }>>;
+        recordSessionModelFields: (
+          threadId: string,
+          patch: Record<string, unknown>,
+          opts?: { fromHost?: boolean },
+        ) => void;
+        syncSessionModelFieldsFromRead: (
+          threadId: string,
+          snapshot: Record<string, unknown> | null,
+          startModelMutationSeq: number,
+        ) => void;
+      };
+      const threadId = 'dev-1::s-stale-read';
+      intern.threadMessagesMemCache.set(threadId, {
+        session: {
+          id: 's-stale-read',
+          agentKind: 'cc',
+          model: 'claude-sonnet-5',
+          providerId: 'anthropic',
+          permissionMode: 'ask',
+        },
+        messages: [],
+      });
+      intern.recordSessionModelFields(
+        threadId,
+        { agentKind: 'cc', model: 'claude-sonnet-5', providerId: 'anthropic' },
+        { fromHost: true },
+      );
+      intern.recordSessionModelFields(
+        threadId,
+        { permissionMode: 'bypassPermissions' },
+        { fromHost: true },
+      );
+      expect(intern.sessionModelFieldVersions.get(threadId)?.get('model')?.version).toBe(1);
+      expect(intern.sessionModelFieldVersions.get(threadId)?.get('permissionMode')?.version).toBe(2);
+      const readStartSeq = intern.sessionModelMutationSeq.get(threadId) ?? 0;
+      expect(readStartSeq).toBe(2);
+
+      let modelVersionDuringSwitch = 0;
+      vi.spyOn(intern.controller, 'invoke').mockImplementation(async () => {
+        intern.syncSessionModelFieldsFromRead(
+          threadId,
+          {
+            agentKind: 'cc',
+            model: 'claude-sonnet-5',
+            providerId: 'anthropic',
+            permissionMode: 'bypassPermissions',
+          },
+          readStartSeq,
+        );
+        modelVersionDuringSwitch =
+          intern.sessionModelFieldVersions.get(threadId)?.get('model')?.version ?? 0;
+        return { deferred: false };
+      });
+
+      const res = await rt.switchThreadModel(threadId, {
+        targetAgentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+      });
+      expect(modelVersionDuringSwitch).toBe(2);
+      expect(res).toEqual({
+        deferred: false,
+        hostPatchedDuringSwitch: false,
+        kind: 'set-model',
+        intent: null,
+      });
+      expect(res.authoritativeRoute).toBeUndefined();
+      expect(intern.threadMessagesMemCache.get(threadId)?.session.model).toBe('claude-opus-5-5');
+      expect(intern.sessionModelFieldVersions.get(threadId)?.get('model')?.value).toBe(
+        'claude-opus-5-5',
+      );
+
+      rt.dispose();
+    });
+
+    it('preserves newer host effort and fastMode updates when committing a model switch locally', async () => {
+      const rt = new BrowserNaraRuntime();
+      const intern = rt.state as unknown as {
+        controller: { invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown> };
+        threadMessagesMemCache: Map<string, { session: Record<string, unknown>; messages: unknown[] }>;
+        sessionModelFieldVersions: Map<string, Map<string, { version: number; value: unknown }>>;
+        recordSessionModelFields: (
+          threadId: string,
+          patch: Record<string, unknown>,
+          opts?: { fromHost?: boolean },
+        ) => void;
+      };
+      const threadId = 'dev-1::s-host-options';
+      intern.threadMessagesMemCache.set(threadId, {
+        session: {
+          id: 's-host-options',
+          agentKind: 'cc',
+          model: 'claude-sonnet-5',
+          providerId: 'anthropic',
+          effort: 'medium',
+          fastMode: false,
+        },
+        messages: [],
+      });
+      vi.spyOn(intern.controller, 'invoke').mockImplementation(async () => {
+        intern.recordSessionModelFields(
+          threadId,
+          { effort: 'high', fastMode: true },
+          { fromHost: true },
+        );
+        const cached = intern.threadMessagesMemCache.get(threadId);
+        if (cached) {
+          cached.session = { ...cached.session, effort: 'high', fastMode: true };
+        }
+        return { deferred: false };
+      });
+
+      const res = await rt.switchThreadModel(threadId, {
+        targetAgentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+        effort: 'medium',
+        fastMode: false,
+      });
+      expect(res).toEqual({
+        deferred: false,
+        hostPatchedDuringSwitch: false,
+        kind: 'set-model',
+        intent: null,
+      });
+      expect(res.authoritativeRoute).toBeUndefined();
+      expect(intern.threadMessagesMemCache.get(threadId)?.session).toMatchObject({
+        model: 'claude-opus-5-5',
+        effort: 'high',
+        fastMode: true,
+      });
+      expect(intern.sessionModelFieldVersions.get(threadId)?.get('effort')?.value).toBe('high');
+      expect(intern.sessionModelFieldVersions.get(threadId)?.get('fastMode')?.value).toBe(true);
+
+      rt.dispose();
+    });
+
     // Test value:
     // - Production entry & observable result: `BrowserNaraRuntime.logout()` and single-tab definitive session rejection (401/403 refresh failure) purge account-scoped saved project filters while keeping browser-wide filter preferences intact.
     // - Rule basis: Account-scoped data isolation on sign-out (`docs/dev-rules/engineering-conventions.md` §8.4).

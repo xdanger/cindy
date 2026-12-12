@@ -54,6 +54,8 @@ export function useActiveThreadCommands({
     applySessionModelFieldsToThread,
     modelSwitchIntentsByThreadRef,
     modelIntentRevisionRef,
+    getThreadModelIntentRev,
+    bumpThreadModelIntentRev,
     clearAwaitingTurnStart,
     armAwaitingTurnStart,
     loadMessagesForThread,
@@ -115,10 +117,19 @@ export function useActiveThreadCommands({
           : null) ??
         (activeThread?.id === targetId ? activeThread : undefined);
       const startPatchRev = getSessionModelPatchRev(targetId);
+      const startRouteRevs = {
+        model: getSessionModelFieldRev(targetId, 'model'),
+        providerId: getSessionModelFieldRev(targetId, 'providerId'),
+        agentDeviceId: getSessionModelFieldRev(targetId, 'agentDeviceId'),
+        agentKind: getSessionModelFieldRev(targetId, 'agentKind'),
+      };
+      const startEffortRev = getSessionModelFieldRev(targetId, 'effort');
+      const startFastModeRev = getSessionModelFieldRev(targetId, 'fastMode');
       const isActiveAtStart = store.getTargetThreadId() === targetId;
-      const startIntentRev = isActiveAtStart
-        ? ++modelIntentRevisionRef.current
-        : modelIntentRevisionRef.current;
+      const startThreadIntentRev = bumpThreadModelIntentRev(targetId);
+      if (isActiveAtStart) {
+        modelIntentRevisionRef.current += 1;
+      }
       const pendingIntent =
         modelSwitchIntentsByThreadRef.current.get(targetId) ??
         (isActiveAtStart ? store.getSnapshot().modelSwitchIntent : null);
@@ -129,16 +140,25 @@ export function useActiveThreadCommands({
       if (res.superseded) {
         return res;
       }
-      modelSwitchIntentsByThreadRef.current.set(targetId, res.intent);
-      if (
-        store.getTargetThreadId() === targetId &&
-        (!isActiveAtStart || modelIntentRevisionRef.current === startIntentRev)
-      ) {
-        store.patch({ modelSwitchIntent: res.intent });
+      const activeTarget = store.getTargetThreadId() === targetId;
+      const newerIntentForTarget = getThreadModelIntentRev(targetId) !== startThreadIntentRev;
+      if (!newerIntentForTarget) {
+        modelSwitchIntentsByThreadRef.current.set(targetId, res.intent);
+        if (activeTarget) {
+          modelIntentRevisionRef.current += 1;
+          store.patch({ modelSwitchIntent: res.intent });
+        }
       }
+      const localPatchChanged = getSessionModelPatchRev(targetId) !== startPatchRev;
+      const localRoutePatchChanged =
+        getSessionModelFieldRev(targetId, 'model') !== startRouteRevs.model ||
+        getSessionModelFieldRev(targetId, 'providerId') !== startRouteRevs.providerId ||
+        getSessionModelFieldRev(targetId, 'agentDeviceId') !== startRouteRevs.agentDeviceId ||
+        getSessionModelFieldRev(targetId, 'agentKind') !== startRouteRevs.agentKind;
+      const isModelOrAgentSwitch = res.kind === 'set-model' || res.kind === 'switch-agent';
       const hostAlreadyPatched =
         res.hostPatchedDuringSwitch === true ||
-        getSessionModelPatchRev(targetId) !== startPatchRev;
+        (isModelOrAgentSwitch ? localRoutePatchChanged : localPatchChanged);
       if (!res.deferred && res.kind !== 'noop' && !hostAlreadyPatched) {
         applySessionModelFieldsToThread(
           targetId,
@@ -155,19 +175,105 @@ export function useActiveThreadCommands({
                     ...(res.kind === 'switch-agent' && payload.agentDeviceId !== undefined
                       ? { agentDeviceId: payload.agentDeviceId }
                       : {}),
-                    effort: payload.effort ?? null,
-                    fastMode: payload.fastMode ?? false,
+                    ...(getSessionModelFieldRev(targetId, 'effort') === startEffortRev
+                      ? { effort: payload.effort ?? null }
+                      : {}),
+                    ...(getSessionModelFieldRev(targetId, 'fastMode') === startFastModeRev
+                      ? { fastMode: payload.fastMode ?? false }
+                      : {}),
                   }),
           },
           { authoritative: true },
         );
       }
-      return res;
+      const latestThread =
+        (shared.activeThreadRef.current?.id === targetId ? shared.activeThreadRef.current : null) ??
+        shared.threadsRef.current.find((item) => item.id === targetId) ??
+        (shared.deepLinkThreadRef.current?.id === targetId
+          ? shared.deepLinkThreadRef.current
+          : null);
+      if (isModelOrAgentSwitch && newerIntentForTarget) {
+        const latestIntent =
+          (activeTarget ? store.getSnapshot().modelSwitchIntent : null) ??
+          (modelSwitchIntentsByThreadRef.current.has(targetId)
+            ? (modelSwitchIntentsByThreadRef.current.get(targetId) ?? null)
+            : null);
+        if (latestIntent?.preparation === 'failed') {
+          return { ...res, superseded: true, intent: latestIntent };
+        }
+        if (latestIntent) {
+          return {
+            ...res,
+            hostPatchedDuringSwitch: true,
+            authoritativeRoute: {
+              model: latestIntent.model,
+              providerId: latestIntent.providerId ?? null,
+              agentDeviceId:
+                latestIntent.agentDeviceId !== undefined
+                  ? latestIntent.agentDeviceId
+                  : (latestThread?.agentDeviceId ?? null),
+              agentKind: latestIntent.targetAgentKind,
+            },
+          };
+        }
+        if (res.deferred) {
+          const authoritativeRoute = latestThread
+            ? {
+                model: latestThread.model ?? null,
+                providerId: latestThread.providerId ?? null,
+                agentDeviceId: latestThread.agentDeviceId ?? null,
+                agentKind: latestThread.agentKind ?? null,
+              }
+            : res.authoritativeRoute;
+          return {
+            ...res,
+            hostPatchedDuringSwitch: true,
+            ...(authoritativeRoute ? { authoritativeRoute } : {}),
+          };
+        }
+      }
+      if (res.deferred && isModelOrAgentSwitch) {
+        if (res.hostPatchedDuringSwitch && res.intent && res.intent.preparation !== 'failed') {
+          return {
+            ...res,
+            authoritativeRoute: {
+              model: res.intent.model,
+              providerId: res.intent.providerId ?? null,
+              agentDeviceId:
+                res.intent.agentDeviceId !== undefined
+                  ? res.intent.agentDeviceId
+                  : (latestThread?.agentDeviceId ?? null),
+              agentKind: res.intent.targetAgentKind,
+            },
+          };
+        }
+        return res;
+      }
+      if (!hostAlreadyPatched || !isModelOrAgentSwitch) {
+        return res;
+      }
+      const authoritativeRoute =
+        localRoutePatchChanged && latestThread
+          ? {
+              model: latestThread.model ?? null,
+              providerId: latestThread.providerId ?? null,
+              agentDeviceId: latestThread.agentDeviceId ?? null,
+              agentKind: latestThread.agentKind ?? null,
+            }
+          : res.authoritativeRoute;
+      return {
+        ...res,
+        hostPatchedDuringSwitch: true,
+        ...(authoritativeRoute ? { authoritativeRoute } : {}),
+      };
     },
     [
       activeThread,
       applySessionModelFieldsToThread,
+      bumpThreadModelIntentRev,
+      getSessionModelFieldRev,
       getSessionModelPatchRev,
+      getThreadModelIntentRev,
       modelIntentRevisionRef,
       modelSwitchIntentsByThreadRef,
       shared.activeThreadRef,

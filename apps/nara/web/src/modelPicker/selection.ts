@@ -339,5 +339,8 @@ export function filterCatalogForThread(
     hasPrimarySplit: primaryItems.length > 0,
     availableAgents: catalog.availableAgents.filter((a) => a.id === committedHarness),
     ...(catalog.sources ? { sources: { base: catalog.sources.base, others: [] } } : {}),
+    ...(catalog.aliasSources
+      ? { aliasSources: { base: catalog.aliasSources.base, others: [] } }
+      : {}),
   };
 }

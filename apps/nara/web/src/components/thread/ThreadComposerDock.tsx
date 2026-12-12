@@ -6,6 +6,7 @@ import type {
 } from 'react';
 import {
   AlertCircle,
+  ArrowRightLeft,
   ArrowUp,
   ArrowUpRight,
   FileText,
@@ -63,6 +64,7 @@ import { Spinner } from '../Spinner';
 import { ThreadQueuedInputsStrip, type QueueMoveController } from './ThreadQueueStrip';
 import { formatErrorMessage } from './types';
 import type { useQueuedItemEditor } from './useQueuedItemEditor';
+import type { SafetyRefusalRecoveryState } from './useSafetyRefusalRecovery';
 import type { useThreadDraftBridge } from './useThreadDraftBridge';
 import type { useThreadModelSwitchQueue } from './useThreadModelSwitchQueue';
 
@@ -102,6 +104,15 @@ export interface ThreadComposerDockProps {
   inputProjection: ThreadInputProjection | null;
   autoContinueWait: ReturnType<typeof useAutoContinueWait>;
   inputErrorText: string;
+  safetyRefusal: Pick<
+    SafetyRefusalRecoveryState,
+    | 'needsModelSwitch'
+    | 'canSwitchModelAndRetry'
+    | 'retrying'
+    | 'onSwitchModelAndRetry'
+    | 'disarmAutoRetry'
+    | 'onRetryInputError'
+  >;
   onCancelAutoContinue?: () => Promise<void>;
   onRetryInputError?: (
     confirmedRecoveryClientId: string | null,
@@ -292,6 +303,7 @@ export function ThreadComposerDock({
   inputProjection,
   autoContinueWait,
   inputErrorText,
+  safetyRefusal,
   onCancelAutoContinue,
   onRetryInputError,
   onClearInputError,
@@ -489,11 +501,9 @@ export function ThreadComposerDock({
         )}
         {inputProjection?.error && (
           <div
-            className={
-              autoContinueWait
-                ? 'nara-msg-error nara-input-error-bar is-auto-continue'
-                : 'nara-msg-error nara-input-error-bar'
-            }
+            className={`nara-msg-error nara-input-error-bar${
+              autoContinueWait ? ' is-auto-continue' : ''
+            }${safetyRefusal.canSwitchModelAndRetry ? ' has-pill-action' : ''}`}
             role={autoContinueWait ? 'status' : 'alert'}
             data-auto-continue={autoContinueWait?.kind}
           >
@@ -524,34 +534,42 @@ export function ThreadComposerDock({
                   <TimerOff size={13} />
                 </button>
               )}
-              {Boolean(inputProjection.errorRetryText) && onRetryInputError && acceptsInput && (
+              {safetyRefusal.canSwitchModelAndRetry && (
                 <button
                   type="button"
-                  className="nara-input-icon-btn"
-                  title={t('thread.inputRetry')}
-                  aria-label={t('thread.inputRetry')}
-                  onClick={() => {
-                    const confirmedRecoveryClientId = inputProjection.recoveryClientId ?? null;
-                    const expectedTailRecoveryId = inputProjection.tailRecovery?.id;
-                    void onRetryInputError(confirmedRecoveryClientId, expectedTailRecoveryId).catch(
-                      (err) => {
-                        const code =
-                          err && typeof err === 'object'
-                            ? (err as { code?: unknown }).code
-                            : undefined;
-                        const message = formatErrorMessage(err);
-                        setSendError(
-                          code === 'UNKNOWN_RPC' || /Unknown cross-tab RPC method/i.test(message)
-                            ? t('account.signOutReloadOtherTabs')
-                            : message,
-                        );
-                      },
-                    );
-                  }}
+                  className={`nara-input-error-pill${
+                    switchingModel || safetyRefusal.retrying ? ' is-busy' : ''
+                  }`}
+                  disabled={switchingModel || safetyRefusal.retrying}
+                  onClick={safetyRefusal.onSwitchModelAndRetry}
                 >
-                  <RotateCcw size={13} />
+                  <ArrowRightLeft size={12} aria-hidden="true" />
+                  <span>{t('thread.switchModelAndRetry')}</span>
                 </button>
               )}
+              {!safetyRefusal.needsModelSwitch &&
+                Boolean(inputProjection.errorRetryText) &&
+                onRetryInputError &&
+                acceptsInput && (
+                  <button
+                    type="button"
+                    className={`nara-input-icon-btn${safetyRefusal.retrying ? ' is-retrying' : ''}`}
+                    disabled={
+                      switchingModel || Boolean(optimisticModelSelection) || safetyRefusal.retrying
+                    }
+                    aria-busy={safetyRefusal.retrying || undefined}
+                    title={t('thread.inputRetry')}
+                    aria-label={t('thread.inputRetry')}
+                    onClick={() => {
+                      safetyRefusal.onRetryInputError(
+                        inputProjection.recoveryClientId ?? null,
+                        inputProjection.tailRecovery?.id,
+                      );
+                    }}
+                  >
+                    <RotateCcw size={13} />
+                  </button>
+                )}
               {onClearInputError && activeThread.executorOnline && (
                 <button
                   type="button"
@@ -559,6 +577,7 @@ export function ThreadComposerDock({
                   title={t('thread.inputDismiss')}
                   aria-label={t('thread.inputDismiss')}
                   onClick={() => {
+                    safetyRefusal.disarmAutoRetry();
                     const expectedTailRecoveryId = inputProjection.tailRecovery?.id;
                     void onClearInputError(expectedTailRecoveryId).catch((err) => {
                       const code =

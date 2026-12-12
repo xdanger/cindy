@@ -513,4 +513,422 @@ describe('useActiveThreadCommands retry guard', () => {
     });
     expect(armAwaitingTurnStart).toHaveBeenCalledWith(threadId);
   });
+
+  it('returns the synchronously updated authoritativeRoute when a host patch arrives during handleSwitchModel', async () => {
+    const threadId = 'dev-1::s-switch-race';
+    const store = new ThreadSessionStore();
+    store.setThreadId(threadId);
+    const initialThread = {
+      id: threadId,
+      executorId: 'dev-1',
+      sessionId: 's-switch-race',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      agentDeviceId: null,
+    } as UnifiedThread;
+    let patchRev = 0;
+    const shared = {
+      activeThreadRef: { current: initialThread },
+      threadsRef: { current: [initialThread] },
+      deepLinkThreadRef: { current: null },
+    };
+    const applySessionModelFieldsToThread = vi.fn();
+    const fieldRevs = new Map<string, number>();
+    const bumpFieldRev = (field: string) => {
+      patchRev += 1;
+      fieldRevs.set(field, patchRev);
+    };
+    const getSessionModelFieldRev = (_id: string, field: string) => fieldRevs.get(field) ?? 0;
+    const threadIntentRevs = new Map<string, number>();
+    const getThreadModelIntentRev = (id: string) => threadIntentRevs.get(id) ?? 0;
+    const bumpThreadModelIntentRev = (id: string) => {
+      const next = (threadIntentRevs.get(id) ?? 0) + 1;
+      threadIntentRevs.set(id, next);
+      return next;
+    };
+    let latest!: ReturnType<typeof useActiveThreadCommands>;
+
+    function Harness() {
+      latest = useActiveThreadCommands({
+        activeThread: initialThread,
+        store,
+        shared: shared as never,
+        session: {
+          applySessionModelFieldsToThread,
+          getSessionModelPatchRev: () => patchRev,
+          getSessionModelFieldRev,
+          modelIntentRevisionRef: { current: 0 },
+          modelSwitchIntentsByThreadRef: { current: new Map() },
+          getThreadModelIntentRev,
+          bumpThreadModelIntentRev,
+        } as never,
+        sync: { scheduleThreadsSync: vi.fn() } as never,
+        pendingState: { pendingCreationsRef: { current: new Map() } } as never,
+        actions: { unarchiveAfterSend: {}, findLatestThread: vi.fn() } as never,
+        notificationTrackerRef: { current: {} as never },
+        unsentRetryTracker: {} as never,
+      });
+      return null;
+    }
+
+    act(() => {
+      root.render(<Harness />);
+    });
+
+    const switchSpy = vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      bumpFieldRev('model');
+      bumpFieldRev('providerId');
+      const patched = {
+        ...initialThread,
+        model: 'gpt-5.3-codex',
+        providerId: 'openai',
+      };
+      shared.activeThreadRef.current = patched;
+      shared.threadsRef.current = [patched];
+      return {
+        deferred: false,
+        hostPatchedDuringSwitch: false,
+        kind: 'set-model',
+        intent: null,
+      };
+    });
+
+    const res = await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'codex',
+      model: 'gpt-5.3-codex',
+      providerId: 'openai',
+    });
+
+    expect(switchSpy).toHaveBeenCalledTimes(1);
+    expect(applySessionModelFieldsToThread).not.toHaveBeenCalled();
+    expect(res).toEqual({
+      deferred: false,
+      hostPatchedDuringSwitch: true,
+      authoritativeRoute: {
+        model: 'gpt-5.3-codex',
+        providerId: 'openai',
+        agentDeviceId: null,
+        agentKind: 'codex',
+      },
+      kind: 'set-model',
+      intent: null,
+    });
+
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      bumpFieldRev('permissionMode');
+      return {
+        deferred: false,
+        hostPatchedDuringSwitch: false,
+        kind: 'set-model',
+        intent: null,
+      };
+    });
+
+    const unrelatedPatchRes = await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+    });
+    expect(unrelatedPatchRes).toEqual({
+      deferred: false,
+      hostPatchedDuringSwitch: false,
+      kind: 'set-model',
+      intent: null,
+    });
+    expect(applySessionModelFieldsToThread).toHaveBeenCalledTimes(1);
+
+    applySessionModelFieldsToThread.mockClear();
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      bumpFieldRev('effort');
+      bumpFieldRev('fastMode');
+      return {
+        deferred: false,
+        hostPatchedDuringSwitch: false,
+        kind: 'set-model',
+        intent: null,
+      };
+    });
+
+    const optionPatchRes = await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+      effort: 'medium',
+      fastMode: false,
+    });
+    expect(optionPatchRes).toEqual({
+      deferred: false,
+      hostPatchedDuringSwitch: false,
+      kind: 'set-model',
+      intent: null,
+    });
+    expect(applySessionModelFieldsToThread).toHaveBeenCalledTimes(1);
+    expect(applySessionModelFieldsToThread).toHaveBeenCalledWith(
+      threadId,
+      {
+        agentKind: 'codex',
+        model: 'gpt-5.5',
+        providerId: 'openai',
+      },
+      { authoritative: true },
+    );
+
+    applySessionModelFieldsToThread.mockClear();
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      bumpFieldRev('effort');
+      return {
+        deferred: false,
+        hostPatchedDuringSwitch: false,
+        kind: 'set-model',
+        intent: null,
+      };
+    });
+
+    await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'codex',
+      model: 'gpt-5.6',
+      providerId: 'openai',
+      effort: 'low',
+      fastMode: true,
+    });
+    expect(applySessionModelFieldsToThread).toHaveBeenCalledWith(
+      threadId,
+      {
+        agentKind: 'codex',
+        model: 'gpt-5.6',
+        providerId: 'openai',
+        fastMode: true,
+      },
+      { authoritative: true },
+    );
+  });
+
+  it('reports authoritativeRoute or superseded when a newer host intent replaces or cancels a deferred switch', async () => {
+    const threadId = 'dev-1::s-deferred-race';
+    const store = new ThreadSessionStore();
+    store.setThreadId(threadId);
+    const initialThread = {
+      id: threadId,
+      executorId: 'dev-1',
+      sessionId: 's-deferred-race',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      agentDeviceId: null,
+    } as UnifiedThread;
+    const shared = {
+      activeThreadRef: { current: initialThread },
+      threadsRef: { current: [initialThread] },
+      deepLinkThreadRef: { current: null },
+    };
+    const modelIntentRevisionRef = { current: 0 };
+    const modelSwitchIntentsByThreadRef = {
+      current: new Map<string, ReturnType<typeof store.getSnapshot>['modelSwitchIntent']>(),
+    };
+    const threadIntentRevs = new Map<string, number>();
+    const getThreadModelIntentRev = (id: string) => threadIntentRevs.get(id) ?? 0;
+    const bumpThreadModelIntentRev = (id: string) => {
+      const next = (threadIntentRevs.get(id) ?? 0) + 1;
+      threadIntentRevs.set(id, next);
+      return next;
+    };
+    const applyHostIntent = (
+      targetId: string,
+      nextIntent: ReturnType<typeof store.getSnapshot>['modelSwitchIntent'],
+    ) => {
+      modelSwitchIntentsByThreadRef.current.set(targetId, nextIntent);
+      bumpThreadModelIntentRev(targetId);
+      modelIntentRevisionRef.current += 1;
+      if (store.getTargetThreadId() === targetId) {
+        store.patch({ modelSwitchIntent: nextIntent });
+      }
+    };
+    let latest!: ReturnType<typeof useActiveThreadCommands>;
+
+    function Harness() {
+      latest = useActiveThreadCommands({
+        activeThread: initialThread,
+        store,
+        shared: shared as never,
+        session: {
+          applySessionModelFieldsToThread: vi.fn(),
+          getSessionModelPatchRev: () => 0,
+          getSessionModelFieldRev: () => 0,
+          modelIntentRevisionRef,
+          modelSwitchIntentsByThreadRef,
+          getThreadModelIntentRev,
+          bumpThreadModelIntentRev,
+        } as never,
+        sync: { scheduleThreadsSync: vi.fn() } as never,
+        pendingState: { pendingCreationsRef: { current: new Map() } } as never,
+        actions: { unarchiveAfterSend: {}, findLatestThread: vi.fn() } as never,
+        notificationTrackerRef: { current: {} as never },
+        unsentRetryTracker: {} as never,
+      });
+      return null;
+    }
+
+    act(() => {
+      root.render(<Harness />);
+    });
+
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      applyHostIntent(threadId, null);
+      return {
+        deferred: true,
+        hostPatchedDuringSwitch: false,
+        kind: 'switch-agent',
+        intent: {
+          targetAgentKind: 'claude-code',
+          model: 'claude-sonnet-4-5',
+          providerId: 'anthropic',
+        },
+      };
+    });
+
+    const cancelledRes = await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      providerId: 'anthropic',
+    });
+    expect(cancelledRes).toEqual({
+      deferred: true,
+      hostPatchedDuringSwitch: true,
+      authoritativeRoute: {
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        agentDeviceId: null,
+        agentKind: 'codex',
+      },
+      kind: 'switch-agent',
+      intent: {
+        targetAgentKind: 'claude-code',
+        model: 'claude-sonnet-4-5',
+        providerId: 'anthropic',
+      },
+    });
+    expect(store.getSnapshot().modelSwitchIntent).toBeNull();
+
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      applyHostIntent(threadId, {
+        targetAgentKind: 'pi',
+        model: 'gemini-2.5-pro',
+        providerId: 'google',
+        preparation: 'failed',
+      });
+      return {
+        deferred: true,
+        hostPatchedDuringSwitch: false,
+        kind: 'switch-agent',
+        intent: {
+          targetAgentKind: 'claude-code',
+          model: 'claude-sonnet-4-5',
+          providerId: 'anthropic',
+        },
+      };
+    });
+
+    const failedRes = await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      providerId: 'anthropic',
+    });
+    expect(failedRes.superseded).toBe(true);
+    expect(failedRes.intent?.preparation).toBe('failed');
+
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      applyHostIntent(threadId, {
+        targetAgentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+      });
+      return {
+        deferred: false,
+        hostPatchedDuringSwitch: false,
+        kind: 'set-model',
+        intent: null,
+      };
+    });
+
+    const nonDeferredSuperseded = await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'codex',
+      model: 'gpt-5.3-codex',
+      providerId: 'openai',
+    });
+    expect(nonDeferredSuperseded).toEqual({
+      deferred: false,
+      hostPatchedDuringSwitch: true,
+      authoritativeRoute: {
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        agentDeviceId: null,
+        agentKind: 'codex',
+      },
+      kind: 'set-model',
+      intent: null,
+    });
+    expect(store.getSnapshot().modelSwitchIntent?.model).toBe('gpt-5.4');
+
+    const navigatedIntent = {
+      targetAgentKind: 'claude-code' as const,
+      model: 'claude-sonnet-4-5',
+      providerId: 'anthropic',
+    };
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      modelIntentRevisionRef.current += 1;
+      store.setThreadId('dev-1::s-other');
+      return {
+        deferred: true,
+        hostPatchedDuringSwitch: false,
+        kind: 'switch-agent',
+        intent: navigatedIntent,
+      };
+    });
+
+    await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      providerId: 'anthropic',
+    });
+    expect(modelSwitchIntentsByThreadRef.current.get(threadId)).toEqual(navigatedIntent);
+
+    store.setThreadId(threadId);
+    const returnedIntent = {
+      targetAgentKind: 'claude-code' as const,
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+    };
+    let readStartRevOnReturn = 0;
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      modelIntentRevisionRef.current += 1;
+      store.setThreadId('dev-1::s-other');
+      store.patch({ modelSwitchIntent: null });
+      modelIntentRevisionRef.current += 1;
+      store.setThreadId(threadId);
+      store.patch({ modelSwitchIntent: null });
+      readStartRevOnReturn = modelIntentRevisionRef.current;
+      return {
+        deferred: true,
+        hostPatchedDuringSwitch: false,
+        kind: 'switch-agent',
+        intent: returnedIntent,
+      };
+    });
+
+    const returnedRes = await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'claude-code',
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+    });
+    expect(returnedRes).toEqual({
+      deferred: true,
+      hostPatchedDuringSwitch: false,
+      kind: 'switch-agent',
+      intent: returnedIntent,
+    });
+    expect(store.getSnapshot().modelSwitchIntent).toEqual(returnedIntent);
+    expect(modelSwitchIntentsByThreadRef.current.get(threadId)).toEqual(returnedIntent);
+    expect(modelIntentRevisionRef.current).toBeGreaterThan(readStartRevOnReturn);
+  });
 });
