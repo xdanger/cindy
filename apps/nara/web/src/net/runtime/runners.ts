@@ -8,6 +8,7 @@ import {
 } from './constants';
 import { createRuntimeError, computeThreadsSnapshotFingerprint } from './helpers';
 import { translateRuntime } from '../../i18n/runtimeBridge';
+import { shouldOptimisticallyDropInteraction } from '../../interactionQuestionModel';
 import type { AuthRegion } from '@cindy/auth-client';
 import { recordRunnerMetaModelNames } from '../../modelNameCache';
 import { getDeviceListSnapshotMeta } from '../browserController';
@@ -585,11 +586,7 @@ export async function resolveInteraction(runtime: BrowserRuntimeContext, executo
   return runtime.runOrProxy('resolveInteraction', [executorId, requestId, decision], async () => {
     const sessionId = runtime.liveThreads.findSessionIdForInteraction(executorId, requestId);
     await runtime.controller.invoke(executorId, 'maker:resolve-interaction', [requestId, decision]);
-    const decisionKind =
-      decision && typeof decision === 'object' && !Array.isArray(decision)
-        ? (decision as { kind?: unknown }).kind
-        : undefined;
-    if (sessionId && decisionKind !== 'plugin_setup') {
+    if (sessionId && shouldOptimisticallyDropInteraction(decision)) {
       const dismissedData = {
         deviceId: executorId,
         channel: 'maker:interaction-dismissed',

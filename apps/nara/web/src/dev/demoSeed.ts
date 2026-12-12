@@ -878,6 +878,180 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
 
   addRecord({
     thread: {
+      id: 'runner-studio::sess-remote-cards',
+      sessionId: 'sess-remote-cards',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Remote confirmations: feedback, sign-in & plugin setup',
+      preview: 'Waiting for feedback confirmation, GitHub sign-in & plugin setup',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: true,
+      waitingOn: 'user',
+      pendingInteractionCount: 4,
+      createdAt: now - 90 * 60 * 1000,
+      updatedAt: now - 4 * 60 * 1000,
+    },
+    inTurn: false,
+    messages: [
+      {
+        id: 'm-rc-1',
+        role: 'user',
+        content: 'Draft a GitHub issue for the reconnect regression and finish connecting the GitHub plugin.',
+        createdAt: now - 25 * 60 * 1000,
+      },
+      {
+        id: 'm-rc-handoff-record',
+        clientId: 'input-handoff-result:req-handoff-prev',
+        role: 'user',
+        content:
+          '[UI_ACTION_TRIGGER][Input handoff ended] status=succeeded steps=2 origin=https://github.com/login answered_on="Cindy Web"',
+        createdAt: now - 12 * 60 * 1000,
+      },
+      {
+        id: 'm-rc-2',
+        role: 'assistant',
+        content:
+          'Prepared the public feedback draft, paused on the GitHub sign-in prompt, and queued the GitHub plugin setup steps below.',
+        createdAt: now - 4 * 60 * 1000,
+      },
+    ],
+    pendingInteractions: [
+      {
+        request: {
+          requestId: 'req-issue-demo-1',
+          kind: 'issue_confirm',
+          remoteConfirmSupported: true,
+          draft: {
+            title: 'Reconnect drops pending input handoff after network switch',
+            body: '### Summary\nWhen switching Wi-Fi networks mid-turn, the cached Device Link ticket triggers a 4001 close before the pending interaction resyncs.\n\n### Steps\n1. Start a session with an active remote card.\n2. Switch networks and wait for reconnect.\n\n## 相关日志\n```text\n[device-link] close=4001 retry=1\n```',
+            type: 'bug',
+          },
+          submissionIdentity: { kind: 'platform', login: 'cindy-bot' },
+          githubUserIdentity: { kind: 'github-user', login: 'alexchen' },
+          suggestedPublicName: 'Alex Chen',
+          env: {
+            appVersion: '0.18.0',
+            platform: 'darwin',
+            arch: 'arm64',
+            osVersion: '15.3',
+            harness: 'claude-code',
+            modelId: 'claude-opus-5-5',
+            region: 'global',
+          },
+        },
+      },
+      {
+        request: {
+          requestId: 'req-handoff-demo-1',
+          kind: 'input_handoff',
+          revision: 1,
+          phase: 'ready',
+          remoteInput: true,
+          liveView: true,
+          purpose: 'Sign in to GitHub',
+          note: 'Enter credentials or approve with the one-time device code.',
+          source: { app: 'Chrome', origin: 'https://github.com' },
+          deviceCode: {
+            code: 'WDJB-MJHT',
+            url: 'https://github.com/login/device',
+            origin: 'https://github.com',
+          },
+          controls: [
+            {
+              id: 'username',
+              kind: 'text',
+              label: 'Username or email',
+              contentType: 'email',
+              placeholder: 'alex@example.com',
+            },
+            {
+              id: 'password',
+              kind: 'text',
+              label: 'Password',
+              contentType: 'password',
+            },
+          ],
+        },
+      },
+      {
+        request: {
+          requestId: 'req-plugin-demo-1',
+          kind: 'plugin_setup',
+          revision: 1,
+          remoteOauth: true,
+          remoteSecret: true,
+          remoteConnection: true,
+          ghost: { id: 'github', name: 'GitHub' },
+          intro: 'Connect your GitHub account or configure an enterprise instance to run repository tools.',
+          steps: [
+            {
+              id: 'step-oauth',
+              title: 'Authorize GitHub account',
+              description: 'Sign in using a one-time device code in your browser.',
+              phase: 'pending',
+              action: { kind: 'oauth_connect', id: 'oauth_connect:github' },
+            },
+            {
+              id: 'step-secret',
+              title: 'Webhook signing secret',
+              description: 'Stored encrypted on MacBook Pro · Studio only.',
+              phase: 'pending',
+              action: {
+                kind: 'inline_form',
+                id: 'inline_form:webhook_secret',
+                form: {
+                  fields: [
+                    {
+                      label: 'Webhook secret',
+                      description: 'Used to verify incoming GitHub event signatures.',
+                      placeholder: 'whsec_…',
+                      maxLength: 256,
+                    },
+                  ],
+                },
+              },
+            },
+            {
+              id: 'step-conn',
+              title: 'GitHub Enterprise host',
+              description: 'Optional self-hosted instance connection.',
+              phase: 'pending',
+              action: {
+                kind: 'manage_connection',
+                id: 'manage_connection:connection:ghe',
+              },
+            },
+            {
+              id: 'step-desktop',
+              title: 'Local SSH agent bridge',
+              description: 'Requires local keychain confirmation on the host computer.',
+              phase: 'pending',
+              action: { kind: 'open_plugin_settings', id: 'open_plugin_settings:ssh' },
+            },
+          ],
+        },
+      },
+      {
+        request: {
+          requestId: 'req-rename-demo-1',
+          kind: 'rename_sessions_confirm',
+        },
+      },
+    ],
+  });
+
+  addRecord({
+    thread: {
       id: 'runner-linux::sess-question',
       sessionId: 'sess-question',
       executorId: 'runner-linux',

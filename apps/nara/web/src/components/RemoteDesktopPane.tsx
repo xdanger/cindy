@@ -88,7 +88,7 @@ function writeFlag(key: string, value: boolean): void {
   }
 }
 
-type KeptResume = { deviceId: string; resume: ViewerResume };
+type KeptResume = { deviceId: string; handoff?: string; resume: ViewerResume };
 
 function leaveKept(ref: MutableRefObject<KeptResume | null>): void {
   const kept = ref.current;
@@ -105,12 +105,14 @@ export function RemoteDesktopPane({
   online,
   active,
   linkDirect,
+  handoff,
 }: {
   deviceId: string;
   online: boolean;
   linkDirect: boolean;
   /** In front: a pane behind another one pauses the picture and lets go of the keys. */
   active: boolean;
+  handoff?: string;
 }) {
   const { t } = useI18n();
   const paneRef = useRef<HTMLDivElement>(null);
@@ -125,6 +127,8 @@ export function RemoteDesktopPane({
   onlineRef.current = online;
   const deviceIdRef = useRef(deviceId);
   deviceIdRef.current = deviceId;
+  const handoffRef = useRef(handoff);
+  handoffRef.current = handoff;
   const [pageShows, setPageShows] = useState(0);
   const resumeRef = useRef<KeptResume | null>(null);
   const [coarse, setCoarse] = useState(hasCoarsePointer);
@@ -169,7 +173,9 @@ export function RemoteDesktopPane({
   }, []);
 
   useEffect(() => {
-    if (resumeRef.current?.deviceId !== deviceId) leaveKept(resumeRef);
+    if (resumeRef.current?.deviceId !== deviceId || resumeRef.current?.handoff !== handoff) {
+      leaveKept(resumeRef);
+    }
     const root = rootRef.current;
     if (!root || !online) return;
     const resume = resumeRef.current?.resume;
@@ -186,6 +192,7 @@ export function RemoteDesktopPane({
         linkDirect: linkDirectRef.current,
         privacyScreen: readFlag(privacyScreenStorageKey(deviceId)) ?? true,
         resume,
+        ...(handoff ? { handoff } : {}),
       },
     );
     viewerRef.current = viewer;
@@ -269,13 +276,15 @@ export function RemoteDesktopPane({
       surfaceRef.current = null;
       surface.dispose();
       viewerRef.current = null;
-      const kept = viewer.dispose(onlineRef.current || deviceIdRef.current !== deviceId);
-      resumeRef.current = kept ? { deviceId, resume: kept } : null;
+      const kept = viewer.dispose(
+        onlineRef.current || deviceIdRef.current !== deviceId || handoffRef.current !== handoff,
+      );
+      resumeRef.current = kept ? { deviceId, handoff, resume: kept } : null;
       setState(null);
       setKeyboardOpen(false);
       setSticky([]);
     };
-  }, [deviceId, online, pageShows]);
+  }, [deviceId, handoff, online, pageShows]);
 
   useEffect(() => {
     let stayed: ReturnType<typeof setTimeout> | null = null;
@@ -358,7 +367,7 @@ export function RemoteDesktopPane({
     else void paneRef.current?.requestFullscreen?.().catch(() => {});
   };
 
-  const displays = state?.caps?.displays ?? [];
+  const displays = handoff ? [] : (state?.caps?.displays ?? []);
   const waiting = online && (!state || !state.ready || state.status === 'reconnecting');
   const notice = !online
     ? t('remoteDesktop.offline')

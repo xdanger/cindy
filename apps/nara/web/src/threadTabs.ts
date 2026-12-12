@@ -63,6 +63,48 @@ export const EMPTY_THREAD_TABS_STATE: ThreadTabsState = Object.freeze({
 
 const STORAGE_PREFIX = 'nara_thread_tabs_v2:';
 const MAX_PERSISTED_THREADS = 200;
+const REMOTE_DESKTOP_HANDOFF_TAB_PREFIX = 'remote-desktop:handoff:';
+const HANDOFF_REQUEST_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+export function parseRemoteDesktopHandoffTabId(tabId: string): string | null {
+  if (!tabId.startsWith(REMOTE_DESKTOP_HANDOFF_TAB_PREFIX)) return null;
+  const handoff = tabId.slice(REMOTE_DESKTOP_HANDOFF_TAB_PREFIX.length);
+  return HANDOFF_REQUEST_ID_RE.test(handoff) ? handoff : null;
+}
+
+export function createRemoteDesktopHandoffTab(
+  requestId: string,
+  title?: string,
+): ThreadFeatureTab | null {
+  if (!HANDOFF_REQUEST_ID_RE.test(requestId)) return null;
+  const cleanTitle = title?.trim();
+  return {
+    id: `${REMOTE_DESKTOP_HANDOFF_TAB_PREFIX}${requestId}`,
+    kind: 'remote-desktop',
+    ...(cleanTitle ? { title: cleanTitle } : {}),
+    params: { handoff: requestId },
+  };
+}
+
+export function resolveRemoteDesktopHandoffScope(
+  tab: ThreadFeatureTab,
+): { scoped: boolean; handoff?: string; valid: boolean } {
+  if (tab.kind !== 'remote-desktop') return { scoped: false, valid: true };
+  if (tab.id === 'remote-desktop') {
+    const paramHandoff = tab.params?.handoff;
+    if (paramHandoff === undefined) return { scoped: false, valid: true };
+    return HANDOFF_REQUEST_ID_RE.test(paramHandoff)
+      ? { scoped: true, handoff: paramHandoff, valid: true }
+      : { scoped: true, valid: false };
+  }
+  const fromId = parseRemoteDesktopHandoffTabId(tab.id);
+  if (!fromId) return { scoped: true, valid: false };
+  const fromParam = tab.params?.handoff;
+  if (fromParam !== undefined && fromParam !== fromId) {
+    return { scoped: true, valid: false };
+  }
+  return { scoped: true, handoff: fromId, valid: true };
+}
 
 export function isThreadFeatureTabKind(value: unknown): value is ThreadFeatureTabKind {
   return (
@@ -89,6 +131,10 @@ export function parseFeatureTabFromId(rawTabId: string): ThreadFeatureTab | null
     // A file tab's id does not say where its file is (see `fileTabForTarget`), so it cannot be
     // opened from the id alone: only a browser that already has the tab can show it.
     if (suffix && isThreadFeatureTabKind(kind) && kind !== 'file') {
+      if (kind === 'remote-desktop') {
+        const handoff = parseRemoteDesktopHandoffTabId(id);
+        return handoff ? { id, kind, params: { handoff } } : null;
+      }
       return { id, kind };
     }
   }
@@ -141,7 +187,14 @@ function normalizeFeatureTab(raw: unknown): ThreadFeatureTab | null {
     typeof candidate.title === 'string' && candidate.title.trim()
       ? candidate.title.trim()
       : undefined;
-  const params = sanitizeParams(candidate.params);
+  let params = sanitizeParams(candidate.params);
+
+  if (candidate.kind === 'remote-desktop' && id !== 'remote-desktop') {
+    const handoff = parseRemoteDesktopHandoffTabId(id);
+    if (!handoff) return null;
+    if (params?.handoff !== undefined && params.handoff !== handoff) return null;
+    params = { ...(params ?? {}), handoff };
+  }
 
   const tab: ThreadFeatureTab = { id, kind: candidate.kind };
   if (title !== undefined) tab.title = title;

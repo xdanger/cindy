@@ -1,9 +1,20 @@
 import type { ReactNode } from 'react';
-import { ChevronUp, FileText, FolderLock, HelpCircle, Shield } from 'lucide-react';
+import {
+  ChevronUp,
+  FileText,
+  FolderLock,
+  Globe2,
+  HelpCircle,
+  KeyRound,
+  Monitor,
+  Puzzle,
+  Shield,
+} from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
   askUserDraftStore,
   interactionSubmissionStore,
+  issueConfirmDraftStore,
   planReviewDraftStore,
   unwrapInteractionRequest,
 } from '../../interactionQuestionModel';
@@ -33,6 +44,9 @@ function hasCachedDraftForEntry(
   if (req.kind === 'plan_review') {
     const draft = planReviewDraftStore.get(threadId, req.requestId);
     return Boolean(draft && draft.feedback.trim().length > 0);
+  }
+  if (req.kind === 'issue_confirm') {
+    return issueConfirmDraftStore.get(threadId, req.requestId) !== null;
   }
   return false;
 }
@@ -97,6 +111,30 @@ export function CollapsedInteractionBar({
         : 'thread.interaction.ghostGrantTitle',
       { name },
     );
+  } else if (req.kind === 'issue_confirm') {
+    icon = <Globe2 size={14} />;
+    label =
+      req.remoteConfirmSupported === true
+        ? t('thread.interaction.issueTitle')
+        : t('thread.interaction.issueDesktopTitle');
+    summary = req.draft?.title?.trim() ?? '';
+  } else if (req.kind === 'input_handoff') {
+    icon = <KeyRound size={14} />;
+    label = req.purpose?.trim() || t('thread.interaction.inputHandoffTitle');
+    summary = req.source?.origin || req.source?.app || '';
+  } else if (req.kind === 'plugin_setup') {
+    icon = <Puzzle size={14} />;
+    const name = req.ghost?.name?.trim();
+    label = name
+      ? t('thread.interaction.pluginSetupTitle', { name })
+      : t('thread.interaction.pluginSetupFallbackTitle');
+    summary = req.intro?.trim() ?? '';
+  } else if (req.kind === 'rename_sessions_confirm') {
+    icon = <Monitor size={14} />;
+    label = t('thread.interaction.renameDesktopTitle');
+  } else if (req.kind === 'mcp_setup') {
+    icon = <Monitor size={14} />;
+    label = t('thread.interaction.mcpSetupDesktopTitle');
   }
 
   return (

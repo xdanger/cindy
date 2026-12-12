@@ -207,6 +207,23 @@ describe('demoRuntime', () => {
         'receipt-1',
       );
       expect(pluginRes.ok).toBe(true);
+
+      const remoteCardsThread = await rt.getThreadMessages('runner-studio::sess-remote-cards');
+      expect(remoteCardsThread.pendingInteractions).toHaveLength(4);
+      const remoteCardItems = buildTranscriptItems(unwrapMessages(remoteCardsThread.messages));
+      expect(remoteCardItems.some((item) => item.kind === 'input_handoff_record')).toBe(true);
+      const oauthIdentity = await rt.pluginOauthRequest('runner-studio', { op: 'identity' });
+      expect(oauthIdentity).toMatchObject({ version: 1, deviceId: 'runner-studio', realm: 'global' });
+      await rt.resolveInteraction('runner-studio', 'req-handoff-demo-1', {
+        kind: 'input_handoff',
+        action: 'picture',
+        expectedRevision: 1,
+      });
+      const afterPicture = await rt.getThreadMessages('runner-studio::sess-remote-cards');
+      const updatedHandoff = afterPicture.pendingInteractions.find(
+        (entry) => (entry.request?.requestId ?? entry.requestId) === 'req-handoff-demo-1',
+      )?.request;
+      expect(updatedHandoff).toMatchObject({ picture: true, revision: 2 });
     } finally {
       rt.dispose();
     }
@@ -545,6 +562,26 @@ describe('demoRuntime', () => {
         tailRecovery: { id: 'tr-qh-moved', action: 'retry', targetClientId: 'qh-1' },
         queueSnapshot: { host: 'demo', sequence: 19 },
       });
+    } finally {
+      rt.dispose();
+    }
+  });
+
+  it('appends a synthetic input-handoff transcript record when completing a demo handoff', async () => {
+    const rt = createDemoRuntime('default');
+    try {
+      await rt.bootstrap();
+      const threadId = 'runner-studio::sess-remote-cards';
+      await rt.resolveInteraction('runner-studio', 'req-handoff-demo-1', {
+        kind: 'input_handoff',
+        action: 'done',
+        expectedRevision: 1,
+      });
+      const msgs = unwrapMessages(await rt.getThreadMessages(threadId));
+      const appended = msgs.find((m) => m.clientId === 'input-handoff-result:req-handoff-demo-1');
+      expect(appended).toBeDefined();
+      const items = buildTranscriptItems(msgs);
+      expect(items.filter((item) => item.kind === 'input_handoff_record')).toHaveLength(2);
     } finally {
       rt.dispose();
     }

@@ -451,6 +451,11 @@
   background: color-mix(in srgb, var(--nara-red) 8%, transparent);
 }
 
+.nara-icard-callout.is-caution {
+  color: var(--nara-amber);
+  background: color-mix(in srgb, var(--nara-amber) 10%, transparent);
+}
+
 .nara-icard-callout svg {
   flex-shrink: 0;
   margin-top: 2px;
@@ -805,6 +810,481 @@
   min-height: 60px;
 }
 
+.nara-icard-textarea.is-mono {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+.nara-icard-breathe-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+  animation: nara-icard-pulse 1.8s ease-in-out infinite;
+}
+
+.nara-icard-breathe-dot.is-on-cta {
+  background: var(--nara-cta-fg);
+}
+
+.nara-icard-form,
+.nara-icard-handoff-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.nara-icard-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.nara-icard-label {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-icard-input {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  border: 1px solid var(--nara-border);
+  border-radius: 9px;
+  background: var(--nara-surface);
+  color: var(--nara-fg);
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  padding: 0 11px;
+  transition: border-color 140ms ease;
+}
+
+:root[data-theme="dark"] .nara-icard-input {
+  background: color-mix(in srgb, var(--nara-fg) 2.5%, var(--nara-elevated));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .nara-icard-input {
+    background: color-mix(in srgb, var(--nara-fg) 2.5%, var(--nara-elevated));
+  }
+}
+
+.nara-icard-input::placeholder {
+  color: var(--nara-fg-placeholder);
+}
+
+.nara-icard-input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--nara-fg) 42%, transparent);
+}
+
+.nara-icard-input.is-invalid {
+  border-color: var(--nara-red);
+}
+
+.nara-icard-input-wrap {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.nara-icard-inline-row > .nara-icard-input-wrap {
+  flex: 1 1 180px;
+  width: auto;
+}
+
+.nara-icard-input-wrap:has(.nara-icard-input-eye) .nara-icard-input {
+  padding-right: 34px;
+}
+
+.nara-icard-input-eye {
+  position: absolute;
+  right: 5px;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-muted);
+  transition: color 120ms ease, opacity 120ms ease;
+}
+
+.nara-icard-input-eye:hover:not(:disabled) {
+  color: var(--nara-fg);
+}
+
+.nara-icard-input-eye:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.nara-icard-hint {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+}
+
+.nara-icard-field-error {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--nara-red);
+  flex-shrink: 0;
+}
+
+.nara-icard-inline-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nara-icard-seg-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nara-icard-seg-btn {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-surface);
+  color: var(--nara-fg-secondary);
+  font-size: 0.78125rem;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: border-color 130ms ease, color 130ms ease;
+}
+
+.nara-icard-seg-btn:hover:not(:disabled) {
+  border-color: var(--nara-border-strong);
+  color: var(--nara-fg);
+}
+
+.nara-icard-seg-btn.is-selected {
+  border-color: color-mix(in srgb, var(--nara-fg) 46%, transparent);
+  background: color-mix(in srgb, var(--nara-fg) 6%, var(--nara-surface));
+  color: var(--nara-fg);
+}
+
+:root[data-theme="dark"] .nara-icard-seg-btn {
+  background: color-mix(in srgb, var(--nara-fg) 2.5%, var(--nara-elevated));
+}
+
+:root[data-theme="dark"] .nara-icard-seg-btn.is-selected {
+  background: color-mix(in srgb, var(--nara-fg) 9%, var(--nara-elevated));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .nara-icard-seg-btn {
+    background: color-mix(in srgb, var(--nara-fg) 2.5%, var(--nara-elevated));
+  }
+  :root:not([data-theme="light"]) .nara-icard-seg-btn.is-selected {
+    background: color-mix(in srgb, var(--nara-fg) 9%, var(--nara-elevated));
+  }
+}
+
+.nara-icard-disclosure.is-bordered {
+  border: 1px solid var(--nara-border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--nara-fg) 2%, transparent);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.nara-icard-disclosure-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  text-align: left;
+  font-size: 0.78125rem;
+  color: var(--nara-fg-secondary);
+  transition: color 120ms ease;
+}
+
+.nara-icard-disclosure-row:hover:not(:disabled) {
+  color: var(--nara-fg);
+}
+
+.nara-icard-disclosure-main {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--nara-fg);
+}
+
+.nara-icard-disclosure-meta {
+  font-size: 0.71875rem;
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+}
+
+.nara-icard-disclosure-panel {
+  padding: 9px 11px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--nara-border) 65%, transparent);
+}
+
+.nara-icard-issue-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.nara-icard-issue-preview .nara-icard-plan {
+  max-height: 170px;
+}
+
+.nara-icard-issue-title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--nara-fg);
+  overflow-wrap: anywhere;
+}
+
+.nara-icard-footer-note {
+  font-size: 0.71875rem;
+  line-height: 1.35;
+  color: var(--nara-fg-muted);
+  min-width: 0;
+}
+
+.nara-icard-status-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nara-icard-place-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.nara-icard-place-badge > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nara-icard-place-badge > svg {
+  flex-shrink: 0;
+}
+
+.nara-icard-code-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-code-bg);
+  flex-shrink: 0;
+}
+
+.nara-icard-code-header,
+.nara-icard-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nara-icard-device-code {
+  font-family: var(--font-mono);
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--nara-fg);
+  word-break: break-all;
+}
+
+.nara-icard-btn-meta {
+  font-size: 0.71875rem;
+  font-weight: 400;
+  color: var(--nara-fg-muted);
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nara-icard-quiet-links {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.nara-icard-quiet-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--nara-fg-muted);
+  padding: 4px 2px;
+  white-space: nowrap;
+  transition: color 120ms ease, opacity 120ms ease;
+}
+
+.nara-icard-quiet-link:hover:not(:disabled) {
+  color: var(--nara-fg);
+}
+
+.nara-icard-quiet-link:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.nara-icard-picture-box {
+  border-radius: 10px;
+  max-height: 260px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-code-bg);
+  flex-shrink: 0;
+}
+
+.nara-icard-picture-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: crosshair;
+}
+
+.nara-icard-picture-btn:disabled {
+  cursor: default;
+}
+
+.nara-icard-picture-img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.nara-icard-qr-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.nara-icard-qr-frame {
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--nara-border);
+  background: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nara-icard-qr-img {
+  display: block;
+  width: 168px;
+  height: 168px;
+  object-fit: contain;
+}
+
+.nara-icard-plugin-icon {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  object-fit: contain;
+}
+
+.nara-icard-step-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.nara-icard-step-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--nara-border);
+  background: color-mix(in srgb, var(--nara-fg) 2%, var(--nara-surface));
+  flex-shrink: 0;
+}
+
+:root[data-theme="dark"] .nara-icard-step-card {
+  background: color-mix(in srgb, var(--nara-fg) 3%, var(--nara-elevated));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .nara-icard-step-card {
+    background: color-mix(in srgb, var(--nara-fg) 3%, var(--nara-elevated));
+  }
+}
+
+.nara-icard-step-card.is-done {
+  opacity: 0.78;
+}
+
+.nara-icard-step-card.is-failed {
+  border-color: color-mix(in srgb, var(--nara-red) 35%, var(--nara-border));
+}
+
+.nara-icard-step-phase {
+  margin-left: auto;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nara-icard-step-desc {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--nara-fg-muted);
+}
+
+.nara-icard-step-form {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 2px;
+}
+
 .nara-icard-plan {
   max-height: 240px;
   overflow: auto;
@@ -965,6 +1445,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   padding-top: 2px;
   flex-shrink: 0;
@@ -1263,19 +1744,75 @@
   overflow: auto;
 }
 
+.nara-tcard-handoff-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 6px 0;
+  user-select: none;
+}
+
+.nara-tcard-handoff-line {
+  flex: 1;
+  min-width: 16px;
+  height: 1px;
+  background: var(--nara-border);
+}
+
+.nara-tcard-handoff-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-border);
+  background: color-mix(in srgb, var(--nara-fg) 2%, var(--nara-surface));
+  color: var(--nara-fg-muted);
+  font-size: 0.71875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-tcard-handoff-pill > svg {
+  flex-shrink: 0;
+}
+
+.nara-tcard-handoff-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container (max-width: 440px) {
+  .nara-icard-footer {
+    gap: 8px 10px;
+  }
+  .nara-icard-footer-note {
+    flex: 1 0 100%;
+  }
+  .nara-icard-badge {
+    max-width: 120px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .nara-icard,
   .nara-icard-step-stage.is-slide-forward,
   .nara-icard-step-stage.is-slide-backward {
     animation: none;
   }
-  .nara-icard-live-dot {
+  .nara-icard-live-dot,
+  .nara-icard-breathe-dot {
     animation: none;
   }
   .nara-icard-option,
   .nara-icard-btn,
   .nara-icard-step-seg,
-  .nara-icard-mini {
+  .nara-icard-mini,
+  .nara-icard-seg-btn,
+  .nara-icard-quiet-link {
     transition: none;
   }
 }

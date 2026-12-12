@@ -1,6 +1,7 @@
 import type { AskUserCardClassification } from '@cindy/maker-shared/interaction';
 import type { McpAppHistory } from '@cindy/maker-shared/mcp-apps';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
+import type { InputHandoffEndRecord } from '@cindy/maker-shared/synthetic-trigger';
 import type { UsageCostMoney } from '@cindy/maker-shared/usage-cost-details';
 import type { ActivityCategory, ActivityStep, ActivityVerbKey } from '../activityTypes';
 import type { AutoResumeCardInfo } from '../autoResume';
@@ -117,6 +118,13 @@ export type TranscriptItem =
       plan: string;
       planFilePath?: string;
       feedback?: string;
+    }
+  | {
+      kind: 'input_handoff_record';
+      key: string;
+      clientId?: string;
+      createdAtMs?: number;
+      record: InputHandoffEndRecord;
     }
   | {
       kind: 'activity';
@@ -281,6 +289,14 @@ export type FlatEvent =
       plan: string;
       planFilePath?: string;
       feedback?: string;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
+  | {
+      kind: 'input_handoff_record';
+      key: string;
+      clientId?: string;
+      record: InputHandoffEndRecord;
       timestampMs?: number;
       clock?: TimestampClock;
     }

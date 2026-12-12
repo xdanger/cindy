@@ -160,6 +160,9 @@ function flattenPersistedMessages(
       } else if (ev.kind === 'auto_resume') {
         if (msgClientId) ev.clientId = msgClientId;
         if (!ev.pending) clearPersistedTurnSinceUser(index);
+      } else if (ev.kind === 'input_handoff_record') {
+        if (msgClientId) ev.clientId = msgClientId;
+        clearPersistedTurnSinceUser(index);
       } else if (ev.kind === 'mcp_app' || ev.kind === 'route_divider') {
         if (msgClientId) ev.clientId = msgClientId;
       } else if (ev.kind === 'assistant') {
@@ -618,6 +621,16 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
         plan: ev.plan,
         ...(ev.planFilePath ? { planFilePath: ev.planFilePath } : {}),
         ...(ev.feedback ? { feedback: ev.feedback } : {}),
+      });
+      break;
+    case 'input_handoff_record':
+      closeGroupAtEvent(state, ev);
+      state.items.push({
+        kind: 'input_handoff_record',
+        key: ev.key,
+        ...(ev.clientId ? { clientId: ev.clientId } : {}),
+        ...(ev.timestampMs !== undefined ? { createdAtMs: ev.timestampMs } : {}),
+        record: ev.record,
       });
       break;
     case 'thinking':

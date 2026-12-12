@@ -243,6 +243,7 @@ export class NaraDesktopViewer {
       linkDirect?: boolean;
       privacyScreen?: boolean;
       resume?: ViewerResume;
+      handoff?: string;
     },
   ) {
     this.linkDirect = options.linkDirect === true;
@@ -385,6 +386,7 @@ export class NaraDesktopViewer {
         resume: this.resuming,
         takeover,
         control: true,
+        ...(this.options.handoff ? { handoff: this.options.handoff } : {}),
         isCurrent: () => this.epoch === epoch && !this.disposed,
         onCapabilities: (caps) => this.publish({ caps }),
         onStart: () => {
@@ -539,6 +541,7 @@ export class NaraDesktopViewer {
 
   selectDisplay(displayId: string): void {
     if (
+      this.options.handoff ||
       !this.state.caps?.displays.some((display) => display.id === displayId) ||
       displayId === this.state.displayId
     )
