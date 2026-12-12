@@ -1958,6 +1958,12 @@ const zhTW: MessageCatalog = {
   'systemCard.enumStatus.failed': '失敗',
   'systemCard.enumStatus.cancelled': '已取消',
   'systemCard.enumStatus.skipped': '已略過',
+  'systemCard.enumStatus.checking': '檢測中',
+  'systemCard.enumStatus.downloading': '下載中',
+  'systemCard.enumStatus.installing': '安裝中',
+  'systemCard.enumStatus.missing': '缺少',
+  'systemCard.enumStatus.incompatible': '不相容',
+  'systemCard.generic.details': '詳情',
 };
 
 export default zhTW;

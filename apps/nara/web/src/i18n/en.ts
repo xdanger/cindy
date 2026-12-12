@@ -1961,6 +1961,12 @@ export const en = {
   'systemCard.enumStatus.failed': 'Failed',
   'systemCard.enumStatus.cancelled': 'Cancelled',
   'systemCard.enumStatus.skipped': 'Skipped',
+  'systemCard.enumStatus.checking': 'Checking',
+  'systemCard.enumStatus.downloading': 'Downloading',
+  'systemCard.enumStatus.installing': 'Installing',
+  'systemCard.enumStatus.missing': 'Missing',
+  'systemCard.enumStatus.incompatible': 'Incompatible',
+  'systemCard.generic.details': 'Details',
 } as const;
 
 export type MessageKey = keyof typeof en;

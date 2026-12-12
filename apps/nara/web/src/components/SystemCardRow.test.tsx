@@ -723,4 +723,118 @@ describe('Chat origin & summary cards', () => {
       localStorage.removeItem(LOCALE_STORAGE_KEY);
     }
   });
+
+  it('localizes all Cindy Make doctor check statuses in non-English locales', async () => {
+    await loadLocaleCatalog('zh-CN');
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    try {
+      const container = render(
+        <SystemCardRow
+          itemKey="doc-all"
+          executorId="dev-1"
+          executorOnline={true}
+          card={{
+            cardType: 'cindy-make-doctor',
+            data: {
+              status: 'running',
+              checks: [
+                { id: 'git', status: 'checking' },
+                { id: 'node', status: 'downloading' },
+                { id: 'pnpm', status: 'installing' },
+                { id: 'python', status: 'missing' },
+                { id: 'native', status: 'incompatible' },
+              ],
+            },
+          }}
+        />,
+      );
+      const toggle = container.querySelector('.nara-syscard-toggle') as HTMLButtonElement;
+      act(() => toggle.click());
+      expect(container.textContent).toContain('检测中');
+      expect(container.textContent).toContain('下载中');
+      expect(container.textContent).toContain('安装中');
+      expect(container.textContent).toContain('缺失');
+      expect(container.textContent).toContain('不兼容');
+      expect(container.textContent).not.toContain('checking');
+      expect(container.textContent).not.toContain('downloading');
+      expect(container.textContent).not.toContain('installing');
+      expect(container.textContent).not.toContain('missing');
+      expect(container.textContent).not.toContain('incompatible');
+    } finally {
+      localStorage.removeItem(LOCALE_STORAGE_KEY);
+    }
+  });
+
+  it('preserves nested object and array fields in GenericFallbackCard', () => {
+    const container = render(
+      <SystemCardRow
+        itemKey="gen-nested"
+        executorId="dev-1"
+        executorOnline={true}
+        card={{
+          cardType: 'generic',
+          rawType: 'future-diagnostics',
+          data: {
+            summary: 'Check complete',
+            steps: [{ name: 'dns', ok: true }],
+            metrics: { latencyMs: 42 },
+          },
+          fallbackText: 'Diagnostic summary',
+        }}
+      />,
+    );
+    expect(container.textContent).toContain('Diagnostic summary');
+    expect(container.textContent).toContain('Check complete');
+    const toggle = container.querySelector('.nara-syscard-toggle') as HTMLButtonElement;
+    expect(toggle).not.toBeNull();
+    act(() => toggle.click());
+    expect(container.textContent).toContain('"dns"');
+    expect(container.textContent).toContain('"latencyMs": 42');
+  });
+
+  it('retries failed TurnChangesCard detail fetch on collapse and re-expand without looping', () => {
+    const mediaContext = {
+      executorId: 'dev-1',
+      executorOnline: true,
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      sessionId: 'sess-1',
+      remoteHostId: null,
+    };
+    const summary: TurnChangeSetSummary = {
+      id: 'cs-err',
+      sessionId: 'sess-1',
+      anchorClientId: 'u1',
+      provider: 'claude-code',
+      providerTurnId: null,
+      cwd: '/workspace/cindy',
+      state: 'complete',
+      workspaceState: 'applied',
+      isReversible: true,
+      incompleteReasons: [],
+      createdAt: 1,
+      completedAt: 2,
+      files: [{ id: 'f1', path: 'src/a.ts', oldPath: null, status: 'modified', additions: 1, deletions: 0 }],
+      fileCount: 1,
+      additions: 1,
+      deletions: 0,
+    };
+    const onLoadDetail = vi.fn().mockResolvedValue(null);
+    const container = render(
+      <TurnChangesCard
+        summary={summary}
+        detail={undefined}
+        detailError={true}
+        mediaContext={mediaContext}
+        onLoadDetail={onLoadDetail}
+      />,
+    );
+    const toggle = container.querySelector('.nara-turnchanges-toggle') as HTMLButtonElement;
+    act(() => toggle.click());
+    expect(onLoadDetail).toHaveBeenCalledTimes(1);
+    act(() => toggle.click());
+    expect(onLoadDetail).toHaveBeenCalledTimes(1);
+    act(() => toggle.click());
+    expect(onLoadDetail).toHaveBeenCalledTimes(2);
+  });
 });

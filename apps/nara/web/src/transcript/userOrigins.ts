@@ -136,6 +136,22 @@ function extractPluginRelayContext(context: string | undefined): {
   return { threadContext: trimmed };
 }
 
+function formatThreadContext(raw: unknown): string | undefined {
+  const direct = readString(raw);
+  if (direct) return direct;
+  if (!Array.isArray(raw)) return undefined;
+  const lines: string[] = [];
+  for (const item of raw) {
+    const rec = asRecord(item);
+    if (!rec) continue;
+    const text = readString(rec.text);
+    if (!text) continue;
+    const author = readString(rec.author);
+    lines.push(author ? `${author}: ${text}` : text);
+  }
+  return lines.length > 0 ? lines.join('\n') : undefined;
+}
+
 export function readHookSource(
   agentMeta: unknown,
   rawText?: string,
@@ -156,10 +172,15 @@ export function readHookSource(
       readString(raw.sender) ??
       undefined;
     const rawChatKind = readString(chat?.kind) ?? readString(raw.chatKind);
-    const chatKind = rawChatKind === 'group' ? 'group' : rawChatKind === 'dm' ? 'dm' : undefined;
+    const chatKind =
+      rawChatKind === 'group'
+        ? 'group'
+        : rawChatKind === 'dm' || rawChatKind === 'direct'
+          ? 'dm'
+          : undefined;
     const chatName = readString(chat?.name) ?? readString(raw.chatName) ?? undefined;
     const userText = readString(raw.userText) ?? undefined;
-    const threadContext = readString(raw.threadContext) ?? undefined;
+    const threadContext = formatThreadContext(raw.threadContext);
     const replyContext = readString(snapshot?.replyContext) ?? readString(raw.replyContext) ?? undefined;
     const groupContext = readString(snapshot?.groupContext) ?? readString(raw.groupContext) ?? undefined;
     const groupMessageCount = readPositiveInt(snapshot?.groupMessageCount);

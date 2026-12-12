@@ -29,6 +29,7 @@ import {
 import { INPUT_RETAINED_UNSENT_ERROR_CODE } from '../../runtimeErrorCodes';
 import { THREAD_CHAT_TAB_ID, type ThreadFeatureTab } from '../../threadTabs';
 import type { TranscriptItem } from '../../transcriptModel';
+import { isTurnBoundary } from '../../turnFold';
 import type { RunnerDevice, UnifiedThread } from '../../types';
 import { useHorizontalScrollStrip } from '../../useHorizontalScrollStrip';
 import type { LightboxImageTarget } from '../ComposerAttachments';
@@ -42,6 +43,75 @@ export interface TranscriptActionMeta {
   canForkRow: boolean[];
   lastCompletedAssistantIndex: number;
   growingAssistantIndex: number;
+}
+
+export function computeTranscriptActionMeta(
+  transcriptItems: readonly TranscriptItem[],
+  opts: { hasMoreOlder: boolean; inTurn: boolean; threadCanFork: boolean },
+): TranscriptActionMeta {
+  const { hasMoreOlder, inTurn, threadCanFork } = opts;
+  const firstTurnBoundaryIndex = transcriptItems.findIndex((item) => isTurnBoundary(item));
+  const showBar = new Array<boolean>(transcriptItems.length).fill(false);
+  const canForkRow = new Array<boolean>(transcriptItems.length).fill(false);
+  let lastCompletedAssistantIndex = -1;
+
+  let seenUserAfter = false;
+  let seenWorkBeforeNextUser = false;
+  for (let i = transcriptItems.length - 1; i >= 0; i -= 1) {
+    const item = transcriptItems[i]!;
+    if (item.kind === 'user') {
+      showBar[i] = true;
+      const isFirstSessionUser = !hasMoreOlder && i === firstTurnBoundaryIndex;
+      canForkRow[i] =
+        threadCanFork &&
+        Boolean(item.clientId) &&
+        !isFirstSessionUser &&
+        item.delivery !== 'steer';
+      if (isTurnBoundary(item)) {
+        seenUserAfter = true;
+        seenWorkBeforeNextUser = false;
+      }
+      continue;
+    }
+    if (isTurnBoundary(item)) {
+      seenUserAfter = true;
+      seenWorkBeforeNextUser = false;
+      continue;
+    }
+    if (item.kind === 'activity') {
+      seenWorkBeforeNextUser = true;
+      continue;
+    }
+    if (item.kind === 'assistant') {
+      if (
+        !item.isLive &&
+        !item.failedAttempt &&
+        (seenUserAfter || !inTurn) &&
+        !seenWorkBeforeNextUser
+      ) {
+        showBar[i] = true;
+        canForkRow[i] = threadCanFork && Boolean(item.clientId);
+        if (lastCompletedAssistantIndex === -1) {
+          lastCompletedAssistantIndex = i;
+        }
+      }
+      seenWorkBeforeNextUser = true;
+    }
+  }
+
+  let growingAssistantIndex = -1;
+  if (inTurn) {
+    for (let i = transcriptItems.length - 1; i >= 0; i -= 1) {
+      const item = transcriptItems[i]!;
+      if (item.kind === 'assistant') {
+        if (!item.failedAttempt) growingAssistantIndex = i;
+        break;
+      }
+      if (isTurnBoundary(item)) break;
+    }
+  }
+
+  return { showBar, canForkRow, lastCompletedAssistantIndex, growingAssistantIndex };
 }
 
 export function useThreadTabStrip({
@@ -354,67 +424,10 @@ export function useThreadTranscriptHelpers({
   const showLegacyAgentNetBanner =
     legacyAgentNetPromptMode !== 'hidden' && !agentNetPromptDismissed;
 
-  const transcriptActionMeta = useMemo<TranscriptActionMeta>(() => {
-    const firstUserIndex = transcriptItems.findIndex(
-      (item) => item.kind === 'user' && item.delivery !== 'steer',
-    );
-    const showBar = new Array<boolean>(transcriptItems.length).fill(false);
-    const canForkRow = new Array<boolean>(transcriptItems.length).fill(false);
-    let lastCompletedAssistantIndex = -1;
-
-    let seenUserAfter = false;
-    let seenWorkBeforeNextUser = false;
-    for (let i = transcriptItems.length - 1; i >= 0; i -= 1) {
-      const item = transcriptItems[i]!;
-      if (item.kind === 'user') {
-        showBar[i] = true;
-        const isFirstSessionUser = !hasMoreOlder && i === firstUserIndex;
-        canForkRow[i] =
-          threadCanFork &&
-          Boolean(item.clientId) &&
-          !isFirstSessionUser &&
-          item.delivery !== 'steer';
-        if (item.delivery !== 'steer') {
-          seenUserAfter = true;
-          seenWorkBeforeNextUser = false;
-        }
-        continue;
-      }
-      if (item.kind === 'activity') {
-        seenWorkBeforeNextUser = true;
-        continue;
-      }
-      if (item.kind === 'assistant') {
-        if (
-          !item.isLive &&
-          !item.failedAttempt &&
-          (seenUserAfter || !inTurn) &&
-          !seenWorkBeforeNextUser
-        ) {
-          showBar[i] = true;
-          canForkRow[i] = threadCanFork && Boolean(item.clientId);
-          if (lastCompletedAssistantIndex === -1) {
-            lastCompletedAssistantIndex = i;
-          }
-        }
-        seenWorkBeforeNextUser = true;
-      }
-    }
-
-    let growingAssistantIndex = -1;
-    if (inTurn) {
-      for (let i = transcriptItems.length - 1; i >= 0; i -= 1) {
-        const item = transcriptItems[i]!;
-        if (item.kind === 'assistant') {
-          if (!item.failedAttempt) growingAssistantIndex = i;
-          break;
-        }
-        if (item.kind === 'user' && item.delivery !== 'steer') break;
-      }
-    }
-
-    return { showBar, canForkRow, lastCompletedAssistantIndex, growingAssistantIndex };
-  }, [transcriptItems, hasMoreOlder, inTurn, threadCanFork]);
+  const transcriptActionMeta = useMemo<TranscriptActionMeta>(
+    () => computeTranscriptActionMeta(transcriptItems, { hasMoreOlder, inTurn, threadCanFork }),
+    [transcriptItems, hasMoreOlder, inTurn, threadCanFork],
+  );
 
   const answerSendRef = useRef<NonNullable<RichAnswerHost['send']>>(async () => false);
   answerSendRef.current = async (text, receiptKey) => {

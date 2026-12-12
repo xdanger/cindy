@@ -143,7 +143,11 @@ export function TurnChangesCard({
   });
 
   const handleToggle = () => {
-    setExpanded((prev) => !prev);
+    const next = !expanded;
+    setExpanded(next);
+    if (next && !detail && !loadingDetail && detailError) {
+      void onLoadDetail(summary.id);
+    }
   };
 
   useEffect(() => {

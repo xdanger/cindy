@@ -1961,6 +1961,12 @@ const de: MessageCatalog = {
   'systemCard.enumStatus.failed': 'Fehlgeschlagen',
   'systemCard.enumStatus.cancelled': 'Abgebrochen',
   'systemCard.enumStatus.skipped': 'Übersprungen',
+  'systemCard.enumStatus.checking': 'Wird geprüft',
+  'systemCard.enumStatus.downloading': 'Wird geladen',
+  'systemCard.enumStatus.installing': 'Wird installiert',
+  'systemCard.enumStatus.missing': 'Fehlt',
+  'systemCard.enumStatus.incompatible': 'Inkompatibel',
+  'systemCard.generic.details': 'Details',
 };
 
 export default de;

@@ -1961,6 +1961,12 @@ const ja: MessageCatalog = {
   'systemCard.enumStatus.failed': '失敗',
   'systemCard.enumStatus.cancelled': 'キャンセル',
   'systemCard.enumStatus.skipped': 'スキップ',
+  'systemCard.enumStatus.checking': '確認中',
+  'systemCard.enumStatus.downloading': 'ダウンロード中',
+  'systemCard.enumStatus.installing': 'インストール中',
+  'systemCard.enumStatus.missing': '未検出',
+  'systemCard.enumStatus.incompatible': '非互換',
+  'systemCard.generic.details': '詳細',
 };
 
 export default ja;

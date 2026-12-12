@@ -5,6 +5,7 @@ import {
   PLUGIN_CONTEXT_OPEN,
 } from '@cindy/maker-shared/message-source';
 import { HISTORY_WORK_ROLE } from '../historyView';
+import { computeTranscriptActionMeta } from '../components/thread/useThreadTranscriptHelpers';
 import { isMessageDeepLink, parseSessionCardDeepLink } from '../messageLinks';
 import { buildTranscriptItems } from '../transcriptModel';
 import { buildTranscriptRows } from '../turnFold';
@@ -683,5 +684,89 @@ describe('user origin & turn summary parsers', () => {
     expect(collectGeneratedFilesByTurn(deferredMsgs, hwRows).get('a-hw')?.map((f) => f.path)).toEqual([
       'kept.md',
     ]);
+  });
+
+  it('leaves non-display botCollaboration roles on the normal assistant content path', () => {
+    for (const role of ['guest-request', 'guest-result', 'result-mirror'] as const) {
+      const items = buildTranscriptItems([
+        {
+          id: `bc-${role}`,
+          role: 'assistant',
+          content: `Normal content for ${role}`,
+          agentMeta: {
+            botCollaboration: {
+              v: 1,
+              role,
+              delegationId: 'del-x',
+              fromBotId: 'b1',
+              fromBotName: 'Cindy',
+              toBotId: 'b2',
+              toBotName: 'Dash',
+              parentSessionId: 'p1',
+              childSessionId: 'c1',
+              objective: 'Ping',
+            },
+          },
+        },
+      ]);
+      expect(items).toHaveLength(1);
+      expect(items[0]?.kind).toBe('assistant');
+      if (items[0]?.kind === 'assistant') {
+        expect(items[0].text).toBe(`Normal content for ${role}`);
+      }
+    }
+  });
+
+  it('parses ImMessageSource.threadContext arrays and direct chat kinds', () => {
+    const source = readHookSource({
+      imSource: {
+        im: 'slack',
+        channelName: 'Slack',
+        userText: 'Follow up',
+        origin: { chat: { kind: 'direct' }, sender: { name: 'Alex', isOwner: false } },
+        threadContext: [
+          { author: 'Alex', text: 'Did the deploy finish?' },
+          { author: 'Cindy', text: 'Yes, build 42 is live.', isBot: true },
+        ],
+      },
+    });
+    expect(source).toMatchObject({
+      im: 'slack',
+      chatKind: 'dm',
+      senderName: 'Alex',
+      threadContext: 'Alex: Did the deploy finish?\nCindy: Yes, build 42 is live.',
+    });
+  });
+
+  it('treats voice-call-task system cards as turn boundaries in transcript action metadata', () => {
+    const messages: RawMessage[] = [
+      { id: 'u1', clientId: 'u1', role: 'user', content: 'Initial request' },
+      { id: 'a1', clientId: 'a1', role: 'assistant', content: 'Completed answer.' },
+      {
+        id: 'vt1',
+        clientId: 'voice-task:call-1:req-1',
+        role: 'user',
+        content: 'Run checks',
+        agentMeta: {
+          autoReviewUserText: {
+            kind: 'agent-request',
+            request: { clientId: 'req-1', sessionId: 'sess-meta', userText: 'Run checks' },
+          },
+        },
+      },
+      { id: 'th1', role: 'thinking', content: 'Checking workspace...' },
+    ];
+    const items = buildTranscriptItems(messages, null, true, { sessionId: 'sess-meta' });
+    const meta = computeTranscriptActionMeta(items, {
+      hasMoreOlder: false,
+      inTurn: true,
+      threadCanFork: true,
+    });
+    const assistantIdx = items.findIndex((item) => item.kind === 'assistant');
+    expect(assistantIdx).toBeGreaterThan(0);
+    expect(meta.showBar[assistantIdx]).toBe(true);
+    expect(meta.canForkRow[assistantIdx]).toBe(true);
+    expect(meta.lastCompletedAssistantIndex).toBe(assistantIdx);
+    expect(meta.growingAssistantIndex).toBe(-1);
   });
 });

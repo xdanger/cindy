@@ -1961,6 +1961,12 @@ const ko: MessageCatalog = {
   'systemCard.enumStatus.failed': '실패',
   'systemCard.enumStatus.cancelled': '취소됨',
   'systemCard.enumStatus.skipped': '건너뜀',
+  'systemCard.enumStatus.checking': '확인 중',
+  'systemCard.enumStatus.downloading': '다운로드 중',
+  'systemCard.enumStatus.installing': '설치 중',
+  'systemCard.enumStatus.missing': '없음',
+  'systemCard.enumStatus.incompatible': '호환 불가',
+  'systemCard.generic.details': '상세',
 };
 
 export default ko;

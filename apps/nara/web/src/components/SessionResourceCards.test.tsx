@@ -431,4 +431,38 @@ describe('SessionResourceCards', () => {
     });
     expect(mocks.remoteResourceManifest).toHaveBeenCalledTimes(1);
   });
+
+  it('clears pendingConfirm permanently when refreshed resource changes revision even with identical actions', async () => {
+    vi.useFakeTimers();
+    const container = mount(<Harness />);
+    await flushMicrotasks();
+
+    const resetBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Reset branch'),
+    );
+    act(() => resetBtn!.click());
+    expect(container.textContent).toContain('Reset preview branch?');
+
+    mocks.remoteResourceGet.mockResolvedValueOnce(makeResource({ revision: 'rev-2' }));
+    act(() => {
+      mocks.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+          payload: {
+            collectionId: 'make-col',
+            resourceRefs: [{ collectionId: 'make-col', kind: 'make-session', id: 'sess-1' }],
+          },
+        },
+      });
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).not.toContain('Reset preview branch?');
+  });
 });

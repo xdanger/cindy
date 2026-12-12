@@ -54,8 +54,8 @@ function makeSummary(id: string, completedAt: number) {
   };
 }
 
-function Harness() {
-  const ctrl = useTurnChangeSets({ deviceId: 'dev-1', sessionId: 'sess-1', enabled: true });
+function Harness({ running = false }: { running?: boolean } = {}) {
+  const ctrl = useTurnChangeSets({ deviceId: 'dev-1', sessionId: 'sess-1', enabled: true, running });
   latestController = ctrl;
   return <div data-testid="ids">{ctrl.summaries.map((s) => s.id).join(',')}</div>;
 }
@@ -68,6 +68,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   act(() => activeRoot?.unmount());
   activeRoot = null;
   activeContainer?.remove();
@@ -137,5 +138,83 @@ describe('useTurnChangeSets', () => {
       op: 'turn-get',
       payload: { sessionId: 'sess-1', ids: ['cs-1'] },
     });
+  });
+
+  it('recovers silently after transient initial turn-list failure with backoff and turn completion', async () => {
+    vi.useFakeTimers();
+    mocks.gitReviewRemoteOp
+      .mockRejectedValueOnce(new Error('transient timeout'))
+      .mockResolvedValueOnce({ ok: true, result: [makeSummary('cs-recovered', 300)] });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    activeContainer = container;
+    activeRoot = createRoot(container);
+    act(() => activeRoot!.render(<Harness />));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toBe('');
+
+    await act(async () => {
+      vi.advanceTimersByTime(2_100);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toBe('cs-recovered');
+  });
+
+  it('discards stale in-flight turn-get responses invalidated by a newer push', async () => {
+    let resolveStale!: (value: unknown) => void;
+    mocks.gitReviewRemoteOp
+      .mockResolvedValueOnce({ ok: true, result: [makeSummary('cs-1', 100)] })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStale = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        result: [{ ...makeSummary('cs-1', 200), additions: 99, diffs: [] }],
+      });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    activeContainer = container;
+    activeRoot = createRoot(container);
+    act(() => activeRoot!.render(<Harness />));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const staleReq = latestController!.loadDetail('cs-1');
+
+    act(() => {
+      mocks.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'maker:turn-change-set:updated',
+          payload: {
+            sessionId: 'sess-1',
+            summary: { ...makeSummary('cs-1', 200), additions: 99 },
+          },
+        },
+      });
+    });
+
+    const freshDetail = await act(async () => latestController!.loadDetail('cs-1'));
+    expect(freshDetail?.additions).toBe(99);
+
+    await act(async () => {
+      resolveStale({ ok: true, result: [{ ...makeSummary('cs-1', 100), additions: 1, diffs: [] }] });
+      await staleReq;
+      await Promise.resolve();
+    });
+
+    expect(latestController!.detailsById['cs-1']?.additions).toBe(99);
   });
 });

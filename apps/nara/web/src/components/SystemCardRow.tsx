@@ -881,6 +881,11 @@ const ENUM_STATUS_KEYS: Readonly<Record<string, MessageKey>> = {
   dismissed: 'systemCard.enumStatus.cancelled',
   stopped: 'systemCard.enumStatus.cancelled',
   skipped: 'systemCard.enumStatus.skipped',
+  checking: 'systemCard.enumStatus.checking',
+  downloading: 'systemCard.enumStatus.downloading',
+  installing: 'systemCard.enumStatus.installing',
+  missing: 'systemCard.enumStatus.missing',
+  incompatible: 'systemCard.enumStatus.incompatible',
 };
 
 function localizeEnumStatus(value: string, t: (key: MessageKey) => string): string {
@@ -1500,35 +1505,76 @@ function GenericFallbackCard({
     readStr(card.data.description) ||
     readStr(card.data.text) ||
     '';
-  const entries = Object.entries(card.data).filter(
-    ([key, val]) =>
-      key !== 'title' &&
-      key !== 'message' &&
-      key !== 'description' &&
-      key !== 'text' &&
-      (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean'),
+  const renderedKeys = new Set<string>();
+  if (readStr(card.data.title) === title) renderedKeys.add('title');
+  for (const key of ['message', 'description', 'text'] as const) {
+    if (body && readStr(card.data[key]) === body) renderedKeys.add(key);
+  }
+  const primitiveEntries: Array<[string, string | number | boolean]> = [];
+  const complexEntries: Array<[string, unknown]> = [];
+  for (const [key, val] of Object.entries(card.data)) {
+    if (renderedKeys.has(key) || val === undefined || val === null) continue;
+    if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+      primitiveEntries.push([key, val]);
+    } else {
+      complexEntries.push([key, val]);
+    }
+  }
+  const [detailsExpanded, setDetailsExpanded] = useState(
+    () => !body && primitiveEntries.length === 0 && complexEntries.length > 0,
   );
+  const formattedExtra = useMemo(() => {
+    if (complexEntries.length === 0) return '';
+    try {
+      return JSON.stringify(Object.fromEntries(complexEntries), null, 2);
+    } catch {
+      return '';
+    }
+  }, [complexEntries]);
 
   return (
     <div className="nara-syscard">
       <div className="nara-syscard-head">
-        <Info size={13} className="nara-syscard-icon" aria-hidden="true" />
-        <span className="nara-syscard-title">{title}</span>
+        {formattedExtra ? (
+          <button
+            type="button"
+            className="nara-syscard-toggle"
+            aria-expanded={detailsExpanded}
+            onClick={() => setDetailsExpanded((v) => !v)}
+          >
+            <Info size={13} className="nara-syscard-icon" aria-hidden="true" />
+            <span className="nara-syscard-title">{title}</span>
+            <span className="nara-syscard-muted">{t('systemCard.generic.details')}</span>
+            <ChevronRight
+              size={12}
+              className={`nara-syscard-chevron ${detailsExpanded ? 'is-open' : ''}`}
+              aria-hidden="true"
+            />
+          </button>
+        ) : (
+          <>
+            <Info size={13} className="nara-syscard-icon" aria-hidden="true" />
+            <span className="nara-syscard-title">{title}</span>
+          </>
+        )}
       </div>
       {body && (
         <div className="nara-syscard-markdown">
           <MarkdownProse text={body} mediaContext={mediaContext} />
         </div>
       )}
-      {entries.length > 0 && (
+      {primitiveEntries.length > 0 && (
         <div className="nara-syscard-list">
-          {entries.map(([key, val]) => (
+          {primitiveEntries.map(([key, val]) => (
             <div key={key} className="nara-syscard-kv">
               <span className="nara-syscard-muted">{key}</span>
               <span className="nara-syscard-val">{String(val)}</span>
             </div>
           ))}
         </div>
+      )}
+      {formattedExtra && detailsExpanded && (
+        <pre className="nara-syscard-pre">{formattedExtra}</pre>
       )}
     </div>
   );

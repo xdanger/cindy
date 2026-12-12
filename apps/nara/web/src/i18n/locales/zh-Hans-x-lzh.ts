@@ -1958,6 +1958,12 @@ const zhHansLzh: MessageCatalog = {
   'systemCard.enumStatus.failed': '未竟',
   'systemCard.enumStatus.cancelled': '已罢',
   'systemCard.enumStatus.skipped': '已略',
+  'systemCard.enumStatus.checking': '方验',
+  'systemCard.enumStatus.downloading': '方载',
+  'systemCard.enumStatus.installing': '方装',
+  'systemCard.enumStatus.missing': '阙如',
+  'systemCard.enumStatus.incompatible': '不相容',
+  'systemCard.generic.details': '详目',
 };
 
 export default zhHansLzh;

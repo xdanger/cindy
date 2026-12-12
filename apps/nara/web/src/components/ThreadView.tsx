@@ -771,6 +771,7 @@ export function ThreadView({
   const turnChanges = useTurnChangeSets({
     deviceId: activeThread.executorId,
     sessionId: activeThread.sessionId,
+    running: inTurn,
     enabled:
       !isPluginPage &&
       isChatTabActive &&

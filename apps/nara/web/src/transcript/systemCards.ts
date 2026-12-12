@@ -101,10 +101,11 @@ function readFallbackText(msg: RawMessage, parsed: unknown): string | undefined 
   return undefined;
 }
 
-function classifyBotCollaborationCard(meta: BotCollaborationMeta): TranscriptSystemCardType {
+function classifyBotCollaborationCard(meta: BotCollaborationMeta): TranscriptSystemCardType | null {
+  if (meta.role === 'delegation-request') return 'bot-session-task';
   if (meta.role === 'delegation-result') return 'bot-session-task-result';
   if (meta.role === 'interjection') return 'bot-session-task-message';
-  return 'bot-session-task';
+  return null;
 }
 
 function parseExplicitCardType(rawType: string): {
@@ -243,9 +244,10 @@ export function parseSystemCardMessage(
     }
 
     const botCollab = readBotCollaborationMeta(meta.botCollaboration);
-    if (botCollab) {
+    const botCollabCardType = botCollab ? classifyBotCollaborationCard(botCollab) : null;
+    if (botCollab && botCollabCardType) {
       return {
-        cardType: classifyBotCollaborationCard(botCollab),
+        cardType: botCollabCardType,
         data: botCollab as unknown as Record<string, unknown>,
         ...(fallbackText ? { fallbackText } : {}),
       };

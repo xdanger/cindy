@@ -1961,6 +1961,12 @@ const ptPT: MessageCatalog = {
   'systemCard.enumStatus.failed': 'Falhou',
   'systemCard.enumStatus.cancelled': 'Cancelado',
   'systemCard.enumStatus.skipped': 'Ignorado',
+  'systemCard.enumStatus.checking': 'A verificar',
+  'systemCard.enumStatus.downloading': 'A transferir',
+  'systemCard.enumStatus.installing': 'A instalar',
+  'systemCard.enumStatus.missing': 'Em falta',
+  'systemCard.enumStatus.incompatible': 'Incompatível',
+  'systemCard.generic.details': 'Detalhes',
 };
 
 export default ptPT;

@@ -1961,6 +1961,12 @@ const ptBR: MessageCatalog = {
   'systemCard.enumStatus.failed': 'Falhou',
   'systemCard.enumStatus.cancelled': 'Cancelado',
   'systemCard.enumStatus.skipped': 'Ignorado',
+  'systemCard.enumStatus.checking': 'Verificando',
+  'systemCard.enumStatus.downloading': 'Baixando',
+  'systemCard.enumStatus.installing': 'Instalando',
+  'systemCard.enumStatus.missing': 'Ausente',
+  'systemCard.enumStatus.incompatible': 'Incompatível',
+  'systemCard.generic.details': 'Detalhes',
 };
 
 export default ptBR;

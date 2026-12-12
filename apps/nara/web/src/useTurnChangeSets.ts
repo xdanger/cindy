@@ -21,6 +21,13 @@ export interface TurnChangeSetsController {
 const EMPTY_SUMMARIES: readonly TurnChangeSetSummary[] = [];
 const EMPTY_DETAILS: Readonly<Record<string, TurnChangeSetDetail>> = {};
 const EMPTY_ERRORS: Readonly<Record<string, boolean>> = {};
+const LIST_RETRY_BACKOFF_MS = [2_000, 4_000, 8_000, 16_000, 30_000] as const;
+
+function isUnsupportedChannelError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 'CHANNEL_NOT_ALLOWED' || code === 'UNSUPPORTED_CAPABILITY') return true;
+  return /CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|not registered|No handler/i.test(String(error));
+}
 
 async function listTurnChangeSets(
   deviceId: string,
@@ -60,10 +67,12 @@ export function useTurnChangeSets({
   deviceId,
   sessionId,
   enabled,
+  running = false,
 }: {
   deviceId: string;
   sessionId: string | null | undefined;
   enabled: boolean;
+  running?: boolean;
 }): TurnChangeSetsController {
   const scopeKey = `${deviceId}\u0000${sessionId ?? ''}`;
   const canQuery = Boolean(enabled && deviceId && sessionId && !isSharedTaskPeer(deviceId));
@@ -83,9 +92,14 @@ export function useTurnChangeSets({
   const scopeRef = useRef(scopeKey);
   scopeRef.current = scopeKey;
   const inFlightDetailRef = useRef(new Map<string, Promise<TurnChangeSetDetail | null>>());
+  const detailGenRef = useRef(new Map<string, number>());
+  const recoverListRef = useRef<(() => void) | null>(null);
+  const prevRunningRef = useRef(running);
 
   useEffect(() => {
     inFlightDetailRef.current.clear();
+    detailGenRef.current.clear();
+    recoverListRef.current = null;
     setLoadingDetailId(null);
     if (!canQuery || !sessionId) {
       setState({ scopeKey, summaries: [], detailsById: {}, detailErrorById: {} });
@@ -93,10 +107,44 @@ export function useTurnChangeSets({
     }
 
     let cancelled = false;
+    let listLoaded = false;
+    let listUnsupported = false;
+    let listInFlight = false;
+    let retryAttempt = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const pushedDuringLoad = new Map<string, TurnChangeSetSummary>();
-    void listTurnChangeSets(deviceId, sessionId)
-      .then((summaries) => {
+
+    const isVisible = () =>
+      typeof document === 'undefined' || document.visibilityState !== 'hidden';
+
+    const clearRetryTimer = () => {
+      if (retryTimer !== undefined) {
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
+    };
+
+    const scheduleRetry = () => {
+      if (cancelled || listLoaded || listUnsupported || !isVisible()) return;
+      if (retryAttempt >= LIST_RETRY_BACKOFF_MS.length) return;
+      clearRetryTimer();
+      const delay = LIST_RETRY_BACKOFF_MS[retryAttempt]!;
+      retryAttempt += 1;
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        void fetchList();
+      }, delay);
+    };
+
+    const fetchList = async () => {
+      if (cancelled || listLoaded || listUnsupported || listInFlight || !isVisible()) return;
+      listInFlight = true;
+      clearRetryTimer();
+      try {
+        const summaries = await listTurnChangeSets(deviceId, sessionId);
         if (cancelled || scopeRef.current !== scopeKey) return;
+        listLoaded = true;
+        retryAttempt = 0;
         const mergedById = new Map<string, TurnChangeSetSummary>();
         for (const item of summaries) {
           mergedById.set(item.id, item);
@@ -113,9 +161,11 @@ export function useTurnChangeSets({
           detailsById: prev.scopeKey === scopeKey ? prev.detailsById : {},
           detailErrorById: prev.scopeKey === scopeKey ? prev.detailErrorById : {},
         }));
-      })
-      .catch(() => {
+      } catch (error) {
         if (cancelled || scopeRef.current !== scopeKey) return;
+        if (isUnsupportedChannelError(error)) {
+          listUnsupported = true;
+        }
         setState((prev) =>
           prev.scopeKey === scopeKey
             ? prev
@@ -126,7 +176,32 @@ export function useTurnChangeSets({
                 detailErrorById: {},
               },
         );
-      });
+        scheduleRetry();
+      } finally {
+        listInFlight = false;
+      }
+    };
+
+    recoverListRef.current = () => {
+      if (cancelled || listLoaded || listUnsupported || !isVisible()) return;
+      retryAttempt = 0;
+      clearRetryTimer();
+      void fetchList();
+    };
+
+    const onVisibilityChange = () => {
+      if (isVisible()) {
+        recoverListRef.current?.();
+      } else {
+        clearRetryTimer();
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+
+    void fetchList();
 
     const off = api.subscribeEvents((event) => {
       if (cancelled || event.type !== 'remote-push') return;
@@ -145,6 +220,10 @@ export function useTurnChangeSets({
       if (!prevPushed || nextSummary.completedAt >= prevPushed.completedAt) {
         pushedDuringLoad.set(nextSummary.id, nextSummary);
       }
+      const detailKey = `${scopeKey}\u0000${nextSummary.id}`;
+      detailGenRef.current.set(detailKey, (detailGenRef.current.get(detailKey) ?? 0) + 1);
+      inFlightDetailRef.current.delete(detailKey);
+      setLoadingDetailId((cur) => (cur === nextSummary.id ? null : cur));
       setState((prev) => {
         const baseSummaries = prev.scopeKey === scopeKey ? prev.summaries : [];
         const baseDetails = prev.scopeKey === scopeKey ? { ...prev.detailsById } : {};
@@ -167,9 +246,22 @@ export function useTurnChangeSets({
 
     return () => {
       cancelled = true;
+      clearRetryTimer();
+      recoverListRef.current = null;
       off();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
   }, [canQuery, deviceId, sessionId, scopeKey]);
+
+  useEffect(() => {
+    const wasRunning = prevRunningRef.current;
+    prevRunningRef.current = running;
+    if (wasRunning && !running && canQuery) {
+      recoverListRef.current?.();
+    }
+  }, [running, canQuery]);
 
   const loadDetail = useCallback(
     async (changeSetId: string): Promise<TurnChangeSetDetail | null> => {
@@ -180,10 +272,27 @@ export function useTurnChangeSets({
       const existingPromise = inFlightDetailRef.current.get(inFlightKey);
       if (existingPromise) return existingPromise;
 
+      const expectedGen = detailGenRef.current.get(inFlightKey) ?? 0;
+      const isCurrent = () =>
+        scopeRef.current === scopeKey &&
+        (detailGenRef.current.get(inFlightKey) ?? 0) === expectedGen;
+
       setLoadingDetailId(changeSetId);
+      setState((prev) =>
+        prev.scopeKey === scopeKey && prev.detailErrorById[changeSetId]
+          ? {
+              ...prev,
+              detailErrorById: {
+                ...prev.detailErrorById,
+                [changeSetId]: false,
+              },
+            }
+          : prev,
+      );
       const req = getTurnChangeSet(deviceId, sessionId, changeSetId)
         .then((detail) => {
-          if (scopeRef.current === scopeKey && detail) {
+          if (!isCurrent()) return null;
+          if (detail) {
             setState((prev) => ({
               scopeKey,
               summaries: prev.scopeKey === scopeKey ? prev.summaries : [],
@@ -196,7 +305,7 @@ export function useTurnChangeSets({
                 [changeSetId]: false,
               },
             }));
-          } else if (scopeRef.current === scopeKey && !detail) {
+          } else {
             setState((prev) => ({
               scopeKey,
               summaries: prev.scopeKey === scopeKey ? prev.summaries : [],
@@ -210,22 +319,23 @@ export function useTurnChangeSets({
           return detail;
         })
         .catch(() => {
-          if (scopeRef.current === scopeKey) {
-            setState((prev) => ({
-              scopeKey,
-              summaries: prev.scopeKey === scopeKey ? prev.summaries : [],
-              detailsById: prev.scopeKey === scopeKey ? prev.detailsById : {},
-              detailErrorById: {
-                ...(prev.scopeKey === scopeKey ? prev.detailErrorById : {}),
-                [changeSetId]: true,
-              },
-            }));
-          }
+          if (!isCurrent()) return null;
+          setState((prev) => ({
+            scopeKey,
+            summaries: prev.scopeKey === scopeKey ? prev.summaries : [],
+            detailsById: prev.scopeKey === scopeKey ? prev.detailsById : {},
+            detailErrorById: {
+              ...(prev.scopeKey === scopeKey ? prev.detailErrorById : {}),
+              [changeSetId]: true,
+            },
+          }));
           return null;
         })
         .finally(() => {
-          inFlightDetailRef.current.delete(inFlightKey);
-          setLoadingDetailId((cur) => (cur === changeSetId ? null : cur));
+          if (inFlightDetailRef.current.get(inFlightKey) === req) {
+            inFlightDetailRef.current.delete(inFlightKey);
+            setLoadingDetailId((cur) => (cur === changeSetId ? null : cur));
+          }
         });
 
       inFlightDetailRef.current.set(inFlightKey, req);

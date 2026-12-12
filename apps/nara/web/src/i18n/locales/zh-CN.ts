@@ -1960,6 +1960,12 @@ const zhCN: MessageCatalog = {
   'systemCard.enumStatus.failed': '失败',
   'systemCard.enumStatus.cancelled': '已取消',
   'systemCard.enumStatus.skipped': '已跳过',
+  'systemCard.enumStatus.checking': '检测中',
+  'systemCard.enumStatus.downloading': '下载中',
+  'systemCard.enumStatus.installing': '安装中',
+  'systemCard.enumStatus.missing': '缺失',
+  'systemCard.enumStatus.incompatible': '不兼容',
+  'systemCard.generic.details': '详情',
 };
 
 export default zhCN;

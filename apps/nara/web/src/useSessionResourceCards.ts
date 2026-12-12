@@ -217,6 +217,23 @@ export function useSessionResourceCards({
         if (valid() && generation === expected) {
           ready.current = true;
           setActionError(undefined);
+          setPendingConfirm((prev) => {
+            if (!prev || prev.binding !== binding) return prev;
+            const matched = fulfilled.find(
+              (item) =>
+                item.ref.collectionId === prev.resource.ref.collectionId &&
+                item.ref.kind === prev.resource.ref.kind &&
+                item.ref.id === prev.resource.ref.id,
+            );
+            if (!matched || matched.revision !== prev.resource.revision) return null;
+            const matchedAction = matched.actions.find(
+              (item) => item.id === prev.action.id && !item.disabled,
+            );
+            if (!matchedAction || !sameSessionResourceAction(matchedAction, prev.action)) {
+              return null;
+            }
+            return prev;
+          });
           setState({
             binding,
             scope,
@@ -359,7 +376,12 @@ export function useSessionResourceCards({
     const currentAction = currentResource?.actions.find(
       (item) => item.id === pendingConfirm.action.id && !item.disabled,
     );
-    if (!currentResource || !currentAction || !sameSessionResourceAction(currentAction, pendingConfirm.action)) {
+    if (
+      !currentResource ||
+      currentResource.revision !== pendingConfirm.resource.revision ||
+      !currentAction ||
+      !sameSessionResourceAction(currentAction, pendingConfirm.action)
+    ) {
       return null;
     }
     return { binding, resource: currentResource, action: currentAction };
@@ -392,7 +414,12 @@ export function useSessionResourceCards({
       const currentAction = currentResource?.actions.find(
         (item) => item.id === action.id && !item.disabled,
       );
-      if (!currentResource || !currentAction || !sameSessionResourceAction(currentAction, action)) {
+      if (
+        !currentResource ||
+        currentResource.revision !== resource.revision ||
+        !currentAction ||
+        !sameSessionResourceAction(currentAction, action)
+      ) {
         return;
       }
 
