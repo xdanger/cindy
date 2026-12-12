@@ -789,6 +789,8 @@ const de: MessageCatalog = {
   'status.transport.deviceRemoved': 'Gerät entfernt',
   'status.deviceRemoved.notice': 'Dieser Browser wurde aus deinem Konto entfernt.',
   'status.deviceRemoved.partialNotice': 'Relay wieder verbunden; Agent-Net-Verschlüsselung erfordert einen weiteren Versuch.',
+  'status.deviceRemoved.reenrollmentNotice': 'Agent-Net-Identität stimmt nicht mit der Cloud überein. Erneut beitreten oder alle Tabs schließen, diesen Browser auf einem anderen Gerät unter Meine Geräte entfernen und neu öffnen.',
+  'status.deviceRemoved.rejoinRequiresRemoval': 'Ältere Agent-Net-Identität noch aktiv. Alle Tabs schließen, diesen Browser auf einem anderen Gerät unter Meine Geräte entfernen, dann neu öffnen und erneut beitreten.',
   'status.deviceRemoved.rejoin': 'Erneut beitreten',
   'status.deviceRemoved.rejoining': 'Beitritt…',
   'status.deviceRemoved.unsupported': 'Der Server unterstützt keinen erneuten Beitritt. Bitte ab- und wieder anmelden.',

@@ -705,6 +705,8 @@ const zhCN: MessageCatalog = {
   'status.transport.deviceRemoved': '设备已移除',
   'status.deviceRemoved.notice': '此浏览器已从账号中移除。',
   'status.deviceRemoved.partialNotice': '中转连接已恢复，Agent-Net 加密连接需再试一次。',
+  'status.deviceRemoved.reenrollmentNotice': 'Agent-Net 身份与云端不一致。可尝试重新加入，或关闭所有标签页后在其他设备的「我的设备」中移除此浏览器再重开。',
+  'status.deviceRemoved.rejoinRequiresRemoval': '云端仍保留此浏览器旧的 Agent-Net 身份。请先关闭所有标签页，在其他设备的「我的设备」中移除后再重开并重新加入。',
   'status.deviceRemoved.rejoin': '重新加入',
   'status.deviceRemoved.rejoining': '重新加入中…',
   'status.deviceRemoved.unsupported': '服务端暂不支持重新加入，请退出后重新登录。',

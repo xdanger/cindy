@@ -706,6 +706,8 @@ export const en = {
   'status.transport.deviceRemoved': 'Device removed',
   'status.deviceRemoved.notice': 'This browser was removed from your account.',
   'status.deviceRemoved.partialNotice': 'Relay reconnected; Agent-Net encryption needs another attempt.',
+  'status.deviceRemoved.reenrollmentNotice': 'Agent-Net identity mismatch. Rejoin, or close all tabs, remove this browser in My Devices on another device, then reopen.',
+  'status.deviceRemoved.rejoinRequiresRemoval': 'Older Agent-Net identity still active. Close all tabs, remove this browser in My Devices on another device, then reopen and rejoin.',
   'status.deviceRemoved.rejoin': 'Rejoin',
   'status.deviceRemoved.rejoining': 'Rejoining…',
   'status.deviceRemoved.unsupported': 'Server does not support rejoin. Sign out and sign in again.',

@@ -786,6 +786,8 @@ const zhHantLzh: MessageCatalog = {
   'status.transport.deviceRemoved': '裝置已除',
   'status.deviceRemoved.notice': '此瀏覽器已自帳號除名。',
   'status.deviceRemoved.partialNotice': '中轉已復，Agent-Net 密鏈尚待再試。',
+  'status.deviceRemoved.reenrollmentNotice': 'Agent-Net 身分與雲端未合。可試復入，或盡閉諸頁，於他器「我的裝置」中移除此瀏覽器後再啟。',
+  'status.deviceRemoved.rejoinRequiresRemoval': '雲端尚存此瀏覽器舊籍。請先盡閉諸頁，於他器「我的裝置」中移除，再啟而復入。',
   'status.deviceRemoved.rejoin': '復入',
   'status.deviceRemoved.rejoining': '復入中…',
   'status.deviceRemoved.unsupported': '服務端未支援復入，請退而重登。',

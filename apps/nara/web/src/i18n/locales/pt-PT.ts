@@ -789,6 +789,8 @@ const ptPT: MessageCatalog = {
   'status.transport.deviceRemoved': 'Dispositivo removido',
   'status.deviceRemoved.notice': 'Este navegador foi removido da sua conta.',
   'status.deviceRemoved.partialNotice': 'Retransmissão reconectada; a encriptação Agent-Net precisa de outra tentativa.',
+  'status.deviceRemoved.reenrollmentNotice': 'A identidade Agent-Net não coincide com a nuvem. Volte a juntar-se ou feche todos os separadores, remova este navegador em Os meus dispositivos noutro dispositivo e reabra.',
+  'status.deviceRemoved.rejoinRequiresRemoval': 'Identidade Agent-Net anterior ainda ativa. Feche todos os separadores, remova este navegador em Os meus dispositivos noutro dispositivo e depois reabra e volte a juntar-se.',
   'status.deviceRemoved.rejoin': 'Voltar a juntar',
   'status.deviceRemoved.rejoining': 'A juntar…',
   'status.deviceRemoved.unsupported': 'O servidor não suporta voltar a juntar. Termine sessão e inicie novamente.',

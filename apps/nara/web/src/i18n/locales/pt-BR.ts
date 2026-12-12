@@ -789,6 +789,8 @@ const ptBR: MessageCatalog = {
   'status.transport.deviceRemoved': 'Dispositivo removido',
   'status.deviceRemoved.notice': 'Este navegador foi removido da sua conta.',
   'status.deviceRemoved.partialNotice': 'Retransmissão reconectada; a criptografia do Agent-Net precisa de outra tentativa.',
+  'status.deviceRemoved.reenrollmentNotice': 'A identidade do Agent-Net não coincide com a nuvem. Tente entrar novamente ou feche todas as abas, remova este navegador em Meus dispositivos em outro dispositivo e reabra.',
+  'status.deviceRemoved.rejoinRequiresRemoval': 'Identidade anterior do Agent-Net ainda ativa. Feche todas as abas, remova este navegador em Meus dispositivos em outro dispositivo, depois reabra e entre novamente.',
   'status.deviceRemoved.rejoin': 'Entrar novamente',
   'status.deviceRemoved.rejoining': 'Entrando…',
   'status.deviceRemoved.unsupported': 'O servidor não suporta reentrada. Saia e entre novamente.',

@@ -789,6 +789,8 @@ const fr: MessageCatalog = {
   'status.transport.deviceRemoved': 'Appareil retiré',
   'status.deviceRemoved.notice': 'Ce navigateur a été retiré de votre compte.',
   'status.deviceRemoved.partialNotice': 'Relais reconnecté ; le chiffrement Agent-Net nécessite un nouvel essai.',
+  'status.deviceRemoved.reenrollmentNotice': 'Identité Agent-Net incohérente avec le cloud. Rejoignez à nouveau, ou fermez tous les onglets, supprimez ce navigateur dans Mes appareils depuis un autre appareil, puis rouvrez.',
+  'status.deviceRemoved.rejoinRequiresRemoval': 'Ancienne identité Agent-Net toujours active. Fermez tous les onglets, supprimez ce navigateur dans Mes appareils depuis un autre appareil, puis rouvrez et rejoignez.',
   'status.deviceRemoved.rejoin': 'Rejoindre',
   'status.deviceRemoved.rejoining': 'Reconnexion…',
   'status.deviceRemoved.unsupported': 'Le serveur ne prend pas en charge la reconnexion. Déconnectez-vous puis reconnectez-vous.',

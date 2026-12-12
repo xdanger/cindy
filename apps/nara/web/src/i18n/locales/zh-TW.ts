@@ -786,6 +786,8 @@ const zhTW: MessageCatalog = {
   'status.transport.deviceRemoved': '裝置已移除',
   'status.deviceRemoved.notice': '此瀏覽器已從帳號中移除。',
   'status.deviceRemoved.partialNotice': '中轉連線已恢復，Agent-Net 加密連線需再試一次。',
+  'status.deviceRemoved.reenrollmentNotice': 'Agent-Net 身分與雲端不一致。可嘗試重新加入，或關閉所有分頁後在其他裝置的「我的裝置」中移除此瀏覽器再重開。',
+  'status.deviceRemoved.rejoinRequiresRemoval': '雲端仍保留此瀏覽器舊的 Agent-Net 身分。請先關閉所有分頁，在其他裝置的「我的裝置」中移除後再重開並重新加入。',
   'status.deviceRemoved.rejoin': '重新加入',
   'status.deviceRemoved.rejoining': '重新加入中…',
   'status.deviceRemoved.unsupported': '服務端暫不支援重新加入，請登出後重新登入。',

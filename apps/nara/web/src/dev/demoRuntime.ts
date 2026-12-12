@@ -75,7 +75,12 @@ import {
 } from '../net/localCache';
 import { USAGE_OVERVIEW_CHANNEL } from '../net/providerUsageRead';
 import { readRemotePush } from '../net/remoteEvents';
-import type { BrowserControllerEvent, NaraRuntime, NaraRuntimeEvent } from '../net/runtimeContract';
+import type {
+  BrowserControllerEvent,
+  NaraRuntime,
+  NaraRuntimeEvent,
+  RejoinDeviceResult,
+} from '../net/runtimeContract';
 import { TabConnectionLeader } from '../net/tabLeader';
 import { ORCA_WORKER_PROJECT_CONTEXT_CHANNEL } from '../orcaWorkerProject';
 import { REGION_PUBLIC_ENDPOINTS } from '../regionEndpoints';
@@ -2299,7 +2304,7 @@ function createDemoController(
     clearLogs: () => {
       logs.length = 0;
     },
-    rejoinDevice: async () => ({ agentNet: 'rejoined' }),
+    rejoinDevice: async (): Promise<RejoinDeviceResult> => ({ agentNet: 'rejoined' }),
     renameDevice: async (deviceId, name, assertScopeCurrent) => {
       assertScopeCurrent?.();
       const trimmed = name.trim();

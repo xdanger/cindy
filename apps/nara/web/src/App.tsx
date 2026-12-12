@@ -30,6 +30,7 @@ import type { SidebarFilter } from './components/ThreadSidebar';
 import { ThreadView } from './components/ThreadView';
 import type { ThreadViewProps } from './components/thread/types';
 import { useDismissableLayer } from './components/useDismissableLayer';
+import { deviceRemovedNoticeKey, isAgentNetDegradedIssue } from './controllerIssueDiagnostic';
 import { diagnosticsReporter, type DiagnosticsReporterStatus } from './diagnosticsReporter';
 import {
   ExecutorPresenceContext,
@@ -1814,14 +1815,15 @@ export function App() {
                 >
                   <main className="nara-main-surface">
                     {controller?.issue?.kind === 'device-removed' && (
-                      <div className="nara-device-removed-banner is-global" role="alert">
+                      <div
+                        className={`nara-device-removed-banner is-global${
+                          isAgentNetDegradedIssue(controller.issue) ? ' is-warn' : ''
+                        }`}
+                        role="alert"
+                      >
                         <div className="nara-device-removed-body">
                           <AlertTriangle size={14} aria-hidden="true" />
-                          <span>
-                            {controller.issue.detail === 'agent-net-rejoin-unavailable'
-                              ? t('status.deviceRemoved.partialNotice')
-                              : t('status.deviceRemoved.notice')}
-                          </span>
+                          <span>{t(deviceRemovedNoticeKey(controller.issue))}</span>
                         </div>
                         <button
                           type="button"

@@ -25,6 +25,7 @@ import { OverlayPanelModal, type OverlayPanelNavItem } from './OverlayPanelModal
 import { Spinner } from './Spinner';
 import { formatLocalizedClock, useI18n } from '../i18n';
 import { canOpenAgentNetSettings, resolveAgentNetPromptMode } from '../agentNetPrompt';
+import { deviceRemovedNoticeKey, isAgentNetDegradedIssue } from '../controllerIssueDiagnostic';
 import type { StatusTab } from '../router';
 import type { AuthRegion } from '@cindy/auth-client';
 import { getActiveSyncErrorCount, type SyncDiagnosticsState } from '../syncDiagnostics';
@@ -479,13 +480,12 @@ export function StatusView({
   };
 
   const isDeviceRemoved = controller?.issue?.kind === 'device-removed';
-  const isAgentNetPartialRejoin =
-    isDeviceRemoved && controller?.issue?.detail === 'agent-net-rejoin-unavailable';
+  const isAgentNetDegraded = isAgentNetDegradedIssue(controller?.issue);
   const transportLabel =
-    isDeviceRemoved && !isAgentNetPartialRejoin
+    isDeviceRemoved && !isAgentNetDegraded
       ? t('status.transport.deviceRemoved')
       : controller?.status === 'online'
-        ? controller.primaryEncrypted
+        ? controller.primaryEncrypted && !isAgentNetDegraded
           ? t('status.transport.e2ee')
           : t('status.transport.relay')
         : formatControllerStatus(controller?.status);
@@ -539,7 +539,7 @@ export function StatusView({
     <span
       className={`nara-badge ${
         isDeviceRemoved
-          ? isAgentNetPartialRejoin
+          ? isAgentNetDegraded
             ? 'warn'
             : 'err'
           : controller?.status === 'online'
@@ -582,14 +582,13 @@ export function StatusView({
       onClose={onClose}
     >
         {isDeviceRemoved && (
-          <div className="nara-device-removed-banner" role="alert">
+          <div
+            className={`nara-device-removed-banner${isAgentNetDegraded ? ' is-warn' : ''}`}
+            role="alert"
+          >
             <div className="nara-device-removed-body">
               <AlertTriangle size={14} aria-hidden="true" />
-              <span>
-                {isAgentNetPartialRejoin
-                  ? t('status.deviceRemoved.partialNotice')
-                  : t('status.deviceRemoved.notice')}
-              </span>
+              <span>{t(deviceRemovedNoticeKey(controller?.issue))}</span>
             </div>
             {onRejoinDevice && (
               <button
