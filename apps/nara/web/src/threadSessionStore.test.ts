@@ -26,7 +26,7 @@ import {
 } from './historyView';
 import { ReadReceiptGate } from './readReceipt';
 import { decodeRemotePush, markHostTurnPushAccepted } from './net/remoteEvents';
-import { EMPTY_STREAMING } from './streamingReconcile';
+import { EMPTY_STREAMING, sameStructuredValue } from './streamingReconcile';
 import {
   SessionModelFieldRevisions,
   ThreadSessionStore,
@@ -1115,5 +1115,121 @@ describe('ThreadSessionStore', () => {
     store.setThreadId(null);
     expect(store.getTelemetrySnapshot()).toBeNull();
     expect(telemetryEvents).toEqual(['dev-1::s-1', null, 'dev-1::s-1', null, 'dev-1::s-3', null]);
+  });
+
+  it('keeps streaming stable across cloned >10-level nested tool payloads and compares cyclic objects safely', () => {
+    const buildDeepObject = (depth: number, leaf: string): Record<string, unknown> => {
+      let node: Record<string, unknown> = { leaf };
+      for (let level = depth; level > 0; level -= 1) {
+        node = { level, nested: [node] };
+      }
+      return node;
+    };
+
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    const mainListener = vi.fn();
+    const telemetryListener = vi.fn();
+    store.subscribe(mainListener);
+    store.subscribeTelemetry(telemetryListener);
+    const clearAwaiting = vi.fn();
+
+    const makeDeepStreaming = (leaf: string) => {
+      const deepInput = buildDeepObject(14, leaf);
+      const deepMeta = buildDeepObject(12, `meta-${leaf}`);
+      const tool = {
+        name: 'deep_tool',
+        input: deepInput,
+        detail: JSON.stringify(deepInput),
+        toolUseId: 'deep-1',
+        agentMeta: deepMeta,
+      };
+      return {
+        text: 'Running deep tool',
+        thinking: '',
+        tools: [tool],
+        timeline: [
+          { kind: 'tool_use' as const, key: 'live-tool-deep-1', tool, atMs: 100 },
+          { kind: 'text' as const, key: 'live-text-1', text: 'Running deep tool', persistId: 'p-1', atMs: 120 },
+        ],
+        nextTimelineSeq: 2,
+        persistId: 'p-1',
+        startedAtMs: 100,
+        textStartedAtMs: 120,
+        thinkingAtTail: false,
+      };
+    };
+
+    const makeGeneration = (tick: number) => ({
+      startedAt: 1_000,
+      receivedAt: 1_000 + tick * 250,
+      tokenUsage: tick * 200,
+      outputTokens: tick * 30,
+      generationDurationMs: tick * 250,
+      generationReliable: true,
+    });
+
+    store.applyLiveStateSnapshot(
+      {
+        threadId: 'dev-1::s-1',
+        streaming: makeDeepStreaming('v1'),
+        inTurn: true,
+        pendingInteractions: [],
+        inputProjection: null,
+        generation: makeGeneration(1),
+        updatedAt: 1_250,
+      },
+      { setInteractionsKnown: true, onClearAwaitingTurnStart: clearAwaiting },
+    );
+
+    const stableStreaming = store.getSnapshot().streaming;
+    expect(mainListener).toHaveBeenCalledTimes(1);
+    expect(telemetryListener).toHaveBeenCalledTimes(1);
+
+    for (let tick = 2; tick <= 4; tick += 1) {
+      store.applyLiveStateSnapshot(
+        {
+          threadId: 'dev-1::s-1',
+          streaming: makeDeepStreaming('v1'),
+          inTurn: true,
+          pendingInteractions: [],
+          inputProjection: null,
+          generation: makeGeneration(tick),
+          updatedAt: 1_000 + tick * 250,
+        },
+        { setInteractionsKnown: true, onClearAwaitingTurnStart: clearAwaiting },
+      );
+    }
+
+    expect(mainListener).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().streaming).toBe(stableStreaming);
+    expect(telemetryListener).toHaveBeenCalledTimes(4);
+
+    store.applyLiveStateSnapshot(
+      {
+        threadId: 'dev-1::s-1',
+        streaming: makeDeepStreaming('v2'),
+        inTurn: true,
+        pendingInteractions: [],
+        inputProjection: null,
+        generation: makeGeneration(4),
+        updatedAt: 2_100,
+      },
+      { setInteractionsKnown: true, onClearAwaitingTurnStart: clearAwaiting },
+    );
+    store.flush();
+
+    expect(mainListener).toHaveBeenCalledTimes(2);
+    expect(store.getSnapshot().streaming).not.toBe(stableStreaming);
+
+    const cyclicA: Record<string, unknown> = { label: 'loop', nested: { count: 1 } };
+    cyclicA.self = cyclicA;
+    const cyclicB: Record<string, unknown> = { label: 'loop', nested: { count: 1 } };
+    cyclicB.self = cyclicB;
+    const cyclicC: Record<string, unknown> = { label: 'loop', nested: { count: 2 } };
+    cyclicC.self = cyclicC;
+
+    expect(sameStructuredValue(cyclicA, cyclicB)).toBe(true);
+    expect(sameStructuredValue(cyclicA, cyclicC)).toBe(false);
   });
 });

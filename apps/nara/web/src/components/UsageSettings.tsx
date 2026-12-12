@@ -29,6 +29,11 @@ import {
 import type { AuthState, RunnerDevice } from '../types';
 import { ModelBrandIcon } from './ModelPicker';
 import { formatCountdown } from './usageCountdown';
+import {
+  formatUsageDateTime as formatDateTime,
+  formatUsagePercent as formatPercent,
+  formatUsageWindowName,
+} from './usageWindowFormat';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -50,37 +55,6 @@ const OVERVIEW_STALE_MS = 15 * MINUTE;
 function localIsoDay(ms: number): string {
   const date = new Date(ms);
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-}
-
-function formatUnit(value: number, unit: 'day' | 'hour' | 'minute', locale: SupportedLocale): string {
-  try {
-    return new Intl.NumberFormat(modernLocaleOf(locale), {
-      style: 'unit',
-      unit,
-      unitDisplay: 'narrow',
-      maximumFractionDigits: 0,
-    }).format(value);
-  } catch {
-    return `${value}${unit[0]}`;
-  }
-}
-
-function formatPercent(value: number, locale: SupportedLocale): string {
-  return formatLocalizedNumber(Math.round(value) / 100, locale, { style: 'percent', maximumFractionDigits: 0 });
-}
-
-function formatDateTime(ms: number, locale: SupportedLocale): string {
-  try {
-    return new Intl.DateTimeFormat(modernLocaleOf(locale), {
-      weekday: 'short',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(ms);
-  } catch {
-    return new Date(ms).toLocaleString();
-  }
 }
 
 function formatAgo(sinceMs: number, nowMs: number, locale: SupportedLocale): string {
@@ -224,29 +198,13 @@ function ResetCell({ resetsAtMs, nowMs, urgent }: { resetsAtMs: number | null; n
   );
 }
 
-/** "5h", "15m", "1d": the shortest exact unit; whole hours when the length is unknown. */
-function formatWindowLength(minutes: number, locale: SupportedLocale): string {
-  if (minutes <= 0) return formatUnit(1, 'hour', locale);
-  if (minutes % 1440 === 0) return formatUnit(minutes / 1440, 'day', locale);
-  if (minutes % 60 === 0) return formatUnit(minutes / 60, 'hour', locale);
-  return formatUnit(minutes, 'minute', locale);
-}
-
 function WindowRow({ window, nowMs }: { window: UsageWindow; nowMs: number }) {
   const { t, locale } = useI18n();
   const remaining = remainingPercent(window);
   const level = usageLevel(remaining);
   const pace = evenPaceRemaining(window, nowMs);
-  const name =
-    window.kind === 'scoped'
-      ? (window.label ?? formatWindowLength(window.windowMinutes, locale))
-      : window.kind === 'week'
-        ? t('usage.window.week')
-        : window.kind === 'month'
-          ? t(window.label === 'code' ? 'usage.window.monthCode' : 'usage.window.month')
-          : formatWindowLength(window.windowMinutes, locale);
+  const name = formatUsageWindowName(window, t, locale);
   const percent = formatPercent(remaining, locale);
-  // The group heading beside the rows is not tied to the meter; say it in the meter's own name.
   const spokenName = window.group ? `${window.group} · ${name}` : name;
   return (
     <div className={`nara-usage-line nara-usage-window ${level}`}>

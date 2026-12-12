@@ -253,6 +253,11 @@ const DIRECT_API_KEYS: readonly DirectApiKey[] = Object.keys({
   listBackgroundCommands: 1,
   readBackgroundCommandOutput: 1,
   stopBackgroundCommand: 1,
+  compactThread: 1,
+  getSessionEstimatedValue: 1,
+  getThreadContextUsage: 1,
+  getClaudeSessionRoute: 1,
+  getModelContextLimit: 1,
 } satisfies Record<DirectApiKey, 1>) as DirectApiKey[];
 
 function bindDirectRuntimeMethods(target: NaraRuntime): Pick<NaraRuntime, DirectApiKey> {

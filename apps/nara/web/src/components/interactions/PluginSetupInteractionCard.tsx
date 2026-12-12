@@ -30,6 +30,7 @@ import {
 } from '@cindy/maker-shared/interaction';
 import { api } from '../../api';
 import { useI18n, type MessageKey } from '../../i18n';
+import { useVisibleSecondCountdown } from '../../useDocumentVisible';
 import {
   openWebPluginOauthSession,
   runWebPluginAuthorization,
@@ -210,12 +211,8 @@ function copyText(text: string): Promise<boolean> {
   return Promise.resolve(false);
 }
 
-function CountdownBadge({ expiresAt }: { expiresAt: number }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 500);
-    return () => window.clearInterval(timer);
-  }, [expiresAt]);
+function CountdownBadge({ expiresAt, active = true }: { expiresAt: number; active?: boolean }) {
+  const now = useVisibleSecondCountdown(expiresAt, active);
   const seconds = Math.max(0, Math.ceil((expiresAt - now) / 1000));
   const mm = Math.floor(seconds / 60);
   const ss = String(seconds % 60).padStart(2, '0');
@@ -956,7 +953,7 @@ export function PluginSetupInteractionCard({
                                     })
                                   : stepOauth.verificationHost}
                               </span>
-                              <CountdownBadge expiresAt={stepOauth.expiresAt} />
+                              <CountdownBadge expiresAt={stepOauth.expiresAt} active={active} />
                             </div>
                             {stepOauth.userCode && (
                               <div className="nara-icard-code-row">

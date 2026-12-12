@@ -34,6 +34,10 @@ import {
   isAuthoritativelyUnavailableResponse,
 } from '../net/channelErrors';
 import {
+  extractSessionUsageFromRecord,
+  sameSessionUsage,
+} from '../net/threadLiveState';
+import {
   isPendingCreationConfirmedByMessage,
   mergeMessagesWithPendingCreation,
   type PendingThreadCreation,
@@ -557,6 +561,17 @@ export function useActiveThreadSession({
           if (olderCursorInvalidated) {
             cancelInFlightOlderLoad();
           }
+          const liveUsageNow = api.peekThreadLiveState(threadId)?.sessionUsage;
+          const prevUsage =
+            currentSnap.sessionUsage?.threadId === threadId ? currentSnap.sessionUsage.usage : undefined;
+          const nextUsageVal =
+            liveUsageNow ?? extractSessionUsageFromRecord(data.session, prevUsage) ?? prevUsage ?? null;
+          const nextSessionUsage = !nextUsageVal
+            ? null
+            : currentSnap.sessionUsage?.threadId === threadId &&
+                sameSessionUsage(currentSnap.sessionUsage.usage, nextUsageVal)
+              ? currentSnap.sessionUsage
+              : { threadId, usage: nextUsageVal };
           store.patch({
             hasMoreOlder: reconciled.hasMoreOlder,
             messages: nextMessages,
@@ -564,6 +579,7 @@ export function useActiveThreadSession({
               ? data.pendingInteractions
               : [],
             pendingInteractionsKnown: data.pendingInteractionsKnown !== false,
+            sessionUsage: nextSessionUsage,
           });
           if (store.liveRevision === startRev) {
             store.patch({ inTurn: nextInTurn });
@@ -928,6 +944,11 @@ export function useActiveThreadSession({
         if (!sameThread) {
           store.patch({ freshHistoryThreadId: null });
         }
+        const initialUsage =
+          liveSnapshot?.sessionUsage ??
+          (sameThread && store.getSnapshot().sessionUsage?.threadId === thread.id
+            ? store.getSnapshot().sessionUsage!.usage
+            : undefined);
         store.patch({
           modelRetry: liveSnapshot?.modelRetry
             ? { threadId: thread.id, progress: liveSnapshot.modelRetry }
@@ -935,6 +956,7 @@ export function useActiveThreadSession({
           liveGeneration: liveSnapshot?.generation
             ? { threadId: thread.id, generation: liveSnapshot.generation }
             : null,
+          sessionUsage: initialUsage ? { threadId: thread.id, usage: initialUsage } : null,
         });
         if (!sameThread) {
           store.patch({ pendingInteractionsKnown: false });
@@ -978,6 +1000,8 @@ export function useActiveThreadSession({
               if (liveSnapshot?.inputProjection) {
                 store.applyInputProjection(thread.id, liveSnapshot.inputProjection);
               }
+              const cachedUsage =
+                liveSnapshot?.sessionUsage ?? extractSessionUsageFromRecord(memCached.session);
               store.patch({
                 messages: cachedMsgs,
                 pendingInteractions:
@@ -987,6 +1011,9 @@ export function useActiveThreadSession({
                       ? memCached.pendingInteractions
                       : [],
                 streaming: liveSnapshot?.streaming ?? EMPTY_STREAMING,
+                ...(cachedUsage
+                  ? { sessionUsage: { threadId: thread.id, usage: cachedUsage } }
+                  : {}),
                 inTurn:
                   Boolean(liveSnapshot?.inTurn) ||
                   Boolean(memCached.inTurn) ||
@@ -1049,6 +1076,9 @@ export function useActiveThreadSession({
                 cached.hasMoreOlder !== undefined
                   ? cached.hasMoreOlder
                   : unwrappedCached.length >= 80;
+              const liveSnap = api.peekThreadLiveState(thread.id);
+              const cachedUsage =
+                liveSnap?.sessionUsage ?? extractSessionUsageFromRecord(cached.session);
               store.batch(() => {
                 resetOlderMessagesState(cachedHasMore, extractSessionClearedAt(cached.session));
                 store.patch({
@@ -1056,8 +1086,10 @@ export function useActiveThreadSession({
                   pendingInteractions: Array.isArray(cached.pendingInteractions)
                     ? cached.pendingInteractions
                     : [],
-                  inTurn:
-                    Boolean(cached.inTurn) || Boolean(api.peekThreadLiveState(thread.id)?.inTurn),
+                  ...(cachedUsage
+                    ? { sessionUsage: { threadId: thread.id, usage: cachedUsage } }
+                    : {}),
+                  inTurn: Boolean(cached.inTurn) || Boolean(liveSnap?.inTurn),
                   loadingMessages: false,
                 });
               });

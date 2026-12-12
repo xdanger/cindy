@@ -12,6 +12,10 @@ import {
   type TaskTag,
 } from '@cindy/maker-shared';
 import {
+  normalizeUsageCostMoney,
+  type UsageCostMoney,
+} from '@cindy/maker-shared/usage-cost-details';
+import {
   HISTORY_VIEW_CHANGED_CHANNEL,
   HISTORY_WORK_PATCH_CHANNEL,
   isHistoryWorkPatch,
@@ -23,7 +27,10 @@ import { isBackgroundMakerEvent, settlesMakerTurn } from '../modelRetry';
 import { classifyActivityPhase, type ClassifiedActivityPhase } from '../pwa';
 import { asRecord } from '../record';
 import { makeThreadKey } from '../threadKey';
-import { buildTurnCostAgentMetaPatch } from '../transcript/turnUsage';
+import {
+  buildModelMismatchAgentMetaPatch,
+  buildTurnCostAgentMetaPatch,
+} from '../transcript/turnUsage';
 import type { InteractionRequest, RawMessage, ThreadInputProjection } from '../types';
 
 export interface MakerPushEvent {
@@ -72,12 +79,23 @@ export type DecodedRemotePush =
   | ThreadPush<'message-created', { readonly message: RawMessage; readonly preview: string | null }>
   | ThreadPush<'messages-deleted', { readonly deletedIds: ReadonlySet<string> }>
   | PushBase<'session-patched', { readonly patch: Record<string, unknown> | null; readonly status: SessionPatchStatus | null; readonly hasClearedAt: boolean; readonly clearedAt: number | null }>
-  | ThreadPush<'session-activity', { readonly phase: string; readonly classified: ClassifiedActivityPhase; readonly attention: boolean | undefined; readonly compactDetail: string; readonly completionNotification: string | undefined; readonly completionToken: string | undefined; readonly lastActivityAtMs: number | undefined; readonly orcaWorkerActivityHost: boolean }>
+  | ThreadPush<'session-activity', { readonly phase: string; readonly classified: ClassifiedActivityPhase; readonly attention: boolean | undefined; readonly workingPhase: string; readonly compactDetail: string; readonly completionNotification: string | undefined; readonly completionToken: string | undefined; readonly lastActivityAtMs: number | undefined; readonly orcaWorkerActivityHost: boolean }>
   | ThreadPush<'interaction-request', { readonly request: InteractionRequest; readonly requestId: string | null }>
   | PushBase<'interaction-dismissed', { readonly requestId: string }>
   | ThreadPush<'input-projection', { readonly projection: ThreadInputProjection | null; readonly rawPayload: Record<string, unknown> }>
   | ThreadPush<'running-status-changed', { readonly running: boolean }>
   | ThreadPush<'message-turn-cost', { readonly clientId: string; readonly patch: Record<string, unknown> }>
+  | ThreadPush<'message-model-mismatch', { readonly clientId: string; readonly patch: Record<string, unknown> }>
+  | ThreadPush<
+      'session-spend-changed',
+      {
+        readonly totalMoney: UsageCostMoney | null;
+        readonly totalCostUsd: number | undefined;
+        readonly totalCostUsdIsApproximate: boolean | undefined;
+      }
+    >
+  | ThreadPush<'session-tokens-changed', { readonly totalTokens: number }>
+  | ThreadPush<'claude-session-route-changed', { readonly route: 'gateway' | 'subscription' | null }>
   | ThreadPush<'history-work-patch', { readonly patch: HistoryWorkPatch }>
   | ThreadPush<'history-view-changed'>
   | PushBase<'task-tags-changed', { readonly tags: TaskTag[] }>
@@ -245,6 +263,7 @@ export function decodeRemotePush(
         phase,
         classified: classifyActivityPhase(phase),
         attention: typeof p.attention === 'boolean' ? p.attention : undefined,
+        workingPhase: typeof p.workingPhase === 'string' ? p.workingPhase.trim() : '',
         compactDetail: typeof p.compactDetail === 'string' ? p.compactDetail.trim() : '',
         completionNotification: typeof p.completionNotification === 'string' ? p.completionNotification : undefined,
         completionToken: readTrimmed(p.completionToken) ?? undefined,
@@ -318,6 +337,49 @@ export function decodeRemotePush(
       const parsed = buildTurnCostAgentMetaPatch(payload);
       return parsed
         ? makePush('message-turn-cost', deviceId, channel, parsed.sessionId, { clientId: parsed.clientId, patch: parsed.patch })
+        : unknown();
+    }
+    case 'usage:message-model-mismatch': {
+      const parsed = buildModelMismatchAgentMetaPatch(payload);
+      return parsed
+        ? makePush('message-model-mismatch', deviceId, channel, parsed.sessionId, {
+            clientId: parsed.clientId,
+            patch: parsed.patch,
+          })
+        : unknown();
+    }
+    case 'usage:session-spend-changed': {
+      if (!p || !sid) return unknown();
+      const totalMoney = normalizeUsageCostMoney(p.totalMoney);
+      const totalCostUsd =
+        typeof p.totalCostUsd === 'number' && Number.isFinite(p.totalCostUsd) && p.totalCostUsd >= 0
+          ? p.totalCostUsd
+          : undefined;
+      const totalCostUsdIsApproximate =
+        typeof p.totalCostUsdIsApproximate === 'boolean' ? p.totalCostUsdIsApproximate : undefined;
+      if (!totalMoney && totalCostUsd === undefined) return unknown();
+      return makePush('session-spend-changed', deviceId, channel, sid, {
+        totalMoney,
+        totalCostUsd,
+        totalCostUsdIsApproximate,
+      });
+    }
+    case 'usage:session-tokens-changed': {
+      if (!p || !sid) return unknown();
+      const totalTokens =
+        typeof p.totalTokens === 'number' && Number.isFinite(p.totalTokens) && p.totalTokens >= 0
+          ? Math.round(p.totalTokens)
+          : null;
+      return totalTokens !== null
+        ? makePush('session-tokens-changed', deviceId, channel, sid, { totalTokens })
+        : unknown();
+    }
+    case 'maker:claude-session-route-changed': {
+      if (!p || !sid) return unknown();
+      const route =
+        p.route === 'gateway' || p.route === 'subscription' ? p.route : p.route === null ? null : undefined;
+      return route !== undefined
+        ? makePush('claude-session-route-changed', deviceId, channel, sid, { route })
         : unknown();
     }
     case HISTORY_WORK_PATCH_CHANNEL:

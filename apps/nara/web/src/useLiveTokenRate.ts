@@ -49,8 +49,10 @@ export function useLiveTokenRate(
   sessionKey: string | null,
   generation: LiveGeneration | null,
   paused: boolean,
-  visible = true,
+  opts?: { visible?: boolean; persist?: boolean },
 ): LiveTokenRate {
+  const visible = opts?.visible !== false;
+  const persist = opts?.persist !== false;
   const startedAt = generation?.startedAt ?? null;
   const [history, setHistory] = useState<RateHistory>(() => seedHistory(sessionKey, startedAt));
   const loadedSessionKey = useRef(sessionKey);
@@ -80,8 +82,8 @@ export function useLiveTokenRate(
     });
   }, [sessionKey, generation, paused, startedAt, visible]);
   useEffect(() => {
-    if (sessionKey) saveCachedRateHistory(sessionKey, history);
-  }, [sessionKey, history]);
+    if (persist && sessionKey) saveCachedRateHistory(sessionKey, history);
+  }, [persist, sessionKey, history]);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!visible) return;

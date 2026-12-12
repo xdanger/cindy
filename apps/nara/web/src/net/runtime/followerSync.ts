@@ -1004,7 +1004,7 @@ export function handleRemoteHubEvent(
       } else if (push.kind === 'session-patched' && push.threadId && push.status === 'deleted') {
         runtime.aggregator.applyLocalThreadPatch(push.threadId, { status: 'deleted' });
         runtime.purgeDeletedThreadCache(push.threadId);
-      } else if (push.kind === 'message-turn-cost') {
+      } else if (push.kind === 'message-turn-cost' || push.kind === 'message-model-mismatch') {
         const existing = runtime.threadMessagesMemCache.get(push.threadId);
         if (existing) {
           const patched = applyTurnCostPatchToMessages(

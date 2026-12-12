@@ -250,4 +250,38 @@ describe('ModelPicker shows what each model has left', () => {
     });
     expect(row('Sonnet 4.5').querySelector('.nara-model-quota')).toBeNull();
   });
+
+  it('pauses the quota freshness clock while hidden and expires aged readings immediately on visibility return', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    const prevVis = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    const prevHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+    const setVis = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+      Object.defineProperty(document, 'hidden', { value: state === 'hidden', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    try {
+      reads.byDevice.set('studio', claudeRead('studio', 30, 88));
+      render();
+      await openPicker();
+      expect(row('Sonnet 4.5').querySelector('.nara-model-quota')).not.toBeNull();
+
+      reads.hang = true;
+      act(() => setVis('hidden'));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(USAGE_CURRENT_MS + 30_000);
+      });
+      expect(row('Sonnet 4.5').querySelector('.nara-model-quota')).not.toBeNull();
+
+      act(() => setVis('visible'));
+      expect(row('Sonnet 4.5').querySelector('.nara-model-quota')).toBeNull();
+    } finally {
+      if (prevVis) Object.defineProperty(document, 'visibilityState', prevVis);
+      else delete (document as { visibilityState?: unknown }).visibilityState;
+      if (prevHidden) Object.defineProperty(document, 'hidden', prevHidden);
+      else delete (document as { hidden?: unknown }).hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.useRealTimers();
+    }
+  });
 });

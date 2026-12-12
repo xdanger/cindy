@@ -152,6 +152,100 @@ describe('MermaidLightbox', () => {
     }
   });
 
+  it('inlines resolved flowchart colors for standalone SVG export and honors toggled backdrop colors', async () => {
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    const blobs: Blob[] = [];
+    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      blobs.push(blob as Blob);
+      return 'blob:flowchart-svg';
+    });
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    document.documentElement.setAttribute('data-theme', 'light');
+    document.documentElement.style.setProperty('--nara-fg', '#171428');
+    document.documentElement.style.setProperty('--nara-elevated', '#fbfafe');
+    document.documentElement.style.setProperty('--nara-blue', '#286bbd');
+    document.documentElement.style.setProperty('--nara-border', 'rgba(96, 81, 136, 0.13)');
+    document.documentElement.style.setProperty('--nara-fg-secondary', '#403a51');
+    document.body.style.fontFamily = 'Inter, sans-serif';
+
+    const flowchartSvg =
+      '<svg id="m-flow" class="flowchart" viewBox="0 0 240 120"><style>#m-flow .node .label-container{fill:color-mix(in srgb,var(--nara-fg) 4%,var(--nara-elevated));stroke:var(--nara-border);}#m-flow .decision{stroke:var(--nara-blue);}#m-flow .edgeLabel span{color:var(--nara-fg-secondary);}</style><g class="node"><rect class="label-container" width="80" height="40"/></g></svg>';
+
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <MermaidLightbox svg={flowchartSvg} source={'flowchart TD\n  A --> B'} onClose={() => undefined} />
+          </I18nProvider>,
+        );
+      });
+
+      const dialog = document.body.querySelector<HTMLElement>('[data-mermaid-lightbox]')!;
+      const stage = dialog.querySelector<HTMLElement>('[data-mermaid-lightbox-stage]')!;
+      expect(stage.getAttribute('data-backdrop')).toBe('light');
+
+      act(() => dialog.querySelector<HTMLButtonElement>('button[aria-label="Download"]')!.click());
+      expect(blobs).toHaveLength(1);
+      const lightXml = await blobs[0]!.text();
+      expect(new DOMParser().parseFromString(lightXml, 'image/svg+xml').querySelector('parsererror')).toBeNull();
+      expect(lightXml).not.toContain('var(--nara-');
+      expect(lightXml).toContain('#171428');
+      expect(lightXml).toContain('#286bbd');
+      expect(lightXml).toContain('Inter, sans-serif');
+
+      act(() => dialog.querySelector<HTMLButtonElement>('button[aria-label="View source"]')!.click());
+      act(() => dialog.querySelector<HTMLButtonElement>('button[aria-label="Download"]')!.click());
+      expect(blobs).toHaveLength(2);
+      const lightSourceXml = await blobs[1]!.text();
+      expect(new DOMParser().parseFromString(lightSourceXml, 'image/svg+xml').querySelector('parsererror')).toBeNull();
+      expect(lightSourceXml).not.toContain('var(--nara-');
+      expect(lightSourceXml).toContain('#fdfdf8');
+      expect(lightSourceXml).toContain('Inter, sans-serif');
+
+      act(() => dialog.querySelector<HTMLButtonElement>('button[aria-label="View rendered"]')!.click());
+      act(() => dialog.querySelector<HTMLButtonElement>('[data-backdrop-choice="dark"]')!.click());
+      expect(dialog.querySelector('[data-mermaid-lightbox-stage]')?.getAttribute('data-backdrop')).toBe('dark');
+      act(() => dialog.querySelector<HTMLButtonElement>('button[aria-label="View source"]')!.click());
+      act(() => dialog.querySelector<HTMLButtonElement>('button[aria-label="Download"]')!.click());
+      expect(blobs).toHaveLength(3);
+      const darkXml = await blobs[2]!.text();
+      expect(new DOMParser().parseFromString(darkXml, 'image/svg+xml').querySelector('parsererror')).toBeNull();
+      expect(darkXml).not.toContain('var(--nara-');
+      expect(darkXml).toContain('#d4d2db');
+      expect(darkXml).toContain('#14111f');
+      expect(darkXml).toContain('#6ca0e0');
+      expect(darkXml).toContain('Inter, sans-serif');
+
+      const customFontSvg =
+        '<svg id="m-mono" class="flowchart" viewBox="0 0 240 120"><style>#m-mono{font-family:monospace;}</style><g class="node"><rect class="label-container" width="80" height="40"/></g></svg>';
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <MermaidLightbox svg={customFontSvg} source={'flowchart TD\n  A --> B'} onClose={() => undefined} />
+          </I18nProvider>,
+        );
+      });
+      const monoDialog = document.body.querySelector<HTMLElement>('[data-mermaid-lightbox]')!;
+      act(() => monoDialog.querySelector<HTMLButtonElement>('button[aria-label="Download"]')!.click());
+      expect(blobs).toHaveLength(4);
+      const monoXml = await blobs[3]!.text();
+      expect(monoXml).toContain('font-family:monospace');
+      expect(monoXml).not.toContain('Inter, sans-serif');
+    } finally {
+      act(() => root.unmount());
+      document.documentElement.removeAttribute('data-theme');
+      document.body.style.removeProperty('font-family');
+      for (const token of ['--nara-fg', '--nara-elevated', '--nara-blue', '--nara-border', '--nara-fg-secondary']) {
+        document.documentElement.style.removeProperty(token);
+      }
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
   it('consolidates expand:true rich-answer diagrams into the single Mermaid lightbox trigger and preserves expand fallback when unrenderable', () => {
     const ops = JSON.stringify({
       version: 1,

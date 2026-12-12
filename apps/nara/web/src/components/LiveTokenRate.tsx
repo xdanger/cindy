@@ -42,7 +42,7 @@ function getDocumentVisibleSnapshot(): boolean {
   return document.hidden !== true && document.visibilityState !== 'hidden';
 }
 
-function useThreadLiveGeneration(
+export function useThreadLiveGeneration(
   threadId: string,
   generation: LiveGeneration | null,
   telemetrySource: ThreadLiveTelemetrySource | null,
@@ -110,6 +110,30 @@ function useThreadLiveGeneration(
   }, [enabled, resolvedGeneration, telemetrySource, threadId]);
 
   return { generation: resolvedGeneration, enabled };
+}
+
+export function useHasThreadLiveGeneration(
+  threadId: string,
+  generation: LiveGeneration | null,
+  telemetrySource: ThreadLiveTelemetrySource | null,
+  enabled: boolean,
+): boolean {
+  const subscribeTelemetry = useCallback(
+    (listener: () => void) =>
+      telemetrySource && enabled ? telemetrySource.subscribe(listener) : NOOP_UNSUBSCRIBE,
+    [enabled, telemetrySource],
+  );
+  const getHasTelemetrySnapshot = useCallback((): boolean => {
+    if (!telemetrySource || !enabled) return false;
+    const snap = telemetrySource.getSnapshot();
+    return Boolean(snap?.threadId === threadId && snap.generation);
+  }, [enabled, telemetrySource, threadId]);
+  const hasSubscribed = useSyncExternalStore(
+    subscribeTelemetry,
+    getHasTelemetrySnapshot,
+    getHasTelemetrySnapshot,
+  );
+  return telemetrySource ? hasSubscribed : enabled && generation !== null;
 }
 
 interface MeterView {
@@ -188,7 +212,7 @@ function LiveMeterSource({
     threadId,
     activeGeneration,
     paused,
-    enabled,
+    { visible: enabled },
   );
   const rateText = formatTokenRate(rate);
   const tokenText = tokens > 0 ? formatLiveTokenCount(tokens) : null;

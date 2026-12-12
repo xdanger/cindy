@@ -162,6 +162,12 @@ describe('AutomationDetailView', () => {
     schedule: UnifiedSchedule | null,
     onMarkRead: (schedule: UnifiedSchedule) => Promise<void> = noopAsync,
     allowMarkRead = true,
+    onLatestRunLoaded?: (
+      scheduleId: string,
+      latest: ScheduleRunEntry,
+      runs?: readonly ScheduleRunEntry[],
+      limit?: number,
+    ) => void,
   ): Promise<void> {
     await act(async () => {
       root.render(
@@ -173,6 +179,7 @@ describe('AutomationDetailView', () => {
             onRunNow={noopRunNow}
             onDelete={noopAsync}
             onMarkRead={onMarkRead}
+            onLatestRunLoaded={onLatestRunLoaded}
             onOpenThread={() => {}}
             onBackToList={() => {}}
           />
@@ -534,5 +541,114 @@ describe('AutomationDetailView', () => {
       pendingSecond.resolve([]);
       await flushMicrotasks();
     });
+  });
+
+  it('suppresses the top failure banner for transient quiet precheck failures while surfacing an earlier active failure', async () => {
+    const quietOnly = [
+      makeRun(0, {
+        status: 'failed',
+        failureKind: 'precheck',
+        preRunBlocked: true,
+        preRunTransientQuiet: true,
+        precheckContext: { script: 'pr-watch.mjs', failures: 2, code: 'HTTP 504' },
+        errorMsg: 'pre-run hook failed: gh: HTTP 504',
+      }),
+      makeRun(1, { status: 'success' }),
+    ];
+    const onLatestRunLoaded = vi.fn();
+    vi.spyOn(api, 'listScheduleRuns').mockResolvedValueOnce(quietOnly);
+
+    await renderView(makeSchedule(), noopAsync, true, onLatestRunLoaded);
+
+    expect(container.querySelector('.nara-msg-error')).toBeNull();
+    const quietRow = container.querySelector('.nara-auto-run-row')!;
+    expect(quietRow.querySelector('.nara-auto-run-precheck')?.textContent).toBe(
+      `pr-watch.mjs\nHTTP 504 · ${translate('en', 'automations.failure.checkStreak', { failures: 2 })}`,
+    );
+    expect(onLatestRunLoaded).toHaveBeenCalledWith('dev-1::sch-1', quietOnly[0], quietOnly, 30);
+
+    const quietBeforeReal = [
+      makeRun(0, {
+        status: 'failed',
+        failureKind: 'precheck',
+        preRunBlocked: true,
+        preRunTransientQuiet: true,
+        precheckContext: { script: 'pr-watch.mjs', failures: 2, code: 'HTTP 504' },
+        errorMsg: 'pre-run hook failed: gh: HTTP 504',
+      }),
+      makeRun(1, {
+        status: 'failed',
+        failureKind: 'precheck',
+        preRunBlocked: true,
+        precheckContext: { script: 'release-check.mjs', failures: 4, code: 'HTTP 404' },
+        errorMsg: 'pre-run hook failed: release not found (HTTP 404)',
+      }),
+    ];
+    vi.spyOn(api, 'listScheduleRuns').mockResolvedValueOnce(quietBeforeReal);
+
+    await renderView(makeSchedule({ scheduleId: 'sch-2' }));
+
+    const banner = container.querySelector('.nara-msg-error');
+    expect(banner).not.toBeNull();
+    expect(banner!.textContent).toContain(en['automations.failure.precheck']);
+    expect(banner!.querySelector('.nara-auto-failure-context')?.textContent).toBe(
+      `release-check.mjs\nHTTP 404 · ${translate('en', 'automations.failure.checkStreak', { failures: 4 })}`,
+    );
+  });
+
+  it('renders precheck context in run history without expanding raw output and omits details when errorMsg is absent', async () => {
+    vi.spyOn(api, 'listScheduleRuns').mockResolvedValue([
+      makeRun(0, {
+        status: 'failed',
+        failureKind: 'precheck',
+        preRunBlocked: true,
+        precheckContext: { script: 'ci-health-check.mjs', failures: 3, code: 'HTTP 401' },
+        errorMsg: 'pre-run hook failed with exit code 1: unauthorized (HTTP 401)',
+      }),
+      makeRun(1, {
+        status: 'failed',
+        failureKind: 'precheck',
+        preRunBlocked: true,
+        precheckContext: { script: 'quick-check.mjs', failures: 1, code: 'exit 2' },
+        errorMsg: null,
+      }),
+    ]);
+
+    await renderView(makeSchedule());
+
+    const rows = container.querySelectorAll('.nara-auto-run-row');
+    expect(rows).toHaveLength(2);
+
+    const firstDetails = rows[0]!.querySelector('details.nara-auto-run-failure');
+    expect(firstDetails).not.toBeNull();
+    expect(firstDetails!.hasAttribute('open')).toBe(false);
+    const firstSummary = firstDetails!.querySelector('summary')!;
+    expect(firstSummary.querySelector('.nara-auto-run-preview.is-error')?.textContent).toBe(
+      en['automations.failure.precheck'],
+    );
+    expect(firstSummary.querySelector('.nara-auto-run-precheck')?.textContent).toBe(
+      `ci-health-check.mjs\nHTTP 401 · ${translate('en', 'automations.failure.checkStreak', { failures: 3 })}`,
+    );
+    expect(firstDetails!.querySelector('.nara-auto-run-failure-detail')?.textContent).toBe(
+      'pre-run hook failed with exit code 1: unauthorized (HTTP 401)',
+    );
+
+    expect(rows[1]!.querySelector('details.nara-auto-run-failure')).toBeNull();
+    expect(rows[1]!.querySelector('.nara-auto-run-preview.is-error')?.textContent).toBe(
+      en['automations.failure.precheck'],
+    );
+    expect(rows[1]!.querySelector('.nara-auto-run-precheck')?.textContent).toBe(
+      'quick-check.mjs\nexit 2',
+    );
+  });
+
+  it('acknowledges pendingReadCount when viewing a schedule whose unread badge is suppressed', async () => {
+    const onMarkRead = vi.fn<(schedule: UnifiedSchedule) => Promise<void>>().mockResolvedValue(undefined);
+
+    await renderView(makeSchedule({ unreadCount: 0, unreadFailedCount: 0, pendingReadCount: 1 }), onMarkRead);
+    expect(onMarkRead).toHaveBeenCalledTimes(1);
+
+    await renderView(makeSchedule({ unreadCount: 0, unreadFailedCount: 0, pendingReadCount: 2 }), onMarkRead);
+    expect(onMarkRead).toHaveBeenCalledTimes(2);
   });
 });

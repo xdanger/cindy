@@ -110,6 +110,30 @@ export function buildTurnCostAgentMetaPatch(payload: unknown): ParsedTurnCostPus
   return { sessionId, clientId, patch };
 }
 
+export function buildModelMismatchAgentMetaPatch(payload: unknown): ParsedTurnCostPush | null {
+  const record = asRecord(payload);
+  if (!record) return null;
+  const sessionId = readString(record.sessionId);
+  const clientId = readString(record.clientId);
+  const mismatch = asRecord(record.modelMismatch);
+  if (!sessionId || !clientId || !mismatch) return null;
+  const selected = readString(mismatch.selected);
+  const actual = readString(mismatch.actual);
+  if (!selected || !actual) return null;
+  const providerName = readString(mismatch.providerName);
+  return {
+    sessionId,
+    clientId,
+    patch: {
+      modelMismatch: {
+        selected,
+        actual,
+        ...(providerName ? { providerName } : {}),
+      },
+    },
+  };
+}
+
 export function applyTurnCostPatchToMessages(
   messages: readonly RawMessage[],
   clientId: string,

@@ -151,6 +151,7 @@ function makeFakeHistoryRuntime(
     },
     liveThreads: {
       getEventSeq: () => 0,
+      getUsageSeq: () => 0,
       applyMessagesResponse: vi.fn(() => ({ threadId: 'dev-1::s1' })),
     },
     inFlightThreadMessageReads: new Map(),

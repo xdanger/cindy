@@ -30,6 +30,7 @@ import {
 import { useI18n, type MessageKey } from '../i18n';
 import { formatActivityDuration } from '../transcriptModel';
 import type { RawMessage } from '../types';
+import { useDocumentVisible, useVisibleClock } from '../useDocumentVisible';
 import { useDismissableLayer } from './useDismissableLayer';
 
 const UNSUPPORTED_RECHECK_MS = 10 * 60_000;
@@ -121,17 +122,6 @@ export function withoutAcknowledgedStops(
     if (until <= now || (ownThread && !present.has(key))) stopped.delete(key);
   }
   return kept;
-}
-
-function useDocumentVisible(): boolean {
-  const [visible, setVisible] = useState(() => typeof document === 'undefined' || !document.hidden);
-  useEffect(() => {
-    if (typeof document === 'undefined') return;
-    const update = () => setVisible(!document.hidden);
-    document.addEventListener('visibilitychange', update);
-    return () => document.removeEventListener('visibilitychange', update);
-  }, []);
-  return visible;
 }
 
 export function useBackgroundCommands(
@@ -292,14 +282,7 @@ export function useBackgroundCommandOutput(
 }
 
 function useSecondTicker(running: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!running) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [running]);
-  return now;
+  return useVisibleClock(1000, running);
 }
 
 function OutputTail({ text }: { text: string }) {

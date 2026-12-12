@@ -95,6 +95,16 @@ export function buildBuiltinHarnesses(
     const supportsFastMode = Boolean(cap.supportsFastMode && fastCapable);
     const supportsUltrafastMode = Boolean(supportsFastMode && cap.supportsUltrafastMode === true);
     const contextWindowUnverified = isPiContextWindowUnverified(agent, cap, providerSource);
+    const effectiveWindow =
+      typeof cap.contextWindowOverride === 'number' &&
+      Number.isFinite(cap.contextWindowOverride) &&
+      cap.contextWindowOverride > 0
+        ? Math.round(cap.contextWindowOverride)
+        : typeof cap.contextWindow === 'number' &&
+            Number.isFinite(cap.contextWindow) &&
+            cap.contextWindow > 0
+          ? Math.round(cap.contextWindow)
+          : undefined;
     harnesses.push({
       id: agent,
       label: getHarnessLabel(agent),
@@ -103,6 +113,7 @@ export function buildBuiltinHarnesses(
       defaultEffort,
       supportsFastMode,
       supportsUltrafastMode,
+      ...(effectiveWindow !== undefined ? { contextWindow: effectiveWindow } : {}),
       ...(contextWindowUnverified ? { contextWindowUnverified: true as const } : {}),
     });
   }

@@ -3888,4 +3888,95 @@ describe('PluginCardActions lifecycle and badges', () => {
     expect(invalidBtn?.disabled).toBe(true);
     expect(invokeSpy).not.toHaveBeenCalled();
   });
+
+  it('aligns mail pendingSend countdown to second boundaries, pauses while hidden, and revalidates once on return after expiry', async () => {
+    vi.useFakeTimers();
+    const start = new Date('2026-12-12T00:00:00.000Z').getTime();
+    vi.setSystemTime(start);
+    const onRevalidate = vi.fn();
+    const originalVis = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    const originalHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+    const setVis = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+      Object.defineProperty(document, 'hidden', { value: state === 'hidden', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+
+    try {
+      mount(
+        <PluginCardActions
+          data={{
+            pluginId: 'mail',
+            revision: 'rev-mail-vis',
+            items: [],
+            mail: {
+              accountId: 'acc-1',
+              draftId: 'draft-vis',
+              key: '22222222-2222-2222-2222-222222222222',
+              state: 'sending',
+              status: 'Sending…',
+              sendLabel: 'Send',
+              fromLabel: 'From',
+              from: 'sender@example.com',
+              attachments: [],
+              fields: [
+                { name: 'to', label: 'To', kind: 'text', value: 'reader@example.com' },
+                { name: 'cc', label: 'Cc', kind: 'text', value: '' },
+                { name: 'bcc', label: 'Bcc', kind: 'text', value: '' },
+                { name: 'subject', label: 'Subject', kind: 'text', value: 'Hidden tab check' },
+                { name: 'body', label: 'Body', kind: 'textarea', value: 'Body text' },
+              ],
+              pendingSend: {
+                deadline: start + 5_400,
+                label: 'Sending in {seconds}s',
+                cancelLabel: 'Undo',
+                sendNowLabel: 'Send now',
+              },
+            },
+          }}
+          deviceId="dev-1"
+          sessionId="sess-1"
+          callId="call-mail-vis"
+          online
+          visible
+          hasExternalBody
+          onRevalidate={onRevalidate}
+        />,
+      );
+
+      expect(container?.textContent).toContain('Sending in 6s');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(399);
+      });
+      expect(container?.textContent).toContain('Sending in 6s');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(container?.textContent).toContain('Sending in 5s');
+
+      act(() => setVis('hidden'));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(container?.textContent).toContain('Sending in 5s');
+      expect(onRevalidate).not.toHaveBeenCalled();
+
+      act(() => setVis('visible'));
+      expect(container?.textContent).toContain('Sending in 0s');
+      expect(onRevalidate).toHaveBeenCalledTimes(1);
+
+      act(() => setVis('hidden'));
+      act(() => setVis('visible'));
+      expect(onRevalidate).toHaveBeenCalledTimes(1);
+    } finally {
+      if (originalVis) Object.defineProperty(document, 'visibilityState', originalVis);
+      else delete (document as { visibilityState?: unknown }).visibilityState;
+      if (originalHidden) Object.defineProperty(document, 'hidden', originalHidden);
+      else delete (document as { hidden?: unknown }).hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.useRealTimers();
+    }
+  });
 });

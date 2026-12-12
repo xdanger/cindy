@@ -30,6 +30,7 @@ export const PDF_MAX_SCALE = 5;
 
 const PDF_DEFAULT_PAGE_SIZE = { width: 612, height: 792 };
 const PDF_PAGE_ROOT_MARGIN = '400px 0px';
+const PDF_SCROLL_EDGE_INSET_PX = 24;
 
 export type PdfZoom = { mode: 'width' | 'page' } | { mode: 'custom'; scale: number };
 export type PdfDimensions = { width: number; height: number };
@@ -79,6 +80,33 @@ export function getPdfRenderPixelRatio(
   const areaRatio = Math.sqrt(PDF_PREVIEW_MAX_CANVAS_PIXELS) / Math.sqrt(width) / Math.sqrt(height);
   const sideRatio = PDF_PREVIEW_MAX_CANVAS_PIXELS / Math.max(width, height);
   return Math.min(dpr, areaRatio, sideRatio);
+}
+
+export function findFirstVisiblePdfPage(
+  pages: ArrayLike<Element>,
+  edgeTop: number,
+  maxCount = pages.length,
+): HTMLElement | null {
+  const count = Number.isFinite(maxCount)
+    ? Math.min(Math.max(0, Math.floor(maxCount)), pages.length)
+    : pages.length;
+  if (count === 0) return null;
+  const threshold = edgeTop + PDF_SCROLL_EDGE_INSET_PX;
+  let low = 0;
+  let high = count;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    const candidate = pages[mid];
+    if (candidate && candidate.getBoundingClientRect().bottom > threshold) {
+      high = mid;
+    } else {
+      low = mid + 1;
+    }
+  }
+  if (low >= count) return null;
+  const match = pages[low];
+  if (!(match instanceof HTMLElement) || !match.hasAttribute('data-pdf-page')) return null;
+  return match;
 }
 
 function pdfjsAssetUrl(subdir: 'cmaps' | 'standard_fonts' | 'iccs' | 'wasm'): string {
@@ -354,6 +382,8 @@ export function PdfPreview({
   pageSizesRef.current = pageSizes;
   const currentPageRef = useRef(currentPage);
   currentPageRef.current = currentPage;
+  const pageCountRef = useRef(pageCount);
+  pageCountRef.current = pageCount;
 
   const firstPageSize = pageSizes[1] ?? PDF_DEFAULT_PAGE_SIZE;
   const activePageSize = pageSizes[currentPage] ?? firstPageSize;
@@ -362,11 +392,10 @@ export function PdfPreview({
   const captureScrollAnchor = useCallback(() => {
     const root = scrollRef.current;
     const host = pagesHostRef.current;
-    if (!root || !host) return;
+    const count = pageCountRef.current;
+    if (!root || !host || count <= 0) return;
     const edge = root.getBoundingClientRect().top;
-    const pageEl = Array.from(host.querySelectorAll<HTMLElement>('[data-pdf-page]')).find(
-      (el) => el.getBoundingClientRect().bottom > edge + 24,
-    );
+    const pageEl = findFirstVisiblePdfPage(host.children, edge, count);
     if (!pageEl) return;
     const rect = pageEl.getBoundingClientRect();
     const ratio = rect.height > 0 ? Math.max(0, Math.min(1, (edge - rect.top) / rect.height)) : 0;
@@ -616,10 +645,10 @@ export function PdfPreview({
       setCurrentPage(pageCount);
       return;
     }
+    const host = pagesHostRef.current;
+    if (!host) return;
     const edge = root.getBoundingClientRect().top;
-    const pageEl = Array.from(pagesHostRef.current?.querySelectorAll<HTMLElement>('[data-pdf-page]') ?? []).find(
-      (el) => el.getBoundingClientRect().bottom > edge + 24,
-    );
+    const pageEl = findFirstVisiblePdfPage(host.children, edge, pageCount);
     if (pageEl) {
       const next = Number(pageEl.dataset.pdfPage);
       if (Number.isInteger(next) && next >= 1) setCurrentPage(next);

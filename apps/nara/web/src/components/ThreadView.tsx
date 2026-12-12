@@ -48,10 +48,19 @@ import type { StreamingState } from '../streamingReconcile';
 import { resolveTaskMoveFence } from '../taskMove';
 import { makeThreadKey } from '../threadKey';
 import { hasReviewableTurnChanges } from '../net/gitReview';
+import { api } from '../api';
 import {
   aggregateThreadFiles,
   type ThreadSidebarFilesResult,
 } from '../threadSidebarFiles';
+import {
+  collectVisibleTokenStats,
+  resolveCompactChannel,
+  resolveContextPercent,
+  resolveEffectiveContextWindow,
+  resolveRightSidebarAttention,
+  resolveThreadHarness,
+} from '../threadSidebarUsage';
 import {
   createRemoteDesktopHandoffTab,
   resolveRemoteDesktopHandoffScope,
@@ -88,6 +97,10 @@ import { SelectionToolbar } from './SelectionToolbar';
 import { SessionResourceCards } from './SessionResourceCards';
 import { Spinner } from './Spinner';
 import { ThreadRightSidebar } from './ThreadRightSidebar';
+import {
+  useThreadModelContextLimit,
+  type ThreadSidebarUsageInput,
+} from './ThreadUsageSection';
 import { useDismissableLayer } from './useDismissableLayer';
 import { useFileDropZone } from './useFileDropZone';
 import { useIdempotentSend } from './useIdempotentSend';
@@ -220,6 +233,7 @@ export function ThreadView({
   modelRetry = null,
   liveGeneration = null,
   telemetrySource = null,
+  sessionUsage = null,
   awaitingTurnStart = false,
   loadingMessages,
   hasMoreOlder = false,
@@ -1027,14 +1041,180 @@ export function ThreadView({
       activeThread.workingDir,
     ],
   );
-  const resolvedSidebarModel = useMemo(() => {
-    const matched = resolveSelectedModel(modelQueue.displayedModelSelection, modelQueue.modelCatalog);
-    if (matched) return matched.item.displayName;
-    return modelQueue.fallbackModelDisplay?.displayName ?? null;
-  }, [modelQueue.displayedModelSelection, modelQueue.modelCatalog, modelQueue.fallbackModelDisplay]);
+  const resolvedModelSelection = useMemo(
+    () => resolveSelectedModel(modelQueue.displayedModelSelection, modelQueue.modelCatalog),
+    [modelQueue.displayedModelSelection, modelQueue.modelCatalog],
+  );
+  const resolvedSidebarModel = resolvedModelSelection
+    ? resolvedModelSelection.item.displayName
+    : (modelQueue.fallbackModelDisplay?.displayName ?? null);
   const sidebarPermissionLabel = modelQueue.showPermissionMenu
     ? t(permissionModeLabelKey(modelQueue.displayedPermissionMode))
     : null;
+  const visibleTokenStats = useMemo(
+    () => collectVisibleTokenStats(visibleMessages),
+    [visibleMessages],
+  );
+  const threadHarness = resolveThreadHarness(
+    modelQueue.effectiveModelRoute.agentKind ?? activeThread.agentKind,
+    modelQueue.effectiveModelRoute.providerId ?? activeThread.providerId,
+  );
+  const catalogContextWindow = resolvedModelSelection?.harness.contextWindow ?? null;
+  const sidebarModelTarget = useMemo(() => {
+    const modelId = (
+      resolvedModelSelection?.item.modelId ??
+      modelQueue.effectiveModelRoute.model ??
+      activeThread.model ??
+      ''
+    ).trim();
+    const providerId =
+      resolvedModelSelection?.item.providerId ??
+      modelQueue.effectiveModelRoute.providerId ??
+      activeThread.providerId ??
+      null;
+    const displayName = resolvedSidebarModel ?? modelId;
+    if (!modelId && !providerId) return null;
+    const quotaDeviceId = resolvedModelSelection?.item.offline
+      ? null
+      : (resolvedModelSelection?.item.agentDeviceId ??
+        modelQueue.effectiveModelRoute.agentDeviceId ??
+        activeThread.agentDeviceId ??
+        activeThread.executorId);
+    return {
+      harness: threadHarness,
+      providerId,
+      modelId,
+      displayName,
+      quotaDeviceId,
+    };
+  }, [
+    resolvedModelSelection,
+    modelQueue.effectiveModelRoute.model,
+    modelQueue.effectiveModelRoute.providerId,
+    modelQueue.effectiveModelRoute.agentDeviceId,
+    activeThread.model,
+    activeThread.providerId,
+    activeThread.agentDeviceId,
+    activeThread.executorId,
+    resolvedSidebarModel,
+    threadHarness,
+  ]);
+  const sidebarModelContextLimit = useThreadModelContextLimit(
+    activeThread.id,
+    activeThread.executorId,
+    sidebarModelTarget,
+    activeThread.executorOnline &&
+      canLoadOlderRemote &&
+      (threadHarness === 'codex' || Boolean(rightSidebar?.open)),
+    threadHarness === 'codex'
+      ? `${inTurn ? 1 : 0}:${turnsEnded}:${sessionUsage?.contextWindow ?? 0}`
+      : 0,
+  );
+  const sidebarContextWindow = resolveEffectiveContextWindow({
+    harness: threadHarness,
+    sessionWindow: sessionUsage?.contextWindow ?? 0,
+    catalogWindow: catalogContextWindow,
+    codexContext: sidebarModelContextLimit?.codexContext,
+  });
+  const sidebarContextPercent = resolveContextPercent(
+    sessionUsage?.contextTokens ?? 0,
+    sidebarContextWindow,
+  );
+  const rightSidebarAttention = useMemo(
+    () => resolveRightSidebarAttention(prAttentionTone, sidebarContextPercent),
+    [prAttentionTone, sidebarContextPercent],
+  );
+  const compactChannel = useMemo(
+    () =>
+      resolveCompactChannel(
+        activeThread,
+        modelQueue.agentCapabilities,
+        !acceptsInput || creationPending,
+      ),
+    [activeThread, modelQueue.agentCapabilities, acceptsInput, creationPending],
+  );
+  const pendingQueueCount = inputProjection?.pendingQueue.length ?? 0;
+  const compactDisabledReason = useMemo(() => {
+    if (!compactChannel) return null;
+    if (!activeThread.executorOnline || !canLoadOlderRemote) {
+      return t('thread.sidebar.usage.compactOffline');
+    }
+    if ((sessionUsage?.contextTokens ?? 0) <= 0) {
+      return t('thread.sidebar.usage.compactEmpty');
+    }
+    if (inTurn || (compactChannel === 'claude-input' && pendingQueueCount > 0)) {
+      return t('thread.sidebar.usage.compactBusy');
+    }
+    return null;
+  }, [
+    compactChannel,
+    activeThread.executorOnline,
+    canLoadOlderRemote,
+    sessionUsage?.contextTokens,
+    inTurn,
+    pendingQueueCount,
+    t,
+  ]);
+  const handleCompactThread = useCallback(async () => {
+    if (!compactChannel) {
+      return { kind: 'completed' as const, noop: true };
+    }
+    return api.compactThread(activeThread.id, compactChannel);
+  }, [activeThread.id, compactChannel]);
+  const sidebarUsage = useMemo<ThreadSidebarUsageInput>(
+    () => ({
+      threadId: activeThread.id,
+      executorId: activeThread.executorId,
+      executorOnline: activeThread.executorOnline,
+      controllerOnline: canLoadOlderRemote,
+      sessionUsage,
+      catalogContextWindow,
+      modelContextLimit: sidebarModelContextLimit,
+      modelTarget: sidebarModelTarget,
+      visibleTokenStats,
+      hasMoreOlder,
+      turnsSettled: turnsEnded,
+      inTurn,
+      paused: Boolean(
+        pendingInteractions.length > 0 ||
+          modelRetry ||
+          inputProjection?.usageLimitWait ||
+          inputProjection?.networkRecoveryWait ||
+          inputProjection?.tailRecovery ||
+          autoResumePending,
+      ),
+      liveGeneration,
+      telemetrySource,
+      compactChannel,
+      compactDisabledReason,
+      onCompact: handleCompactThread,
+    }),
+    [
+      activeThread.id,
+      activeThread.executorId,
+      activeThread.executorOnline,
+      canLoadOlderRemote,
+      sessionUsage,
+      catalogContextWindow,
+      sidebarModelContextLimit,
+      sidebarModelTarget,
+      visibleTokenStats,
+      hasMoreOlder,
+      turnsEnded,
+      inTurn,
+      pendingInteractions.length,
+      modelRetry,
+      inputProjection?.usageLimitWait,
+      inputProjection?.networkRecoveryWait,
+      inputProjection?.tailRecovery,
+      autoResumePending,
+      liveGeneration,
+      telemetrySource,
+      compactChannel,
+      compactDisabledReason,
+      handleCompactThread,
+    ],
+  );
   const trailingTurnRow = autoResumePending
     ? null
     : recoveryLabel
@@ -1395,7 +1575,7 @@ export function ThreadView({
         : {
             open: rightSidebarOpen,
             controlsId: rightSidebarId,
-            attentionTone: prAttentionTone,
+            attention: rightSidebarAttention,
             shortcut: rightSidebar?.shortcutLabel,
             buttonRef: rightSidebarToggleRef,
             onToggle: handleToggleRightSidebar,
@@ -1403,8 +1583,8 @@ export function ThreadView({
     [
       handleToggleRightSidebar,
       isPluginPage,
-      prAttentionTone,
       rightSidebar?.shortcutLabel,
+      rightSidebarAttention,
       rightSidebarId,
       rightSidebarOpen,
     ],
@@ -1798,6 +1978,7 @@ export function ThreadView({
             modelLabel={resolvedSidebarModel}
             permissionLabel={sidebarPermissionLabel}
             prEntries={prEntries}
+            usage={sidebarUsage}
             files={sidebarFilesResult.files}
             omittedFileCount={sidebarFilesResult.omittedCount}
             mediaContext={filePreviewMediaContext}
@@ -1823,6 +2004,7 @@ export function ThreadView({
           modelLabel={resolvedSidebarModel}
           permissionLabel={sidebarPermissionLabel}
           prEntries={prEntries}
+          usage={sidebarUsage}
           files={sidebarFilesResult.files}
           omittedFileCount={sidebarFilesResult.omittedCount}
           mediaContext={filePreviewMediaContext}

@@ -1,5 +1,6 @@
 import {
   memo,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -18,9 +19,16 @@ import type { ThreadPrEntry } from '../prStatus';
 import { RIGHT_SIDEBAR_MAX_WIDTH, RIGHT_SIDEBAR_MIN_WIDTH } from '../responsive';
 import { resolveTagDisplayName } from '../threadContextMenuModel';
 import type { ThreadSidebarFile } from '../threadSidebarFiles';
+import {
+  readCollapsedSidebarSections,
+  writeCollapsedSidebarSections,
+  type RightSidebarSectionId,
+} from '../threadSidebarUsage';
 import type { UnifiedThread } from '../types';
 import { FileGlyph } from './FileGlyph';
+import { SidebarSection } from './SidebarSection';
 import { ThreadPrSection } from './ThreadPrSection';
+import { ThreadUsageSection, type ThreadSidebarUsageInput } from './ThreadUsageSection';
 import { tagSwatchColor } from './threadMenu/ThreadTagDots';
 import { useDismissableLayer } from './useDismissableLayer';
 
@@ -47,6 +55,7 @@ export interface ThreadRightSidebarProps {
   modelLabel: string | null;
   permissionLabel: string | null;
   prEntries: readonly ThreadPrEntry[];
+  usage?: ThreadSidebarUsageInput;
   files: readonly ThreadSidebarFile[];
   omittedFileCount?: number;
   mediaContext: DesktopMediaContext;
@@ -117,6 +126,8 @@ const ThreadFilesSection = memo(function ThreadFilesSection({
   omittedFileCount,
   mediaContext,
   isMobile,
+  collapsed,
+  onToggle,
   onOpenFile,
   onClose,
 }: {
@@ -124,6 +135,8 @@ const ThreadFilesSection = memo(function ThreadFilesSection({
   omittedFileCount: number;
   mediaContext: DesktopMediaContext;
   isMobile: boolean;
+  collapsed: boolean;
+  onToggle: () => void;
   onOpenFile: (target: FilePreviewTarget) => void;
   onClose: () => void;
 }) {
@@ -131,13 +144,17 @@ const ThreadFilesSection = memo(function ThreadFilesSection({
   if (files.length === 0 && omittedFileCount <= 0) return null;
 
   return (
-    <section className="nara-rside-section" aria-label={t('thread.sidebar.sectionFiles')}>
-      <div className="nara-rside-section-head">
-        <span className="nara-rside-section-title">{t('thread.sidebar.sectionFiles')}</span>
+    <SidebarSection
+      title={t('thread.sidebar.sectionFiles')}
+      ariaLabel={t('thread.sidebar.sectionFiles')}
+      collapsed={collapsed}
+      onToggle={onToggle}
+      headerSummary={
         <span className="nara-rside-section-count">
           {omittedFileCount > 0 ? `${files.length}+` : files.length}
         </span>
-      </div>
+      }
+    >
       {files.length > 0 && (
         <ul className="nara-rside-files">
           {files.map((file) => {
@@ -207,7 +224,7 @@ const ThreadFilesSection = memo(function ThreadFilesSection({
           {t('turnChanges.moreFiles', { count: omittedFileCount })}
         </div>
       )}
-    </section>
+    </SidebarSection>
   );
 });
 
@@ -216,11 +233,15 @@ function ThreadSessionInfoSection({
   executorPresence,
   modelLabel,
   permissionLabel,
+  collapsed,
+  onToggle,
 }: {
   thread: UnifiedThread;
   executorPresence: string;
   modelLabel: string | null;
   permissionLabel: string | null;
+  collapsed: boolean;
+  onToggle: () => void;
 }) {
   const { t } = useI18n();
   const workingDir = thread.workingDir?.trim() || null;
@@ -242,12 +263,24 @@ function ThreadSessionInfoSection({
     : executorPresence === 'checking'
       ? 'warn'
       : '';
+  const collapsedSummary = collapsed
+    ? (modelLabel ?? thread.executorName ?? null)
+    : null;
 
   return (
-    <section className="nara-rside-section" aria-label={t('thread.sidebar.sectionInfo')}>
-      <div className="nara-rside-section-head">
-        <span className="nara-rside-section-title">{t('thread.sidebar.sectionInfo')}</span>
-      </div>
+    <SidebarSection
+      title={t('thread.sidebar.sectionInfo')}
+      ariaLabel={t('thread.sidebar.sectionInfo')}
+      collapsed={collapsed}
+      onToggle={onToggle}
+      headerSummary={
+        collapsedSummary ? (
+          <span className="nara-rside-info-summary" title={collapsedSummary}>
+            {collapsedSummary}
+          </span>
+        ) : undefined
+      }
+    >
       <dl className="nara-rside-meta">
         {workingDir && (
           <div className="nara-rside-meta-row is-path">
@@ -316,7 +349,7 @@ function ThreadSessionInfoSection({
           </div>
         )}
       </dl>
-    </section>
+    </SidebarSection>
   );
 }
 
@@ -326,33 +359,58 @@ function SidebarBody({
   modelLabel,
   permissionLabel,
   prEntries,
+  usage,
   files,
   omittedFileCount,
   mediaContext,
   isMobile,
+  collapsedSections,
+  onToggleSection,
   onOpenFile,
   onClose,
+  onModalOpenChange,
 }: {
   thread: UnifiedThread;
   executorPresence: string;
   modelLabel: string | null;
   permissionLabel: string | null;
   prEntries: readonly ThreadPrEntry[];
+  usage?: ThreadSidebarUsageInput;
   files: readonly ThreadSidebarFile[];
   omittedFileCount: number;
   mediaContext: DesktopMediaContext;
   isMobile: boolean;
+  collapsedSections: ReadonlySet<RightSidebarSectionId>;
+  onToggleSection: (id: RightSidebarSectionId) => void;
   onOpenFile: (target: FilePreviewTarget) => void;
   onClose: () => void;
+  onModalOpenChange: (open: boolean) => void;
 }) {
   return (
     <div className="nara-right-sidebar-scroll">
-      <ThreadPrSection threadId={thread.id} entries={prEntries} />
+      <ThreadPrSection
+        threadId={thread.id}
+        entries={prEntries}
+        collapsed={collapsedSections.has('prs')}
+        onToggle={() => onToggleSection('prs')}
+      />
+      {usage && (
+        <ThreadUsageSection
+          usage={usage}
+          collapsed={collapsedSections.has('usage')}
+          onToggle={() => onToggleSection('usage')}
+          isMobile={isMobile}
+          onClose={onClose}
+          onModalOpenChange={onModalOpenChange}
+        />
+      )}
       <ThreadFilesSection
         files={files}
         omittedFileCount={omittedFileCount}
         mediaContext={mediaContext}
         isMobile={isMobile}
+        collapsed={collapsedSections.has('files')}
+        onToggle={() => onToggleSection('files')}
         onOpenFile={onOpenFile}
         onClose={onClose}
       />
@@ -361,6 +419,8 @@ function SidebarBody({
         executorPresence={executorPresence}
         modelLabel={modelLabel}
         permissionLabel={permissionLabel}
+        collapsed={collapsedSections.has('details')}
+        onToggle={() => onToggleSection('details')}
       />
     </div>
   );
@@ -378,6 +438,7 @@ export function ThreadRightSidebar({
   modelLabel,
   permissionLabel,
   prEntries,
+  usage,
   files,
   omittedFileCount = 0,
   mediaContext,
@@ -391,9 +452,26 @@ export function ThreadRightSidebar({
   const { t } = useI18n();
   const drawerRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
+  const [collapsedSections, setCollapsedSections] = useState<ReadonlySet<RightSidebarSectionId>>(
+    () => readCollapsedSidebarSections(),
+  );
+  const [modalOpen, setModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (!open || !isMobile) setModalOpen(false);
+  }, [open, isMobile]);
+
+  const handleToggleSection = useCallback((sectionId: RightSidebarSectionId) => {
+    setCollapsedSections((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(sectionId)) next.add(sectionId);
+      writeCollapsedSidebarSections(next);
+      return next;
+    });
+  }, []);
 
   useDismissableLayer({
-    enabled: isMobile && open,
+    enabled: isMobile && open && !modalOpen,
     refs: [drawerRef],
     onDismiss: onClose,
   });
@@ -416,7 +494,9 @@ export function ThreadRightSidebar({
         <div
           className={`nara-mobile-scrim${open ? ' is-open' : ''}`}
           aria-hidden="true"
-          onClick={onClose}
+          onClick={() => {
+            if (!modalOpen) onClose();
+          }}
         />
         <aside
           ref={drawerRef}
@@ -448,12 +528,16 @@ export function ThreadRightSidebar({
               modelLabel={modelLabel}
               permissionLabel={permissionLabel}
               prEntries={prEntries}
+              usage={usage}
               files={files}
               omittedFileCount={omittedFileCount}
               mediaContext={mediaContext}
               isMobile={true}
+              collapsedSections={collapsedSections}
+              onToggleSection={handleToggleSection}
               onOpenFile={onOpenFile}
               onClose={onClose}
+              onModalOpenChange={setModalOpen}
             />
           )}
         </aside>
@@ -494,12 +578,16 @@ export function ThreadRightSidebar({
         modelLabel={modelLabel}
         permissionLabel={permissionLabel}
         prEntries={prEntries}
+        usage={usage}
         files={files}
         omittedFileCount={omittedFileCount}
         mediaContext={mediaContext}
         isMobile={false}
+        collapsedSections={collapsedSections}
+        onToggleSection={handleToggleSection}
         onOpenFile={onOpenFile}
         onClose={onClose}
+        onModalOpenChange={setModalOpen}
       />
     </aside>
   );

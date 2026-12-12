@@ -422,4 +422,49 @@ describe('useProviderUsageOf', () => {
     });
     expect(latestSnapshot.accounts.map((account) => account.identity)).toEqual(['laptop@example.com']);
   });
+
+  it('unions runner demand across concurrent subscribers and shrinks when one unmounts', async () => {
+    const studioRunner: UsageRunner = { deviceId: 'studio', name: 'Studio', online: true };
+    const laptopRunner: UsageRunner = { deviceId: 'laptop', name: 'Laptop', online: true };
+    const createdStore = new ProviderUsageStore({
+      readDevice: async (deviceId): Promise<ProviderUsageDeviceRead> => ({
+        deviceId,
+        accounts: [makeAccount(`${deviceId}@example.com`)],
+        failedProviderIds: [],
+        readAtMs: 1_000,
+      }),
+      readOverview: async () => null,
+      now: () => 1_000,
+    });
+    activeStore = createdStore;
+    const connect: ProviderUsageConnector = () => createdStore;
+    let sidebarSnap: ProviderUsageSnapshot = EMPTY_USAGE_SNAPSHOT;
+    let pickerSnap: ProviderUsageSnapshot = EMPTY_USAGE_SNAPSHOT;
+
+    function SidebarProbe({ runners }: { runners: readonly UsageRunner[] }) {
+      sidebarSnap = useProviderUsageOf(connect, runners, 'us:alice:');
+      return null;
+    }
+    function PickerProbe({ runners }: { runners: readonly UsageRunner[] }) {
+      pickerSnap = useProviderUsageOf(connect, runners, 'us:alice:');
+      return null;
+    }
+
+    await act(async () => {
+      root.render(
+        <>
+          <SidebarProbe runners={[studioRunner]} />
+          <PickerProbe runners={[studioRunner, laptopRunner]} />
+        </>,
+      );
+    });
+    expect(Object.keys(sidebarSnap.currentReadAtByDevice)).toEqual(['studio']);
+    expect(Object.keys(pickerSnap.currentReadAtByDevice).sort()).toEqual(['laptop', 'studio']);
+
+    await act(async () => {
+      root.render(<SidebarProbe runners={[studioRunner]} />);
+    });
+    expect(createdStore.matchesRunners([studioRunner])).toBe(true);
+    expect(Object.keys(sidebarSnap.currentReadAtByDevice)).toEqual(['studio']);
+  });
 });

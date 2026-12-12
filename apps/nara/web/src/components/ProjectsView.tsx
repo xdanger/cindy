@@ -15,6 +15,7 @@ import { api } from '../api';
 import { formatThreadDisplayTitle, useI18n } from '../i18n';
 import { filterProjects, type ProjectSummary } from '../projects';
 import { formatRelativeScheduleTime } from '../schedules';
+import { getThreadRecencyTimestamp } from '../threadFilters';
 import { useMinuteClock } from '../useMinuteClock';
 import { formatWorkdirDisplay } from './ComposerPickers';
 import { isImeComposing } from '../ime';
@@ -359,7 +360,7 @@ function ProjectDetail({
                       {thread.preview && <span className="nara-project-thread-preview">{thread.preview}</span>}
                     </span>
                     <span className="nara-project-fact-muted">
-                      {formatRelativeScheduleTime(thread.updatedAt, translate, now)}
+                      {formatRelativeScheduleTime(getThreadRecencyTimestamp(thread), translate, now)}
                     </span>
                   </button>
                 ))}

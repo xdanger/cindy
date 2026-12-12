@@ -11,6 +11,7 @@ import { useMinuteClock } from '../useMinuteClock';
 import {
   formatRelativeScheduleTime,
   formatScheduleCadence,
+  isScheduleInFailedState,
 } from '../schedules';
 import { isImeComposing } from '../ime';
 import {
@@ -67,7 +68,7 @@ export function AutomationsSidebar({
     for (const item of schedules) {
       if (item.status === 'active') active += 1;
       if (item.status === 'paused') paused += 1;
-      if (item.unreadFailedCount > 0 || item.latestRunStatus === 'failed' || item.latestRunStatus === 'interrupted') {
+      if (isScheduleInFailedState(item)) {
         failed += 1;
       }
     }
@@ -80,12 +81,7 @@ export function AutomationsSidebar({
     return schedules.filter((item) => {
       if (statusFilter === 'active' && item.status !== 'active') return false;
       if (statusFilter === 'paused' && item.status !== 'paused') return false;
-      if (
-        statusFilter === 'failed' &&
-        item.unreadFailedCount === 0 &&
-        item.latestRunStatus !== 'failed' &&
-        item.latestRunStatus !== 'interrupted'
-      ) {
+      if (statusFilter === 'failed' && !isScheduleInFailedState(item)) {
         return false;
       }
       if (!effectiveQuery) return true;

@@ -25,35 +25,51 @@ export const EMPTY_STREAMING: StreamingState = Object.freeze({
   thinkingAtTail: false,
 });
 
-export function sameStructuredValue(a: unknown, b: unknown, depth = 0): boolean {
+export function sameStructuredValue(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
-  if (depth >= 8 || a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
     return false;
   }
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i += 1) {
-      if (!sameStructuredValue(a[i], b[i], depth + 1)) return false;
-    }
-    return true;
-  }
-  if (Array.isArray(b)) return false;
-  const protoA = Object.getPrototypeOf(a);
-  const protoB = Object.getPrototypeOf(b);
-  if ((protoA !== Object.prototype && protoA !== null) || protoA !== protoB) return false;
-  const keysA = Object.keys(a as Record<string, unknown>);
-  const keysB = Object.keys(b as Record<string, unknown>);
-  if (keysA.length !== keysB.length) return false;
-  for (const key of keysA) {
-    if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+  const seen = new WeakMap<object, WeakSet<object>>();
+  const stack: Array<[unknown, unknown]> = [[a, b]];
+  while (stack.length > 0) {
+    const [curA, curB] = stack.pop()!;
+    if (Object.is(curA, curB)) continue;
     if (
-      !sameStructuredValue(
-        (a as Record<string, unknown>)[key],
-        (b as Record<string, unknown>)[key],
-        depth + 1,
-      )
+      curA === null ||
+      curB === null ||
+      typeof curA !== 'object' ||
+      typeof curB !== 'object'
     ) {
       return false;
+    }
+    let matched = seen.get(curA);
+    if (matched?.has(curB)) continue;
+    if (!matched) {
+      matched = new WeakSet<object>();
+      seen.set(curA, matched);
+    }
+    matched.add(curB);
+    if (Array.isArray(curA)) {
+      if (!Array.isArray(curB) || curA.length !== curB.length) return false;
+      for (let i = 0; i < curA.length; i += 1) {
+        stack.push([curA[i], curB[i]]);
+      }
+      continue;
+    }
+    if (Array.isArray(curB)) return false;
+    const protoA = Object.getPrototypeOf(curA);
+    const protoB = Object.getPrototypeOf(curB);
+    if ((protoA !== Object.prototype && protoA !== null) || protoA !== protoB) return false;
+    const keysA = Object.keys(curA as Record<string, unknown>);
+    const keysB = Object.keys(curB as Record<string, unknown>);
+    if (keysA.length !== keysB.length) return false;
+    for (const key of keysA) {
+      if (!Object.prototype.hasOwnProperty.call(curB, key)) return false;
+      stack.push([
+        (curA as Record<string, unknown>)[key],
+        (curB as Record<string, unknown>)[key],
+      ]);
     }
   }
   return true;

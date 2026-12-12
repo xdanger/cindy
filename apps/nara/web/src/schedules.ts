@@ -4,13 +4,21 @@
  */
 import { projectScheduleEvent } from '@cindy/maker-shared/schedule-events';
 import {
+  activeScheduleFailures,
   classifyScheduleFailure,
+  compareFailedScheduleRuns,
+  isMergedPrFollowEndedRun,
+  isUnreadFailedScheduleRun,
+  isUnreadScheduleRun,
+  readPrecheckContext,
   readPrCheckDiagnosis,
   scheduleRunMissingPlugin,
 } from '@cindy/maker-shared/schedule-model';
 import type { RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
 import type {
   MessageAutomationOriginInfo,
+  ScheduleActiveFailures,
+  ScheduleFailureCursor,
   ScheduleRecentRun,
   ScheduleRunEntry,
   ScheduleRunStatus,
@@ -115,10 +123,173 @@ export interface ScheduleSidebarSummary {
   running: boolean;
   unreadCount: number;
   unreadFailedCount: number;
+  pendingReadCount?: number;
+  hasActiveFailure?: boolean;
+  hasQuietFailure?: true;
+  activeFailures?: ScheduleActiveFailures | null;
+  recoveredRunIds?: ReadonlySet<string>;
+  nonActiveRunIds?: ReadonlySet<string>;
+  latestRecoveredExecution?: ScheduleFailureCursor | null;
+  latestRecoveredPrecheck?: ScheduleFailureCursor | null;
+  latestRunRecovered?: boolean;
+  latestSuccess?: ScheduleFailureCursor | null;
+  latestHealthyCheck?: ScheduleFailureCursor | null;
   latestRunStatus: ScheduleRunStatus | null;
   latestRunAt: number | null;
   latestRunSessionId: string | null;
   sessionIds: Set<string>;
+}
+
+function hasAnyActiveFailure(failures?: ScheduleActiveFailures | null): boolean {
+  return Boolean(failures?.execution || failures?.precheck);
+}
+
+function normalizeActiveFailures(
+  failures?: ScheduleActiveFailures | null,
+): ScheduleActiveFailures | null {
+  if (!failures) return null;
+  const normalized: ScheduleActiveFailures = {
+    ...(failures.execution ? { execution: failures.execution } : {}),
+    ...(failures.precheck ? { precheck: failures.precheck } : {}),
+  };
+  return hasAnyActiveFailure(normalized) ? normalized : null;
+}
+
+function pickNewerCursor(
+  a?: ScheduleFailureCursor | null,
+  b?: ScheduleFailureCursor | null,
+): ScheduleFailureCursor | undefined {
+  if (!a) return b ?? undefined;
+  if (!b) return a;
+  return compareFailedScheduleRuns(a, b) >= 0 ? a : b;
+}
+
+function extractActiveFailures(
+  remoteRuns: readonly RemoteScheduleRun[],
+  activeIds = activeScheduleFailures(remoteRuns),
+): ScheduleActiveFailures | null {
+  let execution: ScheduleFailureCursor | undefined;
+  let precheck: ScheduleFailureCursor | undefined;
+  for (const remote of remoteRuns) {
+    if (!activeIds.has(remote.id)) continue;
+    const candidate: ScheduleFailureCursor = {
+      runId: remote.id,
+      firedAt: typeof remote.firedAt === 'number' ? remote.firedAt : 0,
+    };
+    if (isRecoverableByHealthyCheck(remote)) {
+      precheck = pickNewerCursor(precheck, candidate);
+    } else {
+      execution = pickNewerCursor(execution, candidate);
+    }
+  }
+  return normalizeActiveFailures({ execution, precheck });
+}
+
+function isCursorRecoveredBySuccess(
+  cursor: ScheduleFailureCursor,
+  summary: ScheduleSidebarSummary,
+): boolean {
+  if (summary.recoveredRunIds?.has(cursor.runId)) return true;
+  if (summary.nonActiveRunIds?.has(cursor.runId)) return true;
+  if (
+    summary.latestRecoveredExecution &&
+    compareFailedScheduleRuns(summary.latestRecoveredExecution, cursor) >= 0
+  ) {
+    return true;
+  }
+  if (summary.latestSuccess) {
+    return compareFailedScheduleRuns(summary.latestSuccess, cursor) >= 0;
+  }
+  return (
+    summary.latestRunStatus === 'success' &&
+    (summary.latestRunAt == null || summary.latestRunAt >= cursor.firedAt)
+  );
+}
+
+function isPrecheckCursorRecoveredBySummary(
+  cursor: ScheduleFailureCursor,
+  summary: ScheduleSidebarSummary,
+): boolean {
+  if (isCursorRecoveredBySuccess(cursor, summary)) return true;
+  if (
+    summary.latestRecoveredPrecheck &&
+    compareFailedScheduleRuns(summary.latestRecoveredPrecheck, cursor) >= 0
+  ) {
+    return true;
+  }
+  return Boolean(
+    summary.latestHealthyCheck &&
+      compareFailedScheduleRuns(summary.latestHealthyCheck, cursor) > 0,
+  );
+}
+
+function reconcileSummaryActiveFailures(
+  prev: UnifiedSchedule | null,
+  summary: ScheduleSidebarSummary,
+): { hasActiveFailure: boolean; activeFailures: ScheduleActiveFailures | null } {
+  const prevExec = prev?.activeFailures?.execution;
+  const prevPrecheck = prev?.activeFailures?.precheck;
+  const keptExec =
+    prevExec && !isCursorRecoveredBySuccess(prevExec, summary) ? prevExec : undefined;
+  const keptPrecheck =
+    prevPrecheck && !isPrecheckCursorRecoveredBySummary(prevPrecheck, summary)
+      ? prevPrecheck
+      : undefined;
+  const merged = normalizeActiveFailures({
+    execution: pickNewerCursor(summary.activeFailures?.execution, keptExec),
+    precheck: pickNewerCursor(summary.activeFailures?.precheck, keptPrecheck),
+  });
+  if (merged) {
+    return { hasActiveFailure: true, activeFailures: merged };
+  }
+  if (summary.hasActiveFailure === true) {
+    return { hasActiveFailure: true, activeFailures: null };
+  }
+  if (prev?.hasActiveFailure === true && !hasAnyActiveFailure(prev.activeFailures)) {
+    const legacyRecovered = Boolean(
+      summary.latestRunStatus === 'success' ||
+        summary.latestRunRecovered === true ||
+        (summary.latestSuccess != null &&
+          (prev.latestRunAt == null || summary.latestSuccess.firedAt >= prev.latestRunAt)),
+    );
+    if (!legacyRecovered) {
+      return { hasActiveFailure: true, activeFailures: null };
+    }
+  }
+  return { hasActiveFailure: false, activeFailures: null };
+}
+
+function inferFailureKind(
+  explicit: unknown,
+  preRunBlocked: boolean,
+  hookStderr: unknown,
+): 'precheck' | 'rate-limit' | 'execution' | undefined {
+  if (explicit === 'precheck' || explicit === 'rate-limit' || explicit === 'execution') {
+    return explicit;
+  }
+  if (preRunBlocked) {
+    return typeof hookStderr === 'string' && /rate limit/i.test(hookStderr) ? 'rate-limit' : 'precheck';
+  }
+  return undefined;
+}
+
+function isHealthyCheckRecovery(run: RemoteScheduleRun): boolean {
+  return (
+    ((run.status === 'success' || run.status === 'failed' || run.status === 'skipped') &&
+      run.preRunHookResult?.checkSucceeded === true) ||
+    isMergedPrFollowEndedRun(run)
+  );
+}
+
+function isRecoverableByHealthyCheck(run: RemoteScheduleRun): boolean {
+  if (classifyScheduleFailure(run) !== 'execution') return true;
+  return (
+    run.status === 'interrupted' &&
+    run.errorMsg === 'app restarted' &&
+    !run.sessionId?.trim() &&
+    !run.preRunHookResult &&
+    run.costAttribution === 'unavailable'
+  );
 }
 
 /**
@@ -145,6 +316,8 @@ export function parseScheduleSidebarIndex(
   );
 
   const grouped = new Map<string, ScheduleRecentRun[]>();
+  const remoteRuns: RemoteScheduleRun[] = [];
+  const remoteByRunId = new Map<string, RemoteScheduleRun>();
   for (const item of runs) {
     if (!item || typeof item !== 'object') continue;
     const row = item as Record<string, unknown>;
@@ -152,16 +325,63 @@ export function parseScheduleSidebarIndex(
     const scheduleId = readNonEmptyString(row.scheduleId);
     if (!runId || !scheduleId) continue;
     const status = parseRunStatus(row.status);
+    const effectiveStatus = inflightRunIds.has(runId) ? 'running' : status;
     const firedAt = asTimestamp(row.firedAt) ?? 0;
     const finishedAt = asTimestamp(row.finishedAt);
     const sessionId = readNonEmptyString(row.sessionId);
     const readAt = asTimestamp(row.readAt);
     const failureRecovered = row.failureRecovered === true;
-    const preRunTransientQuiet = row.preRunTransientQuiet === true;
+    const hook =
+      row.preRunHookResult && typeof row.preRunHookResult === 'object'
+        ? (row.preRunHookResult as Record<string, unknown>)
+        : undefined;
+    const preRunBlocked =
+      effectiveStatus === 'failed' && (row.preRunBlocked === true || hook?.decision === 'block');
+    const preRunTransientQuiet =
+      effectiveStatus === 'failed' &&
+      (row.preRunTransientQuiet === true || hook?.transientQuiet === true);
+    const errorMsg = readNonEmptyString(row.errorMsg);
+    const resultText =
+      typeof row.resultText === 'string' && row.resultText.trim() ? row.resultText.trim() : undefined;
+    const failureKind = inferFailureKind(row.failureKind, preRunBlocked, hook?.stderr);
+    const automationHost =
+      hook?.automationHost && typeof hook.automationHost === 'object'
+        ? (hook.automationHost as Record<string, unknown>)
+        : undefined;
+
+    const remoteRun: RemoteScheduleRun = {
+      id: runId,
+      scheduleId,
+      status: effectiveStatus,
+      firedAt,
+      ...(finishedAt != null ? { finishedAt } : {}),
+      ...(sessionId ? { sessionId } : {}),
+      ...(readAt != null ? { readAt } : {}),
+      ...(errorMsg ? { errorMsg } : {}),
+      ...(resultText ? { resultText } : {}),
+      ...(row.costAttribution === 'unavailable' ? { costAttribution: 'unavailable' as const } : {}),
+      ...(failureKind ? { failureKind } : {}),
+      ...(failureRecovered ? { failureRecovered: true } : {}),
+      ...(preRunBlocked ? { preRunBlocked: true as const } : {}),
+      ...(preRunTransientQuiet ? { preRunTransientQuiet: true as const } : {}),
+      ...(hook
+        ? {
+            preRunHookResult: {
+              ...(typeof hook.decision === 'string' ? { decision: hook.decision } : {}),
+              ...(typeof hook.checkSucceeded === 'boolean' ? { checkSucceeded: hook.checkSucceeded } : {}),
+              ...(typeof hook.transientQuiet === 'boolean' ? { transientQuiet: hook.transientQuiet } : {}),
+              ...(typeof hook.stderr === 'string' ? { stderr: hook.stderr } : {}),
+              ...(automationHost?.hostOnly === true ? { automationHost: { hostOnly: true } } : {}),
+            },
+          }
+        : {}),
+    };
+    remoteRuns.push(remoteRun);
+    remoteByRunId.set(runId, remoteRun);
 
     const entry: ScheduleRecentRun = {
       id: runId,
-      status: inflightRunIds.has(runId) ? 'running' : status,
+      status: effectiveStatus,
       firedAt,
       finishedAt,
       sessionId,
@@ -179,35 +399,94 @@ export function parseScheduleSidebarIndex(
     }
   }
 
+  const activeFailures = activeScheduleFailures(remoteRuns);
+
   for (const [scheduleId, list] of grouped) {
-    list.sort((a, b) => b.firedAt - a.firedAt);
+    list.sort((a, b) => b.firedAt - a.firedAt || (b.id > a.id ? 1 : b.id < a.id ? -1 : 0));
     let running = false;
     let unreadCount = 0;
     let unreadFailedCount = 0;
+    let pendingReadCount = 0;
+    let hasQuietFailure = false;
+    let executionFailure: ScheduleFailureCursor | undefined;
+    let precheckFailure: ScheduleFailureCursor | undefined;
+    let latestRecoveredExecution: ScheduleFailureCursor | null = null;
+    let latestRecoveredPrecheck: ScheduleFailureCursor | null = null;
+    let latestSuccess: ScheduleFailureCursor | null = null;
+    let latestHealthyCheck: ScheduleFailureCursor | null = null;
+    const recoveredRunIds = new Set<string>();
+    const nonActiveRunIds = new Set<string>();
     const sessionIds = new Set<string>();
     for (const run of list) {
       if (run.sessionId) sessionIds.add(run.sessionId);
       if (run.status === 'running' || inflightRunIds.has(run.id)) {
         running = true;
       }
-      const isTerminal = run.status !== 'running';
-      const isUnread = isTerminal && !run.readAt && run.status !== 'skipped' && run.status !== 'aborted';
-      if (isUnread) {
-        unreadCount += 1;
-        if (
-          (run.status === 'failed' || run.status === 'interrupted') &&
-          !run.failureRecovered &&
-          !run.preRunTransientQuiet
-        ) {
-          unreadFailedCount += 1;
+      const remote = remoteByRunId.get(run.id);
+      const marker: ScheduleFailureCursor = { runId: run.id, firedAt: run.firedAt };
+      if (run.failureRecovered) {
+        recoveredRunIds.add(run.id);
+        if (remote && isRecoverableByHealthyCheck(remote)) {
+          latestRecoveredPrecheck = pickNewerCursor(latestRecoveredPrecheck, marker) ?? null;
+        } else {
+          latestRecoveredExecution = pickNewerCursor(latestRecoveredExecution, marker) ?? null;
         }
       }
+      if (run.status === 'success' && (!latestSuccess || compareFailedScheduleRuns(marker, latestSuccess) > 0)) {
+        latestSuccess = marker;
+      }
+      if (
+        remote &&
+        isHealthyCheckRecovery(remote) &&
+        (!latestHealthyCheck || compareFailedScheduleRuns(marker, latestHealthyCheck) > 0)
+      ) {
+        latestHealthyCheck = marker;
+      }
+      if (run.preRunTransientQuiet) {
+        hasQuietFailure = true;
+      }
+      if (run.status !== 'running' && run.status !== 'skipped' && !run.readAt) {
+        pendingReadCount += 1;
+      }
+      const isActiveFailure = activeFailures.has(run.id);
+      if (isActiveFailure) {
+        if (remote && isRecoverableByHealthyCheck(remote)) {
+          precheckFailure = pickNewerCursor(precheckFailure, marker);
+        } else {
+          executionFailure = pickNewerCursor(executionFailure, marker);
+        }
+      } else {
+        nonActiveRunIds.add(run.id);
+      }
+      const isUnreadFailure = isActiveFailure && isUnreadFailedScheduleRun(run);
+      const isRunUnread = isUnreadScheduleRun(run) && (run.status === 'success' || isUnreadFailure);
+      if (isRunUnread) {
+        unreadCount += 1;
+      }
+      if (isUnreadFailure) {
+        unreadFailedCount += 1;
+      }
     }
+    const scheduleActiveFailures = normalizeActiveFailures({
+      execution: executionFailure,
+      precheck: precheckFailure,
+    });
     const latest = list[0] ?? null;
     byScheduleId.set(scheduleId, {
       running,
       unreadCount,
       unreadFailedCount,
+      pendingReadCount,
+      hasActiveFailure: hasAnyActiveFailure(scheduleActiveFailures),
+      ...(hasQuietFailure ? { hasQuietFailure: true as const } : {}),
+      activeFailures: scheduleActiveFailures,
+      ...(recoveredRunIds.size > 0 ? { recoveredRunIds } : {}),
+      ...(nonActiveRunIds.size > 0 ? { nonActiveRunIds } : {}),
+      latestRecoveredExecution,
+      latestRecoveredPrecheck,
+      ...(latest?.failureRecovered ? { latestRunRecovered: true } : {}),
+      latestSuccess,
+      latestHealthyCheck,
       latestRunStatus: latest?.status ?? null,
       latestRunAt: latest?.firedAt ?? null,
       latestRunSessionId: latest?.sessionId ?? null,
@@ -262,8 +541,54 @@ export function parseRemoteSchedule(
   const effectiveLatestStatus = keepPrevLatestStatus
     ? prev!.latestRunStatus
     : summary?.latestRunStatus ?? null;
+  const reconciledSummaryFailures =
+    summary &&
+    (typeof summary.hasActiveFailure === 'boolean' ||
+      summary.activeFailures !== undefined ||
+      prev?.hasActiveFailure === true ||
+      hasAnyActiveFailure(prev?.activeFailures))
+      ? reconcileSummaryActiveFailures(prev, summary)
+      : null;
+  const keepPrevActiveFailureWithoutSummary = Boolean(
+    !summary &&
+      prev &&
+      (prev.hasActiveFailure === true || hasAnyActiveFailure(prev.activeFailures)),
+  );
+  const effectiveHasActiveFailure = keepPrevLatestStatus
+    ? prev!.hasActiveFailure
+    : reconciledSummaryFailures
+      ? reconciledSummaryFailures.hasActiveFailure
+      : keepPrevActiveFailureWithoutSummary
+        ? true
+        : summary?.hasActiveFailure;
+  const effectiveActiveFailures = keepPrevLatestStatus
+    ? prev!.activeFailures
+    : reconciledSummaryFailures
+      ? reconciledSummaryFailures.activeFailures
+      : keepPrevActiveFailureWithoutSummary
+        ? prev!.activeFailures ?? null
+        : summary?.activeFailures;
   // Carry forward bounded `recentRuns` only when already fetched from `maker:schedule:list-runs`
   // and still aligned with the latest known execution.
+  const effectiveFiredAt = lastFiredAt ?? summaryLatestAt;
+  const summaryHasCoveringSuccess = Boolean(
+    summary?.latestSuccess &&
+      (effectiveFiredAt == null || summary.latestSuccess.firedAt >= effectiveFiredAt),
+  );
+  const hasUnconfirmedCarriedFailure = hasCarriedForwardFailure(
+    prev,
+    { hasActiveFailure: effectiveHasActiveFailure, activeFailures: effectiveActiveFailures },
+    summary,
+  );
+  const summaryConfirmedAllFailures = Boolean(
+    effectiveHasActiveFailure === true && !hasUnconfirmedCarriedFailure,
+  );
+  const keepPendingFailureReconcile = Boolean(
+    prev?.pendingFailureReconcile &&
+      !summaryHasCoveringSuccess &&
+      !summaryConfirmedAllFailures &&
+      !(prev.hasActiveFailure === true && effectiveHasActiveFailure === false),
+  );
   const keepPrevRecentRuns = Boolean(
     prev &&
       prev.recentRuns.length > 0 &&
@@ -328,6 +653,14 @@ export function parseRemoteSchedule(
     running: summary?.running ?? false,
     unreadCount: summary?.unreadCount ?? 0,
     unreadFailedCount: summary?.unreadFailedCount ?? 0,
+    ...(typeof summary?.pendingReadCount === 'number'
+      ? { pendingReadCount: summary.pendingReadCount }
+      : {}),
+    ...(typeof effectiveHasActiveFailure === 'boolean'
+      ? { hasActiveFailure: effectiveHasActiveFailure }
+      : {}),
+    ...(effectiveActiveFailures !== undefined ? { activeFailures: effectiveActiveFailures } : {}),
+    ...(keepPendingFailureReconcile ? { pendingFailureReconcile: true as const } : {}),
     latestRunStatus: effectiveLatestStatus,
     latestRunAt: effectiveLatestAt,
     latestRunSessionId,
@@ -337,28 +670,247 @@ export function parseRemoteSchedule(
   };
 }
 
-function toRemoteFailureFields(row: Record<string, unknown>, errorMsg: string | null): RemoteScheduleRun {
+export function schedulePendingReadCount(
+  schedule: Pick<UnifiedSchedule, 'unreadCount' | 'pendingReadCount'>,
+): number {
+  return Math.max(schedule.unreadCount, schedule.pendingReadCount ?? 0);
+}
+
+export function isScheduleInFailedState(
+  schedule: Pick<UnifiedSchedule, 'unreadFailedCount' | 'hasActiveFailure' | 'latestRunStatus'>,
+): boolean {
+  if (schedule.unreadFailedCount > 0) return true;
+  if (typeof schedule.hasActiveFailure === 'boolean') return schedule.hasActiveFailure;
+  return schedule.latestRunStatus === 'failed' || schedule.latestRunStatus === 'interrupted';
+}
+
+export function toActiveFailureRemoteRun(run: ScheduleRunEntry): RemoteScheduleRun {
+  const preRunHookResult = run.preRunHookMeta
+    ? {
+        ...run.preRunHookMeta,
+        ...(run.preRunTransientQuiet ? { transientQuiet: true } : {}),
+      }
+    : undefined;
   const failureKind =
-    row.failureKind === 'precheck' || row.failureKind === 'rate-limit' || row.failureKind === 'execution'
-      ? row.failureKind
-      : undefined;
+    run.failureKind ?? (run.status === 'failed' && run.preRunBlocked ? 'precheck' : undefined);
+  return {
+    id: run.id,
+    scheduleId: run.scheduleId,
+    status: run.status,
+    firedAt: run.firedAt,
+    ...(run.sessionId ? { sessionId: run.sessionId } : {}),
+    ...(run.errorMsg ? { errorMsg: run.errorMsg } : {}),
+    ...(run.resultText ? { resultText: run.resultText } : {}),
+    ...(run.costAttribution ? { costAttribution: run.costAttribution } : {}),
+    ...(failureKind ? { failureKind } : {}),
+    ...(run.failureRecovered ? { failureRecovered: true } : {}),
+    ...(run.preRunBlocked ? { preRunBlocked: true as const } : {}),
+    ...(run.preRunTransientQuiet ? { preRunTransientQuiet: true as const } : {}),
+    ...(preRunHookResult ? { preRunHookResult } : {}),
+  };
+}
+
+export function hasActiveScheduleRunFailure(runs: readonly ScheduleRunEntry[]): boolean {
+  return activeScheduleFailures(runs.map(toActiveFailureRemoteRun)).size > 0;
+}
+
+function hasCarriedForwardFailure(
+  previous: Pick<UnifiedSchedule, 'hasActiveFailure' | 'activeFailures'> | null | undefined,
+  current: Pick<UnifiedSchedule, 'hasActiveFailure' | 'activeFailures'>,
+  summary?: Pick<ScheduleSidebarSummary, 'hasActiveFailure' | 'activeFailures'> | null,
+): boolean {
+  if (current.hasActiveFailure !== true) return false;
+  const carriedExec = Boolean(
+    current.activeFailures?.execution &&
+      current.activeFailures.execution.runId !== summary?.activeFailures?.execution?.runId,
+  );
+  const carriedPrecheck = Boolean(
+    current.activeFailures?.precheck &&
+      current.activeFailures.precheck.runId !== summary?.activeFailures?.precheck?.runId,
+  );
+  const carriedLegacy = Boolean(
+    previous?.hasActiveFailure === true &&
+      !hasAnyActiveFailure(current.activeFailures) &&
+      summary?.hasActiveFailure !== true,
+  );
+  return carriedExec || carriedPrecheck || carriedLegacy;
+}
+
+export const FAILURE_RECONCILE_RUN_LIMIT = 30;
+
+export function isFailureReconcileConclusive(
+  runs: readonly ScheduleRunEntry[],
+  limit: number,
+  resolved: { hasActiveFailure: boolean },
+): boolean {
+  if (limit >= FAILURE_RECONCILE_RUN_LIMIT || runs.length < limit) return true;
+  return !resolved.hasActiveFailure && runs.some((run) => run.status === 'success');
+}
+
+export function needsFailureHistoryReconciliation(
+  previous:
+    | Pick<
+        UnifiedSchedule,
+        | 'hasActiveFailure'
+        | 'activeFailures'
+        | 'pendingFailureReconcile'
+        | 'running'
+        | 'latestRunStatus'
+        | 'latestRunAt'
+        | 'lastFiredAt'
+        | 'lastFinishedAt'
+      >
+    | null
+    | undefined,
+  current: Pick<
+    UnifiedSchedule,
+    'hasActiveFailure' | 'activeFailures' | 'pendingFailureReconcile' | 'lastFiredAt' | 'lastFinishedAt'
+  >,
+  summary?: Pick<
+    ScheduleSidebarSummary,
+    'hasActiveFailure' | 'activeFailures' | 'hasQuietFailure' | 'latestRunAt' | 'latestSuccess'
+  > | null,
+): boolean {
+  const currentFiredAt = current.lastFiredAt ?? summary?.latestRunAt ?? null;
+  const summaryHasCoveringSuccess = Boolean(
+    summary?.latestSuccess &&
+      (currentFiredAt == null || summary.latestSuccess.firedAt >= currentFiredAt),
+  );
+  const prevFiredWatermark =
+    previous?.lastFiredAt != null && previous?.latestRunAt != null
+      ? Math.max(previous.lastFiredAt, previous.latestRunAt)
+      : previous?.lastFiredAt ?? previous?.latestRunAt ?? null;
+  const runAdvanced = Boolean(
+    previous &&
+      (previous.running ||
+        previous.latestRunStatus === 'running' ||
+        (current.lastFiredAt != null &&
+          (prevFiredWatermark == null || current.lastFiredAt > prevFiredWatermark)) ||
+        (current.lastFinishedAt != null && current.lastFinishedAt !== previous.lastFinishedAt) ||
+        (summary?.latestRunAt != null &&
+          (prevFiredWatermark == null || summary.latestRunAt > prevFiredWatermark))),
+  );
+
+  if (current.hasActiveFailure !== true) {
+    if (currentFiredAt == null || summaryHasCoveringSuccess) return false;
+    return !previous || previous.pendingFailureReconcile === true || runAdvanced;
+  }
+
+  if (!previous) return false;
+  if (!hasCarriedForwardFailure(previous, current, summary)) return false;
+
+  return previous.pendingFailureReconcile === true || runAdvanced;
+}
+
+export function resolveScheduleActiveFailure(
+  runs: readonly ScheduleRunEntry[],
+  limit: number,
+  previous?: Pick<UnifiedSchedule, 'hasActiveFailure' | 'activeFailures'> | null,
+): { hasActiveFailure: boolean; activeFailures: ScheduleActiveFailures | null } {
+  if (runs.length === 0) {
+    return { hasActiveFailure: false, activeFailures: null };
+  }
+  const remoteRuns = runs.map(toActiveFailureRemoteRun);
+  const inWindow = extractActiveFailures(remoteRuns);
+  if (runs.length < limit) {
+    return {
+      hasActiveFailure: hasAnyActiveFailure(inWindow),
+      activeFailures: inWindow,
+    };
+  }
+
+  let oldest: ScheduleFailureCursor = { runId: runs[0]!.id, firedAt: runs[0]!.firedAt };
+  let latestSuccess: ScheduleFailureCursor | null = null;
+  let latestHealthyCheck: ScheduleFailureCursor | null = null;
+  let latestRecoveredExecution: ScheduleFailureCursor | null = null;
+  let latestRecoveredPrecheck: ScheduleFailureCursor | null = null;
+  const runIds = new Set<string>();
+  for (let i = 0; i < runs.length; i += 1) {
+    const run = runs[i]!;
+    const remote = remoteRuns[i]!;
+    runIds.add(run.id);
+    const marker: ScheduleFailureCursor = { runId: run.id, firedAt: run.firedAt };
+    if (compareFailedScheduleRuns(marker, oldest) < 0) {
+      oldest = marker;
+    }
+    if (run.status === 'success' && (!latestSuccess || compareFailedScheduleRuns(marker, latestSuccess) > 0)) {
+      latestSuccess = marker;
+    }
+    if (
+      isHealthyCheckRecovery(remote) &&
+      (!latestHealthyCheck || compareFailedScheduleRuns(marker, latestHealthyCheck) > 0)
+    ) {
+      latestHealthyCheck = marker;
+    }
+    if (run.failureRecovered) {
+      if (isRecoverableByHealthyCheck(remote)) {
+        latestRecoveredPrecheck = pickNewerCursor(latestRecoveredPrecheck, marker) ?? null;
+      } else {
+        latestRecoveredExecution = pickNewerCursor(latestRecoveredExecution, marker) ?? null;
+      }
+    }
+  }
+
+  const isCoveredByWindow = (cursor: ScheduleFailureCursor): boolean =>
+    runIds.has(cursor.runId) || compareFailedScheduleRuns(cursor, oldest) > 0;
+
+  const prevExec = previous?.activeFailures?.execution;
+  const execution =
+    inWindow?.execution ??
+    (prevExec &&
+    !isCoveredByWindow(prevExec) &&
+    (!latestSuccess || compareFailedScheduleRuns(latestSuccess, prevExec) < 0) &&
+    (!latestRecoveredExecution || compareFailedScheduleRuns(latestRecoveredExecution, prevExec) < 0)
+      ? prevExec
+      : undefined);
+
+  const prevPrecheck = previous?.activeFailures?.precheck;
+  const precheck =
+    inWindow?.precheck ??
+    (prevPrecheck &&
+    !isCoveredByWindow(prevPrecheck) &&
+    (!latestSuccess || compareFailedScheduleRuns(latestSuccess, prevPrecheck) < 0) &&
+    (!latestRecoveredExecution || compareFailedScheduleRuns(latestRecoveredExecution, prevPrecheck) < 0) &&
+    (!latestRecoveredPrecheck || compareFailedScheduleRuns(latestRecoveredPrecheck, prevPrecheck) < 0) &&
+    (!latestHealthyCheck || compareFailedScheduleRuns(latestHealthyCheck, prevPrecheck) <= 0)
+      ? prevPrecheck
+      : undefined);
+
+  const merged = normalizeActiveFailures({ execution, precheck });
+  if (merged) {
+    return { hasActiveFailure: true, activeFailures: merged };
+  }
+  if (previous?.hasActiveFailure === true && !hasAnyActiveFailure(previous.activeFailures) && !latestSuccess) {
+    return { hasActiveFailure: true, activeFailures: null };
+  }
+  return { hasActiveFailure: false, activeFailures: null };
+}
+
+function toRemoteFailureFields(row: Record<string, unknown>, errorMsg: string | null): RemoteScheduleRun {
   const hook =
     row.preRunHookResult && typeof row.preRunHookResult === 'object'
       ? (row.preRunHookResult as Record<string, unknown>)
       : undefined;
+  const preRunBlocked = row.preRunBlocked === true || hook?.decision === 'block';
+  const failureKind = inferFailureKind(row.failureKind, preRunBlocked, hook?.stderr);
   return {
     id: '',
     scheduleId: '',
     status: 'failed',
     ...(errorMsg ? { errorMsg } : {}),
     ...(failureKind ? { failureKind } : {}),
+    ...(row.preRunBlocked === true ? { preRunBlocked: true as const } : {}),
+    ...(row.preRunTransientQuiet === true ? { preRunTransientQuiet: true as const } : {}),
+    ...(row.precheckContext !== undefined ? { precheckContext: row.precheckContext } : {}),
     ...(row.missingPlugin !== undefined ? { missingPlugin: row.missingPlugin } : {}),
     ...(row.prCheckDiagnosis !== undefined ? { prCheckDiagnosis: row.prCheckDiagnosis } : {}),
     ...(hook
       ? {
           preRunHookResult: {
             ...(typeof hook.decision === 'string' ? { decision: hook.decision } : {}),
+            ...(typeof hook.transientQuiet === 'boolean' ? { transientQuiet: hook.transientQuiet } : {}),
             ...(typeof hook.stderr === 'string' ? { stderr: hook.stderr } : {}),
+            ...(hook.precheckContext !== undefined ? { precheckContext: hook.precheckContext } : {}),
             ...(hook.missingPlugin !== undefined ? { missingPlugin: hook.missingPlugin } : {}),
             ...(hook.prCheckDiagnosis !== undefined ? { prCheckDiagnosis: hook.prCheckDiagnosis } : {}),
           },
@@ -384,7 +936,31 @@ export function parseScheduleRuns(raw: unknown, executorId: string): ScheduleRun
         : null;
     const status = parseRunStatus(row.status);
     const errorMsg = readNonEmptyString(row.errorMsg);
+    const hook =
+      row.preRunHookResult && typeof row.preRunHookResult === 'object'
+        ? (row.preRunHookResult as Record<string, unknown>)
+        : undefined;
+    const automationHost =
+      hook?.automationHost && typeof hook.automationHost === 'object'
+        ? (hook.automationHost as Record<string, unknown>)
+        : undefined;
+    const preRunHookMeta = hook
+      ? {
+          ...(typeof hook.decision === 'string' ? { decision: hook.decision } : {}),
+          ...(typeof hook.checkSucceeded === 'boolean' ? { checkSucceeded: hook.checkSucceeded } : {}),
+          ...(automationHost?.hostOnly === true ? { automationHost: { hostOnly: true } } : {}),
+        }
+      : undefined;
     const remote = toRemoteFailureFields(row, errorMsg);
+    const preRunBlocked =
+      status === 'failed' &&
+      (remote.preRunBlocked === true || remote.preRunHookResult?.decision === 'block');
+    const preRunTransientQuiet =
+      status === 'failed' &&
+      (remote.preRunTransientQuiet === true || remote.preRunHookResult?.transientQuiet === true);
+    const precheckContext = preRunBlocked
+      ? readPrecheckContext(remote.precheckContext ?? remote.preRunHookResult?.precheckContext)
+      : undefined;
     const missingPlugin = status === 'failed' ? scheduleRunMissingPlugin(remote) : undefined;
     const prCheckDiagnosis =
       status === 'failed'
@@ -406,14 +982,16 @@ export function parseScheduleRuns(raw: unknown, executorId: string): ScheduleRun
       ...(row.failureRecovered === true ? { failureRecovered: true } : {}),
       totalTokens: asPositiveNumber(row.totalTokens),
       ...(status === 'failed' ? { failureKind: classifyScheduleFailure(remote) } : {}),
-      ...(status === 'failed' && remote.preRunHookResult?.decision === 'block'
-        ? { preRunBlocked: true as const }
-        : {}),
+      ...(preRunBlocked ? { preRunBlocked: true as const } : {}),
+      ...(preRunTransientQuiet ? { preRunTransientQuiet: true as const } : {}),
+      ...(precheckContext ? { precheckContext } : {}),
+      ...(preRunHookMeta ? { preRunHookMeta } : {}),
+      ...(row.costAttribution === 'unavailable' ? { costAttribution: 'unavailable' as const } : {}),
       ...(missingPlugin ? { missingPlugin } : {}),
       ...(prCheckDiagnosis ? { prCheckDiagnosis } : {}),
     });
   }
-  out.sort((a, b) => b.firedAt - a.firedAt);
+  out.sort((a, b) => b.firedAt - a.firedAt || (b.id > a.id ? 1 : b.id < a.id ? -1 : 0));
   return out;
 }
 

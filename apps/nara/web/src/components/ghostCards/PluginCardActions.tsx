@@ -54,6 +54,7 @@ import {
 import { api } from '../../api';
 import { sanitizeAttachmentFilename } from '../../attachments';
 import { usePluginResultCard } from '../../ghostCards/useGhostCard';
+import { msUntilNextSecondBoundary, useDocumentVisible } from '../../useDocumentVisible';
 import { useI18n, type MessageKey } from '../../i18n';
 import {
   ArchivedThreadLookupContext,
@@ -506,6 +507,8 @@ export function PluginCardActions({
   } | null>(null);
   const [modalBusy, setModalBusy] = useState(false);
   const [countdownNow, setCountdownNow] = useState(() => Date.now());
+  const expiredCountdownKeyRef = useRef<string | null>(null);
+  const documentVisible = useDocumentVisible();
   const [enlargedMailOpen, setEnlargedMailOpen] = useState(false);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const [uploadError, setUploadError] = useState('');
@@ -983,36 +986,43 @@ export function PluginCardActions({
   const mailPendingDeadline = parsed?.mail?.pendingSend?.deadline;
   const mailKey = parsed?.mail?.key;
   const sendingNowBusy = Boolean(mailKey && busyState?.actionId === `mail:now:${mailKey}`);
+  const countdownVisible = visible && documentVisible;
   useEffect(() => {
-    if (mailPendingDeadline === undefined || sendingNowBusy) return;
-    let expiredNotified = false;
-    let timer: ReturnType<typeof setInterval> | null = null;
+    if (mailPendingDeadline === undefined || sendingNowBusy) {
+      expiredCountdownKeyRef.current = null;
+      return;
+    }
+    if (!countdownVisible) return;
+    const countdownKey = `${mailKey ?? ''}:${mailPendingDeadline}`;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const stop = () => {
-      if (timer) {
-        clearInterval(timer);
+      if (timer !== null) {
+        clearTimeout(timer);
         timer = null;
       }
     };
-    const tick = (): boolean => {
+    const sync = () => {
+      stop();
+      if (disposed) return;
       const now = Date.now();
       setCountdownNow(now);
-      if (now >= mailPendingDeadline) {
-        stop();
-        if (!expiredNotified) {
-          expiredNotified = true;
+      const remainingMs = mailPendingDeadline - now;
+      if (remainingMs <= 0) {
+        if (expiredCountdownKeyRef.current !== countdownKey) {
+          expiredCountdownKeyRef.current = countdownKey;
           onRevalidateRef.current?.();
         }
-        return true;
+        return;
       }
-      return false;
+      timer = setTimeout(sync, msUntilNextSecondBoundary(remainingMs));
     };
-    if (!tick()) {
-      timer = setInterval(() => {
-        tick();
-      }, 250);
-    }
-    return stop;
-  }, [mailKey, mailPendingDeadline, sendingNowBusy]);
+    sync();
+    return () => {
+      disposed = true;
+      stop();
+    };
+  }, [countdownVisible, mailKey, mailPendingDeadline, sendingNowBusy]);
 
   const keepInteractionMounted = Boolean(
     leaseActive ||

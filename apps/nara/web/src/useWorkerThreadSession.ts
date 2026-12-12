@@ -13,6 +13,11 @@ import {
 } from './messageOrder';
 import type { ModelRetryProgress } from './modelRetry';
 import { readRemotePush } from './net/remoteEvents';
+import {
+  extractSessionUsageFromRecord,
+  sameSessionUsage,
+  type ThreadSessionUsageSnapshot,
+} from './net/threadLiveState';
 import { READ_RECEIPT_DWELL_MS, READ_RECEIPT_TAIL_SLACK_PX, ReadReceiptGate } from './readReceipt';
 import { INPUT_RETAINED_UNSENT_ERROR_CODE } from './runtimeErrorCodes';
 import type { SlashCommandRange } from './slashCommands';
@@ -60,6 +65,7 @@ export interface UseWorkerThreadSessionResult {
   inTurn: boolean;
   modelRetry: ModelRetryProgress | null;
   telemetrySource: ThreadLiveTelemetrySource;
+  sessionUsage: ThreadSessionUsageSnapshot | null;
   awaitingTurnStart: boolean;
   loadingMessages: boolean;
   hasMoreOlder: boolean;
@@ -226,6 +232,23 @@ export function useWorkerThreadSession({
             store.patch({ messages: merged.messages, hasMoreOlder: merged.hasMoreOlder });
           }
           store.markFreshHistory(targetId);
+          const latestLiveForUsage = api.peekThreadLiveState(targetId);
+          const prevWorkerUsage =
+            current.sessionUsage?.threadId === targetId ? current.sessionUsage.usage : undefined;
+          const nextWorkerUsage =
+            latestLiveForUsage?.sessionUsage ??
+            extractSessionUsageFromRecord(res.session, prevWorkerUsage) ??
+            prevWorkerUsage ??
+            null;
+          if (
+            nextWorkerUsage &&
+            !(
+              current.sessionUsage?.threadId === targetId &&
+              sameSessionUsage(current.sessionUsage.usage, nextWorkerUsage)
+            )
+          ) {
+            store.patch({ sessionUsage: { threadId: targetId, usage: nextWorkerUsage } });
+          }
           if (store.liveRevision === revAtStart) {
             const latestLive = api.peekThreadLiveState(targetId);
             if (latestLive) {
@@ -337,6 +360,7 @@ export function useWorkerThreadSession({
           inTurn: false,
           modelRetry: null,
           liveGeneration: null,
+          sessionUsage: null,
           loadingMessages: false,
           hasMoreOlder: false,
           loadingOlder: false,
@@ -363,6 +387,10 @@ export function useWorkerThreadSession({
         inTurn: live?.inTurn ?? mem?.inTurn ?? Boolean(threadRef.current?.running),
         modelRetry: live?.modelRetry ? { threadId, progress: live.modelRetry } : null,
         liveGeneration: live?.generation ? { threadId, generation: live.generation } : null,
+        sessionUsage: (() => {
+          const u = live?.sessionUsage ?? extractSessionUsageFromRecord(mem?.session);
+          return u ? { threadId, usage: u } : null;
+        })(),
         modelSwitchIntent: null,
       });
     });
@@ -929,6 +957,10 @@ export function useWorkerThreadSession({
     inTurn: snapshot.inTurn,
     modelRetry: snapshot.modelRetry?.progress ?? null,
     telemetrySource: store.telemetrySource,
+    sessionUsage:
+      snapshotMatchesThread && snapshot.sessionUsage?.threadId === threadId
+        ? snapshot.sessionUsage.usage
+        : null,
     awaitingTurnStart: snapshot.awaitingTurnStart,
     loadingMessages: snapshot.loadingMessages,
     hasMoreOlder: snapshot.hasMoreOlder,

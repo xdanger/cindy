@@ -22,6 +22,7 @@ import { api } from '../api';
 import { I18nProvider } from '../i18n';
 import { en } from '../i18n/en';
 import type { StreamingState, ThreadInputProjection, UnifiedThread } from '../types';
+import { useAutoContinueWait } from './AutoContinueWaitLabel';
 import { ThreadView } from './ThreadView';
 
 function installJsdomPolyfills(): void {
@@ -393,5 +394,102 @@ describe('ThreadView auto-continue wait', () => {
     });
     expect(container.textContent).toContain(en['account.signOutReloadOtherTabs']);
     expect(container.textContent).not.toContain('retryThreadInputErrorGuarded');
+  });
+
+  it('pauses auto-continue countdown while hidden and updates immediately on visibility return', () => {
+    vi.useFakeTimers();
+    const start = new Date('2026-12-12T00:00:00.000Z').getTime();
+    vi.setSystemTime(start);
+    const prevVis = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    const prevHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+    const setVis = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+      Object.defineProperty(document, 'hidden', { value: state === 'hidden', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    try {
+      renderView({
+        ...base,
+        error: JSON.stringify({
+          error: {
+            code: 429,
+            status: 'RESOURCE_EXHAUSTED',
+            message:
+              'Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_paid_tier_input_token_count. Generate content input tokens per minute limit exceeded. Please retry in 5.4s.',
+          },
+        }),
+        usageLimitWait: { resumeAt: start + 5_400 },
+      });
+      expect(errorBar().textContent).toContain('6 s');
+
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(errorBar().textContent).toContain('5 s');
+
+      act(() => setVis('hidden'));
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(errorBar().textContent).toContain('5 s');
+
+      act(() => setVis('visible'));
+      expect(errorBar().textContent).toContain('0 s');
+
+      renderView({ ...base, networkRecoveryWait: { expiresAt: Date.now() + 5_000 } });
+      expect(errorBar().getAttribute('role')).toBe('status');
+
+      act(() => setVis('hidden'));
+      act(() => {
+        vi.advanceTimersByTime(6_000);
+      });
+      expect(errorBar().getAttribute('role')).toBe('status');
+
+      act(() => setVis('visible'));
+      expect(errorBar().getAttribute('role')).toBe('alert');
+      expect(errorBar().textContent).toContain('ECONNRESET');
+    } finally {
+      if (prevVis) Object.defineProperty(document, 'visibilityState', prevVis);
+      else delete (document as { visibilityState?: unknown }).visibilityState;
+      if (prevHidden) Object.defineProperty(document, 'hidden', prevHidden);
+      else delete (document as { hidden?: unknown }).hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.useRealTimers();
+    }
+  });
+
+  it('still transitions to the error when a network wait expires between render and effect', () => {
+    vi.useFakeTimers();
+    const start = new Date('2026-12-12T00:00:00.000Z').getTime();
+    vi.setSystemTime(start);
+    const expiresAt = start + 100;
+    const nowSpy = vi.spyOn(Date, 'now');
+    let calls = 0;
+    nowSpy.mockImplementation(() => {
+      calls += 1;
+      return calls === 1 ? expiresAt - 1 : expiresAt + 5;
+    });
+    function Probe({ projection }: { projection: ThreadInputProjection }) {
+      const wait = useAutoContinueWait(projection);
+      return <span data-wait-state={wait ? wait.kind : 'expired'} />;
+    }
+    try {
+      act(() => {
+        root.render(<Probe projection={{ ...base, networkRecoveryWait: { expiresAt } }} />);
+      });
+      expect(container.querySelector('[data-wait-state]')?.getAttribute('data-wait-state')).toBe(
+        'network',
+      );
+
+      act(() => {
+        vi.advanceTimersByTime(0);
+      });
+      expect(container.querySelector('[data-wait-state]')?.getAttribute('data-wait-state')).toBe(
+        'expired',
+      );
+    } finally {
+      nowSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

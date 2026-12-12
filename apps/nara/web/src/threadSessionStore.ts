@@ -26,7 +26,11 @@ import {
   readRemotePush,
   type RemotePushInput,
 } from './net/remoteEvents';
-import type { ThreadLiveSnapshot } from './net/threadLiveState';
+import {
+  sameSessionUsage,
+  type ThreadLiveSnapshot,
+  type ThreadSessionUsageSnapshot,
+} from './net/threadLiveState';
 import { toolProcessMediaCount, upsertPushedMessage } from './pendingThreadCreation';
 import { classifyActivityPhase, type ClassifiedActivityPhase } from './pwa';
 import type { ReadReceiptGate } from './readReceipt';
@@ -65,6 +69,11 @@ export interface ThreadLiveTelemetrySource {
   getSnapshot: () => ThreadSessionLiveGeneration | null;
 }
 
+export interface ThreadSessionUsage {
+  threadId: string;
+  usage: ThreadSessionUsageSnapshot;
+}
+
 export interface ThreadSessionSnapshot {
   threadId: string | null;
   messages: RawMessage[];
@@ -75,6 +84,7 @@ export interface ThreadSessionSnapshot {
   modelSwitchIntent: ThreadModelSwitchIntent | null;
   inTurn: boolean;
   modelRetry: ThreadSessionModelRetry | null;
+  sessionUsage: ThreadSessionUsage | null;
   awaitingTurnStart: boolean;
   loadingMessages: boolean;
   hasMoreOlder: boolean;
@@ -253,6 +263,7 @@ export function createEmptyThreadSessionSnapshot(
     modelSwitchIntent: null,
     inTurn: false,
     modelRetry: null,
+    sessionUsage: null,
     awaitingTurnStart: false,
     loadingMessages: false,
     hasMoreOlder: false,
@@ -791,6 +802,14 @@ export class ThreadSessionStore {
             sameLiveGeneration(currentTelemetry.generation, snap.generation)
           ? currentTelemetry
           : { threadId: snap.threadId, generation: snap.generation };
+      const nextSessionUsage = !snap.sessionUsage
+        ? current.sessionUsage?.threadId === snap.threadId
+          ? current.sessionUsage
+          : null
+        : current.sessionUsage?.threadId === snap.threadId &&
+            sameSessionUsage(current.sessionUsage.usage, snap.sessionUsage)
+          ? current.sessionUsage
+          : { threadId: snap.threadId, usage: snap.sessionUsage };
       const nextPendingInteractions = samePendingInteractions(
         current.pendingInteractions,
         snap.pendingInteractions,
@@ -802,6 +821,7 @@ export class ThreadSessionStore {
         inTurn: snap.inTurn,
         modelRetry: nextModelRetry,
         liveGeneration: nextLiveGeneration,
+        sessionUsage: nextSessionUsage,
         pendingInteractions: nextPendingInteractions,
         ...(opts.setInteractionsKnown ? { pendingInteractionsKnown: true } : {}),
       });
@@ -856,6 +876,7 @@ export class ThreadSessionStore {
 
     switch (push.kind) {
       case 'message-turn-cost':
+      case 'message-model-mismatch':
         this.updateMessages(
           (prev) => applyTurnCostPatchToMessages(prev, push.clientId, push.patch) ?? prev,
         );

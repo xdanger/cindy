@@ -4,6 +4,7 @@ import { en } from './i18n/en';
 import { parseScheduleRuns } from './schedules';
 import {
   describeScheduleRunFailure,
+  describeScheduleRunPrecheck,
   describeScheduleRunSkip,
   latestUnrecoveredFailedRun,
 } from './scheduleFailureReason';
@@ -185,13 +186,159 @@ describe('latestUnrecoveredFailedRun', () => {
     expect(latestUnrecoveredFailedRun(list)?.id).toBe('r1');
   });
 
-  it('skips recovered failures but stops at a later success', () => {
+  it('skips recovered failures and transient quiet precheck failures without masking earlier active failures', () => {
     expect(latestUnrecoveredFailedRun(runs([{ status: 'success' }, { status: 'failed' }]))).toBeNull();
     expect(latestUnrecoveredFailedRun(runs([{ status: 'failed', failureRecovered: true }]))).toBeNull();
     expect(
       latestUnrecoveredFailedRun(runs([{ status: 'failed', failureRecovered: true }, { status: 'failed' }]))?.id,
     ).toBe('r1');
+    expect(
+      latestUnrecoveredFailedRun(runs([{ status: 'failed', preRunTransientQuiet: true }])),
+    ).toBeNull();
+    expect(
+      latestUnrecoveredFailedRun(
+        runs([{ status: 'failed', preRunHookResult: { decision: 'block', transientQuiet: true } }]),
+      ),
+    ).toBeNull();
+    expect(
+      latestUnrecoveredFailedRun(
+        runs([{ status: 'failed', preRunTransientQuiet: true }, { status: 'success' }, { status: 'failed' }]),
+      ),
+    ).toBeNull();
+    expect(
+      latestUnrecoveredFailedRun(
+        runs([
+          { status: 'failed', preRunHookResult: { decision: 'block', transientQuiet: true } },
+          { status: 'failed', errorMsg: 'earlier real failure' },
+        ]),
+      )?.id,
+    ).toBe('r1');
+    expect(
+      latestUnrecoveredFailedRun(
+        runs([
+          { status: 'failed', preRunBlocked: true, errorMsg: 'escalated' },
+          { status: 'failed', preRunTransientQuiet: true },
+        ]),
+      )?.id,
+    ).toBe('r0');
+    expect(
+      latestUnrecoveredFailedRun(
+        runs([
+          {
+            status: 'skipped',
+            resultText: 'PR merged; follow-up ended: #42',
+            preRunHookResult: { decision: 'skip' },
+          },
+          { status: 'failed', failureKind: 'precheck', preRunBlocked: true },
+        ]),
+      )?.id,
+    ).toBe('r1');
+    expect(
+      latestUnrecoveredFailedRun(
+        runs([
+          {
+            status: 'skipped',
+            resultText: 'PR merged; follow-up ended: #42',
+            preRunHookResult: { decision: 'run', automationHost: { hostOnly: true } },
+          },
+          { status: 'failed', failureKind: 'precheck', preRunBlocked: true },
+        ]),
+      ),
+    ).toBeNull();
+    expect(
+      latestUnrecoveredFailedRun(
+        runs([
+          { status: 'skipped', preRunHookResult: { decision: 'skip', checkSucceeded: true } },
+          { status: 'failed', failureKind: 'precheck', preRunBlocked: true },
+        ]),
+      ),
+    ).toBeNull();
+    expect(
+      latestUnrecoveredFailedRun(
+        runs([
+          { status: 'skipped', preRunHookResult: { decision: 'skip', checkSucceeded: true } },
+          { status: 'failed', preRunBlocked: true, errorMsg: 'custom message without prefix' },
+        ]),
+      ),
+    ).toBeNull();
     expect(latestUnrecoveredFailedRun([])).toBeNull();
+  });
+});
+
+describe('describeScheduleRunPrecheck', () => {
+  const describePrecheck = (row: Record<string, unknown>, scheduleName?: string) => {
+    const [run] = parseScheduleRuns([{ id: 'r1', scheduleId: 'sch-1', firedAt: 1_000, ...row }], 'dev-1');
+    return describeScheduleRunPrecheck(run!, t, scheduleName);
+  };
+
+  it('formats script, error code, and consecutive failure streak for blocked precheck failures', () => {
+    expect(
+      describePrecheck({
+        status: 'failed',
+        preRunBlocked: true,
+        precheckContext: { script: 'release-check.mjs', failures: 4, code: 'HTTP 404' },
+      }),
+    ).toBe(`release-check.mjs\nHTTP 404 · ${t('automations.failure.checkStreak', { failures: 4 })}`);
+
+    expect(
+      describePrecheck(
+        {
+          status: 'failed',
+          preRunHookResult: {
+            decision: 'block',
+            precheckContext: { script: 'release-check.mjs', failures: 4, code: 'HTTP 404' },
+          },
+        },
+        'Release monitor',
+      ),
+    ).toBe(
+      `Release monitor · release-check.mjs\nHTTP 404 · ${t('automations.failure.checkStreak', { failures: 4 })}`,
+    );
+  });
+
+  it('omits streak on single failure and suppresses redundant code/streak for missingPlugin or prCheckDiagnosis', () => {
+    expect(
+      describePrecheck({
+        status: 'failed',
+        preRunBlocked: true,
+        precheckContext: { script: 'check.mjs', failures: 1, code: 'exit 1' },
+      }),
+    ).toBe('check.mjs\nexit 1');
+
+    expect(
+      describePrecheck({
+        status: 'failed',
+        preRunBlocked: true,
+        precheckContext: { script: 'pr-watch', failures: 3, code: 'HTTP 502' },
+        prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 3, retryAt: 5_000 },
+      }),
+    ).toBe('pr-watch');
+
+    expect(
+      describePrecheck({
+        status: 'failed',
+        preRunBlocked: true,
+        precheckContext: { script: 'gh-check.mjs', failures: 2, code: 'exit 1' },
+        missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
+      }),
+    ).toBe(`gh-check.mjs\n${t('automations.failure.checkStreak', { failures: 2 })}`);
+  });
+
+  it('returns null when unblocked, non-failed, or lacking precheck context without scheduleName', () => {
+    expect(describePrecheck({ status: 'failed', preRunBlocked: true })).toBeNull();
+    expect(
+      describePrecheck({
+        status: 'failed',
+        precheckContext: { script: 'check.mjs', failures: 2, code: 'HTTP 500' },
+      }),
+    ).toBeNull();
+    expect(
+      describePrecheck({
+        status: 'success',
+        preRunBlocked: true,
+        precheckContext: { script: 'check.mjs', failures: 2, code: 'HTTP 500' },
+      }),
+    ).toBeNull();
   });
 });
 

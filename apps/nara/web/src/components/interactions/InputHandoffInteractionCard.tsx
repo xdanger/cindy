@@ -44,6 +44,7 @@ import {
   type WebPluginAuthIdentity,
 } from '../../net/pluginOauthClient';
 import type { InteractionRequest } from '../../types';
+import { useVisibleSecondCountdown } from '../../useDocumentVisible';
 import { CardShell, DesktopOnlyCard } from './CardShell';
 import type { InteractionQueueMeta } from './helpers';
 
@@ -177,14 +178,9 @@ function copyToClipboard(text: string): Promise<boolean> {
   return Promise.resolve(false);
 }
 
-function FinishingCountdown({ until }: { until?: number }) {
+function FinishingCountdown({ until, active = true }: { until?: number; active?: boolean }) {
   const { t } = useI18n();
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!until) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 250);
-    return () => window.clearInterval(timer);
-  }, [until]);
+  const now = useVisibleSecondCountdown(until, active);
   const seconds = until ? Math.max(0, Math.ceil((until - now) / 1000)) : 0;
   return (
     <span>
@@ -911,7 +907,7 @@ export function InputHandoffInteractionCard({
       <div className="nara-icard-status-row" role="status">
         <span className="nara-icard-live-dot" aria-hidden="true" />
         <span className="nara-icard-desc">
-          <FinishingCountdown until={snapshot.finishingUntil} />
+          <FinishingCountdown until={snapshot.finishingUntil} active={active} />
         </span>
       </div>
     );

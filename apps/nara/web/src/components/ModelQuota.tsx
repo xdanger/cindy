@@ -1,9 +1,10 @@
-import { useContext, useEffect, useMemo, useState } from 'react';
+import { useContext, useMemo } from 'react';
 import { formatLocalizedNumber, useI18n, type SupportedLocale } from '../i18n';
 import { modelQuota, type ModelQuota } from '../modelQuota';
 import type { ModelPickerItem } from '../modelPicker';
 import { USAGE_CURRENT_MS, type UsageRunner } from '../providerUsageStore';
 import { ProviderUsageScopeContext, useProviderUsageOf } from '../providerUsageScope';
+import { useVisibleClock } from '../useDocumentVisible';
 import { formatCountdown } from './usageCountdown';
 
 const QUOTA_CLOCK_MS = 30_000;
@@ -31,12 +32,7 @@ export function useModelQuotas(
     runners,
     scope?.accountScope ?? '',
   );
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setInterval(() => setTick((value) => value + 1), QUOTA_CLOCK_MS);
-    return () => window.clearInterval(timer);
-  }, [active]);
+  const clockNow = useVisibleClock(QUOTA_CLOCK_MS, active);
   return useMemo(() => {
     const nowMs = Date.now();
     const quotas = new Map<string, ModelQuota>();
@@ -53,7 +49,52 @@ export function useModelQuotas(
       if (quota) quotas.set(item.id, quota);
     }
     return { quotas, nowMs };
-  }, [active, items, homeDeviceId, usage.currentByDevice, usage.currentReadAtByDevice, tick]);
+  }, [active, items, homeDeviceId, usage.currentByDevice, usage.currentReadAtByDevice, clockNow]);
+}
+
+export interface SingleModelQuotaTarget {
+  deviceId: string | null;
+  providerId: string;
+  modelId: string;
+  displayName: string;
+}
+
+export function useSingleModelQuota(
+  active: boolean,
+  target: SingleModelQuotaTarget | null,
+): { quota: ModelQuota | null; nowMs: number } {
+  const scope = useContext(ProviderUsageScopeContext);
+  const deviceId = target?.deviceId ?? null;
+  const runners = useMemo(() => {
+    if (!active || !scope || !deviceId) return NO_RUNNERS;
+    const matched = scope.runners.filter((runner) => runner.deviceId === deviceId);
+    return matched.length > 0 ? matched : NO_RUNNERS;
+  }, [active, scope, deviceId]);
+  const enabled = runners.length > 0 && Boolean(target?.providerId && target?.modelId);
+  const usage = useProviderUsageOf(
+    enabled && scope ? scope.connect : null,
+    runners,
+    scope?.accountScope ?? '',
+  );
+  const clockNow = useVisibleClock(QUOTA_CLOCK_MS, enabled);
+  return useMemo(() => {
+    const nowMs = Date.now();
+    if (!enabled || !deviceId || !target) return { quota: null, nowMs };
+    const readAtMs = usage.currentReadAtByDevice[deviceId];
+    if (readAtMs === undefined || nowMs - readAtMs > USAGE_CURRENT_MS) {
+      return { quota: null, nowMs };
+    }
+    const quota = modelQuota(
+      usage.currentByDevice[deviceId],
+      {
+        providerId: target.providerId,
+        modelId: target.modelId,
+        displayName: target.displayName,
+      },
+      nowMs,
+    );
+    return { quota, nowMs };
+  }, [enabled, deviceId, target, usage.currentByDevice, usage.currentReadAtByDevice, clockNow]);
 }
 
 function formatPercent(value: number, locale: SupportedLocale): string {

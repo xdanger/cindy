@@ -1,3 +1,4 @@
+import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import type { BalanceAccountUsage } from '@cindy/maker-shared/mixed-balance';
 import {
   selectPluginWindowsForModel,
@@ -38,6 +39,8 @@ export interface ModelQuotaAccount {
   remaining: number;
   resetsAtMs: number | null;
   level: UsageLevel;
+  cooling?: boolean;
+  windows: UsageWindow[];
 }
 
 export interface ModelQuota {
@@ -185,6 +188,101 @@ function coolingUntil(account: UsageAccount, target: ModelQuotaTarget, nowMs: nu
   return until > nowMs ? until : null;
 }
 
+function isWindowLive(window: UsageWindow, nowMs: number): boolean {
+  return window.resetsAtMs === null || window.resetsAtMs > nowMs;
+}
+
+function codexBucketWindows(
+  account: UsageAccount,
+  modelId: string,
+  nowMs: number,
+): UsageWindow[] | null {
+  const buckets = account.usage?.codex?.buckets;
+  if (!buckets) return null;
+  const normalizedId = modelId.replace(/^chatgpt\//, '');
+  const matched = matchCodexBucketForModel(buckets, normalizedId, nowMs) as Record<string, unknown> | null;
+  if (!matched) return null;
+  const out: UsageWindow[] = [];
+  for (const slot of ['primary', 'secondary'] as const) {
+    const raw = matched[slot];
+    if (!raw || typeof raw !== 'object') continue;
+    const rec = raw as Record<string, unknown>;
+    const usedPercent =
+      typeof rec.usedPercent === 'number' && Number.isFinite(rec.usedPercent)
+        ? Math.min(100, Math.max(0, rec.usedPercent))
+        : null;
+    if (usedPercent === null) continue;
+    const rawReset = typeof rec.resetsAt === 'number' && Number.isFinite(rec.resetsAt) ? rec.resetsAt : null;
+    const resetsAtMs =
+      rawReset === null ? null : rawReset < 1e12 ? rawReset * 1000 : rawReset;
+    if (resetsAtMs !== null && resetsAtMs <= nowMs) continue;
+    const windowMinutes =
+      typeof rec.windowMinutes === 'number' && Number.isFinite(rec.windowMinutes) && rec.windowMinutes > 0
+        ? Math.round(rec.windowMinutes)
+        : slot === 'primary'
+          ? 300
+          : 10_080;
+    const kind: UsageWindow['kind'] = windowMinutes >= 10_080 ? 'week' : 'session';
+    out.push({
+      id: kind,
+      kind,
+      label: null,
+      group: null,
+      usedPercent,
+      resetsAtMs,
+      windowMinutes,
+    });
+  }
+  return out.length > 0 ? out.sort((a, b) => a.windowMinutes - b.windowMinutes) : null;
+}
+
+function accountWindowsForModel(
+  account: UsageAccount,
+  usage: BalanceAccountUsage | null | undefined,
+  model: PluginQuotaModelRef,
+  nowMs: number,
+): UsageWindow[] {
+  if (account.family === 'plugin') {
+    const rows = new Map<PluginQuotaWindow, UsageWindow>(
+      account.windows.map((window) => [toPluginQuotaWindow(window), window]),
+    );
+    const selected = selectPluginWindowsForModel([...rows.keys()], model, nowMs, {
+      strictModelMatch: true,
+      includeExpired: false,
+      knownMultiPool: isAntigravityAccount(account),
+    });
+    return selected.windows
+      .map((row) => rows.get(row))
+      .filter((window): window is UsageWindow => Boolean(window && isWindowLive(window, nowMs)));
+  }
+  if (account.family === 'codex') {
+    const matched = model.id ? codexBucketWindows(account, model.id, nowMs) : null;
+    if (matched) return matched;
+    return account.windows.filter((window) => isWindowLive(window, nowMs));
+  }
+  if (account.family === 'claude') {
+    const family = claudeModelFamily(model.id) ?? (model.displayName ? claudeModelFamily(model.displayName) : null);
+    const claudeUsage = usage?.claude;
+    const fiveHourRejected = isSpent(claudeUsage?.fiveHour);
+    const sevenDayRejected = isSpent(claudeUsage?.sevenDay);
+    const out: UsageWindow[] = [];
+    for (const window of account.windows) {
+      if (!isWindowLive(window, nowMs)) continue;
+      if (window.kind === 'scoped') {
+        const windowFamily =
+          (window.label ? claudeModelFamily(window.label) : null) ?? claudeModelFamily(window.id);
+        if (!family || windowFamily !== family) continue;
+      }
+      const forcedSpent =
+        (window.kind === 'session' && fiveHourRejected) ||
+        (window.kind === 'week' && sevenDayRejected);
+      out.push(forcedSpent ? { ...window, usedPercent: 100 } : window);
+    }
+    return out;
+  }
+  return account.windows.filter((window) => isWindowLive(window, nowMs));
+}
+
 function isEligible(account: UsageAccount): boolean {
   if (account.status === 'ready' || account.status === 'limited') return true;
   return account.status === 'unavailable' && !account.pooled && account.usage !== undefined;
@@ -201,8 +299,10 @@ export function modelQuota(
   );
   if (members.length === 0) return null;
   const model = { id: target.modelId, displayName: target.displayName };
+  const usageByAccountId = new Map<string, BalanceAccountUsage | null | undefined>();
   const inputs: QuotaPoolMemberInput[] = members.map((account) => {
     const usage = account.usage ? usageForModel(account, account.usage, model, nowMs) : undefined;
+    usageByAccountId.set(account.id, usage);
     return {
       id: account.id,
       name: account.label ?? account.identity ?? account.brand,
@@ -235,6 +335,8 @@ export function modelQuota(
       remaining,
       resetsAtMs: cooling === null ? memberResetMs(member) : coolingResetMs(member, cooling),
       level: levelOf(remaining, isBacked(account)),
+      ...(cooling !== null ? { cooling: true } : {}),
+      windows: accountWindowsForModel(account, usageByAccountId.get(account.id), model, nowMs),
     });
   }
   if (rows.length === 0) return null;
