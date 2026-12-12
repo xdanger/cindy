@@ -1,6 +1,11 @@
 import { useState, type ReactNode } from 'react';
-import { Check, ChevronDown, ChevronRight, FileText, HelpCircle } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, FileText, HelpCircle, KeyRound } from 'lucide-react';
 import type { AskUserCardClassification } from '@cindy/maker-shared/interaction';
+import {
+  inputHandoffRecordHost,
+  inputHandoffRecordMessage,
+  type InputHandoffEndRecord,
+} from '@cindy/maker-shared/synthetic-trigger';
 import { useI18n, type MessageKey } from '../../i18n';
 import { parseRecommendedOption } from '../../interactionQuestionModel';
 import {
@@ -163,6 +168,77 @@ export function TranscriptPlanReviewCard({
           <MarkdownProse text={plan} />
         </div>
       )}
+    </div>
+  );
+}
+
+function formatRecordTime(createdAtMs: number | undefined, locale: string): string | undefined {
+  if (createdAtMs === undefined || !Number.isFinite(createdAtMs)) return undefined;
+  const date = new Date(createdAtMs);
+  if (Number.isNaN(date.getTime())) return undefined;
+  return date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+}
+
+export function TranscriptInputHandoffRecordRow({
+  record,
+  createdAtMs,
+}: {
+  record: InputHandoffEndRecord;
+  createdAtMs?: number;
+}) {
+  const { t, tp, locale } = useI18n();
+  const message = inputHandoffRecordMessage(record);
+  const label = (() => {
+    switch (message.key) {
+      case 'nothingToFill':
+        return t('thread.interaction.handoff.record.nothingToFill');
+      case 'cancelled':
+        return t('thread.interaction.handoff.record.cancelled');
+      case 'expired':
+        return t('thread.interaction.handoff.record.expired');
+      case 'failed':
+        return t('thread.interaction.handoff.record.failed');
+      case 'done':
+        return t('thread.interaction.handoff.record.done');
+      case 'doneOn':
+        return tp(
+          message.params?.count ?? 1,
+          'thread.interaction.handoff.record.doneOnOne',
+          'thread.interaction.handoff.record.doneOn',
+          { device: message.params?.device ?? '' },
+        );
+      case 'doneHost':
+        return tp(
+          message.params?.count ?? 1,
+          'thread.interaction.handoff.record.doneHostOne',
+          'thread.interaction.handoff.record.doneHost',
+        );
+      case 'donePhone':
+        return tp(
+          message.params?.count ?? 1,
+          'thread.interaction.handoff.record.donePhoneOne',
+          'thread.interaction.handoff.record.donePhone',
+        );
+      case 'doneElsewhere':
+        return tp(
+          message.params?.count ?? 1,
+          'thread.interaction.handoff.record.doneElsewhereOne',
+          'thread.interaction.handoff.record.doneElsewhere',
+        );
+    }
+  })();
+  const host = inputHandoffRecordHost(record.origin);
+  const time = formatRecordTime(createdAtMs, locale);
+  const text = [label, host, time].filter(Boolean).join(' · ');
+
+  return (
+    <div className="nara-tcard-handoff-divider" role="separator" aria-label={text}>
+      <span className="nara-tcard-handoff-line" aria-hidden="true" />
+      <span className="nara-tcard-handoff-pill">
+        <KeyRound size={12} aria-hidden="true" />
+        <span className="nara-tcard-handoff-text">{text}</span>
+      </span>
+      <span className="nara-tcard-handoff-line" aria-hidden="true" />
     </div>
   );
 }

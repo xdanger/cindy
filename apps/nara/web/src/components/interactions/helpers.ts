@@ -249,7 +249,11 @@ export function formatInteractionNotificationSummary(
       : tr('thread.interaction.pluginSetupFallbackTitle');
   }
   if (request.kind === 'input_handoff') {
-    return tr('thread.interaction.inputHandoffTitle');
+    const purpose = request.purpose?.trim();
+    return purpose ? purpose.slice(0, 140) : tr('thread.interaction.inputHandoffTitle');
+  }
+  if (request.kind === 'mcp_setup') {
+    return tr('thread.interaction.mcpSetupDesktopTitle');
   }
   return tr('notifications.interactionBody');
 }

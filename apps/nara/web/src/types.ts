@@ -474,6 +474,16 @@ export interface InteractionIssueDraft {
   type?: 'bug' | 'feature' | string;
 }
 
+export interface InteractionIssueEnv {
+  appVersion?: string;
+  platform?: string;
+  arch?: string;
+  osVersion?: string;
+  harness?: string;
+  modelId?: string;
+  region?: string;
+}
+
 export interface InteractionIssueIdentity {
   kind?: 'github-user' | 'platform' | string;
   login?: string;
@@ -490,6 +500,7 @@ export interface InteractionRequest {
     | 'plugin_setup'
     | 'rename_sessions_confirm'
     | 'input_handoff'
+    | 'mcp_setup'
     | string;
   displayName?: string;
   toolName?: string;
@@ -513,14 +524,39 @@ export interface InteractionRequest {
   sourceTool?: string;
   operation?: 'read' | 'write' | string;
   draft?: InteractionIssueDraft;
+  env?: InteractionIssueEnv;
   submissionIdentity?: InteractionIssueIdentity;
   githubUserIdentity?: InteractionIssueIdentity;
   suggestedPublicName?: string;
   revision?: number;
   terminal?: boolean;
+  remoteOauth?: boolean;
+  remoteSecret?: boolean;
+  remoteConnection?: boolean;
   ghost?: { id?: string; name?: string; iconDataUrl?: string };
   intro?: string;
   steps?: unknown[];
+  phase?: string;
+  purpose?: string;
+  note?: string;
+  holder?: { local?: true; deviceId?: string; name?: string; platform?: 'mobile' | 'desktop' };
+  requester?: string;
+  command?: string;
+  source?: { app?: string; window?: string; origin?: string; warning?: string };
+  stepNumber?: number;
+  controls?: unknown[];
+  finishingUntil?: number;
+  failure?: string;
+  agentControlled?: boolean;
+  agentPicture?: boolean;
+  accountVerification?: boolean;
+  remoteInput?: boolean;
+  picture?: boolean;
+  liveView?: boolean;
+  directSignIn?: boolean;
+  preferRemoteForm?: boolean;
+  deviceCode?: { code?: string; url?: string; origin?: string };
+  qr?: 'scan' | 'scanned' | string;
 }
 
 export interface PendingInteractionEntry {

@@ -35,7 +35,11 @@ import { placeStartedTasks } from '../startedTasks';
 import type { StreamingState } from '../streamingReconcile';
 import { resolveTaskMoveFence } from '../taskMove';
 import { makeThreadKey } from '../threadKey';
-import { THREAD_CHAT_TAB_ID } from '../threadTabs';
+import {
+  createRemoteDesktopHandoffTab,
+  resolveRemoteDesktopHandoffScope,
+  THREAD_CHAT_TAB_ID,
+} from '../threadTabs';
 import { buildTranscriptItems } from '../transcriptModel';
 import { buildTranscriptRows, forgetWorkMemory } from '../turnFold';
 import type { RawMessage } from '../types';
@@ -70,6 +74,7 @@ import {
   NO_KNOWN_DEVICES,
   NO_PENDING_INTERACTIONS,
   featureTabLabel,
+  isDesktopPlatform,
   type ThreadViewProps,
 } from './thread/types';
 import { useMessageDeepLink } from './thread/useMessageDeepLink';
@@ -161,6 +166,7 @@ export const isRemoteDesktopPaneLoaded = RemoteDesktopPane.isLoaded;
 
 export function ThreadView({
   accountScope = '',
+  authIdentity = null,
   featureTabs,
   activeTabId,
   activeThread,
@@ -891,10 +897,14 @@ export function ThreadView({
   const chatSurfaceVisible =
     isChatTabActive && !covered && !chatHidden && !lightboxImage && !filePreview;
   const remoteDesktopRecoveryActive = !covered && !panelCovered && !lightboxImage && !filePreview;
+  const activeRemoteDesktopScope =
+    activeFeatureTab?.kind === 'remote-desktop'
+      ? resolveRemoteDesktopHandoffScope(activeFeatureTab)
+      : null;
   const renderedFeaturePanel =
     activeFeatureTab && activeFeatureTab.kind !== 'file'
       ? (renderFeatureTab?.(activeFeatureTab, activeThread) ??
-        (activeFeatureTab.kind === 'remote-desktop' ? (
+        (activeFeatureTab.kind === 'remote-desktop' && activeRemoteDesktopScope?.valid ? (
           <RemoteDesktopPanelBoundary
             resetKey={`${activeThread.id}:${activeFeatureTab.id}`}
             active={remoteDesktopRecoveryActive}
@@ -907,6 +917,7 @@ export function ThreadView({
               active={!covered}
               recoveryActive={remoteDesktopRecoveryActive}
               linkDirect={executorDevice != null && runnerRouteKind(executorDevice) === 'direct'}
+              handoff={activeRemoteDesktopScope.handoff}
             />
           </RemoteDesktopPanelBoundary>
         ) : null))
@@ -1142,6 +1153,8 @@ export function ThreadView({
             {pendingInteractions.length > 0 && (
               <ThreadInteractionDock
                 threadId={activeThread.id}
+                executorId={activeThread.executorId}
+                executorOnline={activeThread.executorOnline}
                 chatSurfaceVisible={chatSurfaceVisible}
                 fileTabContext={fileTabContext}
                 onOpenSettingsLink={helpers.handleOpenSettingsLink}
@@ -1157,6 +1170,20 @@ export function ThreadView({
                 setActiveInteractionId={setActiveInteractionId}
                 setInteractionsCollapsed={setInteractionsCollapsed}
                 onResolveInteraction={onResolveInteraction}
+                authIdentity={authIdentity}
+                onOpenRemoteDesktop={
+                  onOpenFeatureTab && isDesktopPlatform(executorDevice?.platform)
+                    ? () => onOpenFeatureTab({ id: 'remote-desktop', kind: 'remote-desktop' })
+                    : undefined
+                }
+                onOpenHandoffLiveView={
+                  onOpenFeatureTab && isDesktopPlatform(executorDevice?.platform)
+                    ? (requestId, title) => {
+                        const tab = createRemoteDesktopHandoffTab(requestId, title);
+                        if (tab) onOpenFeatureTab(tab);
+                      }
+                    : undefined
+                }
               />
             )}
           </>
@@ -1228,6 +1255,20 @@ export function ThreadView({
           setActiveInteractionId={setActiveInteractionId}
           setInteractionsCollapsed={setInteractionsCollapsed}
           onResolveInteraction={onResolveInteraction}
+          authIdentity={authIdentity}
+          onOpenRemoteDesktop={
+            onOpenFeatureTab && isDesktopPlatform(executorDevice?.platform)
+              ? () => onOpenFeatureTab({ id: 'remote-desktop', kind: 'remote-desktop' })
+              : undefined
+          }
+          onOpenHandoffLiveView={
+            onOpenFeatureTab && isDesktopPlatform(executorDevice?.platform)
+              ? (requestId, title) => {
+                  const tab = createRemoteDesktopHandoffTab(requestId, title);
+                  if (tab) onOpenFeatureTab(tab);
+                }
+              : undefined
+          }
           threadPlan={threadPlan}
           pendingCreation={pendingCreation}
           onEditPendingCreation={onEditPendingCreation}

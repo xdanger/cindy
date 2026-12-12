@@ -1,14 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Check, Circle, File, Folder, FolderLock, MessageSquare, Puzzle } from 'lucide-react';
-import {
-  buildPluginSetupCancelDecision,
-  buildRemotePluginSetupPresentation,
-  remoteInteractionHandling,
-  type InteractionRequestLike,
-} from '@cindy/maker-shared/interaction';
+import { useEffect, useState } from 'react';
+import { File, Folder, FolderLock } from 'lucide-react';
 import { useI18n, type MessageKey } from '../../i18n';
 import type { GhostGrantFileItem, InteractionRequest } from '../../types';
-import { Spinner } from '../Spinner';
 import { CardShell, DesktopOnlyCard } from './CardShell';
 import {
   formatByteSize,
@@ -16,6 +9,9 @@ import {
   isSafeImageDataUrl,
   type InteractionQueueMeta,
 } from './helpers';
+
+export { IssueConfirmInteractionCard } from './IssueConfirmInteractionCard';
+export { PluginSetupInteractionCard } from './PluginSetupInteractionCard';
 
 export function GhostGrantInteractionCard({
   req,
@@ -99,7 +95,7 @@ export function GhostGrantInteractionCard({
               })
             }
           >
-            {submitting && <Spinner size={13} />}
+            {submitting && <span className="nara-icard-breathe-dot is-on-cta" aria-hidden="true" />}
             <span>{t('thread.interaction.allow')}</span>
           </button>
         </>
@@ -155,120 +151,6 @@ export function GhostGrantInteractionCard({
           />
           <span>{t('thread.interaction.ghostGrantAllowDirs')}</span>
         </label>
-      )}
-    </CardShell>
-  );
-}
-
-export function IssueConfirmInteractionCard({
-  submitting,
-  error,
-  queueMeta,
-  onCollapse,
-}: {
-  req: InteractionRequest;
-  submitting: boolean;
-  error: string | null;
-  queueMeta?: InteractionQueueMeta;
-  onCollapse?: () => void;
-  onSubmit: (decision: unknown) => Promise<boolean>;
-}) {
-  const { t } = useI18n();
-  return (
-    <DesktopOnlyCard
-      icon={<MessageSquare size={14} />}
-      title={t('thread.interaction.issueDesktopTitle')}
-      body={t('thread.interaction.desktopOnlyBody')}
-      badge={t('thread.interaction.desktopOnlyBadge')}
-      queueMeta={queueMeta}
-      onCollapse={onCollapse}
-      busy={submitting}
-      error={error}
-    />
-  );
-}
-
-export function PluginSetupInteractionCard({
-  req,
-  submitting,
-  error,
-  queueMeta,
-  onCollapse,
-  onSubmit,
-}: {
-  req: InteractionRequest;
-  submitting: boolean;
-  error: string | null;
-  queueMeta?: InteractionQueueMeta;
-  onCollapse?: () => void;
-  onSubmit: (decision: unknown) => Promise<boolean>;
-}) {
-  const { t } = useI18n();
-  const sharedReq = req as unknown as InteractionRequestLike;
-  const presentation = useMemo(() => buildRemotePluginSetupPresentation(sharedReq), [sharedReq]);
-  const cancelDecision = useMemo(
-    () =>
-      remoteInteractionHandling({ request: sharedReq }) === 'cancel-only'
-        ? buildPluginSetupCancelDecision(sharedReq)
-        : null,
-    [sharedReq],
-  );
-  const title = presentation.ghostName
-    ? t('thread.interaction.pluginSetupTitle', { name: presentation.ghostName })
-    : t('thread.interaction.pluginSetupFallbackTitle');
-  const allSteps = presentation.groups.flatMap((group) => group.steps);
-
-  return (
-    <CardShell
-      tone="desktop"
-      icon={<Puzzle size={14} />}
-      title={title}
-      badge={t('thread.interaction.desktopOnlyBadge')}
-      queueMeta={queueMeta}
-      onCollapse={onCollapse}
-      busy={submitting}
-      error={error}
-      footer={
-        cancelDecision ? (
-          <button
-            type="button"
-            className="nara-icard-btn is-secondary"
-            disabled={submitting}
-            onClick={() => void onSubmit(cancelDecision)}
-          >
-            {submitting && <Spinner size={13} />}
-            <span>{t('thread.interaction.cancelRequest')}</span>
-          </button>
-        ) : undefined
-      }
-    >
-      <p className="nara-icard-desc">
-        {presentation.intro || t('thread.interaction.pluginSetupHint')}
-      </p>
-      {allSteps.length > 0 && (
-        <div className="nara-icard-steps">
-          {allSteps.map((step) => {
-            const done = step.phase === 'satisfied';
-            const running = step.phase === 'action_running' || step.phase === 'waiting_external';
-            const failed = step.phase === 'failed';
-            return (
-              <div key={step.id} className={`nara-icard-step ${done ? 'is-done' : ''}`}>
-                <span className="nara-icard-step-icon" aria-hidden="true">
-                  {done ? (
-                    <Check size={12} />
-                  ) : running ? (
-                    <Spinner size={12} />
-                  ) : failed ? (
-                    <AlertCircle size={12} />
-                  ) : (
-                    <Circle size={10} />
-                  )}
-                </span>
-                <span className="nara-icard-step-title">{step.title}</span>
-              </div>
-            );
-          })}
-        </div>
       )}
     </CardShell>
   );

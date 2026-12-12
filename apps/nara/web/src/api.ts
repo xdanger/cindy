@@ -182,6 +182,7 @@ const DIRECT_API_KEYS: readonly DirectApiKey[] = Object.keys({
   moveThreadToProject: 1,
   getRunnerProjects: 1,
   invokeSharedTaskHost: 1,
+  pluginOauthRequest: 1,
   remoteDesktopRequest: 1,
   remoteDesktopIce: 1,
   remoteResourceManifest: 1,

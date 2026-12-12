@@ -8,6 +8,7 @@ import {
   isBufferedPushCoveredByHistoryWork,
   isMessageCoveredByHistoryWork,
 } from './historyView';
+import { shouldOptimisticallyDropInteraction } from './interactionQuestionModel';
 import type { LiveGeneration } from './liveGeneration';
 import {
   applyRevalidatedOlderPage,
@@ -325,13 +326,7 @@ export function dismissPendingInteraction(
   return next.length === prev.length ? prev : next;
 }
 
-export function shouldOptimisticallyDropInteraction(decision: unknown): boolean {
-  const decisionKind =
-    decision && typeof decision === 'object' && !Array.isArray(decision)
-      ? (decision as { kind?: unknown }).kind
-      : undefined;
-  return decisionKind !== 'plugin_setup';
-}
+export { shouldOptimisticallyDropInteraction };
 
 export function recordLivePlanRewrite(
   prev: readonly LivePlanRewrite[],

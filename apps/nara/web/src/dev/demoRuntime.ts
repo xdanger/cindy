@@ -3,6 +3,7 @@ import {
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   MODEL_FAVORITES_GET,
   ORCA_EXECUTION_DEVICES_CHANNEL,
+  PLUGIN_OAUTH_CHANNEL,
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_RESOURCE_CHANGED_CHANNEL,
@@ -109,6 +110,7 @@ import { DEMO_CLARA_AVATAR_URL, createDemoBuddySettings } from './demoBuddySetti
 import { demoFilePdf, demoFileText } from './demoFiles';
 import { createDemoMcpManagement } from './demoMcpManagement';
 import { createDemoMcpAppsHost } from './demoMcpApps';
+import { createDemoPluginOauthHost } from './demoPluginOauth';
 import { DEMO_USAGE_PROVIDERS, createDemoUsageInvoke } from './demoProviderUsage';
 import { buildDemoProviders } from './demoProviders';
 import { applyDemoQueueMove, applyDemoTailRecovery, applyDemoUnsentMutation } from './demoQueue';
@@ -705,6 +707,14 @@ function createDemoController(
     emit({ type: 'remote-push', data: { deviceId, channel, payload } });
   };
 
+  const pluginOauthHost = createDemoPluginOauthHost({
+    records,
+    peerDeviceId: 'demo-web-device-01',
+    userId: DEMO_USER_ID,
+    region: () => auth.getRegion(),
+    pushRemote,
+  });
+
   const buddySettings = createDemoBuddySettings(
     scenario,
     Date.now(),
@@ -1110,13 +1120,19 @@ function createDemoController(
           lockOnExit: true,
           idleLock: true,
           privacyScreen: true,
+          handoffWindow: true,
           platform: 'darwin',
           displays: DEMO_DISPLAYS,
         };
       case 'start': {
         const display = DEMO_DISPLAYS.find((d) => d.id === request.displayId) ?? DEMO_DISPLAYS[0]!;
         desktop = { lease: `demo-${Date.now()}`, display, inputs: 0 };
-        return { lease: desktop.lease, display, controlling: true };
+        return {
+          lease: desktop.lease,
+          display,
+          controlling: true,
+          ...(request.handoff ? { window: { app: 'Chrome' } } : {}),
+        };
       }
       case 'heartbeat':
       case 'control':
@@ -1558,21 +1574,66 @@ function createDemoController(
       }
       case 'worktree:removal-preview':
         return { hasWorktree: false, dirty: false };
+      case PLUGIN_OAUTH_CHANNEL:
+        return pluginOauthHost.handle(deviceId, args[0]);
       case 'maker:resolve-interaction': {
         const requestId = String(args[0] ?? '');
+        const decision =
+          args[1] && typeof args[1] === 'object' ? (args[1] as Record<string, unknown>) : null;
         for (const rec of records.values()) {
           if (rec.thread.executorId !== deviceId) continue;
-          const before = rec.pendingInteractions.length;
-          rec.pendingInteractions = rec.pendingInteractions.filter(
-            (entry) => (entry.request?.requestId ?? entry.requestId) !== requestId,
+          const idx = rec.pendingInteractions.findIndex(
+            (entry) => (entry.request?.requestId ?? entry.requestId) === requestId,
           );
-          if (rec.pendingInteractions.length !== before) {
-            rec.thread.pendingInteractionCount = rec.pendingInteractions.length;
-            rec.thread.needsYou = rec.pendingInteractions.length > 0;
-            if (!rec.thread.needsYou && rec.thread.waitingOn === 'user') rec.thread.waitingOn = 'none';
-            rec.thread.updatedAt = Date.now();
-            pushRemote(deviceId, 'maker:interaction-dismissed', { sessionId: rec.thread.sessionId, requestId });
+          if (idx < 0) continue;
+          const entry = rec.pendingInteractions[idx]!;
+          const req = (entry.request ?? entry) as Record<string, unknown>;
+          if (decision?.kind === 'input_handoff' && req.kind === 'input_handoff') {
+            const action = String(decision.action ?? '');
+            const rev = typeof req.revision === 'number' ? req.revision : 0;
+            if (action === 'claim' || action === 'picture' || action === 'refresh' || action === 'stay') {
+              const nextReq = {
+                ...req,
+                revision: rev + 1,
+                ...(action === 'claim'
+                  ? { holder: { deviceId: 'demo-web-device-01', name: 'Cindy Web', platform: 'desktop' } }
+                  : {}),
+                ...(action === 'picture' ? { picture: true, phase: 'ready' } : {}),
+                ...(action === 'refresh' ? { picture: false, phase: 'ready' } : {}),
+                ...(action === 'stay' ? { phase: 'ready', finishingUntil: undefined } : {}),
+              };
+              rec.pendingInteractions[idx] = { request: nextReq as never };
+              rec.thread.updatedAt = Date.now();
+              pushRemote(deviceId, 'maker:interaction-request', {
+                sessionId: rec.thread.sessionId,
+                request: nextReq,
+              });
+              return { ok: true, accepted: true };
+            }
+            const status = action === 'done' ? 'succeeded' : 'cancelled';
+            const origin =
+              req.source && typeof req.source === 'object'
+                ? String((req.source as Record<string, unknown>).origin ?? '')
+                : '';
+            const recMsg: RawMessage = {
+              id: `m-handoff-end-${Date.now()}`,
+              clientId: `input-handoff-result:${requestId}`,
+              role: 'user',
+              content: `[UI_ACTION_TRIGGER][Input handoff ended] status=${status} steps=1${origin ? ` origin=${origin}` : ''} answered_on="Cindy Web"`,
+              createdAt: Date.now(),
+            };
+            rec.messages.push(recMsg);
+            pushRemote(deviceId, 'local-db:messages:created', {
+              sessionId: rec.thread.sessionId,
+              message: { ...recMsg, createdAt: new Date(recMsg.createdAt as number).toISOString() },
+            });
           }
+          rec.pendingInteractions.splice(idx, 1);
+          rec.thread.pendingInteractionCount = rec.pendingInteractions.length;
+          rec.thread.needsYou = rec.pendingInteractions.length > 0;
+          if (!rec.thread.needsYou && rec.thread.waitingOn === 'user') rec.thread.waitingOn = 'none';
+          rec.thread.updatedAt = Date.now();
+          pushRemote(deviceId, 'maker:interaction-dismissed', { sessionId: rec.thread.sessionId, requestId });
         }
         return { ok: true };
       }
@@ -2234,7 +2295,10 @@ function createDemoController(
     isEmitting: (event) => event === currentOutgoing,
     projectsOf,
     buddiesForSnapshot: (at: number) => buddySettings.listBuddyProfiles(runners, records, at),
-    dispose: clearAllTimers,
+    dispose: () => {
+      pluginOauthHost.dispose();
+      clearAllTimers();
+    },
     start: async () => undefined,
     stop: async () => {
       clearAllTimers();

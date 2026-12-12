@@ -7,6 +7,7 @@ import type { HistoryWorkReference } from '../../historyView';
 import type { MessageKey } from '../../i18n';
 import type { LiveGeneration } from '../../liveGeneration';
 import type { ModelRetryProgress } from '../../modelRetry';
+import type { WebPluginAuthIdentity } from '../../net/pluginOauthClient';
 import type { MessageSenderHome } from '../../orca';
 import type { PendingThreadCreation } from '../../pendingThreadCreation';
 import type { DefaultPermissionMode, SharedPermissionMode } from '../../permissionMode';
@@ -32,6 +33,7 @@ import type {
 
 export interface ThreadViewProps {
   accountScope?: string;
+  authIdentity?: WebPluginAuthIdentity | null;
   featureTabs: readonly ThreadFeatureTab[];
   activeTabId: string;
   activeThread: UnifiedThread;
