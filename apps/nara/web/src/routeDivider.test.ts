@@ -182,6 +182,25 @@ describe('route dividers in the transcript', () => {
     );
     expect(divider).toMatchObject({ from: { agentKind: 'acp' }, to: { agentKind: 'acp' } });
   });
+
+  it('keeps handoffWorkLedgerCount only when it is a positive safe integer', () => {
+    const valid = parseRouteDivider(
+      'agent_switch',
+      { ...agentSwitchContent, handoffWorkLedgerCount: 4 },
+      null,
+    );
+    expect(valid).toMatchObject({ handoffWorkLedgerCount: 4 });
+
+    for (const bad of [0, -2, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, '4', null, undefined]) {
+      const parsed = parseRouteDivider(
+        'agent_switch',
+        { ...agentSwitchContent, handoffWorkLedgerCount: bad },
+        null,
+      );
+      expect(parsed?.type).toBe('agent-switch');
+      expect(parsed && 'handoffWorkLedgerCount' in parsed).toBe(false);
+    }
+  });
 });
 
 describe('fallback dispatch route on a sent message', () => {

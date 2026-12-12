@@ -1,6 +1,7 @@
 import type { ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import {
   ORCA_EXECUTION_DEVICES_CHANNEL,
+  PLUGIN_COLLECTION,
   PLUGIN_OAUTH_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS,
@@ -83,7 +84,8 @@ export type EndpointTimeoutKey =
   | 'orcaWorkerArchiveRpc'
   | 'orcaWorkerArchiveInvoke'
   | 'remoteDesktopRpc'
-  | 'mcpAppsOpenRpc';
+  | 'mcpAppsOpenRpc'
+  | 'pluginOauthRpc';
 
 export type EndpointTimeoutTable = Readonly<Record<EndpointTimeoutKey, number>>;
 
@@ -819,11 +821,6 @@ export const HOST_ENDPOINTS = {
     invokeOptions: (_deviceId, request) =>
       request.op === 'heartbeat' ? { maxTimeoutMs: REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } : undefined,
   }),
-  pluginOauthRequest: deviceEndpoint<[deviceId: string, request: unknown], unknown>({
-    channel: PLUGIN_OAUTH_CHANNEL,
-    timeout: 'runnerInvoke',
-    invokeTimeout: 'runnerInvoke',
-  }),
   remoteResourceManifest: deviceEndpoint<
     [deviceId: string, request: RemoteResourceManifestRequest],
     RemoteResourceManifestResponse | null
@@ -858,6 +855,23 @@ export const HOST_ENDPOINTS = {
     channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
     timeout: 'runnerInvoke',
     invokeTimeout: 'runnerInvoke',
+    invokeOptions: (_deviceId, request) =>
+      request.collectionId === PLUGIN_COLLECTION ? { noResultCache: true } : undefined,
+  }),
+  pluginOauthRequest: deviceEndpoint<
+    [deviceId: string, request: unknown, opts?: { timeoutMs?: number }],
+    unknown
+  >({
+    channel: PLUGIN_OAUTH_CHANNEL,
+    payload: (request) => [request],
+    timeout: 'pluginOauthRpc',
+    invokeOptions: (_deviceId, _request, opts) => ({
+      noResultCache: true,
+      timeoutMs:
+        typeof opts?.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+          ? opts.timeoutMs
+          : 125_000,
+    }),
   }),
   gitReviewRemoteOp: deviceEndpoint<
     [deviceId: string, args: { op: string; payload: Record<string, unknown> }],

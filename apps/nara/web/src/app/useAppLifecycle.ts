@@ -47,6 +47,7 @@ import type { usePendingCreationsState } from './usePendingThreadCreations';
 function hasUnsentFormOrModal(): boolean {
   if (typeof document === 'undefined') return false;
   if (document.querySelector('[data-composer-busy="true"]')) return true;
+  if (document.querySelector('[data-plugin-sandbox-active="true"]')) return true;
   if (document.querySelector('[role="dialog"][aria-modal="true"]')) return true;
   for (const el of document.querySelectorAll<HTMLTextAreaElement>('textarea')) {
     if (el.value.trim().length > 0) return true;

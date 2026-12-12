@@ -1297,6 +1297,23 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
         },
         createdAt: now - 40 * 60 * 1000,
       },
+      {
+        id: 'm-long-switch-resumed',
+        role: 'agent_switch',
+        content: JSON.stringify({
+          fromAgentKind: 'pi',
+          toAgentKind: 'claude-code',
+          fromModel: 'kimi-k3',
+          toModel: 'claude-opus-5-5',
+          handoff:
+            '== Intervening updates ==\n1. Added regression test for close(4401) clearing cached ticket.\n2. Verified wsTicketSocket.test.ts passes (14/14).\n3. Relocated run to Linux Build Box under quota rebalance.\n4. Rebuilt context after overflow with condensed recap.\n== end; the user\'s new message follows ==',
+          handoffCoverage: 'condensed',
+          handoffWorkLedgerCount: 4,
+          nativeHistory: 'restored',
+          resumed: true,
+        }),
+        createdAt: now - 39.5 * 60 * 1000,
+      },
     ],
   });
 

@@ -342,5 +342,11 @@ export function isEditableElementFocused(): boolean {
   const el = document.activeElement as HTMLElement | null;
   if (!el || typeof el.tagName !== 'string') return false;
   const tag = el.tagName.toLowerCase();
-  return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable === true;
+  return (
+    tag === 'input' ||
+    tag === 'textarea' ||
+    tag === 'select' ||
+    tag === 'iframe' ||
+    el.isContentEditable === true
+  );
 }

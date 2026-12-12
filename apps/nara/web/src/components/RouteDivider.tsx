@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import { ArrowLeftRight, ChevronRight, RefreshCw, TriangleAlert } from 'lucide-react';
 import { messageDispatchRouteLabel } from '@cindy/maker-shared/message-source';
 import { useI18n, type MessageKey } from '../i18n';
@@ -32,13 +32,13 @@ function relocationLabel(divider: AgentSwitchDivider, t: TranslateFn): string | 
 }
 
 function describeDivider(divider: RouteDivider, t: TranslateFn) {
-  const coverage =
-    divider.handoffCoverage === 'complete'
-      ? t('thread.handoffCoverage.complete')
-      : divider.handoffCoverage === 'condensed'
-        ? t('thread.handoffCoverage.condensed')
-        : null;
   if (divider.type === 'context-rebuild') {
+    const coverage =
+      divider.handoffCoverage === 'complete'
+        ? t('thread.handoffCoverage.complete')
+        : divider.handoffCoverage === 'condensed'
+          ? t('thread.handoffCoverage.condensed')
+          : null;
     const labelKey: MessageKey =
       divider.reason === 'timeout'
         ? 'thread.contextRebuild.labelTimeout'
@@ -61,6 +61,13 @@ function describeDivider(divider: RouteDivider, t: TranslateFn) {
       ),
     };
   }
+  const resumedCoverage = divider.badge === 'resumed';
+  const coverage =
+    divider.handoffCoverage === 'complete'
+      ? t(resumedCoverage ? 'thread.agentSwitch.resumedComplete' : 'thread.handoffCoverage.complete')
+      : divider.handoffCoverage === 'condensed'
+        ? t(resumedCoverage ? 'thread.agentSwitch.resumedCondensed' : 'thread.handoffCoverage.condensed')
+        : null;
   const defaultModel = t('thread.pluginEngineDefaultModel');
   const toModel = displayRouteModel(divider.to, divider.toModel, defaultModel);
   let from = engineLabel(divider.from, t);
@@ -106,9 +113,20 @@ export function RouteDividerRow({
 }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const { label, model, note, toggleHint, handoffTitle } = describeDivider(divider, t);
   const fullLabel = [label, model, note].filter(Boolean).join(' · ');
   const handoff = divider.handoff;
+  const workLogCount =
+    divider.type === 'agent-switch' &&
+    typeof divider.handoffWorkLedgerCount === 'number' &&
+    Number.isSafeInteger(divider.handoffWorkLedgerCount) &&
+    divider.handoffWorkLedgerCount > 0
+      ? divider.handoffWorkLedgerCount
+      : undefined;
+  useEffect(() => {
+    if (!handoff || workLogCount === undefined) setDetailsOpen(false);
+  }, [handoff, workLogCount]);
   const Icon = divider.type === 'context-rebuild' ? RefreshCw : ArrowLeftRight;
   const content = (
     <>
@@ -147,7 +165,10 @@ export function RouteDividerRow({
             title={toggleHint}
             aria-label={fullLabel}
             aria-expanded={expanded}
-            onClick={() => setExpanded((open) => !open)}
+            onClick={() => {
+              if (expanded) setDetailsOpen(false);
+              setExpanded((open) => !open);
+            }}
           >
             {content}
             <ChevronRight
@@ -163,8 +184,33 @@ export function RouteDividerRow({
       </span>
       {handoff && expanded && (
         <div className="nara-route-divider-handoff">
-          <div className="nara-route-divider-handoff-title">{handoffTitle}</div>
-          <pre>{handoff}</pre>
+          {workLogCount !== undefined ? (
+            <>
+              <div className="nara-route-divider-work-log">
+                {t('thread.agentSwitch.workLogSize', { total: workLogCount })}
+              </div>
+              <button
+                type="button"
+                className="nara-route-divider-handoff-toggle"
+                aria-expanded={detailsOpen}
+                onClick={() => setDetailsOpen((open) => !open)}
+              >
+                <ChevronRight
+                  size={12}
+                  strokeWidth={1.9}
+                  aria-hidden="true"
+                  className={`nara-route-divider-chevron${detailsOpen ? ' is-open' : ''}`}
+                />
+                <span>{handoffTitle}</span>
+              </button>
+              {detailsOpen && <pre>{handoff}</pre>}
+            </>
+          ) : (
+            <>
+              <div className="nara-route-divider-handoff-title">{handoffTitle}</div>
+              <pre>{handoff}</pre>
+            </>
+          )}
         </div>
       )}
     </div>

@@ -14,6 +14,7 @@ import {
   Gauge,
   Home,
   MessageSquare,
+  Puzzle,
   Settings,
 } from 'lucide-react';
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
@@ -295,6 +296,7 @@ const STATUS_TAB_LABEL_KEYS: Readonly<Record<StatusTab, MessageKey>> = {
 const SETTINGS_SECTION_LABEL_KEYS: Readonly<Record<SettingsSection, MessageKey>> = {
   general: 'settings.tab.general',
   appearance: 'settings.tab.appearance',
+  plugins: 'settings.tab.plugins',
   mcp: 'settings.tab.mcp',
   shortcuts: 'settings.tab.shortcuts',
 };
@@ -716,6 +718,25 @@ function describeInternalLink(
         meta: null,
         tooltip: buildTooltip(label, null, fallback, project?.deviceId ?? parsed?.executorId),
         fallback,
+      };
+    }
+    case 'plugin-page': {
+      const surfaceKey: MessageKey =
+        route.surface === 'panel'
+          ? 'plugins.surface.panel'
+          : route.surface === 'taskView'
+            ? 'plugins.surface.taskView'
+            : route.surface === 'settings'
+              ? 'plugins.surface.settings'
+              : 'plugins.surface.mainView';
+      const label = route.pluginId;
+      const meta = t(surfaceKey);
+      return {
+        icon: renderGlyph(<Puzzle size={13} strokeWidth={1.85} />),
+        label,
+        meta,
+        tooltip: buildTooltip(label, meta, false, route.runnerId),
+        fallback: false,
       };
     }
     case 'status': {

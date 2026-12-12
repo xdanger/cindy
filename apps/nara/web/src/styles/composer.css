@@ -312,6 +312,46 @@
   font-weight: 500;
 }
 
+.nara-route-divider-work-log {
+  margin-bottom: 6px;
+  color: var(--nara-fg);
+  font-size: 0.75rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-route-divider-handoff-toggle {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 4px;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--nara-fg-muted);
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.14s ease;
+}
+
+.nara-route-divider-handoff-toggle:hover,
+.nara-route-divider-handoff-toggle:focus-visible {
+  color: var(--nara-fg);
+}
+
+.nara-route-divider-handoff-toggle .nara-route-divider-chevron {
+  margin-left: 0;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.nara-route-divider-handoff-toggle + pre {
+  margin-top: 6px;
+}
+
 .nara-route-divider-handoff pre,
 .nara-dispatch-notice-details {
   max-height: 16rem;
@@ -374,7 +414,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nara-route-divider-chevron {
+  .nara-route-divider-chevron,
+  .nara-route-divider-handoff-toggle {
     transition: none;
   }
 }
