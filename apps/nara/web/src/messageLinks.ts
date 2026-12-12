@@ -190,22 +190,24 @@ export function createSettingsLinkOpener(deps: {
   navigate: (target: SettingsNavigationTarget) => Promise<unknown>;
   showRemoteDesktop: () => boolean;
   notify: (outcome: Exclude<SettingsLinkOutcome, 'show-desktop'>) => void;
-}): (target: SettingsNavigationTarget) => Promise<void> {
+}): (target: SettingsNavigationTarget) => Promise<boolean> {
   let latest = 0;
   return async (target) => {
     const seq = ++latest;
     const thread = deps.thread();
     const tabAtClick = deps.activeTabId();
     const outcome = await openSettingsOnDevice(target, thread, deps.navigate);
-    if (seq !== latest || !deps.mounted() || deps.thread().id !== thread.id) return;
+    const succeeded = outcome !== 'unavailable';
+    if (seq !== latest || !deps.mounted() || deps.thread().id !== thread.id) return succeeded;
     if (
       outcome === 'show-desktop' &&
       deps.inFront() &&
       deps.activeTabId() === tabAtClick &&
       deps.showRemoteDesktop()
     ) {
-      return;
+      return true;
     }
     deps.notify(outcome === 'unavailable' ? 'unavailable' : 'opened');
+    return succeeded;
   };
 }

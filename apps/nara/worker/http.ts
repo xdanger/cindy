@@ -4,14 +4,19 @@ export const TEXT_DECODER = new TextDecoder();
 const EMPTY_BYTES = new Uint8Array(0);
 const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
 const API_CSP = "default-src 'none'; frame-ancestors 'none'";
-const BASE_DOCUMENT_CSP_DIRECTIVES = [
+const BASE_FRAME_SRC_ORIGINS =
+  "'self' blob: https://sandbox.runcindy.com https://auth.cindy.com.cn https://auth.cindy.app https://challenges.cloudflare.com https://www.youtube.com https://www.youtube-nocookie.com";
+const LOOPBACK_FRAME_SRC_ORIGINS =
+  'http://127.0.0.1:* http://localhost:* http://sandbox.localhost:* https://127.0.0.1:* https://localhost:* https://sandbox.localhost:*';
+const BASE_DOCUMENT_CSP_DIRECTIVES_PREFIX = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' data:",
   "style-src 'self' 'unsafe-inline' data:",
   "img-src 'self' data: blob: https:",
   "media-src 'self' data: blob: https:",
   "font-src 'self' data:",
-  "frame-src 'self' blob: https://auth.cindy.com.cn https://auth.cindy.app https://challenges.cloudflare.com https://www.youtube.com https://www.youtube-nocookie.com",
+];
+const BASE_DOCUMENT_CSP_DIRECTIVES_SUFFIX = [
   "worker-src 'self' blob:",
   "manifest-src 'self'",
   "object-src 'none'",
@@ -87,10 +92,18 @@ export function jsonResponse(status: number, body: unknown, extraHeaders?: Recor
 }
 
 export function buildDocumentCsp(allowLoopbackPlaintext: boolean): string {
+  const frameSrc = allowLoopbackPlaintext
+    ? `frame-src ${BASE_FRAME_SRC_ORIGINS} ${LOOPBACK_FRAME_SRC_ORIGINS}`
+    : `frame-src ${BASE_FRAME_SRC_ORIGINS}`;
   const connectSrc = allowLoopbackPlaintext
     ? "connect-src 'self' blob: data: https: wss: http: ws:"
     : "connect-src 'self' blob: data: https: wss:";
-  return [...BASE_DOCUMENT_CSP_DIRECTIVES, connectSrc].join('; ');
+  return [
+    ...BASE_DOCUMENT_CSP_DIRECTIVES_PREFIX,
+    frameSrc,
+    ...BASE_DOCUMENT_CSP_DIRECTIVES_SUFFIX,
+    connectSrc,
+  ].join('; ');
 }
 
 export function applyResponseHeaders(

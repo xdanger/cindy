@@ -18,6 +18,7 @@ import {
   toProjectAliasMap,
 } from '../net/projectNaming';
 import { parseOrcaRemoteLead } from '../orca';
+import { parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { sideChatCreatedAtOf } from '../sideChatHistory';
 import { parseThreadTaskMove } from '../taskMoveRecord';
 import { parseThreadKey } from '../threadKey';
@@ -248,6 +249,9 @@ export function synthesizeDeepLinkThread(
         : null,
     orcaRemoteLead: parseOrcaRemoteLead(session?.orcaRemoteLead),
     source: typeof session?.source === 'string' && session.source.trim() ? session.source.trim() : null,
+    ...(parsePluginSessionSource(session?.pluginSession)
+      ? { pluginSession: parsePluginSessionSource(session?.pluginSession) }
+      : {}),
     taskMove: parseThreadTaskMove(session?.taskMove),
     sideChatCreatedAt: sideChatCreatedAtOf(session),
     status,
