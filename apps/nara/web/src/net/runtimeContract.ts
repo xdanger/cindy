@@ -1,5 +1,10 @@
 import type { AuthRegion } from '@cindy/auth-client';
-import type { RemoteDesktopRequest, SharedTaskHostCommand, UnsentInputMutation } from '@cindy/device-link';
+import type {
+  RemoteDesktopRequest,
+  RemoteResourceRef,
+  SharedTaskHostCommand,
+  UnsentInputMutation,
+} from '@cindy/device-link';
 import type {
   PrDetailKind,
   PrDetails,
@@ -102,6 +107,15 @@ export type NaraRuntimeEvent =
         deviceId: string;
         domains: readonly ConfigDomain[];
         snapshot?: DeviceConfigSnapshot | null;
+      };
+    }
+  | {
+      type: 'remote-resources-changed';
+      data: {
+        deviceId: string;
+        collectionId: string;
+        revision?: string;
+        resourceRefs?: readonly RemoteResourceRef[];
       };
     }
   | {

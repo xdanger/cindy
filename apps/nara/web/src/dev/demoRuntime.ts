@@ -8,12 +8,14 @@ import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
+  REMOTE_RESOURCE_LIST_CHANNEL,
   REMOTE_RESOURCE_MANIFEST_CHANNEL,
   SESSION_DELETE_STATUS_CHANNEL,
   SESSION_SYNC_CHANNEL,
   SHARED_TASK_HOST_CHANNEL,
   TASK_MIGRATION_CHANNEL,
   type RemoteActionInvokeRequest,
+  type RemoteCollectionListRequest,
   type RemoteDesktopRequest,
   type RemoteResourceGetRequest,
   type SharedTaskHostCommand,
@@ -98,6 +100,7 @@ import type {
 import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpdate';
 import { DEMO_CLARA_AVATAR_URL, createDemoBuddySettings } from './demoBuddySettings';
 import { demoFileText } from './demoFiles';
+import { createDemoGhostCardController } from './demoGhostCards';
 import { createDemoMcpManagement } from './demoMcpManagement';
 import { DEMO_USAGE_PROVIDERS, createDemoUsageInvoke } from './demoProviderUsage';
 import { buildDemoProviders } from './demoProviders';
@@ -571,6 +574,9 @@ function createDemoController(
   const sharedTasks = new Map<string, { sharedTaskId: string; title: string }>();
   const prReads = new Map<string, number>();
   const mcpManagement = createDemoMcpManagement();
+  const ghostCards = createDemoGhostCardController((devId, ch, payload) =>
+    pushRemote(devId, ch, payload),
+  );
   const backgroundCommands = new Map<string, Array<Record<string, unknown>>>([
     [
       'runner-studio::sess-stream',
@@ -1276,10 +1282,24 @@ function createDemoController(
         return buddySettings.listRawBots(deviceId);
       case REMOTE_RESOURCE_MANIFEST_CHANNEL:
         return buddySettings.handleManifest(deviceId);
-      case REMOTE_RESOURCE_GET_CHANNEL:
-        return buddySettings.handleGet(deviceId, args[0] as RemoteResourceGetRequest);
-      case REMOTE_RESOURCE_INVOKE_CHANNEL:
-        return buddySettings.handleInvoke(deviceId, args[0] as RemoteActionInvokeRequest);
+      case REMOTE_RESOURCE_LIST_CHANNEL: {
+        const req = args[0] as RemoteCollectionListRequest;
+        const listed = ghostCards.handleList(deviceId, req);
+        if (listed !== undefined) return listed;
+        return { collectionId: req.collectionId, revision: '1', items: [] };
+      }
+      case REMOTE_RESOURCE_GET_CHANNEL: {
+        const req = args[0] as RemoteResourceGetRequest;
+        const cardRes = ghostCards.handleGet(deviceId, req);
+        if (cardRes !== undefined) return cardRes;
+        return buddySettings.handleGet(deviceId, req);
+      }
+      case REMOTE_RESOURCE_INVOKE_CHANNEL: {
+        const req = args[0] as RemoteActionInvokeRequest;
+        const cardRes = ghostCards.handleInvoke(deviceId, req);
+        if (cardRes !== undefined) return cardRes;
+        return buddySettings.handleInvoke(deviceId, req);
+      }
       case 'maker:create-session': {
         const body = (args[0] ?? {}) as Record<string, unknown>;
         const runner = runners.find((r) => r.deviceId === deviceId) ?? runners[0];

@@ -1,7 +1,14 @@
-import { Fragment } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { AlertCircle, ArrowDown, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
+import {
+  GhostCardRegistryProvider,
+  collectWorkFoldGhostCardIds,
+  filterGhostCardToolMedia,
+  filterWorkFoldRowForGhostCards,
+  useGhostCardDisplayRecords,
+} from '../../ghostCards/ghostCardRegistry';
 import type { HistoryWorkReference } from '../../historyView';
 import { useI18n } from '../../i18n';
 import type { MessageSenderHome } from '../../orca';
@@ -12,7 +19,7 @@ import { RichAnswerHostProvider } from '../../richAnswerHost';
 import type { StartedTask } from '../../startedTaskReceipt';
 import { buildMessageShareUrl } from '../../threadContextMenuModel';
 import type { TranscriptItem, TranscriptToolMedia } from '../../transcriptModel';
-import type { WorkFoldChild } from '../../turnFold';
+import type { WorkFoldChild, WorkFoldRow } from '../../turnFold';
 import type { RawMessage, ThreadInputProjection, UnifiedThread } from '../../types';
 import type { TimelineRow, UnsentTimelineRow } from '../../unsentInputs';
 import type { LightboxImageTarget } from '../ComposerAttachments';
@@ -32,9 +39,11 @@ import type { useThreadTranscriptHelpers } from './useThreadTranscriptHelpers';
 
 export interface ThreadTranscriptPaneProps {
   activeThread: UnifiedThread;
+  accountScope?: string;
   buddyId: string | null;
   workScope: string;
   isChatTabActive: boolean;
+  chatSurfaceVisible?: boolean;
   inTurn: boolean;
   aborting: boolean;
   loadingMessages: boolean;
@@ -57,6 +66,7 @@ export interface ThreadTranscriptPaneProps {
   hasMutateUnsentHandler: boolean;
   onPreviewImage: (target: LightboxImageTarget) => void;
   onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
+  onToast?: (message: string, kind?: 'info' | 'error') => void;
   resolveMessageSenderHome?: (
     thread: UnifiedThread,
     sender: MessageSender,
@@ -75,11 +85,91 @@ export interface ThreadTranscriptPaneProps {
   scroll: ReturnType<typeof useThreadScrollPagination>;
 }
 
+function FilteredWorkMediaStrip({
+  media,
+  mediaContext,
+  visible,
+  cacheScope,
+  onPreviewImage,
+}: {
+  media: readonly TranscriptToolMedia[];
+  mediaContext: {
+    executorId: string;
+    executorOnline: boolean;
+    workingDir?: string | null;
+    projectDir?: string | null;
+    sessionId?: string | null;
+    remoteHostId?: string | null;
+  };
+  visible: boolean;
+  cacheScope: string;
+  onPreviewImage: (target: LightboxImageTarget) => void;
+}) {
+  const cardIds = media
+    .map((entry) => entry.ghostCardId)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
+  const records = useGhostCardDisplayRecords(cardIds);
+  const filtered = cardIds.length > 0 ? filterGhostCardToolMedia(media, records) : media;
+  if (filtered.length === 0) return null;
+  return (
+    <ToolMediaStrip
+      media={filtered}
+      mediaContext={mediaContext}
+      visible={visible}
+      cacheScope={cacheScope}
+      onPreviewImage={onPreviewImage}
+    />
+  );
+}
+
+function FilteredTurnFold({
+  row,
+  expanded,
+  onToggle,
+  visible,
+  scope,
+  renderChild,
+  renderMedia,
+}: {
+  row: WorkFoldRow;
+  expanded: boolean;
+  onToggle: (key: string) => void;
+  visible: boolean;
+  scope: string;
+  renderChild: (child: WorkFoldChild, liveTail: boolean, reveal?: WorkReveal) => ReactNode;
+  renderMedia: (media: readonly TranscriptToolMedia[], cacheScope: string) => ReactNode;
+}) {
+  const cardIds = collectWorkFoldGhostCardIds(row);
+  const records = useGhostCardDisplayRecords(cardIds);
+  const filteredRow =
+    cardIds.length > 0 ? filterWorkFoldRowForGhostCards(row, records) : row;
+  if (!filteredRow) return null;
+  if (
+    cardIds.length > 0 &&
+    !filteredRow.children.some((child) => child.item.kind === 'activity')
+  ) {
+    return <>{filteredRow.children.map((child) => renderChild(child, false))}</>;
+  }
+  return (
+    <TurnFold
+      row={filteredRow}
+      expanded={expanded}
+      onToggle={onToggle}
+      visible={visible}
+      scope={scope}
+      renderChild={renderChild}
+      renderMedia={renderMedia}
+    />
+  );
+}
+
 export function ThreadTranscriptPane({
   activeThread,
+  accountScope,
   buddyId,
   workScope,
   isChatTabActive,
+  chatSurfaceVisible,
   inTurn,
   aborting,
   loadingMessages,
@@ -102,6 +192,7 @@ export function ThreadTranscriptPane({
   hasMutateUnsentHandler,
   onPreviewImage,
   onOpenAutomationById,
+  onToast,
   resolveMessageSenderHome,
   onLoadWorkDetails,
   workDetailsInvalidationRev,
@@ -160,11 +251,13 @@ export function ThreadTranscriptPane({
         item={item}
         executorId={activeThread.executorId}
         executorOnline={activeThread.executorOnline}
+        accountScope={accountScope}
         workingDir={activeThread.workingDir}
         projectDir={activeThread.projectDir}
         sessionId={activeThread.sessionId}
         remoteHostId={activeThread.remoteHostId}
         visible={isChatTabActive}
+        interactiveVisible={chatSurfaceVisible ?? isChatTabActive}
         inFold={inFold}
         headless={headless}
         reveal={reveal}
@@ -184,6 +277,7 @@ export function ThreadTranscriptPane({
         onOpenSettingsLink={onOpenSettingsLink}
         onOpenAutomationById={onOpenAutomationById}
         onOpenSender={hasOpenSenderHandler ? onOpenSender : undefined}
+        onToast={onToast}
         senderHome={
           item.kind === 'user' && item.sender
             ? resolveMessageSenderHome?.(activeThread, item.sender)
@@ -259,7 +353,7 @@ export function ThreadTranscriptPane({
     renderTranscriptItem(child.item, child.index, true, liveTail, reveal);
 
   const renderWorkMedia = (media: readonly TranscriptToolMedia[], cacheScope: string) => (
-    <ToolMediaStrip
+    <FilteredWorkMediaStrip
       key={cacheScope}
       media={media}
       mediaContext={{
@@ -281,7 +375,7 @@ export function ThreadTranscriptPane({
       renderUnsentRow(row)
     ) : row.kind === 'work' ? (
       <Fragment key={row.key}>
-        <TurnFold
+        <FilteredTurnFold
           row={row}
           expanded={expandedWorkKeys.has(row.key)}
           onToggle={onToggleWorkFold}
@@ -318,9 +412,10 @@ export function ThreadTranscriptPane({
         onTouchEnd={onTouchEnd}
         onTouchCancel={onTouchEnd}
       >
-        <RichAnswerHostProvider value={answerHost}>
-          <MarkdownResizedContext.Provider value={onReplyResized}>
-            <RouteDeviceNameContext.Provider value={routeDeviceName}>
+        <GhostCardRegistryProvider scopeKey={`${activeThread.id}:${accountScope ?? ''}`}>
+          <RichAnswerHostProvider value={answerHost}>
+            <MarkdownResizedContext.Provider value={onReplyResized}>
+              <RouteDeviceNameContext.Provider value={routeDeviceName}>
               <div className="nara-thread-column">
                 {hasMoreOlder &&
                   !loadingOlder &&
@@ -397,9 +492,10 @@ export function ThreadTranscriptPane({
 
                 <PrStatusPanel threadId={activeThread.id} entries={prEntries} />
               </div>
-            </RouteDeviceNameContext.Provider>
-          </MarkdownResizedContext.Provider>
-        </RichAnswerHostProvider>
+              </RouteDeviceNameContext.Provider>
+            </MarkdownResizedContext.Provider>
+          </RichAnswerHostProvider>
+        </GhostCardRegistryProvider>
       </div>
 
       {showScrollToBottom && (

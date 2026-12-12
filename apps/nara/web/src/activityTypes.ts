@@ -36,4 +36,5 @@ export interface ActivityStep {
   isError?: boolean;
   running?: boolean;
   startedTask?: StartedTask;
+  ghostCardIds?: readonly string[];
 }

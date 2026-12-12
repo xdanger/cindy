@@ -2,6 +2,8 @@ import {
   MODEL_FAVORITES_CHANGED,
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   SESSION_SYNC_CHANNEL,
+  parseRemoteResourceChangedPayload,
+  type RemoteResourceRef,
 } from '@cindy/device-link';
 import {
   normalizeTaskTags,
@@ -82,7 +84,14 @@ export type DecodedRemotePush =
   | PushBase<'orca-worker-changed', { readonly leadSessionId: string; readonly leadThreadId: string }>
   | PushBase<'schedule-event', { readonly eventType: string; readonly scheduleId: string | undefined; readonly payload: Record<string, unknown> }>
   | PushBase<'controlled-plugin-engines-changed', { readonly sourceDeviceId: string | undefined }>
-  | PushBase<'remote-resources-changed', { readonly collectionId: string | undefined }>
+  | PushBase<
+      'remote-resources-changed',
+      {
+        readonly collectionId: string | undefined;
+        readonly revision: string | undefined;
+        readonly resourceRefs: readonly RemoteResourceRef[] | undefined;
+      }
+    >
   | PushBase<'subscription-accounts-changed', { readonly change: string | undefined; readonly providerId: string }>
   | PushBase<'new-maker-draft-changed' | 'project-order-changed' | 'unknown', { readonly payload: unknown }>
   | PushBase<SignalPushKind>;
@@ -336,10 +345,14 @@ export function decodeRemotePush(
       return makePush('controlled-plugin-engines-changed', deviceId, channel, sid, {
         sourceDeviceId: p ? (readTrimmed(p.sourceDeviceId) ?? undefined) : undefined,
       });
-    case REMOTE_RESOURCE_CHANGED_CHANNEL:
+    case REMOTE_RESOURCE_CHANGED_CHANNEL: {
+      const parsed = parseRemoteResourceChangedPayload(payload);
       return makePush('remote-resources-changed', deviceId, channel, sid, {
-        collectionId: typeof p?.collectionId === 'string' ? p.collectionId : undefined,
+        collectionId: parsed?.collectionId ?? (typeof p?.collectionId === 'string' ? p.collectionId : undefined),
+        revision: parsed?.revision,
+        resourceRefs: parsed?.resourceRefs,
       });
+    }
     case 'subscription-accounts:changed':
       return makePush('subscription-accounts-changed', deviceId, channel, sid, {
         change: typeof p?.change === 'string' ? p.change : undefined,

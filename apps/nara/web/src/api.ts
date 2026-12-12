@@ -185,6 +185,7 @@ const DIRECT_API_KEYS: readonly DirectApiKey[] = Object.keys({
   remoteDesktopRequest: 1,
   remoteDesktopIce: 1,
   remoteResourceManifest: 1,
+  remoteResourceList: 1,
   remoteResourceGet: 1,
   remoteResourceInvoke: 1,
   navigateDeviceSettings: 1,

@@ -5,10 +5,13 @@ import {
   REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS,
   REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
+  REMOTE_RESOURCE_LIST_CHANNEL,
   REMOTE_RESOURCE_MANIFEST_CHANNEL,
   type DesktopVideoIceConfig,
   type RemoteActionInvokeRequest,
   type RemoteActionInvokeResponse,
+  type RemoteCollectionListRequest,
+  type RemoteCollectionListResponse,
   type RemoteDesktopRequest,
   type RemoteResource,
   type RemoteResourceGetRequest,
@@ -814,6 +817,15 @@ export const HOST_ENDPOINTS = {
     RemoteResourceManifestResponse | null
   >({
     channel: REMOTE_RESOURCE_MANIFEST_CHANNEL,
+    retryOnFailover: true,
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
+  }),
+  remoteResourceList: deviceEndpoint<
+    [deviceId: string, request: RemoteCollectionListRequest],
+    RemoteCollectionListResponse | null
+  >({
+    channel: REMOTE_RESOURCE_LIST_CHANNEL,
     retryOnFailover: true,
     timeout: 'runnerInvoke',
     invokeTimeout: 'runnerInvoke',

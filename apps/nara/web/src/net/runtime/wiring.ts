@@ -388,6 +388,17 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
         }
         runtime.applyRemotePushToLocalCache(push, changed);
         runtime.deviceConfigs.handleRemotePush(push);
+        if (push.kind === 'remote-resources-changed' && push.collectionId) {
+          runtime.emit({
+            type: 'remote-resources-changed',
+            data: {
+              deviceId: push.deviceId,
+              collectionId: push.collectionId,
+              ...(push.revision ? { revision: push.revision } : {}),
+              ...(push.resourceRefs ? { resourceRefs: push.resourceRefs } : {}),
+            },
+          });
+        }
         if (push.kind === 'providers-changed' || push.kind === 'subscription-accounts-changed') {
           runtime.invalidateUsageProviderList(push.deviceId);
         }
