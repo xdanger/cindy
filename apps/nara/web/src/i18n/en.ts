@@ -483,6 +483,7 @@ export const en = {
   'thread.activity.summary.separator': ', ',
   'thread.activity.loadingDetails': 'Loading details…',
   'thread.activity.loadDetailsFailed': 'Failed to load details',
+  'thread.activity.noDetails': 'No details',
   'thread.activity.retry': 'Retry',
   'thread.activity.fileCountOne': '1 file',
   'thread.activity.fileCountMany': '{count} files',

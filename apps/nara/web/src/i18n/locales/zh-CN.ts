@@ -485,6 +485,7 @@ const zhCN: MessageCatalog = {
   'thread.activity.summary.separator': '，',
   'thread.activity.loadingDetails': '正在加载详情…',
   'thread.activity.loadDetailsFailed': '加载详情失败',
+  'thread.activity.noDetails': '暂无详情',
   'thread.activity.retry': '重试',
   'thread.activity.fileCountOne': '1 个文件',
   'thread.activity.fileCountMany': '{count} 个文件',

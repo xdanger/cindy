@@ -576,6 +576,7 @@ const ptBR: MessageCatalog = {
   'thread.activity.summary.separator': ', ',
   'thread.activity.loadingDetails': 'Carregando detalhes…',
   'thread.activity.loadDetailsFailed': 'Falha ao carregar detalhes',
+  'thread.activity.noDetails': 'Sem detalhes',
   'thread.activity.retry': 'Tentar novamente',
   'thread.activity.fileCountOne': '1 arquivo',
   'thread.activity.fileCountMany': '{count} arquivos',
