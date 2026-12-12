@@ -1,0 +1,575 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { commandDirectiveSegments } from '@cindy/maker-shared/ghost-command';
+
+vi.hoisted(() => {
+  const store = new Map<string, string>();
+  const storage: Storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+});
+
+import { I18nProvider, LOCALE_STORAGE_KEY, loadLocaleCatalog } from '../i18n';
+import type { TurnChangeSetDetail, TurnChangeSetSummary } from '../net/gitReview';
+import { splitUserGhostDirective } from '../transcript/userOrigins';
+import { GeneratedFilesCard } from './GeneratedFilesCard';
+import { GhostSummonCard } from './GhostSummonCard';
+import { HookTaskCard } from './HookTaskCard';
+import { MarkdownProse } from './MarkdownProse';
+import { NaraLinkNavigationProvider } from './NaraLink';
+import { SystemCardRow } from './SystemCardRow';
+import { TurnChangesCard } from './TurnChangesCard';
+
+let activeRoot: Root | null = null;
+let activeContainer: HTMLDivElement | null = null;
+
+afterEach(() => {
+  act(() => activeRoot?.unmount());
+  activeRoot = null;
+  activeContainer?.remove();
+  activeContainer = null;
+});
+
+function render(node: ReactNode, onNavigate?: (target: unknown) => void) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  activeContainer = container;
+  activeRoot = createRoot(container);
+  act(() =>
+    activeRoot!.render(
+      <I18nProvider>
+        <NaraLinkNavigationProvider onNavigate={onNavigate ?? (() => undefined)}>
+          {node}
+        </NaraLinkNavigationProvider>
+      </I18nProvider>,
+    ),
+  );
+  return container;
+}
+
+describe('SystemCardRow', () => {
+  it('renders expandable context card, cmd card, compact divider, learn, review, goal-complete, orca-team-enable, voice-call, and bot-session-task-result', () => {
+    const onEnableOrcaTeam = vi.fn();
+    const onOpenFile = vi.fn();
+    const container = render(
+      <>
+        <SystemCardRow
+          itemKey="ctx"
+          executorId="dev-1"
+          executorOnline
+          card={{
+            cardType: 'context',
+            data: {
+              usage: {
+                model: 'claude-opus-5-5',
+                totalTokens: 50_000,
+                rawMaxTokens: 200_000,
+                percentage: 25,
+                categories: [
+                  { name: 'System prompt', tokens: 10_000 },
+                  { name: 'Messages', tokens: 40_000 },
+                ],
+              },
+            },
+          }}
+        />
+        <SystemCardRow
+          itemKey="cmd"
+          executorId="dev-1"
+          executorOnline
+          card={{
+            cardType: 'cmd',
+            data: { cmdLine: 'echo hello', exitCode: 0, elapsedMs: 320, stdout: 'hello' },
+          }}
+        />
+        <SystemCardRow
+          itemKey="cmp"
+          executorId="dev-1"
+          executorOnline
+          card={{
+            cardType: 'compact',
+            data: { trigger: 'auto', preTokens: 150_000, postTokens: 40_000, durationMs: 1_500 },
+          }}
+        />
+        <SystemCardRow
+          itemKey="lrn"
+          executorId="dev-1"
+          executorOnline
+          card={{
+            cardType: 'learn',
+            data: { status: 'completed', summary: 'Saved preference', items: ['Use terse copy'] },
+          }}
+        />
+        <SystemCardRow
+          itemKey="rev"
+          executorId="dev-1"
+          executorOnline
+          card={{
+            cardType: 'review',
+            data: { status: 'completed', reviewerSessionId: 'sess-rev', result: 'Looks solid.' },
+          }}
+        />
+        <SystemCardRow
+          itemKey="goal"
+          executorId="dev-1"
+          executorOnline
+          card={{
+            cardType: 'goal-complete',
+            data: { turnsUsed: 5, elapsedMs: 90_000, reason: 'completed' },
+          }}
+        />
+        <SystemCardRow
+          itemKey="orca"
+          executorId="dev-1"
+          executorOnline
+          canEnableOrcaTeam
+          onEnableOrcaTeam={onEnableOrcaTeam}
+          card={{
+            cardType: 'orca-team-enable',
+            data: { title: 'Enable team collaboration' },
+          }}
+        />
+        <SystemCardRow
+          itemKey="vc"
+          executorId="dev-1"
+          executorOnline
+          card={{
+            cardType: 'voice-call',
+            data: {
+              record: {
+                version: 1,
+                callId: 'c1',
+                startedAt: 1_000,
+                endedAt: 61_000,
+                turns: [{ id: 't1', role: 'user', text: 'Ship tonight?', createdAt: 2_000, complete: true }],
+                handoffs: [],
+              },
+            },
+          }}
+        />
+        <SystemCardRow
+          itemKey="botres"
+          executorId="dev-1"
+          executorOnline
+          workingDir="/workspace/cindy"
+          onOpenFile={onOpenFile}
+          card={{
+            cardType: 'bot-session-task-result',
+            data: {
+              v: 1,
+              role: 'delegation-result',
+              delegationId: 'd1',
+              fromBotId: 'b1',
+              fromBotName: 'Cindy',
+              toBotId: 'b2',
+              toBotName: 'Dash',
+              parentSessionId: 'p1',
+              childSessionId: 'c1',
+              objective: 'Verify mobile',
+              result: {
+                title: 'Mobile QA',
+                runSequence: 1,
+                status: 'completed',
+                text: 'Zero regressions.',
+                artifacts: [{ absolutePath: '/workspace/cindy/report.md' }],
+              },
+            },
+          }}
+        />
+      </>,
+    );
+
+    expect(container.textContent).toContain('50K / 200K · 25%');
+    expect(container.textContent).toContain('echo hello');
+    expect(container.textContent).toContain('Context compacted');
+    expect(container.textContent).toContain('Looks solid.');
+    expect(container.textContent).toContain('Goal finished · 5 turns · 1m 30s');
+
+    const ctxToggle = container.querySelector('[data-system-card="context"] .nara-syscard-toggle') as HTMLButtonElement;
+    act(() => ctxToggle.click());
+    expect(container.textContent).toContain('System prompt');
+    expect(container.textContent).toContain('claude-opus-5-5');
+
+    const orcaBtn = container.querySelector('[data-system-card="orca-team-enable"] .nara-syscard-cta') as HTMLButtonElement;
+    act(() => orcaBtn.click());
+    expect(onEnableOrcaTeam).toHaveBeenCalledTimes(1);
+
+    const vcToggle = container.querySelector('[data-system-card="voice-call"] .nara-syscard-toggle') as HTMLButtonElement;
+    act(() => vcToggle.click());
+    expect(container.textContent).toContain('Ship tonight?');
+
+    const artifactBtn = container.querySelector('[data-system-card="bot-session-task-result"] .nara-syscard-chip') as HTMLButtonElement;
+    act(() => artifactBtn.click());
+    expect(onOpenFile).toHaveBeenCalledTimes(1);
+    expect(onOpenFile.mock.calls[0]?.[0]).toMatchObject({ fileName: 'report.md' });
+  });
+});
+
+describe('Chat origin & summary cards', () => {
+  it('renders HookTaskCard with expandable context and GhostSummonCard pill', () => {
+    const suffix = commandDirectiveSegments({
+      command: 'bench',
+      name: 'Benchmark Runner',
+      ghostId: 'plugin-bench',
+    })
+      .map((s) => s.text)
+      .join('');
+    const split = splitUserGhostDirective(`Compare p95 latency\n\n${suffix}`)!;
+
+    const container = render(
+      <>
+        <HookTaskCard
+          itemKey="hook-1"
+          source={{
+            im: 'slack',
+            channelName: 'Slack',
+            chatKind: 'group',
+            chatName: '#ops',
+            senderName: 'Maya',
+            userText: 'Check canary',
+            replyContext: 'Prior canary passed',
+          }}
+          text="Check canary"
+        />
+        <GhostSummonCard directive={split.directive} />
+      </>,
+    );
+
+    expect(container.textContent).toContain('Slack · #ops · Maya');
+    expect(container.textContent).toContain('Check canary');
+    const hookToggle = container.querySelector('.nara-hook-toggle') as HTMLButtonElement;
+    act(() => hookToggle.click());
+    expect(container.textContent).toContain('Prior canary passed');
+
+    expect(container.textContent).toContain('$bench');
+    const ghostBtn = container.querySelector('.nara-ghost-pill') as HTMLButtonElement;
+    act(() => ghostBtn.click());
+    expect(container.textContent).toContain('plugin-bench');
+  });
+
+  it('opens FilePreviewPane from GeneratedFilesCard and expands unified diffs in TurnChangesCard', async () => {
+    const onOpenFile = vi.fn();
+    const summary: TurnChangeSetSummary = {
+      id: 'cs-1',
+      sessionId: 'sess-1',
+      anchorClientId: 'u1',
+      provider: 'claude-code',
+      providerTurnId: null,
+      cwd: '/workspace/cindy',
+      state: 'complete',
+      workspaceState: 'applied',
+      isReversible: true,
+      incompleteReasons: [],
+      createdAt: 1,
+      completedAt: 2,
+      files: [{ id: 'f1', path: 'src/app.ts', oldPath: null, status: 'modified', additions: 2, deletions: 1 }],
+      fileCount: 1,
+      additions: 2,
+      deletions: 1,
+    };
+    const detail: TurnChangeSetDetail = {
+      ...summary,
+      diffs: [
+        {
+          id: 'f1',
+          path: 'src/app.ts',
+          oldPath: null,
+          status: 'modified',
+          kind: 'text',
+          additions: 2,
+          deletions: 1,
+          isBinary: false,
+          isTooLarge: false,
+          rawPatch: '',
+          error: null,
+          hunks: [
+            {
+              index: 0,
+              header: '@@ -1,2 +1,3 @@',
+              oldStart: 1,
+              oldLines: 2,
+              newStart: 1,
+              newLines: 3,
+              section: '',
+              lines: [
+                { index: 0, type: 'delete', content: 'oldLine()', raw: '-oldLine()', oldLineNumber: 1, newLineNumber: null },
+                { index: 1, type: 'add', content: 'newLine()', raw: '+newLine()', oldLineNumber: null, newLineNumber: 1 },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const onLoadDetail = vi.fn().mockResolvedValue(detail);
+    const mediaContext = {
+      executorId: 'dev-1',
+      executorOnline: true,
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      sessionId: 'sess-1',
+      remoteHostId: null,
+    };
+
+    const container = render(
+      <>
+        <GeneratedFilesCard
+          files={[{ path: '/workspace/cindy/report.md', name: 'report.md', ext: 'md', category: 'document' }]}
+          mediaContext={mediaContext}
+          onOpenFile={onOpenFile}
+        />
+        <TurnChangesCard
+          summary={summary}
+          detail={detail}
+          mediaContext={mediaContext}
+          onLoadDetail={onLoadDetail}
+          onOpenFile={onOpenFile}
+        />
+      </>,
+    );
+
+    const fileChip = container.querySelector('.nara-genfiles-chip') as HTMLButtonElement;
+    act(() => fileChip.click());
+    expect(onOpenFile).toHaveBeenCalledTimes(1);
+
+    const diffToggle = container.querySelector('.nara-turnchanges-toggle') as HTMLButtonElement;
+    act(() => diffToggle.click());
+    expect(container.textContent).toContain('src/app.ts');
+    expect(container.textContent).toContain('newLine()');
+  });
+
+  it('renders clickable SessionHandoffCard in MarkdownProse for both session-card URLs and cindy-handoff fences', () => {
+    const onNavigate = vi.fn();
+    const md = [
+      '[Target Thread](cindy://session-card/sess-target?wake=created&title=Target%20Thread)',
+      '',
+      '```cindy-handoff',
+      '{"sessionId":"sess-fence","title":"Fence Target","wake":"resumed"}',
+      '```',
+    ].join('\n');
+
+    const container = render(
+      <MarkdownProse
+        text={md}
+        mediaContext={{ executorId: 'dev-1', executorOnline: true }}
+      />,
+      onNavigate,
+    );
+
+    const cards = [...container.querySelectorAll('[data-testid="session-handoff-card"]')] as HTMLAnchorElement[];
+    expect(cards).toHaveLength(2);
+    expect(cards[0]?.textContent).toContain('Target Thread');
+    expect(cards[0]?.textContent).toContain('Created');
+    expect(cards[1]?.textContent).toContain('Fence Target');
+    expect(cards[1]?.textContent).toContain('Resumed');
+
+    act(() => cards[0]!.click());
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(onNavigate.mock.calls[0]?.[0]).toMatchObject({
+      route: { kind: 'threads', threadId: 'dev-1::sess-target' },
+    });
+  });
+
+  it('interprets usage.percentage as percentage points and localizes Pi context estimates once', async () => {
+    await loadLocaleCatalog('zh-CN');
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    try {
+      const container = render(
+        <SystemCardRow
+          itemKey="ctx-pi"
+          executorId="dev-1"
+          executorOnline={true}
+          card={{
+            cardType: 'context',
+            data: {
+              usage: {
+                model: 'pi-model-1',
+                totalTokens: 1_000,
+                maxTokens: 200_000,
+                percentage: 0.5,
+                categories: [],
+                textEstimate: {
+                  method: 'text-heuristic',
+                  items: [{ source: 'host', tokens: 400 }],
+                },
+              },
+            },
+          }}
+        />,
+      );
+
+      expect(container.textContent).toContain('1K / 200K · 1%');
+      expect(container.textContent).not.toContain('50%');
+
+      const toggle = container.querySelector('.nara-syscard-toggle') as HTMLButtonElement;
+      act(() => toggle.click());
+
+      expect(container.textContent).toContain('文本估算');
+      expect(container.textContent).toContain('Cindy 指令');
+      expect(container.textContent).not.toContain('Text estimates');
+      expect(container.textContent).not.toContain('Estimated from current text');
+
+      const kvRows = container.querySelectorAll('.nara-syscard-kv');
+      expect(kvRows).toHaveLength(2);
+      const hostMatches = container.textContent?.match(/Cindy 指令/g) ?? [];
+      expect(hostMatches).toHaveLength(1);
+      const modelMatches = container.textContent?.match(/pi-model-1/g) ?? [];
+      expect(modelMatches).toHaveLength(1);
+    } finally {
+      localStorage.removeItem(LOCALE_STORAGE_KEY);
+    }
+  });
+
+  it('allows collapsing single-file diffs and renders files beyond truncated summary cap', () => {
+    const mediaContext = {
+      executorId: 'dev-1',
+      executorOnline: true,
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      sessionId: 'sess-1',
+      remoteHostId: null,
+    };
+    const singleSummary: TurnChangeSetSummary = {
+      id: 'cs-single',
+      sessionId: 'sess-1',
+      anchorClientId: 'u1',
+      provider: 'claude-code',
+      providerTurnId: null,
+      cwd: '/workspace/cindy',
+      state: 'complete',
+      workspaceState: 'applied',
+      isReversible: true,
+      incompleteReasons: [],
+      createdAt: 1,
+      completedAt: 2,
+      files: [{ id: 'f1', path: 'src/only.ts', oldPath: null, status: 'modified', additions: 1, deletions: 0 }],
+      fileCount: 1,
+      additions: 1,
+      deletions: 0,
+    };
+    const singleDetail: TurnChangeSetDetail = {
+      ...singleSummary,
+      diffs: [
+        {
+          id: 'f1',
+          path: 'src/only.ts',
+          oldPath: null,
+          status: 'modified',
+          kind: 'text',
+          additions: 1,
+          deletions: 0,
+          isBinary: false,
+          isTooLarge: false,
+          rawPatch: '',
+          error: null,
+          hunks: [
+            {
+              index: 0,
+              header: '@@ -1,1 +1,2 @@',
+              oldStart: 1,
+              oldLines: 1,
+              newStart: 1,
+              newLines: 2,
+              section: '',
+              lines: [{ index: 0, type: 'add', content: 'export const x = 1;', raw: '+export const x = 1;', oldLineNumber: null, newLineNumber: 1 }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const singleContainer = render(
+      <TurnChangesCard
+        summary={singleSummary}
+        detail={singleDetail}
+        mediaContext={mediaContext}
+        onLoadDetail={vi.fn().mockResolvedValue(singleDetail)}
+      />,
+    );
+    const headToggle = singleContainer.querySelector('.nara-turnchanges-toggle') as HTMLButtonElement;
+    act(() => headToggle.click());
+    expect(singleContainer.textContent).toContain('export const x = 1;');
+
+    const fileToggle = singleContainer.querySelector('.nara-turnchanges-file-toggle') as HTMLButtonElement;
+    act(() => fileToggle.click());
+    expect(fileToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(singleContainer.textContent).not.toContain('export const x = 1;');
+
+    const truncatedSummary: TurnChangeSetSummary = {
+      ...singleSummary,
+      id: 'cs-trunc',
+      fileCount: 3,
+      files: [{ id: 'f1', path: 'src/a.ts', oldPath: null, status: 'modified', additions: 1, deletions: 0 }],
+    };
+    const truncatedDetail: TurnChangeSetDetail = {
+      ...truncatedSummary,
+      diffs: [
+        {
+          id: 'f1',
+          path: 'src/a.ts',
+          oldPath: null,
+          status: 'modified',
+          kind: 'text',
+          additions: 1,
+          deletions: 0,
+          isBinary: false,
+          isTooLarge: false,
+          rawPatch: '',
+          error: null,
+          hunks: [],
+        },
+        {
+          id: 'f2',
+          path: 'src/b.ts',
+          oldPath: null,
+          status: 'added',
+          kind: 'text',
+          additions: 4,
+          deletions: 0,
+          isBinary: false,
+          isTooLarge: false,
+          rawPatch: '',
+          error: null,
+          hunks: [],
+        },
+        {
+          id: 'f3',
+          path: 'src/c.ts',
+          oldPath: null,
+          status: 'added',
+          kind: 'text',
+          additions: 2,
+          deletions: 0,
+          isBinary: false,
+          isTooLarge: false,
+          rawPatch: '',
+          error: null,
+          hunks: [],
+        },
+      ],
+    };
+    act(() => activeRoot?.unmount());
+    const truncContainer = render(
+      <TurnChangesCard
+        summary={truncatedSummary}
+        detail={truncatedDetail}
+        mediaContext={mediaContext}
+        onLoadDetail={vi.fn().mockResolvedValue(truncatedDetail)}
+      />,
+    );
+    const truncHead = truncContainer.querySelector('.nara-turnchanges-toggle') as HTMLButtonElement;
+    act(() => truncHead.click());
+    expect(truncContainer.textContent).toContain('src/a.ts');
+    expect(truncContainer.textContent).toContain('src/b.ts');
+    expect(truncContainer.textContent).toContain('src/c.ts');
+  });
+});

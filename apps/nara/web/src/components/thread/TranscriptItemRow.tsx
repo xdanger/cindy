@@ -18,7 +18,13 @@ import { sameRouteDivider } from '../../routeDivider';
 import type { StartedTask } from '../../startedTaskReceipt';
 import { startedTasksEqual } from '../../startedTasks';
 import { makeThreadKey } from '../../threadKey';
-import type { TranscriptItem, TranscriptUserImage } from '../../transcriptModel';
+import {
+  sameGhostDirective,
+  sameHookSource,
+  sameTranscriptSystemCard,
+  type TranscriptItem,
+  type TranscriptUserImage,
+} from '../../transcriptModel';
 import { workMemoryKey } from '../../turnFold';
 import type { RawMessage } from '../../types';
 import { ActivityGroup, type ActivityFileLinks } from '../ActivityGroup';
@@ -26,6 +32,8 @@ import { AgentMessage } from '../AgentMessage';
 import { AssistantBody, assistantPlainText } from '../AssistantBody';
 import { UserMessageAttachments, type LightboxImageTarget } from '../ComposerAttachments';
 import { ToolMediaStrip } from '../DesktopMediaViews';
+import { GhostSummonCard } from '../GhostSummonCard';
+import { HookTaskCard } from '../HookTaskCard';
 import {
   TranscriptAskUserCard,
   TranscriptInputHandoffRecordRow,
@@ -37,6 +45,7 @@ import { MessageActionBar } from '../MessageActionBar';
 import { FallbackRouteNotice, RouteDividerRow } from '../RouteDivider';
 import { Spinner } from '../Spinner';
 import { StartedTaskLinks } from '../StartedTaskLinks';
+import { SystemCardRow } from '../SystemCardRow';
 import type { WorkReveal } from '../TurnFold';
 import { TaskMoveDividerRow } from './TaskMoveDividerRow';
 
@@ -111,6 +120,9 @@ export interface TranscriptItemRowProps {
   onOpenSender?: (sender: MessageSender) => void;
   senderHome?: MessageSenderHome;
   startedTasks?: readonly StartedTask[];
+  canEnableOrcaTeam?: boolean;
+  orcaTeamActive?: boolean;
+  onEnableOrcaTeam?: () => void;
   onLoadWorkDetails?: (
     ref: HistoryWorkReference & { revision?: string },
     opts?: { signal?: AbortSignal; after?: string },
@@ -154,6 +166,11 @@ function areTranscriptItemRowPropsEqual(
     prev.onOpenSender !== next.onOpenSender ||
     !sameSenderHome(prev.senderHome, next.senderHome) ||
     !startedTasksEqual(prev.startedTasks, next.startedTasks) ||
+    (((prev.item.kind === 'system_card' && prev.item.card.cardType === 'orca-team-enable') ||
+      (next.item.kind === 'system_card' && next.item.card.cardType === 'orca-team-enable')) &&
+      (prev.canEnableOrcaTeam !== next.canEnableOrcaTeam ||
+        prev.orcaTeamActive !== next.orcaTeamActive ||
+        prev.onEnableOrcaTeam !== next.onEnableOrcaTeam)) ||
     prev.onLoadWorkDetails !== next.onLoadWorkDetails ||
     prev.workDetailsInvalidationRev !== next.workDetailsInvalidationRev
   ) {
@@ -233,6 +250,13 @@ function areTranscriptItemRowPropsEqual(
       JSON.stringify(a.record.answeredOn ?? null) === JSON.stringify(b.record.answeredOn ?? null)
     );
   }
+  if (a.kind === 'system_card' && b.kind === 'system_card') {
+    return (
+      a.clientId === b.clientId &&
+      a.createdAtMs === b.createdAtMs &&
+      sameTranscriptSystemCard(a.card, b.card)
+    );
+  }
   if (a.kind === 'ask_user' && b.kind === 'ask_user') {
     if (
       a.requestId !== b.requestId ||
@@ -264,6 +288,8 @@ function areTranscriptItemRowPropsEqual(
       return false;
     }
     if (!sameMessageSender(a.sender, b.sender)) return false;
+    if (!sameHookSource(a.hookSource, b.hookSource)) return false;
+    if (!sameGhostDirective(a.ghostDirective, b.ghostDirective)) return false;
     if (JSON.stringify(a.fallbackRoute ?? null) !== JSON.stringify(b.fallbackRoute ?? null)) {
       return false;
     }
@@ -611,6 +637,9 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
   onOpenSender,
   senderHome,
   startedTasks,
+  canEnableOrcaTeam,
+  orcaTeamActive,
+  onEnableOrcaTeam,
   onLoadWorkDetails,
   workDetailsInvalidationRev,
 }: TranscriptItemRowProps) {
@@ -660,8 +689,8 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
     ) : null;
     const actionBar = showActionBar ? (
       <MessageActionBar
-        align={sender || origin ? 'left' : 'right'}
-        copyText={item.text}
+        align={sender || origin || item.hookSource ? 'left' : 'right'}
+        copyText={item.hookSource?.userText || item.text}
         copyLinkText={copyLinkText}
         createdAtMs={item.createdAtMs}
         executorOnline={executorOnline}
@@ -669,7 +698,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
         forking={forking}
         onFork={
           canFork && clientId && onFork
-            ? () => onFork(clientId, sender ? undefined : item.text || undefined)
+            ? () => onFork(clientId, sender ? undefined : (item.hookSource?.userText || item.text) || undefined)
             : undefined
         }
         onDelete={canDelete && clientId && onDelete ? () => onDelete(clientId) : undefined}
@@ -743,6 +772,19 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
         />
       );
     }
+    if (item.hookSource) {
+      return (
+        <HookTaskCard
+          itemKey={item.key}
+          clientId={clientId}
+          source={item.hookSource}
+          text={item.text}
+          fallbackNotice={fallbackNotice}
+          attachments={attachments}
+          actionBar={actionBar}
+        />
+      );
+    }
     return (
       <div
         className="nara-msg-user-row"
@@ -750,14 +792,17 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
         data-message-client-id={clientId}
       >
         {fallbackNotice}
-        <div className={`nara-msg-user-bubble ${hasAttachments ? 'has-attachments' : ''}`}>
-          {attachments}
-          {item.text && (
-            <div className="nara-msg-user-text">
-              <UserMessageMarkdown text={item.text} />
-            </div>
-          )}
-        </div>
+        {item.ghostDirective && <GhostSummonCard directive={item.ghostDirective} />}
+        {(item.text || hasAttachments) && (
+          <div className={`nara-msg-user-bubble ${hasAttachments ? 'has-attachments' : ''}`}>
+            {attachments}
+            {item.text && (
+              <div className="nara-msg-user-text">
+                <UserMessageMarkdown text={item.text} />
+              </div>
+            )}
+          </div>
+        )}
         {actionBar}
       </div>
     );
@@ -907,6 +952,39 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
           createdAtMs={item.createdAtMs}
         />
       </div>
+    );
+  }
+  if (item.kind === 'system_card') {
+    return (
+      <SystemCardRow
+        itemKey={item.key}
+        clientId={item.clientId}
+        card={item.card}
+        executorId={executorId}
+        executorOnline={executorOnline}
+        workingDir={workingDir}
+        projectDir={projectDir}
+        sessionId={sessionId}
+        remoteHostId={remoteHostId}
+        visible={visible}
+        canEnableOrcaTeam={canEnableOrcaTeam}
+        orcaTeamActive={orcaTeamActive}
+        onEnableOrcaTeam={onEnableOrcaTeam}
+        onOpenFile={onOpenFile}
+        mediaContext={{
+          executorId,
+          executorOnline,
+          workingDir,
+          projectDir,
+          sessionId,
+          remoteHostId,
+          visible,
+          cacheScope: item.key,
+          onPreviewImage,
+          onPreviewFile: onOpenFile,
+          onOpenSettingsLink,
+        }}
+      />
     );
   }
   if (item.kind === 'mcp_app') {

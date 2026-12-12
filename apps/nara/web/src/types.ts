@@ -423,6 +423,7 @@ export interface ThreadsResponse {
 export interface RawMessage {
   id?: string;
   clientId?: string;
+  sessionId?: string;
   rowid?: number;
   toolUseId?: string | null;
   role: string;

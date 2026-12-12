@@ -10,6 +10,8 @@ import type { PluginNames } from '../pluginCalls';
 import type { FallbackDispatchRoute, RouteDivider } from '../routeDivider';
 import type { TaskMoveDivider } from '../taskMove';
 import type { MessageAutomationOriginInfo } from '../types';
+import type { TranscriptSystemCard } from './systemCards';
+import type { TranscriptGhostDirective, TranscriptHookSource } from './userOrigins';
 
 export type { ActivityCategory, ActivityStep, ActivityVerbKey };
 
@@ -64,6 +66,8 @@ export type TranscriptItem =
       automationOrigin?: MessageAutomationOriginInfo;
       sender?: MessageSender;
       fallbackRoute?: FallbackDispatchRoute;
+      hookSource?: TranscriptHookSource;
+      ghostDirective?: TranscriptGhostDirective;
     }
   | {
       kind: 'assistant';
@@ -125,6 +129,13 @@ export type TranscriptItem =
       clientId?: string;
       createdAtMs?: number;
       record: InputHandoffEndRecord;
+    }
+  | {
+      kind: 'system_card';
+      key: string;
+      clientId?: string;
+      createdAtMs?: number;
+      card: TranscriptSystemCard;
     }
   | {
       kind: 'activity';
@@ -191,6 +202,7 @@ export interface BuildTranscriptOptions {
   pendingInteractionIds?: ReadonlySet<string>;
   pluginNames?: PluginNames;
   autoResumePending?: AutoResumeCardInfo | null;
+  sessionId?: string;
 }
 
 export type TimestampClock = 'host' | 'local';
@@ -216,6 +228,8 @@ export type FlatEvent =
       automationOrigin?: MessageAutomationOriginInfo;
       sender?: MessageSender;
       fallbackRoute?: FallbackDispatchRoute;
+      hookSource?: TranscriptHookSource;
+      ghostDirective?: TranscriptGhostDirective;
       timestampMs?: number;
       clock?: TimestampClock;
     }
@@ -297,6 +311,14 @@ export type FlatEvent =
       key: string;
       clientId?: string;
       record: InputHandoffEndRecord;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
+  | {
+      kind: 'system_card';
+      key: string;
+      clientId?: string;
+      card: TranscriptSystemCard;
       timestampMs?: number;
       clock?: TimestampClock;
     }
