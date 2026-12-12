@@ -231,8 +231,16 @@ const safely = (fn: () => void): void => {
 const trimNonEmpty = (value: string | null | undefined): string | null =>
   typeof value === 'string' && value.trim() ? value.trim() : null;
 const scopedKey = (...parts: string[]): string => parts.join('::');
+const stripRunningActivityAt = (
+  thread: ThreadsResponse['threads'][number],
+): ThreadsResponse['threads'][number] => {
+  if (thread.runningActivityAt === undefined) return thread;
+  const { runningActivityAt: _runningActivityAt, ...persisted } = thread;
+  return persisted;
+};
 const sanitizeThreadsResponse = (data: ThreadsResponse): ThreadsResponse => ({
   ...data,
+  threads: data.threads.map(stripRunningActivityAt),
   errors: [],
   unhealthyRunners: [],
 });

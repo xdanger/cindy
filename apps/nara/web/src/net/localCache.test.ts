@@ -16,6 +16,7 @@ import type {
   ThreadsResponse,
   UnifiedThread,
 } from '../types';
+import { computeThreadsSnapshotFingerprint } from './runtime/helpers';
 import {
   MAX_SAVED_DIR_MODELS,
   NARA_CACHE_DB_VERSION,
@@ -1381,6 +1382,39 @@ describe('NaraLocalCache (IndexedDB SWR cache)', () => {
       readReq.onsuccess = () => resolve(readReq.result as { lastAccessedAt: number } | undefined);
     });
     expect(accessRow?.lastAccessedAt).toBe(1_000);
+    cache.dispose();
+  });
+
+  it('strips ephemeral runningActivityAt from persisted snapshots and ignores running progress and order swaps in snapshot fingerprints', async () => {
+    const factory = createFakeIdbFactory();
+    const cache = new NaraLocalCache({ indexedDBFactory: factory, nowFn: () => 5_000 });
+    const baseA = makeThreadsResponse('dev-1::s1', 'Long Run A');
+    const baseB = makeThreadsResponse('dev-1::s2', 'Long Run B');
+    const threadA = { ...baseA.threads[0]!, updatedAt: 1_000, createdAt: 1_000, running: true };
+    const threadB = { ...baseB.threads[0]!, updatedAt: 2_000, createdAt: 2_000, running: true };
+    const orderAB: ThreadsResponse = {
+      ...baseA,
+      threads: [
+        { ...threadA, runningActivityAt: 12_000 },
+        { ...threadB, runningActivityAt: 9_000 },
+      ],
+    };
+    const orderBA: ThreadsResponse = {
+      ...baseA,
+      threads: [
+        { ...threadB, runningActivityAt: 15_000 },
+        { ...threadA, runningActivityAt: 12_000 },
+      ],
+    };
+
+    expect(computeThreadsSnapshotFingerprint(orderAB)).toBe(
+      computeThreadsSnapshotFingerprint(orderBA),
+    );
+    await cache.putThreadsSnapshot('cn:u1', 'active', orderAB);
+    const restored = await cache.getThreadsSnapshot('cn:u1', 'active');
+    expect(restored?.data.threads[0]?.runningActivityAt).toBeUndefined();
+    expect(restored?.data.threads[1]?.runningActivityAt).toBeUndefined();
+    expect(restored?.data.threads[0]?.updatedAt).toBe(1_000);
     cache.dispose();
   });
 });

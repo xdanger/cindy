@@ -4,6 +4,7 @@
 // Tier: unit
 import { describe, expect, it } from 'vitest';
 import { resolveWaitingOn } from './net/threadAggregator/normalize';
+import { attachOrcaWorkers } from './orca';
 import type { UnifiedThread } from './types';
 import {
   applyThreadFilterStorageEvent,
@@ -15,6 +16,7 @@ import {
   diffThreadFilters,
   filterThreads,
   getActiveFilterBadge,
+  getThreadRecencyTimestamp,
   GROUP_BY_PROJECT_STORAGE_KEY,
   groupThreadsByProject,
   listProjectFacets,
@@ -638,5 +640,150 @@ describe('groupThreadsByProject with a hand-set project order', () => {
         now: NOW + 60_000,
       }).map((t) => t.id),
     ).toEqual(['dev-a::s-2', 'dev-a::s-3']);
+  });
+
+  it('includes runningActivityAt for active running threads across 6h, 12h, 24h, and 72h boundaries while ignoring non-running or archived threads', () => {
+    const longRunning = inProject('dev-a::long-run', '/w/long', NOW - 10 * HOUR, {
+      running: true,
+      runningActivityAt: NOW - 60_000,
+    });
+    const newerIdle = inProject('dev-a::idle-recent', '/w/recent', NOW - 5 * 60_000, {
+      running: false,
+    });
+    const staleRunning = inProject('dev-a::stale-run', '/w/stale', NOW - 80 * HOUR, {
+      running: true,
+      runningActivityAt: NOW - 20 * HOUR,
+    });
+    const idleWithStaleField = inProject('dev-a::idle-old', '/w/old', NOW - 10 * HOUR, {
+      running: false,
+      runningActivityAt: NOW - 1_000,
+    });
+    const archivedWithField = inProject('dev-a::arch', '/w/arch', NOW - 10 * HOUR, {
+      status: 'archived',
+      running: true,
+      runningActivityAt: NOW - 1_000,
+    });
+
+    expect(getThreadRecencyTimestamp(longRunning)).toBe(NOW - 60_000);
+    expect(getThreadRecencyTimestamp(idleWithStaleField)).toBe(NOW - 10 * HOUR);
+    expect(getThreadRecencyTimestamp(archivedWithField)).toBe(NOW - 10 * HOUR);
+    expect(
+      getThreadRecencyTimestamp(
+        makeThread({ id: 'dev-a::older-progress', title: 'Older', running: true, updatedAt: NOW - 1_000, runningActivityAt: NOW - 10_000 }),
+      ),
+    ).toBe(NOW - 1_000);
+    expect(
+      getThreadRecencyTimestamp(
+        makeThread({ id: 'dev-a::bad-progress', title: 'Bad', running: true, updatedAt: NOW - 2_000, runningActivityAt: Number.NaN }),
+      ),
+    ).toBe(NOW - 2_000);
+
+    const pool = [newerIdle, longRunning, staleRunning, idleWithStaleField, archivedWithField];
+    expect(
+      filterThreads(pool, {
+        statusFilter: 'all',
+        filters: { ...DEFAULT_THREAD_FILTERS, timeRange: '6h' },
+        searchQuery: '',
+        now: NOW,
+      }).map((t) => t.id),
+    ).toEqual(['dev-a::long-run', 'dev-a::idle-recent']);
+
+    expect(
+      filterThreads(pool, {
+        statusFilter: 'all',
+        filters: { ...DEFAULT_THREAD_FILTERS, timeRange: '24h' },
+        searchQuery: '',
+        now: NOW,
+      }).map((t) => t.id),
+    ).toEqual(['dev-a::long-run', 'dev-a::idle-recent', 'dev-a::arch', 'dev-a::idle-old', 'dev-a::stale-run']);
+
+    expect(groupThreadsByProject([newerIdle, longRunning]).map((g) => g.label)).toEqual([
+      'long',
+      'recent',
+    ]);
+
+    const ranges: ReadonlyArray<readonly ['6h' | '12h' | '24h' | '72h', number]> = [
+      ['6h', 6 * HOUR],
+      ['12h', 12 * HOUR],
+      ['24h', 24 * HOUR],
+      ['72h', 72 * HOUR],
+    ];
+    for (const [timeRange, rangeMs] of ranges) {
+      const atBoundary = makeThread({
+        id: `dev-a::at-${timeRange}`,
+        title: `At ${timeRange}`,
+        running: true,
+        updatedAt: NOW - 96 * HOUR,
+        runningActivityAt: NOW - rangeMs,
+      });
+      const pastBoundary = makeThread({
+        id: `dev-a::past-${timeRange}`,
+        title: `Past ${timeRange}`,
+        running: true,
+        updatedAt: NOW - 96 * HOUR,
+        runningActivityAt: NOW - rangeMs - 1,
+      });
+      expect(
+        filterThreads([atBoundary, pastBoundary], {
+          statusFilter: 'all',
+          filters: { ...DEFAULT_THREAD_FILTERS, timeRange },
+          searchQuery: '',
+          now: NOW,
+        }).map((t) => t.id),
+      ).toEqual([`dev-a::at-${timeRange}`]);
+    }
+  });
+
+  it('folds active online Orca worker running progress into Lead recency and ignores offline running threads', () => {
+    const offlineRunning = inProject('dev-a::offline-run', '/w/offline', NOW - 10 * HOUR, {
+      executorOnline: false,
+      running: true,
+      runningActivityAt: NOW - 5_000,
+    });
+    expect(getThreadRecencyTimestamp(offlineRunning)).toBe(NOW - 10 * HOUR);
+
+    const idleLead = inProject('dev-a::lead-1', '/w/orca', NOW - 10 * HOUR, {
+      orcaRole: 'lead',
+      running: false,
+    });
+    const recentIdle = inProject('dev-a::recent-idle', '/w/recent', NOW - 5 * 60_000, {
+      running: false,
+    });
+    const activeWorker = inProject('dev-a::worker-1', '/w/orca', NOW - 9 * HOUR, {
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-1',
+      running: true,
+      runningActivityAt: NOW - 30_000,
+    });
+    const offlineWorker = inProject('dev-b::worker-2', '/w/orca', NOW - 9 * HOUR, {
+      executorId: 'dev-b',
+      executorOnline: false,
+      orcaRole: 'worker',
+      running: true,
+      runningActivityAt: NOW - 1_000,
+    });
+    const projectedLead = attachOrcaWorkers(idleLead, [activeWorker, offlineWorker]);
+    expect(projectedLead.updatedAt).toBe(NOW - 10 * HOUR);
+    expect(getThreadRecencyTimestamp(projectedLead)).toBe(NOW - 30_000);
+    expect(
+      filterThreads([recentIdle, projectedLead, offlineRunning], {
+        statusFilter: 'all',
+        filters: { ...DEFAULT_THREAD_FILTERS, timeRange: '6h' },
+        searchQuery: '',
+        now: NOW,
+      }).map((t) => t.id),
+    ).toEqual(['dev-a::lead-1', 'dev-a::recent-idle']);
+
+    const leadWithIdleWorkers = attachOrcaWorkers(idleLead, [
+      { ...activeWorker, running: false },
+      offlineWorker,
+    ]);
+    expect(getThreadRecencyTimestamp(leadWithIdleWorkers)).toBe(NOW - 10 * HOUR);
+
+    const archivedLeadWithRunningWorker = attachOrcaWorkers(
+      { ...idleLead, status: 'archived' },
+      [activeWorker],
+    );
+    expect(getThreadRecencyTimestamp(archivedLeadWithRunningWorker)).toBe(NOW - 10 * HOUR);
   });
 });

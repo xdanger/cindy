@@ -6,6 +6,7 @@ import {
   getCachedBuddies,
   getCachedSnapshot,
   syncCachedEntitiesOnlineState,
+  syncDirectoryRunnerConnectability,
 } from './state';
 import type {
   DirectorySnapshotInput,
@@ -190,6 +191,7 @@ export function buildSuspendInterruptedDirectoryResult(
     const isAbsentOffline = (id: string): boolean =>
       missingMeansOffline &&
       !ctx.controller.hasNewerOnlinePresence?.(id, preservedDirectory.presenceEpoch);
+    syncDirectoryRunnerConnectability(ctx, preservedById, isAbsentOffline);
     clearOfflineRunnerState(ctx, preservedById, isAbsentOffline);
     syncCachedEntitiesOnlineState(ctx, preservedById, isAbsentOffline);
   }
@@ -291,6 +293,7 @@ export function applyDirectoryToCache(
 ): Map<string, RunnerDevice> {
   const runnerById = new Map(runners.map((r) => [r.deviceId, r]));
   const isAbsentOffline = (): boolean => directoryComplete;
+  syncDirectoryRunnerConnectability(ctx, runnerById, isAbsentOffline);
   clearOfflineRunnerState(ctx, runnerById, isAbsentOffline);
   syncCachedEntitiesOnlineState(ctx, runnerById, isAbsentOffline);
   return runnerById;

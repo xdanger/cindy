@@ -6,6 +6,7 @@ import {
   comparePartnerActiveTasks,
   type PartnerTaskStatus,
 } from '@cindy/maker-shared/partner-workspace-tasks';
+import { compareThreadsByRecency, getThreadRecencyTimestamp } from '../threadFilters';
 import { makeThreadKey, parseThreadKey } from '../threadKey';
 import type { BuddyProfile, RunnerDevice, UnifiedThread } from '../types';
 
@@ -365,7 +366,7 @@ function toPartnerActiveTaskSortItem(thread: UnifiedThread) {
   return {
     status,
     unreadDone: Boolean(thread.unreadAttention && !thread.running && !thread.needsYou),
-    activityAtMs: thread.updatedAt || thread.createdAt || 0,
+    activityAtMs: getThreadRecencyTimestamp(thread),
   };
 }
 
@@ -387,7 +388,7 @@ export function sortBuddyThreads(
       );
       if (rankDiff !== 0) return rankDiff;
     }
-    return b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || a.id.localeCompare(b.id);
+    return compareThreadsByRecency(a, b);
   });
 }
 

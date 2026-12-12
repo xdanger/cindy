@@ -155,6 +155,7 @@ export type PendingCountKind = 'attention' | 'synthesized';
 
 export interface ActiveSessionMeta {
   running: boolean;
+  runningRecencyEligible: boolean;
   needsYou: boolean;
   unreadAttention: boolean;
   pendingCount: number;
@@ -175,6 +176,10 @@ export interface InFlightThreadActivity {
   deviceId: string;
   running?: boolean;
   runningSeq: number;
+  runningActivityAt?: number;
+  runningReceivedAtMs?: number;
+  progressCandidateAt?: number;
+  clearedRunningSeq: number;
   hasInteractionState: boolean;
   needsYou: boolean;
   pendingInteractionCount: number;
@@ -244,6 +249,9 @@ export interface ThreadAggregatorContext {
   readonly runnerMetaFreshUntil: Map<string, number>;
   readonly runnerMetaVersion: Map<string, number>;
   readonly lastConnectable: Map<string, boolean>;
+  readonly runnerPresenceEpoch: Map<string, number>;
+  readonly runnerSyncedPresenceEpoch: Map<string, number>;
+  readonly lastRunningProgressFingerprint: Map<string, string>;
   readonly runnerAliasesCache: Map<string, ParsedProjectAliases>;
   readonly runnerRecentWorkdirsCache: Map<string, string[]>;
   readonly liveSyncedStatuses: Set<string>;

@@ -11,6 +11,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { buildProjects, filterProjects, makeProjectId, projectDeviceId, PROJECT_ACTIVITY_DAYS } from './projects';
+import { getThreadRecencyTimestamp } from './threadFilters';
 import type { RunnerDevice, RunnerProjectCatalog, UnifiedThread } from './types';
 
 const DAY = 86_400_000;
@@ -228,5 +229,111 @@ describe('projects', () => {
     ]);
     // A device that is on but not open to remote control cannot be told to change anything.
     expect(projects[0]!.deviceOnline).toBe(false);
+  });
+
+  it('uses runningActivityAt for project lastActiveAt and intra-project thread ordering while retaining persisted activity days', () => {
+    const projects = buildProjects({
+      now: NOW,
+      runners: [runner('dev-mac')],
+      catalogs: new Map(),
+      threads: [
+        thread('t-old-run', {
+          projectDir: '/work/app',
+          running: true,
+          createdAt: NOW - 5 * DAY,
+          updatedAt: NOW - 3 * DAY,
+          runningActivityAt: NOW - 60_000,
+        }),
+        thread('t-idle', {
+          projectDir: '/work/app',
+          running: false,
+          createdAt: NOW - 2 * DAY,
+          updatedAt: NOW - DAY,
+        }),
+      ],
+    });
+    expect(projects[0]?.lastActiveAt).toBe(NOW - 60_000);
+    expect(projects[0]?.threads.map((item) => item.sessionId)).toEqual(['t-old-run', 't-idle']);
+    expect(projects[0]?.activity.slice(-6)).toEqual([1, 0, 1, 1, 1, 1]);
+  });
+
+  it('includes bound online Orca worker running progress in buildProjects while preserving counts and worker exclusion', () => {
+    const projects = buildProjects({
+      now: NOW,
+      runners: [runner('dev-mac'), runner('dev-remote')],
+      catalogs: new Map(),
+      threads: [
+        thread('lead-1', {
+          projectDir: '/work/app',
+          orcaRole: 'lead',
+          running: false,
+          createdAt: NOW - 5 * DAY,
+          updatedAt: NOW - 3 * DAY,
+        }),
+        thread('worker-local', {
+          projectDir: '/work/app',
+          orcaRole: 'worker',
+          orcaLeadSessionId: 'lead-1',
+          running: true,
+          createdAt: NOW - 4 * DAY,
+          updatedAt: NOW - 3 * DAY,
+          runningActivityAt: NOW - 60_000,
+        }),
+        thread('worker-offline', {
+          id: 'dev-remote::worker-offline',
+          executorId: 'dev-remote',
+          executorOnline: false,
+          projectDir: '/work/remote-app',
+          orcaRemoteLead: { leadDeviceId: 'dev-mac', leadSessionId: 'lead-1', workerLabel: 'w-off', releasedAt: null },
+          running: true,
+          createdAt: NOW - 4 * DAY,
+          updatedAt: NOW - 3 * DAY,
+          runningActivityAt: NOW - 1_000,
+        }),
+        thread('t-idle', {
+          projectDir: '/work/app',
+          running: false,
+          createdAt: NOW - 2 * DAY,
+          updatedAt: NOW - DAY,
+        }),
+      ],
+    });
+    const app = projects.find((project) => project.dir === '/work/app');
+    expect(app).toBeDefined();
+    expect(app?.threads.map((item) => item.sessionId)).toEqual(['lead-1', 't-idle']);
+    expect(app?.runningCount).toBe(0);
+    expect(app?.lastActiveAt).toBe(NOW - 60_000);
+    expect(app?.threads[0]?.updatedAt).toBe(NOW - 3 * DAY);
+    expect(getThreadRecencyTimestamp(app!.threads[0]!)).toBe(NOW - 60_000);
+    expect(app?.activity.slice(-6)).toEqual([1, 0, 1, 1, 1, 1]);
+
+    const withRemoteOnline = buildProjects({
+      now: NOW,
+      runners: [runner('dev-mac'), runner('dev-remote')],
+      catalogs: new Map(),
+      threads: [
+        thread('lead-1', {
+          projectDir: '/work/app',
+          orcaRole: 'lead',
+          running: false,
+          createdAt: NOW - 5 * DAY,
+          updatedAt: NOW - 3 * DAY,
+        }),
+        thread('worker-remote', {
+          id: 'dev-remote::worker-remote',
+          executorId: 'dev-remote',
+          executorOnline: true,
+          projectDir: '/work/remote-app',
+          orcaRemoteLead: { leadDeviceId: 'dev-mac', leadSessionId: 'lead-1', workerLabel: 'w-on', releasedAt: null },
+          running: true,
+          createdAt: NOW - 4 * DAY,
+          updatedAt: NOW - 3 * DAY,
+          runningActivityAt: NOW - 10_000,
+        }),
+      ],
+    });
+    const appWithRemote = withRemoteOnline.find((project) => project.dir === '/work/app');
+    expect(appWithRemote?.lastActiveAt).toBe(NOW - 10_000);
+    expect(getThreadRecencyTimestamp(appWithRemote!.threads[0]!)).toBe(NOW - 10_000);
   });
 });

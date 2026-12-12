@@ -63,8 +63,9 @@ export function hydrateFromCache(
       continue;
     }
     if (ctx.liveTouchedThreads.has(thread.id) || ctx.cache.has(thread.id)) continue;
+    const { runningActivityAt: _runningActivityAt, ...persistedThread } = thread;
     ctx.cache.set(thread.id, {
-      ...thread,
+      ...persistedThread,
       executorOnline: false,
       running: false,
       needsYou: false,
@@ -203,6 +204,24 @@ export function expireBackoffCooldownForErrorCode(
   return expired;
 }
 
+export function invalidateRunningProgressBaseline(
+  ctx: ThreadAggregatorContext,
+  deviceId?: string,
+): void {
+  if (deviceId) {
+    ctx.runnerSyncedPresenceEpoch.delete(deviceId);
+    const keyPrefix = `${deviceId}::`;
+    for (const key of ctx.lastRunningProgressFingerprint.keys()) {
+      if (key.startsWith(keyPrefix)) {
+        ctx.lastRunningProgressFingerprint.delete(key);
+      }
+    }
+    return;
+  }
+  ctx.runnerSyncedPresenceEpoch.clear();
+  ctx.lastRunningProgressFingerprint.clear();
+}
+
 export function markExecutorOnline(
   ctx: ThreadAggregatorContext,
   deviceId: string,
@@ -212,16 +231,36 @@ export function markExecutorOnline(
   const prevOnline = ctx.lastConnectable.get(deviceId);
   ctx.lastConnectable.set(deviceId, online);
   if (!online || opts?.becameConnectable === true || (prevOnline === false && online)) {
+    ctx.runnerPresenceEpoch.set(deviceId, (ctx.runnerPresenceEpoch.get(deviceId) ?? 0) + 1);
     ctx.runnerBackoff.delete(deviceId);
     invalidateRunnerMeta(ctx, deviceId);
     clearLivePatchesForRunner(ctx, deviceId);
     clearLiveInteractionsForRunner(ctx, deviceId);
     clearInFlightThreadActivityForRunner(ctx, deviceId);
+    if (!online) {
+      ctx.runnerSyncedPresenceEpoch.delete(deviceId);
+    }
+    const keyPrefix = `${deviceId}::`;
+    for (const key of ctx.lastRunningProgressFingerprint.keys()) {
+      if (key.startsWith(keyPrefix)) {
+        ctx.lastRunningProgressFingerprint.delete(key);
+      }
+    }
   }
-  for (const thread of ctx.cache.values()) {
-    if (thread.executorId === deviceId) {
-      thread.executorOnline = online;
-      if (!online) thread.running = false;
+  for (const [key, thread] of ctx.cache.entries()) {
+    if (thread.executorId !== deviceId) continue;
+    if (!online) {
+      const { runningActivityAt: _runningActivityAt, ...rest } = thread;
+      ctx.cache.set(key, {
+        ...rest,
+        executorOnline: false,
+        running: false,
+      });
+    } else if (!thread.executorOnline) {
+      ctx.cache.set(key, {
+        ...thread,
+        executorOnline: true,
+      });
     }
   }
   for (const buddy of ctx.buddyCache.values()) {
@@ -251,6 +290,7 @@ export function renameRunner(ctx: ThreadAggregatorContext, deviceId: string, nam
 }
 
 export function removeRunner(ctx: ThreadAggregatorContext, deviceId: string): void {
+  ctx.runnerPresenceEpoch.set(deviceId, (ctx.runnerPresenceEpoch.get(deviceId) ?? 0) + 1);
   if (ctx.lastDirectorySnapshot) {
     ctx.lastDirectorySnapshot.runners = ctx.lastDirectorySnapshot.runners.filter(
       (runner) => runner.deviceId !== deviceId,
@@ -273,6 +313,7 @@ export function removeRunner(ctx: ThreadAggregatorContext, deviceId: string): vo
     ctx.runnerMetaFreshUntil,
     ctx.runnerMetaVersion,
     ctx.lastConnectable,
+    ctx.runnerSyncedPresenceEpoch,
     ctx.runnerAliasesCache,
     ctx.runnerRecentWorkdirsCache,
     ctx.runnerMaxSyncedLimit,
@@ -375,6 +416,10 @@ export function applyLocalThreadPatch(
   if (!thread) return null;
   if (patch.status === 'active' || patch.status === 'archived') {
     thread.status = patch.status;
+    if (patch.status === 'archived') {
+      delete thread.runningActivityAt;
+      ctx.lastRunningProgressFingerprint.delete(threadId);
+    }
   }
   if (liveFields.title !== undefined) {
     thread.title = liveFields.title;

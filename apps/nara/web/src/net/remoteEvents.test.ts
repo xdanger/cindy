@@ -102,13 +102,21 @@ describe('remoteEvents', () => {
     const activity = readRemotePush({
       deviceId: 'dev-1',
       channel: 'local-db:sessions:activity',
-      payload: { sessionId: 's-1', phase: 'waiting_approval', attention: true, compactDetail: ' Approve ', completionToken: ' tok ' },
+      payload: {
+        sessionId: 's-1',
+        phase: 'waiting_approval',
+        attention: true,
+        workingPhase: ' tool ',
+        compactDetail: ' Approve ',
+        completionToken: ' tok ',
+      },
       orcaWorkerActivityHost: true,
     });
     expect(activity).toMatchObject({
       kind: 'session-activity',
       classified: 'interaction',
       attention: true,
+      workingPhase: 'tool',
       compactDetail: 'Approve',
       completionToken: 'tok',
       lastActivityAtMs: undefined,
@@ -126,6 +134,7 @@ describe('remoteEvents', () => {
       kind: 'session-activity',
       classified: 'error',
       attention: true,
+      workingPhase: '',
       lastActivityAtMs: 1_700_000_000_000,
     });
 

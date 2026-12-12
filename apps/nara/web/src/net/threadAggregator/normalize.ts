@@ -129,6 +129,19 @@ export function readPositiveTimeMs(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
+export function resolveNextRunningActivityAt(
+  thread: Pick<UnifiedThread, 'executorOnline' | 'status' | 'running' | 'runningActivityAt'>,
+  nextRunning: boolean,
+  incomingLastActivityAtMs: number | undefined,
+  fallbackNowMs?: number,
+): number | undefined {
+  if (!thread.executorOnline || thread.status === 'archived' || !nextRunning) return undefined;
+  const incoming = readPositiveTimeMs(incomingLastActivityAtMs) ?? readPositiveTimeMs(fallbackNowMs);
+  const existing = thread.running ? readPositiveTimeMs(thread.runningActivityAt) : undefined;
+  if (incoming !== undefined && existing !== undefined) return Math.max(existing, incoming);
+  return incoming ?? existing;
+}
+
 export function isExemptErrorAttentionThread(
   thread: Pick<UnifiedThread, 'isBuddyThread' | 'companionId' | 'source'>,
 ): boolean {

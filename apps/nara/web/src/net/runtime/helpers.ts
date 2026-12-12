@@ -20,6 +20,7 @@ import type { NaraLocalCache } from '../localCache';
 import type { TabConnectionLeader } from '../tabLeader';
 import type { PendingThreadCreation } from '../../pendingThreadCreation';
 import type { SlashCommandRange } from '../../slashCommands';
+import { compareThreadsByRecency } from '../../threadFilters';
 import type {
   AppStateResponse,
   RawMessage,
@@ -429,8 +430,15 @@ export function computeThreadsSnapshotFingerprint(data: ThreadsResponse): string
     linked: r.linked,
     isSelf: r.isSelf,
   }));
+  const stableThreads = data.threads
+    .map((thread) => {
+      if (thread.runningActivityAt === undefined) return thread;
+      const { runningActivityAt: _runningActivityAt, ...persisted } = thread;
+      return persisted;
+    })
+    .sort(compareThreadsByRecency);
   return JSON.stringify({
-    threads: data.threads,
+    threads: stableThreads,
     buddies: data.buddies ?? [],
     counts: data.counts,
     runners: stableRunners,

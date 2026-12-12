@@ -385,6 +385,40 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
               };
             }
           }
+        } else if (push.kind === 'session-activity' && push.classified === 'running') {
+          const raw =
+            ev.data && typeof ev.data === 'object' ? (ev.data as Record<string, unknown>) : null;
+          const rawPayload =
+            raw?.payload && typeof raw.payload === 'object'
+              ? (raw.payload as Record<string, unknown>)
+              : null;
+          if (raw && rawPayload) {
+            const cachedThread = runtime.aggregator.getCachedThread(push.threadId);
+            const resolvedRunningAt = cachedThread?.runningActivityAt;
+            if (resolvedRunningAt !== undefined && push.lastActivityAtMs !== resolvedRunningAt) {
+              outboundEvent = {
+                ...ev,
+                data: {
+                  ...raw,
+                  payload: { ...rawPayload, lastActivityAtMs: resolvedRunningAt },
+                },
+              };
+            } else if (
+              cachedThread !== undefined &&
+              resolvedRunningAt === undefined &&
+              'lastActivityAtMs' in rawPayload
+            ) {
+              const nextPayload = { ...rawPayload };
+              delete nextPayload.lastActivityAtMs;
+              outboundEvent = {
+                ...ev,
+                data: {
+                  ...raw,
+                  payload: nextPayload,
+                },
+              };
+            }
+          }
         }
         runtime.applyRemotePushToLocalCache(push, changed);
         runtime.deviceConfigs.handleRemotePush(push);
@@ -410,6 +444,18 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
         if (liveSnap) {
           runtime.emitLocal({ type: 'thread-live-state', data: liveSnap });
         }
+      }
+    } else if (ev.type === 'devices' && ev.data && typeof ev.data === 'object') {
+      const snap = ev.data as {
+        runners?: import('../../types').RunnerDevice[];
+        directoryConfirmed?: boolean;
+        directoryComplete?: boolean;
+      };
+      if (Array.isArray(snap.runners) && snap.directoryConfirmed !== false) {
+        runtime.aggregator.applyDirectoryRunners?.(
+          snap.runners,
+          snap.directoryComplete !== false,
+        );
       }
     } else if (ev.type === 'presence' && ev.data && typeof ev.data === 'object') {
       const snap = ev.data as {
@@ -455,6 +501,7 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
       const closedDeviceId = (ev.data as { deviceId?: unknown }).deviceId;
       if (typeof closedDeviceId === 'string' && closedDeviceId) {
         runtime.clearConfirmedSubscriptionsForDevice(closedDeviceId);
+        runtime.aggregator.invalidateRunningProgressBaseline?.(closedDeviceId);
         runtime.deviceConfigs.handleLinkClosed(closedDeviceId);
         runtime.invalidateUsageProviderList(closedDeviceId);
         runtime.clearValidatedAnchorsForDevice(closedDeviceId);
@@ -472,6 +519,7 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
       const nextStatus = (ev.data as { status?: string }).status;
       if (nextStatus !== 'online') {
         runtime.confirmedThreadSubscriptions.clear();
+        runtime.aggregator.invalidateRunningProgressBaseline?.();
         runtime.dropLiveGenerations();
         if (runtime.cachedRunners.some((r) => r.rttMs !== null)) {
           runtime.cachedRunners = runtime.cachedRunners.map((r) =>
