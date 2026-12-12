@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { GHOST_CARD_PENDING_LEGACY_MS } from '@cindy/maker-shared/ghost-card-action';
 import {
   GHOST_RESOURCE_RETRY_DELAYS_MS,
@@ -22,7 +23,9 @@ import {
   useGhostCardDisplayRecords,
 } from '../../ghostCards/ghostCardRegistry';
 import { I18nProvider } from '../../i18n';
+import { BuddyLookupContext } from '../../messageLinks';
 import { api } from '../../api';
+import { NaraLinkNavigationProvider } from '../NaraLink';
 import * as runnerCatalogModule from '../../useRunnerModelCatalog';
 import { GhostCardPolledModelPicker } from './GhostCardPopovers';
 import { GhostToolCard } from './GhostToolCard';
@@ -3374,5 +3377,515 @@ describe('PluginCardActions lifecycle and badges', () => {
       mount(<div />);
       clearGhostCardCache();
     }
+  });
+
+  it('resolves cross-device and bare session links without external icon or RPC in generic and structured cards', () => {
+    const invokeSpy = vi.spyOn(api, 'remoteResourceInvoke');
+    const onNavigate = vi.fn();
+
+    mount(
+      <NaraLinkNavigationProvider onNavigate={onNavigate}>
+        <PluginCardActions
+          data={{
+            pluginId: 'github',
+            revision: 'rev-1',
+            items: [
+              {
+                id: 'link:remote',
+                label: 'Open remote follow-up',
+                url: 'cindy://session/remote-task?device=studio',
+                disabled: false,
+              },
+              {
+                id: 'link:local',
+                label: 'Open local follow-up',
+                url: 'cindy://session/local-task',
+                disabled: false,
+              },
+            ],
+          }}
+          deviceId="macbook"
+          sessionId="sess-1"
+          callId="call-generic-links"
+          online
+          visible
+          fallbackText="#18176 PR"
+        />
+      </NaraLinkNavigationProvider>,
+    );
+
+    const genericLinks = [...container!.querySelectorAll<HTMLAnchorElement>('a.nara-gcard-btn')];
+    expect(genericLinks).toHaveLength(2);
+    expect(genericLinks[0]?.getAttribute('href')).toBe('/threads/studio/remote-task');
+    expect(genericLinks[0]?.getAttribute('target')).toBeNull();
+    expect(genericLinks[0]?.querySelector('svg')).toBeNull();
+    expect(genericLinks[1]?.getAttribute('href')).toBe('/threads/macbook/local-task');
+    expect(genericLinks[1]?.getAttribute('target')).toBeNull();
+    expect(genericLinks[1]?.querySelector('svg')).toBeNull();
+
+    act(() => {
+      genericLinks[0]!.click();
+    });
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(invokeSpy).not.toHaveBeenCalled();
+
+    mount(
+      <NaraLinkNavigationProvider onNavigate={onNavigate}>
+        <PluginCardActions
+          data={{
+            pluginId: 'github',
+            revision: 'rev-2',
+            items: [
+              {
+                id: 'link:row-remote',
+                label: 'Remote worker',
+                url: 'cindy://session/remote-task?device=studio',
+                disabled: false,
+                zone: 'details',
+              },
+              {
+                id: 'link:row-local',
+                label: 'Local worker',
+                url: 'cindy://session/local-task',
+                disabled: false,
+                zone: 'details',
+              },
+            ],
+            structured: {
+              status: 'success',
+              details: [
+                { row: { level: 1, lines: ['Remote worker'], action: 'link:row-remote' } },
+                { row: { level: 1, lines: ['Local worker'], action: 'link:row-local' } },
+              ],
+            },
+          }}
+          deviceId="macbook"
+          sessionId="sess-1"
+          callId="call-struct-links"
+          online
+          visible
+          fallbackText="Workflow"
+        />
+      </NaraLinkNavigationProvider>,
+    );
+
+    const rowLinks = [...container!.querySelectorAll<HTMLAnchorElement>('a.nara-gcard-row-link')];
+    expect(rowLinks).toHaveLength(2);
+    expect(rowLinks[0]?.getAttribute('href')).toBe('/threads/studio/remote-task');
+    expect(rowLinks[0]?.getAttribute('target')).toBeNull();
+    expect(rowLinks[0]?.querySelector('svg.lucide-external-link')).toBeNull();
+    expect(rowLinks[0]?.querySelector('.nara-gcard-row-chevron')).not.toBeNull();
+    expect(rowLinks[1]?.getAttribute('href')).toBe('/threads/macbook/local-task');
+    expect(rowLinks[1]?.getAttribute('target')).toBeNull();
+    expect(invokeSpy).not.toHaveBeenCalled();
+  });
+
+  it('disables invalid card session links without falling through to raw cindy hrefs or remote RPC', () => {
+    const invokeSpy = vi.spyOn(api, 'remoteResourceInvoke');
+    const hostPeer = sharedTaskHostPeer('st-1', 'macbook');
+    const invalidUrls = [
+      ['local-reserved', 'cindy://session/remote-task?device=local'],
+      ['scoped-device', `cindy://session/remote-task?device=${hostPeer}`],
+      ['extra-query', 'cindy://session/remote-task?run=1'],
+      ['extra-query-with-device', 'cindy://session/remote-task?device=studio&run=1'],
+    ] as const;
+
+    mount(
+      <PluginCardActions
+        data={{
+          pluginId: 'github',
+          revision: 'rev-1',
+          items: invalidUrls.map(([id, url]) => ({
+            id: `link:${id}`,
+            label: id,
+            url,
+            disabled: false,
+          })),
+        }}
+        deviceId="macbook"
+        sessionId="sess-1"
+        callId="call-invalid-generic"
+        online
+        visible
+        fallbackText="Invalid links"
+      />,
+    );
+
+    expect(container!.querySelectorAll('a')).toHaveLength(0);
+    const buttons = [...container!.querySelectorAll<HTMLButtonElement>('button.nara-gcard-btn')];
+    expect(buttons).toHaveLength(invalidUrls.length);
+    for (const button of buttons) {
+      expect(button.disabled).toBe(true);
+      act(() => {
+        button.click();
+      });
+    }
+    expect(invokeSpy).not.toHaveBeenCalled();
+
+    mount(
+      <PluginCardActions
+        data={{
+          pluginId: 'github',
+          revision: 'rev-2',
+          items: invalidUrls.map(([id, url]) => ({
+            id: `link:${id}`,
+            label: id,
+            url,
+            disabled: false,
+            zone: 'details',
+          })),
+          structured: {
+            status: 'success',
+            details: invalidUrls.map(([id]) => ({
+              row: { level: 1, lines: [id], action: `link:${id}` },
+            })),
+          },
+        }}
+        deviceId="macbook"
+        sessionId="sess-1"
+        callId="call-invalid-struct"
+        online
+        visible
+        fallbackText="Invalid rows"
+      />,
+    );
+
+    expect(container!.querySelectorAll('a')).toHaveLength(0);
+    const staticRows = [
+      ...container!.querySelectorAll<HTMLElement>('.nara-gcard-row-static.is-disabled'),
+    ];
+    expect(staticRows).toHaveLength(invalidUrls.length);
+    for (const row of staticRows) {
+      expect(row.getAttribute('aria-disabled')).toBe('true');
+      expect(row.querySelector('.nara-gcard-row-chevron')).toBeNull();
+    }
+    expect(invokeSpy).not.toHaveBeenCalled();
+  });
+
+  it('guards bare links and task intents on scoped peers while still resolving explicit target devices', async () => {
+    vi.useFakeTimers();
+    const hostPeer = sharedTaskHostPeer('st-1', 'macbook');
+    const onNavigate = vi.fn();
+    const onToast = vi.fn();
+    const acked: string[] = [];
+    const viewerBuddy = {
+      id: 'viewer-mac::tap',
+      botId: 'tap',
+      executorId: 'viewer-mac',
+      executorName: 'Viewer Mac',
+      executorOnline: true,
+      name: 'Tap',
+      description: null,
+      avatar: null,
+      avatarColor: null,
+      status: 'active',
+      canonicalSessionId: 'local-task',
+      canonicalThreadId: 'viewer-mac::local-task',
+      sessionIds: ['local-task'],
+      lastActivityAt: 200,
+      running: false,
+      needsYou: false,
+    };
+
+    const invokeSpy = vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_d, req) => {
+      if (req.actionId === 'open-interaction') {
+        return { effects: [], result: { pageId: 'page-scoped' } };
+      }
+      if (req.actionId === 'poll') {
+        return {
+          effects: [],
+          result: {
+            events: [],
+            notifications: [],
+            confirms: [],
+            intents: [
+              {
+                id: 'int-task-scoped',
+                pluginId: 'github',
+                ghostName: 'GitHub',
+                kind: 'task',
+                taskId: 'local-task',
+              },
+            ],
+          },
+        };
+      }
+      if (req.actionId === 'intent:ack') {
+        acked.push((req.input as { intentId?: string }).intentId ?? '');
+      }
+      return { effects: [] };
+    });
+
+    mount(
+      <BuddyLookupContext.Provider value={[viewerBuddy]}>
+        <NaraLinkNavigationProvider onNavigate={onNavigate}>
+          <PluginCardActions
+            data={{
+              pluginId: 'github',
+              revision: 'rev-1',
+              items: [
+                {
+                  id: 'link:bare',
+                  label: 'Host local task',
+                  url: 'cindy://session/local-task',
+                  disabled: false,
+                  zone: 'details',
+                },
+                {
+                  id: 'link:explicit',
+                  label: 'Explicit studio task',
+                  url: 'cindy://session/remote-task?device=studio',
+                  disabled: false,
+                  zone: 'details',
+                },
+                {
+                  id: 'act:open-task',
+                  label: 'Open via intent',
+                  disabled: false,
+                },
+              ],
+              structured: {
+                status: 'success',
+                details: [
+                  { row: { level: 1, lines: ['Host local task'], action: 'link:bare' } },
+                  { row: { level: 1, lines: ['Explicit studio task'], action: 'link:explicit' } },
+                ],
+              },
+            }}
+            deviceId={hostPeer}
+            sessionId="sess-shared"
+            callId="call-scoped"
+            online
+            visible
+            fallbackText="Shared card"
+            onToast={onToast}
+          />
+        </NaraLinkNavigationProvider>
+      </BuddyLookupContext.Provider>,
+    );
+
+    const disabledBareRow = container!.querySelector<HTMLElement>(
+      '.nara-gcard-row-static.is-disabled',
+    );
+    expect(disabledBareRow?.textContent).toContain('Host local task');
+    expect(disabledBareRow?.getAttribute('aria-disabled')).toBe('true');
+    expect(disabledBareRow?.querySelector('.nara-gcard-row-chevron')).toBeNull();
+
+    const explicitLink = container!.querySelector<HTMLAnchorElement>('a.nara-gcard-row-link');
+    expect(explicitLink?.textContent).toContain('Explicit studio task');
+    expect(explicitLink?.getAttribute('href')).toBe('/threads/studio/remote-task');
+
+    const intentBtn = container!.querySelector<HTMLButtonElement>('button.nara-gcard-btn')!;
+    expect(intentBtn.textContent).toContain('Open via intent');
+    await act(async () => {
+      intentBtn.click();
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(acked.filter((id) => id === 'int-task-scoped')).toHaveLength(1);
+    expect(onToast).toHaveBeenCalledWith('Available in desktop app', 'info');
+    expect(
+      invokeSpy.mock.calls.filter(
+        ([, req]) => req.collectionId === 'plugin-results' && req.actionId === 'link:bare',
+      ),
+    ).toHaveLength(0);
+
+    mount(
+      <BuddyLookupContext.Provider value={[viewerBuddy]}>
+        <NaraLinkNavigationProvider onNavigate={onNavigate}>
+          <PluginCardActions
+            data={{
+              pluginId: 'github',
+              revision: 'rev-2',
+              items: [
+                {
+                  id: 'link:bare-generic',
+                  label: 'Host local button',
+                  url: 'cindy://session/local-task',
+                  disabled: false,
+                },
+                {
+                  id: 'link:explicit-generic',
+                  label: 'Explicit studio button',
+                  url: 'cindy://session/remote-task?device=studio',
+                  disabled: false,
+                },
+              ],
+            }}
+            deviceId={hostPeer}
+            sessionId="sess-shared"
+            callId="call-scoped-generic"
+            online
+            visible
+            fallbackText="Shared generic card"
+          />
+        </NaraLinkNavigationProvider>
+      </BuddyLookupContext.Provider>,
+    );
+
+    const genericDisabled = container!.querySelector<HTMLButtonElement>('button.nara-gcard-btn');
+    expect(genericDisabled?.textContent).toContain('Host local button');
+    expect(genericDisabled?.disabled).toBe(true);
+    const genericExplicit = container!.querySelector<HTMLAnchorElement>('a.nara-gcard-btn');
+    expect(genericExplicit?.textContent).toContain('Explicit studio button');
+    expect(genericExplicit?.getAttribute('href')).toBe('/threads/studio/remote-task');
+    expect(genericExplicit?.getAttribute('target')).toBeNull();
+  });
+
+  it('acknowledges task intents once when navigating or falling back to desktop toast', async () => {
+    vi.useFakeTimers();
+    const onNavigate = vi.fn();
+    const onToast = vi.fn();
+    const acked: string[] = [];
+
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_d, req) => {
+      if (req.actionId === 'open-interaction') {
+        return { effects: [], result: { pageId: 'page-task-intent' } };
+      }
+      if (req.actionId === 'poll') {
+        return {
+          effects: [],
+          result: {
+            events: [],
+            notifications: [],
+            confirms: [],
+            intents: [
+              {
+                id: 'int-task-ok',
+                pluginId: 'github',
+                ghostName: 'GitHub',
+                kind: 'task',
+                taskId: 'sess-next',
+              },
+            ],
+          },
+        };
+      }
+      if (req.actionId === 'intent:ack') {
+        acked.push((req.input as { intentId?: string }).intentId ?? '');
+      }
+      return { effects: [] };
+    });
+
+    mount(
+      <NaraLinkNavigationProvider onNavigate={onNavigate}>
+        <PluginCardActions
+          data={{
+            pluginId: 'github',
+            revision: 'rev-1',
+            items: [{ id: 'act:go', label: 'Open task', disabled: false }],
+          }}
+          deviceId="macbook"
+          sessionId="sess-1"
+          callId="call-intent-nav"
+          online
+          visible
+          fallbackText="Task intent"
+          onToast={onToast}
+        />
+      </NaraLinkNavigationProvider>,
+    );
+
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button.nara-gcard-btn')!.click();
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(acked.filter((id) => id === 'int-task-ok')).toHaveLength(1);
+    expect(onToast).not.toHaveBeenCalled();
+
+    acked.length = 0;
+    mount(
+      <PluginCardActions
+        data={{
+          pluginId: 'github',
+          revision: 'rev-2',
+          items: [{ id: 'act:go', label: 'Open task', disabled: false }],
+        }}
+        deviceId="macbook"
+        sessionId="sess-1"
+        callId="call-intent-fallback"
+        online
+        visible
+        fallbackText="Task intent fallback"
+        onToast={onToast}
+      />,
+    );
+
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button.nara-gcard-btn')!.click();
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(acked.filter((id) => id === 'int-task-ok')).toHaveLength(1);
+    expect(onToast).toHaveBeenCalledWith('Available in desktop app', 'info');
+  });
+
+  it('keeps URL-backed session links out of segmented action groups when IDs share a prefix', () => {
+    const invokeSpy = vi.spyOn(api, 'remoteResourceInvoke');
+    const onNavigate = vi.fn();
+
+    mount(
+      <NaraLinkNavigationProvider onNavigate={onNavigate}>
+        <PluginCardActions
+          data={{
+            pluginId: 'github',
+            revision: 'rev-1',
+            items: [
+              {
+                id: 'link:current',
+                label: 'Current',
+                selected: true,
+                disabled: false,
+                zone: 'details',
+              },
+              {
+                id: 'link:1',
+                label: 'Open remote follow-up',
+                url: 'cindy://session/remote-task?device=studio',
+                disabled: false,
+                zone: 'details',
+              },
+              {
+                id: 'link:2',
+                label: 'Invalid local link',
+                url: 'cindy://session/bad?device=local',
+                disabled: false,
+                zone: 'details',
+              },
+            ],
+            structured: {
+              status: 'success',
+              details: [
+                { action: 'link:current' },
+                { action: 'link:1' },
+                { action: 'link:2' },
+              ],
+            },
+          }}
+          deviceId="macbook"
+          sessionId="sess-1"
+          callId="call-segment-link"
+          online
+          visible
+          fallbackText="Grouped links"
+        />
+      </NaraLinkNavigationProvider>,
+    );
+
+    expect(container!.querySelector('.nara-gcard-segmented')).toBeNull();
+    const remoteLink = container!.querySelector<HTMLAnchorElement>('a.nara-gcard-btn');
+    expect(remoteLink?.textContent).toContain('Open remote follow-up');
+    expect(remoteLink?.getAttribute('href')).toBe('/threads/studio/remote-task');
+    expect(remoteLink?.getAttribute('target')).toBeNull();
+    act(() => {
+      remoteLink!.click();
+    });
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+
+    const buttons = [...container!.querySelectorAll<HTMLButtonElement>('button.nara-gcard-btn')];
+    const invalidBtn = buttons.find((b) => b.textContent?.includes('Invalid local link'));
+    expect(invalidBtn?.disabled).toBe(true);
+    expect(invokeSpy).not.toHaveBeenCalled();
   });
 });
