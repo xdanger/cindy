@@ -576,6 +576,7 @@ const ja: MessageCatalog = {
   'thread.activity.summary.separator': '、',
   'thread.activity.loadingDetails': '詳細を読み込み中…',
   'thread.activity.loadDetailsFailed': '詳細の読み込みに失敗しました',
+  'thread.activity.noDetails': '詳細なし',
   'thread.activity.retry': '再試行',
   'thread.activity.fileCountOne': '1 件のファイル',
   'thread.activity.fileCountMany': '{count} 件のファイル',

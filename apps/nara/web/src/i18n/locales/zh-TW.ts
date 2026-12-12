@@ -576,6 +576,7 @@ const zhTW: MessageCatalog = {
   'thread.activity.summary.separator': '，',
   'thread.activity.loadingDetails': '正在載入詳情…',
   'thread.activity.loadDetailsFailed': '載入詳情失敗',
+  'thread.activity.noDetails': '暫無詳情',
   'thread.activity.retry': '重試',
   'thread.activity.fileCountOne': '1 個檔案',
   'thread.activity.fileCountMany': '{count} 個檔案',

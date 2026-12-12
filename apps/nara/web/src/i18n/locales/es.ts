@@ -576,6 +576,7 @@ const es: MessageCatalog = {
   'thread.activity.summary.separator': ', ',
   'thread.activity.loadingDetails': 'Cargando detalles…',
   'thread.activity.loadDetailsFailed': 'Error al cargar los detalles',
+  'thread.activity.noDetails': 'Sin detalles',
   'thread.activity.retry': 'Reintentar',
   'thread.activity.fileCountOne': '1 archivo',
   'thread.activity.fileCountMany': '{count} archivos',

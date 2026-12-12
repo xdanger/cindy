@@ -576,6 +576,7 @@ const ko: MessageCatalog = {
   'thread.activity.summary.separator': ', ',
   'thread.activity.loadingDetails': '세부 정보 불러오는 중…',
   'thread.activity.loadDetailsFailed': '세부 정보를 불러오지 못했습니다',
+  'thread.activity.noDetails': '세부 정보 없음',
   'thread.activity.retry': '다시 시도',
   'thread.activity.fileCountOne': '파일 1개',
   'thread.activity.fileCountMany': '파일 {count}개',

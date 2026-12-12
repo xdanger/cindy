@@ -587,6 +587,15 @@ button.nara-activity-file:disabled .nara-activity-file-name {
   word-break: break-word;
 }
 
+.nara-activity-detail .nara-activity-status-row {
+  display: flex;
+  padding: 0;
+}
+
+.nara-activity-detail.prose .nara-activity-status-row {
+  margin-top: 8px;
+}
+
 /* Work fold. A turn's process as one line: how long it took, then the rhythm of its steps as
    ticks. Each child folds on its own grid track, so a phase that finishes mid-run closes into the
    line while the phase after it stays in view. */

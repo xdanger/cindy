@@ -576,6 +576,7 @@ const ptPT: MessageCatalog = {
   'thread.activity.summary.separator': ', ',
   'thread.activity.loadingDetails': 'A carregar detalhes…',
   'thread.activity.loadDetailsFailed': 'Falha ao carregar os detalhes',
+  'thread.activity.noDetails': 'Sem detalhes',
   'thread.activity.retry': 'Tentar novamente',
   'thread.activity.fileCountOne': '1 ficheiro',
   'thread.activity.fileCountMany': '{count} ficheiros',
