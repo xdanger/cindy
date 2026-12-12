@@ -1,4 +1,4 @@
-import { categorizeAttachment } from '../../attachments';
+import { categorizeAttachment, extractFileExt } from '../../attachments';
 import { resolveDesktopMediaTarget, type DesktopMediaContext } from '../../desktopMedia';
 import { resolveLinkedFilePreviewTarget, type FilePreviewTarget } from '../../filePreview';
 import type { TranscriptToolMedia } from '../../transcriptModel';
@@ -100,6 +100,7 @@ export function ToolMediaStrip({
               return null;
             }
             const fileName = item.name || resolved.fileName;
+            const classifyFileName = extractFileExt(resolved.fileName) ? resolved.fileName : fileName;
             const mediaKind =
               item.kind === 'audio'
                 ? 'audio'
@@ -109,7 +110,7 @@ export function ToolMediaStrip({
             const previewTarget =
               onPreviewFile && resolved.kind === 'desktop-file'
                 ? resolveLinkedFilePreviewTarget(
-                    { fetchUrl: resolved.fetchUrl, fileName, mediaKind },
+                    { fetchUrl: resolved.fetchUrl, fileName: classifyFileName, mediaKind },
                     mediaContext,
                   )
                 : null;

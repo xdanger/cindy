@@ -799,6 +799,26 @@ describe('opening a step file', () => {
       await renderFileTab('out/report.pdf', { active: true });
       expect(served.fetchMedia).toHaveBeenCalledTimes(3);
 
+      let rejectInFlight!: (err: Error) => void;
+      served.fetchMedia.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectInFlight = reject;
+          }),
+      );
+      served.fetchMedia.mockRejectedValueOnce(new Error('DEVICE_LINK_TIMEOUT'));
+      await renderFileTab('out/report.pdf', { active: true, agentRunning: true });
+      await renderFileTab('out/report.pdf', { active: true, agentRunning: false });
+      expect(served.fetchMedia).toHaveBeenCalledTimes(4);
+      await renderFileTab('out/report.pdf', { active: true, agentRunning: true });
+      await renderFileTab('out/report.pdf', { active: true, agentRunning: false });
+      await act(async () => {
+        rejectInFlight(new Error('DEVICE_LINK_TIMEOUT'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(served.fetchMedia).toHaveBeenCalledTimes(5);
+
       const dlBtn = container.querySelector<HTMLButtonElement>(
         '.nara-file-preview-actions button[aria-label="Download report.pdf"]',
       )!;
@@ -806,7 +826,7 @@ describe('opening a step file', () => {
         dlBtn.click();
         await Promise.resolve();
       });
-      expect(served.fetchMedia).toHaveBeenCalledTimes(3);
+      expect(served.fetchMedia).toHaveBeenCalledTimes(5);
       expect(createdBlobs).toHaveLength(1);
       expect(createdBlobs[0]!.size).toBe(pdfBytes.length);
       expect(fetchMedia).toHaveBeenCalled();
@@ -840,9 +860,9 @@ describe('opening a step file', () => {
             />
             <ToolMediaStrip
               media={[
-                { kind: 'file', url: '/Users/alice/demo/output.pdf', name: 'output.pdf' },
+                { kind: 'file', url: '/Users/alice/demo/output.pdf', name: 'Quarterly Report' },
                 { kind: 'file', url: '/Users/alice/demo/bundle.zip', name: 'bundle.zip' },
-                { kind: 'file', url: '/Users/alice/demo/model.glb', name: 'model.glb' },
+                { kind: 'file', url: '/Users/alice/demo/model.glb', name: '3D model' },
                 { kind: 'file', url: '/Users/alice/demo/render.png', name: 'render.png' },
               ]}
               mediaContext={CTX}
@@ -857,6 +877,7 @@ describe('opening a step file', () => {
 
     const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('button.nara-msg-attach-chip'));
     expect(buttons).toHaveLength(6);
+    expect(buttons[2]!.textContent).toContain('Quarterly Report');
     act(() => buttons[0]!.click());
     act(() => buttons[2]!.click());
     expect(onPreviewFile.mock.calls.map(([t]) => [t.fileName, t.kind])).toEqual([

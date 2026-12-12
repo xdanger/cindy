@@ -716,7 +716,7 @@ export function FilePreviewPane({
           const keepsLoaded = quiet && !oversize && !(error instanceof FilePreviewGoneError);
           if (!keepsLoaded) setLoad({ phase: 'unavailable', reason: oversize ? 'oversize' : 'failed' });
           landed(keepsLoaded);
-          if (forChange && keepsLoaded) staleRef.current = true;
+          if (forChange && keepsLoaded && !readingRef.current) staleRef.current = true;
           if (keepsLoaded) settleLineRequest();
         },
       );
