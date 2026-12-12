@@ -94,7 +94,12 @@ export function useThreadScrollPagination({
   const anchoredMessagesRef = useRef<RawMessage[] | null>(null);
   const clearProgrammaticScrollRafRef = useRef<number | null>(null);
   const pendingPrependAnchorRef = useRef<PendingPrependAnchor | null>(null);
-  const readAnchorRef = useRef<{ key: string; offsetFromContainerTop: number } | null>(null);
+  const readAnchorRef = useRef<{
+    key: string;
+    offsetFromContainerTop: number;
+    fallbackKey?: string;
+    fallbackOffsetFromContainerTop?: number;
+  } | null>(null);
   const olderLoadInFlightRef = useRef(false);
   const autoBackfillCountRef = useRef(0);
   const touchPullStartYRef = useRef<number | null>(null);
@@ -473,31 +478,56 @@ export function useThreadScrollPagination({
       const containerRect = el.getBoundingClientRect();
       if (containerRect.height > 0) {
         const nodes = el.querySelectorAll<HTMLElement>('[data-transcript-key]');
+        const isLeaf = (idx: number): boolean =>
+          !(idx + 1 < nodes.length && nodes[idx]!.contains(nodes[idx + 1]!));
         let lo = 0;
         let hi = nodes.length - 1;
-        let firstVisible = -1;
+        let firstVisible: { node: HTMLElement; key: string; top: number } | null = null;
         while (lo <= hi) {
           const mid = (lo + hi) >> 1;
-          const rect = nodes[mid]!.getBoundingClientRect();
-          if (rect.bottom > containerRect.top) {
-            firstVisible = mid;
+          let probe = mid;
+          let probeRect: DOMRect | null = null;
+          while (probe <= hi) {
+            if (isLeaf(probe) && nodes[probe]!.dataset.transcriptKey) {
+              const rect = nodes[probe]!.getBoundingClientRect();
+              if (rect.height > 0 || rect.width > 0) {
+                probeRect = rect;
+                break;
+              }
+            }
+            probe += 1;
+          }
+          if (!probeRect) {
+            hi = mid - 1;
+            continue;
+          }
+          if (probeRect.bottom > containerRect.top) {
+            firstVisible = {
+              node: nodes[probe]!,
+              key: nodes[probe]!.dataset.transcriptKey!,
+              top: probeRect.top,
+            };
             hi = mid - 1;
           } else {
-            lo = mid + 1;
+            lo = probe + 1;
           }
         }
-        if (firstVisible >= 0) {
-          const node = nodes[firstVisible]!;
-          const key = node.dataset.transcriptKey;
-          const rect = node.getBoundingClientRect();
-          if (key && rect.top < containerRect.bottom) {
-            readAnchorRef.current = {
-              key,
-              offsetFromContainerTop: rect.top - containerRect.top,
-            };
-          } else {
-            readAnchorRef.current = null;
-          }
+        if (firstVisible && firstVisible.top < containerRect.bottom) {
+          const parentAnchor = firstVisible.node.parentElement?.closest<HTMLElement>(
+            '[data-transcript-key]',
+          );
+          const fallbackKey = parentAnchor?.dataset.transcriptKey;
+          const fallbackOffsetFromContainerTop =
+            parentAnchor && fallbackKey
+              ? parentAnchor.getBoundingClientRect().top - containerRect.top
+              : undefined;
+          readAnchorRef.current = {
+            key: firstVisible.key,
+            offsetFromContainerTop: firstVisible.top - containerRect.top,
+            ...(fallbackKey && fallbackOffsetFromContainerTop !== undefined
+              ? { fallbackKey, fallbackOffsetFromContainerTop }
+              : {}),
+          };
         } else {
           readAnchorRef.current = null;
         }
@@ -664,16 +694,25 @@ export function useThreadScrollPagination({
       if (!widthChanged || !anchor) return;
       const nodes = el.querySelectorAll<HTMLElement>('[data-transcript-key]');
       let matched: HTMLElement | null = null;
+      let fallbackMatched: HTMLElement | null = null;
       for (const node of nodes) {
-        if (node.dataset.transcriptKey === anchor.key) {
+        const key = node.dataset.transcriptKey;
+        if (key === anchor.key) {
           matched = node;
           break;
         }
+        if (anchor.fallbackKey && !fallbackMatched && key === anchor.fallbackKey) {
+          fallbackMatched = node;
+        }
       }
-      if (!matched) return;
+      const targetNode = matched ?? fallbackMatched;
+      const targetOffset = matched
+        ? anchor.offsetFromContainerTop
+        : anchor.fallbackOffsetFromContainerTop;
+      if (!targetNode || targetOffset === undefined) return;
       const containerTop = el.getBoundingClientRect().top;
-      const newOffset = matched.getBoundingClientRect().top - containerTop;
-      const shift = newOffset - anchor.offsetFromContainerTop;
+      const newOffset = targetNode.getBoundingClientRect().top - containerTop;
+      const shift = newOffset - targetOffset;
       if (Math.abs(shift) >= 1) {
         setScrollTopProgrammatically(el, Math.max(0, el.scrollTop + shift));
       }

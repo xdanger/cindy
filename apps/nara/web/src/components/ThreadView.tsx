@@ -57,6 +57,7 @@ import {
   buildTranscriptItems,
   collectGeneratedFilesByTurn,
   collectThreadGeneratedFiles,
+  collectTrimmedPrefixGeneratedFiles,
   placeTurnChangeSets,
   type GeneratedFileEntry,
 } from '../transcriptModel';
@@ -944,11 +945,14 @@ export function ThreadView({
           (firstKey !== null && (msg.id === firstKey || msg.clientId === firstKey)),
         );
         if (trimIdx > 0) {
-          nextPrefixFiles = collectThreadGeneratedFiles(
-            prev.prevMessages.slice(0, trimIdx),
+          nextPrefixFiles = collectTrimmedPrefixGeneratedFiles(
+            prev.prevMessages,
+            trimIdx,
             activeThread.workingDir,
             prev.prefixFiles,
           );
+        } else if (trimIdx === 0) {
+          nextPrefixFiles = EMPTY_GENERATED_FILES;
         }
       }
     }

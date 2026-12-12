@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { TurnChangeSetDetail, TurnChangeSetSummary } from './net/gitReview';
-import { collectThreadGeneratedFiles, type GeneratedFileEntry } from './transcriptModel';
+import {
+  collectThreadGeneratedFiles,
+  collectTrimmedPrefixGeneratedFiles,
+  type GeneratedFileEntry,
+} from './transcriptModel';
 import type { RawMessage } from './types';
 import { aggregateThreadFiles } from './threadSidebarFiles';
 
@@ -350,5 +354,55 @@ describe('aggregateThreadFiles', () => {
       ['~/Downloads/summary.pdf', '~/Downloads/summary.pdf', 'added', 'generated'],
       ['/Users/alice/repo/report.md', 'report.md', 'deleted', 'git'],
     ]);
+  });
+
+  it('retains generated files when a trim splits a tool_use from its tool_result', () => {
+    const fullMessages: RawMessage[] = [
+      { id: 'u1', clientId: 'u1', role: 'user', content: 'Create split file' },
+      {
+        id: 'tu1',
+        role: 'tool_use',
+        toolUseId: 'c1',
+        content: JSON.stringify({
+          toolName: 'Write',
+          input: { file_path: '/repo/split.md', content: '# Split' },
+        }),
+      },
+      { id: 'tr1', role: 'tool_result', toolUseId: 'c1', content: JSON.stringify({ ok: true }) },
+      { id: 'a1', role: 'assistant', content: 'Done.' },
+    ];
+    const prefixFiles = collectTrimmedPrefixGeneratedFiles(fullMessages, 2, '/repo');
+    const merged = collectThreadGeneratedFiles(fullMessages.slice(2), '/repo', prefixFiles);
+    expect(merged.map((entry) => entry.path)).toEqual(['/repo/split.md']);
+  });
+
+  it('preserves same-turn source filtering when a trim splits intermediate creation from final render', () => {
+    const fullMessages: RawMessage[] = [
+      { id: 'u1', clientId: 'u1', role: 'user', content: 'Render report PDF' },
+      {
+        id: 'tu1',
+        role: 'tool_use',
+        toolUseId: 'c1',
+        content: JSON.stringify({
+          toolName: 'Write',
+          input: { file_path: 'tmp/design.html', content: '<html/>' },
+        }),
+      },
+      { id: 'tr1', role: 'tool_result', toolUseId: 'c1', content: JSON.stringify({ ok: true }) },
+      {
+        id: 'tu2',
+        role: 'tool_use',
+        toolUseId: 'c2',
+        content: JSON.stringify({
+          toolName: 'mcp__cindy_docs__render_pdf',
+          input: { htmlPath: 'tmp/design.html', outPath: 'documents/report.pdf' },
+        }),
+      },
+      { id: 'tr2', role: 'tool_result', toolUseId: 'c2', content: JSON.stringify({ ok: true }) },
+      { id: 'a1', role: 'assistant', content: 'Rendered.' },
+    ];
+    const prefixFiles = collectTrimmedPrefixGeneratedFiles(fullMessages, 2, '/repo');
+    const merged = collectThreadGeneratedFiles(fullMessages.slice(2), '/repo', prefixFiles);
+    expect(merged.map((entry) => entry.path)).toEqual(['documents/report.pdf']);
   });
 });

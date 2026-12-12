@@ -33,6 +33,7 @@ type ArtifactOp =
   | { kind: 'delete'; path: string; moveTo?: string };
 
 interface ExtractedMessageArtifacts {
+  msg: RawMessage;
   msgKey: string;
   msgClientId?: string;
   isTurnBoundary: boolean;
@@ -365,6 +366,7 @@ function getExtractedMessageArtifacts(
         : undefined;
     const { ops, sources } = extractToolArtifactsForMessage(item.msg, item.calls, resolvedResults);
     return {
+      msg: item.msg,
       msgKey,
       ...(msgClientId ? { msgClientId } : {}),
       isTurnBoundary: isUserTurnBoundaryMessage(item.msg),
@@ -630,12 +632,12 @@ export function canonicalThreadFileKey(
   return /^[A-Za-z]:\//.test(clean) ? clean.toLowerCase() : clean;
 }
 
-export function collectThreadGeneratedFiles(
-  messages: readonly RawMessage[],
+function replayThreadGeneratedEntries(
+  entries: readonly ExtractedMessageArtifacts[],
   workingDir?: string | null,
   initialRetained?: readonly GeneratedFileEntry[],
+  includedMessages?: ReadonlySet<RawMessage>,
 ): GeneratedFileEntry[] {
-  const entries = getExtractedMessageArtifacts(messages);
   const turns: Array<{ ops: ArtifactOp[]; sources: Set<string> }> = [];
   let currentTurn: { ops: ArtifactOp[]; sources: Set<string> } | null = null;
 
@@ -644,7 +646,8 @@ export function collectThreadGeneratedFiles(
       currentTurn = null;
       continue;
     }
-    if (entry.ops.length === 0 && entry.sources.length === 0) continue;
+    const includeOps = !includedMessages || includedMessages.has(entry.msg);
+    if ((!includeOps || entry.ops.length === 0) && entry.sources.length === 0) continue;
     if (!currentTurn) {
       currentTurn = { ops: [], sources: new Set() };
       turns.push(currentTurn);
@@ -653,8 +656,10 @@ export function collectThreadGeneratedFiles(
       const resolved = resolveThreadFilePath(workingDir, s);
       if (resolved) currentTurn.sources.add(canonicalThreadFileKey(resolved, workingDir));
     }
-    for (const op of entry.ops) {
-      currentTurn.ops.push(op);
+    if (includeOps) {
+      for (const op of entry.ops) {
+        currentTurn.ops.push(op);
+      }
     }
   }
 
@@ -690,6 +695,34 @@ export function collectThreadGeneratedFiles(
   }
 
   return [...live.values()].map(toGeneratedFileEntry);
+}
+
+export function collectThreadGeneratedFiles(
+  messages: readonly RawMessage[],
+  workingDir?: string | null,
+  initialRetained?: readonly GeneratedFileEntry[],
+): GeneratedFileEntry[] {
+  return replayThreadGeneratedEntries(
+    getExtractedMessageArtifacts(messages),
+    workingDir,
+    initialRetained,
+  );
+}
+
+export function collectTrimmedPrefixGeneratedFiles(
+  fullMessages: readonly RawMessage[],
+  prefixCount: number,
+  workingDir?: string | null,
+  initialRetained?: readonly GeneratedFileEntry[],
+): GeneratedFileEntry[] {
+  if (prefixCount <= 0) return initialRetained ? [...initialRetained] : [];
+  const prefixMessages = new Set(fullMessages.slice(0, prefixCount));
+  return replayThreadGeneratedEntries(
+    getExtractedMessageArtifacts(fullMessages),
+    workingDir,
+    initialRetained,
+    prefixMessages,
+  );
 }
 
 export function placeTurnChangeSets(

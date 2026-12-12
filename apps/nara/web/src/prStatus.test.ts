@@ -189,6 +189,17 @@ describe('resolvePrAttentionTone', () => {
     ).toBe('running');
     expect(
       resolvePrAttentionTone([
+        {
+          ref: ref(1),
+          status: ok(1, {
+            reviewDecision: 'CHANGES_REQUESTED',
+            checks: { total: 2, failed: 0, passed: 1, pending: 1, skipped: 0 },
+          }),
+        },
+      ]),
+    ).toBe('running');
+    expect(
+      resolvePrAttentionTone([
         { ref: ref(1), status: ok(1, { unresolvedCount: 2 }) },
         {
           ref: ref(2),

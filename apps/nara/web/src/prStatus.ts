@@ -202,7 +202,12 @@ export function resolvePrAttentionTone(entries: readonly ThreadPrEntry[]): PrAtt
   for (const entry of entries) {
     const headline = resolvePrHeadline(entry.status);
     if (headline.tone === 'bad') return 'bad';
-    if (headline.key === 'checksRunning') {
+    if (
+      isLivePrEntry(entry) &&
+      entry.status?.ok &&
+      entry.status.checks &&
+      entry.status.checks.pending > 0
+    ) {
       running = true;
     } else if (headline.key === 'changesRequested' || headline.key === 'threadsOpen') {
       wait = true;

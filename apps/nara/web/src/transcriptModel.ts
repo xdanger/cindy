@@ -22,6 +22,7 @@ export {
 export {
   collectGeneratedFilesByTurn,
   collectThreadGeneratedFiles,
+  collectTrimmedPrefixGeneratedFiles,
   generatedFilesEqual,
   placeTurnChangeSets,
   type GeneratedFileEntry,

@@ -295,15 +295,20 @@ export function useTurnChangeSets({
         initialPushes.clear();
         activeFetchPushes?.clear();
         lastCommittedById.clear();
+        const keysToBump = new Set<string>();
         for (const key of inFlightDetailRef.current.keys()) {
           if (key.startsWith(`${scopeKey}\u0000`)) {
+            keysToBump.add(key);
             inFlightDetailRef.current.delete(key);
           }
         }
         for (const key of detailGenRef.current.keys()) {
           if (key.startsWith(`${scopeKey}\u0000`)) {
-            detailGenRef.current.set(key, (detailGenRef.current.get(key) ?? 0) + 1);
+            keysToBump.add(key);
           }
+        }
+        for (const key of keysToBump) {
+          detailGenRef.current.set(key, (detailGenRef.current.get(key) ?? 0) + 1);
         }
         setLoadingDetailById({});
         setState({ scopeKey, summaries: [], detailsById: {}, detailErrorById: {} });
