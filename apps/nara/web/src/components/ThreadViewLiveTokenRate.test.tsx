@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import React, { act } from 'react';
+import React, { act, useSyncExternalStore } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -22,6 +22,7 @@ import { api } from '../api';
 import { I18nProvider } from '../i18n';
 import type { PendingInteractionEntry, StreamingState, UnifiedThread } from '../types';
 import { applyLiveGenerationStatus, type LiveGeneration } from '../liveGeneration';
+import { ThreadSessionStore } from '../threadSessionStore';
 import { LIVE_METER_EXIT_MS } from './LiveTokenRate';
 import { ThreadView } from './ThreadView';
 
@@ -207,5 +208,147 @@ describe('ThreadView live token rate', () => {
     ];
     renderView({ inTurn: true, generation: usage(2_400), pendingInteractions });
     expect(pill()).toBeNull();
+  });
+
+  it('updates live token rate through telemetrySource without re-rendering ThreadView on 250ms telemetry ticks and pauses while covered', () => {
+    const store = new ThreadSessionStore(true);
+    const thread = makeThread();
+    store.setThreadId(thread.id);
+    const clearAwaiting = vi.fn();
+
+    const makeStreaming = (text: string) => ({
+      text,
+      thinking: '',
+      tools: [],
+      timeline: text ? [{ kind: 'text' as const, key: 'live-text-0', text, persistId: 'p-1', atMs: 1_000 }] : [],
+      nextTimelineSeq: text ? 1 : 0,
+      persistId: text ? 'p-1' : null,
+      startedAtMs: null,
+      textStartedAtMs: text ? 1_000 : null,
+      thinkingAtTail: false,
+    });
+
+    store.applyLiveStateSnapshot(
+      {
+        threadId: thread.id,
+        streaming: makeStreaming('Draft reply'),
+        inTurn: true,
+        pendingInteractions: [],
+        inputProjection: null,
+        generation: usage(1_000, 1_000),
+        updatedAt: 1_000,
+      },
+      { setInteractionsKnown: true, onClearAwaitingTurnStart: clearAwaiting },
+    );
+
+    let wrapperRenders = 0;
+    const seenStreamingRefs: unknown[] = [];
+
+    function SubscribedHarness({ covered }: { covered: boolean }) {
+      const live = useSyncExternalStore(store.subscribe, store.getSnapshot);
+      wrapperRenders += 1;
+      seenStreamingRefs.push(live.streaming);
+      return (
+        <I18nProvider initialLocale="en">
+          <ThreadView
+            accountScope="user-1"
+            featureTabs={[]}
+            activeTabId="chat"
+            activeThread={thread}
+            messages={[]}
+            streaming={live.streaming}
+            pendingInteractions={live.pendingInteractions}
+            inputProjection={live.inputProjection}
+            inTurn={live.inTurn}
+            telemetrySource={store.telemetrySource}
+            covered={covered}
+            loadingMessages={false}
+            shortcuts={{ sendMessage: '⌘↩', closeTab: '⌘W' }}
+            onSelectTab={() => undefined}
+            onCloseTab={() => undefined}
+            onSend={async () => undefined}
+            onAbort={async () => undefined}
+            onArchiveToggle={async () => undefined}
+            onResolveInteraction={async () => undefined}
+            modelSwitchIntent={null}
+          />
+        </I18nProvider>
+      );
+    }
+
+    act(() => {
+      root.render(<SubscribedHarness covered={false} />);
+    });
+
+    expect(pill()?.textContent).toBe('1.0k');
+    const rendersBeforeTicks = wrapperRenders;
+    const initialStreamingRef = seenStreamingRefs[seenStreamingRefs.length - 1];
+
+    for (let tick = 2; tick <= 6; tick += 1) {
+      act(() => {
+        store.applyLiveStateSnapshot(
+          {
+            threadId: thread.id,
+            streaming: makeStreaming('Draft reply'),
+            inTurn: true,
+            pendingInteractions: [],
+            inputProjection: null,
+            generation: usage(tick * 1_000, 1_000 + tick * 250),
+            updatedAt: 1_000 + tick * 250,
+          },
+          { setInteractionsKnown: true, onClearAwaitingTurnStart: clearAwaiting },
+        );
+      });
+    }
+
+    expect(wrapperRenders).toBe(rendersBeforeTicks);
+    expect(store.getSnapshot().streaming).toBe(initialStreamingRef);
+    expect(pill()?.textContent).toBe('6.0k');
+
+    act(() => {
+      root.render(<SubscribedHarness covered={true} />);
+    });
+    const rendersWhileCovered = wrapperRenders;
+
+    act(() => {
+      store.applyLiveStateSnapshot(
+        {
+          threadId: thread.id,
+          streaming: makeStreaming('Draft reply'),
+          inTurn: true,
+          pendingInteractions: [],
+          inputProjection: null,
+          generation: usage(9_000, 3_000),
+          updatedAt: 3_000,
+        },
+        { setInteractionsKnown: true, onClearAwaitingTurnStart: clearAwaiting },
+      );
+    });
+    expect(wrapperRenders).toBe(rendersWhileCovered);
+    expect(pill()?.textContent).toBe('6.0k');
+
+    act(() => {
+      root.render(<SubscribedHarness covered={false} />);
+    });
+    expect(pill()?.textContent).toBe('9.0k');
+
+    const rendersBeforeDelta = wrapperRenders;
+    act(() => {
+      store.applyLiveStateSnapshot(
+        {
+          threadId: thread.id,
+          streaming: makeStreaming('Draft reply extended'),
+          inTurn: true,
+          pendingInteractions: [],
+          inputProjection: null,
+          generation: usage(9_000, 3_000),
+          updatedAt: 3_100,
+        },
+        { setInteractionsKnown: true, onClearAwaitingTurnStart: clearAwaiting },
+      );
+    });
+    expect(wrapperRenders).toBe(rendersBeforeDelta + 1);
+    expect(store.getSnapshot().streaming).not.toBe(initialStreamingRef);
+    expect(container.textContent).toContain('Draft reply extended');
   });
 });

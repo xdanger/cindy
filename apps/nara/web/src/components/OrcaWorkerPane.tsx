@@ -290,7 +290,7 @@ export function OrcaWorkerPane({
           modelSwitchIntent={workerSession.modelSwitchIntent}
           inTurn={workerSession.inTurn}
           modelRetry={workerSession.modelRetry}
-          liveGeneration={workerSession.liveGeneration}
+          telemetrySource={workerSession.telemetrySource}
           awaitingTurnStart={workerSession.awaitingTurnStart}
           loadingMessages={workerSession.loadingMessages}
           hasMoreOlder={workerSession.hasMoreOlder}

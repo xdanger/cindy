@@ -149,15 +149,17 @@ import { useThreadsAndSchedulesSync } from './app/useThreadsAndSchedulesSync';
 function SubscribedThreadView({
   sessionStore,
   ...props
-}: Omit<ThreadViewProps, 'streaming' | 'liveGeneration'> & {
+}: Omit<ThreadViewProps, 'streaming' | 'liveGeneration' | 'telemetrySource'> & {
   sessionStore: ThreadSessionStore;
 }) {
   const live = useSyncExternalStore(sessionStore.subscribe, sessionStore.getSnapshot);
-  const liveGeneration =
-    live.liveGeneration?.threadId === props.activeThread.id
-      ? live.liveGeneration.generation
-      : null;
-  return <ThreadView {...props} streaming={live.streaming} liveGeneration={liveGeneration} />;
+  return (
+    <ThreadView
+      {...props}
+      streaming={live.streaming}
+      telemetrySource={sessionStore.telemetrySource}
+    />
+  );
 }
 
 export function App() {

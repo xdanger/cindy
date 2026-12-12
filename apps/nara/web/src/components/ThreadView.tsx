@@ -219,6 +219,7 @@ export function ThreadView({
   inTurn,
   modelRetry = null,
   liveGeneration = null,
+  telemetrySource = null,
   awaitingTurnStart = false,
   loadingMessages,
   hasMoreOlder = false,
@@ -1768,6 +1769,7 @@ export function ThreadView({
           onPlainEnterSendChange={setPlainEnterSends}
           modelSwitchIntent={modelSwitchIntent}
           liveGeneration={liveGeneration}
+          telemetrySource={telemetrySource}
           recoveryProgress={recoveryProgress}
           actionButton={actionButton}
           sendTooltipId={sendTooltipId}
