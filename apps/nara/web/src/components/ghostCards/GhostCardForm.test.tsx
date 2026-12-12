@@ -1891,4 +1891,186 @@ describe('GhostCardForm & PluginCardActions form lifecycle', () => {
     });
     expect(pendingGhostCardFormDelivery(supScope)).toBeUndefined();
   });
+
+  it('coalesces debounced edits covered by a rebased invoke and keeps active replacement sessions when the original card disappears', async () => {
+    vi.useFakeTimers();
+    let releaseLease!: () => void;
+    const changePayloads: Array<Record<string, string>> = [];
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_deviceId, req) => {
+      if ((req.resourceRef?.collectionId ?? req.collectionId) === PLUGIN_COLLECTION) {
+        if (req.actionId === 'open-interaction') {
+          await new Promise<void>((resolve) => {
+            releaseLease = resolve;
+          });
+          return { effects: [], result: { pageId: 'p-coalesce' } };
+        }
+        if (req.actionId === 'poll') return { effects: [], result: { events: [], notifications: [], confirms: [] } };
+        return { effects: [] };
+      }
+      if (req.actionId === 'form:change') {
+        changePayloads.push(
+          ((req.input as { formValues?: Record<string, string> })?.formValues ?? {}) as Record<
+            string,
+            string
+          >,
+        );
+      }
+      return { effects: [] };
+    });
+
+    mount(
+      <PluginCardActions
+        data={{
+          pluginId: 'github',
+          revision: 'r1',
+          changeAction: 'form:change',
+          form: [{ name: 'title', label: 'Title', value: 'A' }],
+          items: [],
+        }}
+        deviceId="dev-coal"
+        sessionId="sess-coal"
+        callId="call-coal"
+        online
+        visible
+      />,
+    );
+    const titleInput = () => container!.querySelector('input[aria-label="Title"]') as HTMLInputElement;
+    act(() => setInputValue(titleInput(), 'B'));
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    act(() => setInputValue(titleInput(), 'C'));
+
+    await act(async () => {
+      releaseLease();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(changePayloads).toEqual([{ title: 'C' }]);
+
+    let callAMissing = false;
+    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async (_dev, req) => {
+      const id = JSON.parse(req.resourceRef.id) as [string, string];
+      if (id[1] === 'call-orig') {
+        if (callAMissing) {
+          throw Object.assign(new Error('NOT_FOUND'), { code: 'NOT_FOUND' });
+        }
+        return {
+          ref: req.resourceRef,
+          revision: 'r1',
+          display: { title: 'Old' },
+          blocks: [
+            {
+              id: 'actions',
+              primitive: 'plugin-card-actions',
+              fallbackMarkdown: '',
+              data: {
+                pluginId: 'mail',
+                revision: 'r1',
+                mail: {
+                  key: 'acct-1:draft-1',
+                  accountId: 'acct-1',
+                  draftId: 'draft-1',
+                  state: 'draft',
+                  from: 'a@cindy.app',
+                  fromLabel: 'From',
+                  fields: [],
+                  supersededBy: 'call-repl',
+                },
+                items: [],
+              },
+            },
+          ],
+        };
+      }
+      return {
+        ref: req.resourceRef,
+        revision: 'r2',
+        display: { title: 'New' },
+        blocks: [
+          {
+            id: 'actions',
+            primitive: 'plugin-card-actions',
+            fallbackMarkdown: '',
+            data: {
+              pluginId: 'mail',
+              revision: 'r2',
+              mail: {
+                key: 'acct-1:draft-1',
+                accountId: 'acct-1',
+                draftId: 'draft-1',
+                state: 'draft',
+                from: 'a@cindy.app',
+                fromLabel: 'From',
+                fields: [{ name: 'subject', label: 'Subject', value: 'Active Replacement' }],
+              },
+              items: [],
+            },
+          },
+        ],
+      };
+    });
+
+    await ghostCardStore.fetchResource(
+      {
+        accountScope: 'default',
+        deviceId: 'dev-repl',
+        sessionId: 'sess-repl',
+        resourceId: 'call-orig',
+        collectionId: 'plugin-results',
+        kind: 'card',
+        followMailReplacement: true,
+      },
+      { force: true },
+    );
+
+    mount(
+      <PluginCardActions
+        data={{
+          pluginId: 'mail',
+          revision: 'r2',
+          changeAction: 'form:change',
+          form: [{ name: 'subject', label: 'Subject', value: 'Active Replacement' }],
+          items: [],
+        }}
+        deviceId="dev-repl"
+        sessionId="sess-repl"
+        callId="call-repl"
+        online
+        visible
+      />,
+    );
+
+    callAMissing = true;
+    await act(async () => {
+      await ghostCardStore.fetchResource(
+        {
+          accountScope: 'default',
+          deviceId: 'dev-repl',
+          sessionId: 'sess-repl',
+          resourceId: 'call-orig',
+          collectionId: 'plugin-results',
+          kind: 'card',
+          followMailReplacement: true,
+        },
+        { force: true },
+      );
+      await Promise.resolve();
+    });
+
+    const replSubject = container!.querySelector('input[aria-label="Subject"]') as HTMLInputElement;
+    act(() => setInputValue(replSubject, 'Still Editable'));
+    expect(replSubject.value).toBe('Still Editable');
+  });
 });

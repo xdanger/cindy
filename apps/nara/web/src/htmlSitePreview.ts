@@ -285,13 +285,16 @@ function decodeCssString(raw: string): string {
 function collectCssRefs(
   cssText: string,
   fromRelPath: string,
+  stopOnFirst = false,
 ): { imports: ResolvedSiteAsset[]; assets: ResolvedSiteAsset[] } {
   const imports: ResolvedSiteAsset[] = [];
   const assets: ResolvedSiteAsset[] = [];
+  const seenImports = new Set<string>();
+  const seenAssets = new Set<string>();
   let i = 0;
   const len = cssText.length;
 
-  while (i < len) {
+  while (i < len && (!stopOnFirst || (imports.length === 0 && assets.length === 0))) {
     const ch = cssText[i]!;
     if (ch === '/' && cssText[i + 1] === '*') {
       const end = cssText.indexOf('*/', i + 2);
@@ -349,7 +352,10 @@ function collectCssRefs(
       const semi = cssText.indexOf(';', pos);
       if (rawRef && semi >= 0) {
         const resolved = resolveSiteRelativeAssetPath(fromRelPath, rawRef);
-        if (resolved && resolved.mimeType === 'text/css') imports.push(resolved);
+        if (resolved && resolved.mimeType === 'text/css' && !seenImports.has(resolved.relPath)) {
+          seenImports.add(resolved.relPath);
+          imports.push(resolved);
+        }
         i = semi + 1;
         continue;
       }
@@ -385,7 +391,10 @@ function collectCssRefs(
       }
       if (rawRef && closePos >= 0) {
         const resolved = resolveSiteRelativeAssetPath(fromRelPath, rawRef);
-        if (resolved) assets.push(resolved);
+        if (resolved && !seenAssets.has(resolved.relPath)) {
+          seenAssets.add(resolved.relPath);
+          assets.push(resolved);
+        }
         i = closePos + 1;
         continue;
       }
@@ -421,12 +430,21 @@ function mayContainLocalJsImports(jsSource: string): boolean {
   return JS_IMPORT_KEYWORD_RE.test(jsSource) && JS_LOCAL_SPECIFIER_EXT_RE.test(jsSource);
 }
 
-function collectJsModuleRefs(jsSource: string, fromRelPath: string): ResolvedSiteAsset[] {
+function collectJsModuleRefs(
+  jsSource: string,
+  fromRelPath: string,
+  stopOnFirst = false,
+): ResolvedSiteAsset[] {
   if (!mayContainLocalJsImports(jsSource)) return [];
   const refs: ResolvedSiteAsset[] = [];
+  const seen = new Set<string>();
   rewriteEsModuleSpecifiers(jsSource, (specifier) => {
+    if (stopOnFirst && refs.length > 0) return null;
     const resolved = resolveSiteRelativeAssetPath(fromRelPath, specifier);
-    if (resolved && resolved.mimeType === 'text/javascript') refs.push(resolved);
+    if (resolved && resolved.mimeType === 'text/javascript' && !seen.has(resolved.relPath)) {
+      seen.add(resolved.relPath);
+      refs.push(resolved);
+    }
     return null;
   });
   return refs;
@@ -444,12 +462,24 @@ function isExecutableJsScriptType(typeAttr: string | null | undefined): boolean 
 
 function collectHtmlRootRefs(html: string, stopOnFirst = false): ResolvedSiteAsset[] {
   const refs: ResolvedSiteAsset[] = [];
+  const seen = new Set<string>();
+  const appendResolved = (resolved: ResolvedSiteAsset) => {
+    if ((stopOnFirst && refs.length > 0) || seen.has(resolved.relPath)) return;
+    seen.add(resolved.relPath);
+    refs.push(resolved);
+  };
+  const appendMany = (items: readonly ResolvedSiteAsset[]) => {
+    for (const item of items) {
+      appendResolved(item);
+      if (stopOnFirst && refs.length > 0) return;
+    }
+  };
   const push = (raw: string | null | undefined, allowedMime?: string) => {
     if (!raw || (stopOnFirst && refs.length > 0)) return;
     const resolved = resolveSiteRelativeAssetPath('', raw);
     if (!resolved) return;
     if (allowedMime && resolved.mimeType !== allowedMime) return;
-    refs.push(resolved);
+    appendResolved(resolved);
   };
 
   let i = 0;
@@ -475,16 +505,17 @@ function collectHtmlRootRefs(html: string, stopOnFirst = false): ResolvedSiteAss
 
     const styleAttr = attrVal('style');
     if (styleAttr) {
-      const { assets } = collectCssRefs(styleAttr, '');
-      refs.push(...assets);
+      const { assets } = collectCssRefs(styleAttr, '', stopOnFirst);
+      appendMany(assets);
     }
 
     if (tagName === 'style') {
       const closeTag = findCloseTag(html, 'style', closeIdx + 1);
       const bodyEnd = closeTag ? closeTag.start : len;
       const body = html.slice(closeIdx + 1, bodyEnd);
-      const { imports, assets } = collectCssRefs(body, '');
-      refs.push(...imports, ...assets);
+      const { imports, assets } = collectCssRefs(body, '', stopOnFirst);
+      appendMany(imports);
+      appendMany(assets);
       i = closeTag ? closeTag.end : len;
       continue;
     }
@@ -495,8 +526,8 @@ function collectHtmlRootRefs(html: string, stopOnFirst = false): ResolvedSiteAss
       if (src) push(src, 'text/javascript');
       const closeTag = findCloseTag(html, 'script', closeIdx + 1);
       const bodyEnd = closeTag ? closeTag.start : len;
-      if (!src && isExecutableJs) {
-        refs.push(...collectJsModuleRefs(html.slice(closeIdx + 1, bodyEnd), ''));
+      if (!src && isExecutableJs && (!stopOnFirst || refs.length === 0)) {
+        appendMany(collectJsModuleRefs(html.slice(closeIdx + 1, bodyEnd), '', stopOnFirst));
       }
       i = closeTag ? closeTag.end : len;
       continue;
@@ -948,12 +979,14 @@ export async function bundleHtmlSiteForPreview(params: {
     if (mayContainLocalJsImports(decoded)) {
       visiting.add(relPath);
       let localChars = entry.bytes.byteLength;
-      rewritten = rewriteEsModuleSpecifiers(decoded, (specifier) => {
+      rewritten = rewriteEsModuleSpecifiers(decoded, (specifier, kind) => {
         const dep = resolveSiteRelativeAssetPath(relPath, specifier);
         if (!dep || dep.mimeType !== 'text/javascript') return null;
         const depEntry = resolveModuleEntry(dep.relPath, visiting, depth + 1);
         if (!depEntry || localChars + depEntry.url.length > budgetCap) {
-          unresolvedLocalDep = true;
+          if (kind === 'static') {
+            unresolvedLocalDep = true;
+          }
           return null;
         }
         localChars += depEntry.url.length;

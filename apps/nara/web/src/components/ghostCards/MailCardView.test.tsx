@@ -1598,6 +1598,12 @@ describe('MailCardView & PluginCardActions mail states', () => {
     expect(container!.textContent).toContain('Recipient list exceeds limit');
     expect(toInput.value).toContain('extra0@very-long-recipient-domain-example.com');
     expect(sendBtn().disabled).toBe(true);
+    const expandBtn = container!.querySelector<HTMLButtonElement>('button[aria-label="Expand"]')!;
+    expect(expandBtn.disabled).toBe(true);
+    act(() => {
+      expandBtn.click();
+    });
+    expect(document.body.querySelector('.nara-gcard-mail-modal')).toBeNull();
 
     dispatchedActions.length = 0;
     await act(async () => {
@@ -1612,5 +1618,92 @@ describe('MailCardView & PluginCardActions mail states', () => {
     });
     expect(container!.textContent).not.toContain('Recipient list exceeds limit');
     expect(sendBtn().disabled).toBe(false);
+    expect(expandBtn.disabled).toBe(false);
+
+    let resolveSlowModalRead!: (val: unknown) => void;
+    vi.spyOn(api, 'remoteResourceGet').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSlowModalRead = resolve;
+        }),
+    );
+
+    const makeRecipientDraft = (toValue: string) =>
+      makeMailCard({
+        state: 'draft',
+        fields: [
+          { name: 'to', label: 'To', value: toValue, kind: 'recipients' },
+          { name: 'cc', label: 'Cc', value: '', kind: 'recipients' },
+          { name: 'bcc', label: 'Bcc', value: '', kind: 'recipients' },
+          { name: 'subject', label: 'Subject', value: 'Freshness' },
+          { name: 'body', label: 'Body', value: 'Body' },
+        ],
+      });
+    const renderSameCallDraft = (revision: string, toValue: string) => {
+      const nextDraft = makeRecipientDraft(toValue);
+      mount(
+        <PluginCardActions
+          data={{
+            pluginId: 'mail',
+            revision,
+            changeAction: `mail:change:${MAIL_KEY}`,
+            form: nextDraft.fields,
+            mail: nextDraft,
+            items: [{ id: `mail:send:${MAIL_KEY}`, label: 'Send', primary: true, submit: true, disabled: false }],
+          }}
+          deviceId="dev-order"
+          sessionId="sess-order"
+          callId="call-order"
+          online
+          visible
+        />,
+      );
+    };
+
+    renderSameCallDraft('r1', 'stale@cindy.app');
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button[aria-label="Expand"]')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    renderSameCallDraft('r2', 'fresh@cindy.app');
+
+    const staleDraft = makeRecipientDraft('stale@cindy.app');
+    await act(async () => {
+      resolveSlowModalRead({
+        ref: {
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify(['sess-order', 'call-order']),
+        },
+        revision: 'r1',
+        display: { title: 'Draft' },
+        blocks: [
+          {
+            id: 'actions',
+            primitive: 'plugin-card-actions',
+            fallbackMarkdown: '',
+            data: {
+              pluginId: 'mail',
+              revision: 'r1',
+              changeAction: `mail:change:${MAIL_KEY}`,
+              form: staleDraft.fields,
+              mail: staleDraft,
+              items: [{ id: `mail:send:${MAIL_KEY}`, label: 'Send', primary: true, submit: true, disabled: false }],
+            },
+          },
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const openModal = document.body.querySelector('.nara-gcard-mail-modal')!;
+    expect(openModal.textContent).toContain('fresh@cindy.app');
+    expect(openModal.textContent).not.toContain('stale@cindy.app');
+    expect(container!.textContent).toContain('fresh@cindy.app');
+    expect(container!.textContent).not.toContain('stale@cindy.app');
   });
 });

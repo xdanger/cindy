@@ -65,6 +65,7 @@ export interface GhostCardFormSessionSnapshot {
   changePending: boolean;
   attachPending: boolean;
   unconfirmedChange: boolean;
+  submitBlocked: boolean;
   inFlightClick: GhostCardLocalClick | null;
   localClick: GhostCardLocalClick | null;
 }
@@ -153,6 +154,7 @@ export class GhostCardFormSession {
   private localActionClick: GhostCardLocalClick | null = null;
   private readonly activeChangeOps = new Set<object>();
   private readonly activeAttachOps = new Set<object>();
+  private readonly submitBlockedViews = new Set<number>();
   private deliveryQueue: Promise<boolean> = Promise.resolve(true);
   private pendingDebounce: PendingDebounce | null = null;
   private readonly dirtyFields = new Map<string, DirtyFieldState>();
@@ -165,6 +167,7 @@ export class GhostCardFormSession {
     changePending: false,
     attachPending: false,
     unconfirmedChange: false,
+    submitBlocked: false,
     inFlightClick: null,
     localClick: null,
   };
@@ -214,6 +217,21 @@ export class GhostCardFormSession {
 
   hasInFlightAction(): boolean {
     return this.inFlightActionClick !== null;
+  }
+
+  isSubmitBlocked(): boolean {
+    return this.submitBlockedViews.size > 0;
+  }
+
+  setViewSubmitBlocked(viewId: number, blocked: boolean): void {
+    const had = this.submitBlockedViews.has(viewId);
+    if (had === blocked) return;
+    if (blocked) {
+      this.submitBlockedViews.add(viewId);
+    } else {
+      this.submitBlockedViews.delete(viewId);
+    }
+    this.publishSnapshot();
   }
 
   beginActionClick(click: GhostCardLocalClick): void {
@@ -274,6 +292,7 @@ export class GhostCardFormSession {
       changePending: this.changePending,
       attachPending: this.attachPending,
       unconfirmedChange: this.unconfirmedChange,
+      submitBlocked: this.submitBlockedViews.size > 0,
       inFlightClick: this.inFlightActionClick,
       localClick: this.localActionClick,
     };
@@ -292,10 +311,14 @@ export class GhostCardFormSession {
 
   detachView(viewId: number): void {
     this.views.delete(viewId);
+    const removedBlock = this.submitBlockedViews.delete(viewId);
     this.hasOnlineView = this.hasAttachedOnlineView();
-    if (this.views.size > 0) return;
-    if (!this.inFlightActionClick && this.localActionClick) {
-      this.localActionClick = null;
+    if (this.views.size > 0) {
+      if (removedBlock) this.publishSnapshot();
+      return;
+    }
+    if ((!this.inFlightActionClick && this.localActionClick) || removedBlock) {
+      if (!this.inFlightActionClick) this.localActionClick = null;
       this.publishSnapshot();
     }
     if (this.retired) {
@@ -352,6 +375,7 @@ export class GhostCardFormSession {
     this.unconfirmedChange = false;
     this.syncError = false;
     this.activeChangeOps.clear();
+    this.submitBlockedViews.clear();
     this.changePending = false;
     this.inFlightActionClick = null;
     this.localActionClick = null;
@@ -463,6 +487,9 @@ export class GhostCardFormSession {
   ): Promise<boolean> {
     if (this.disposed || this.retired || this.formKey !== expectedFormKey) {
       return false;
+    }
+    if (!this.unconfirmedChange && expectedGen <= this.ackedGen && this.changeGen <= this.ackedGen) {
+      return true;
     }
     if (this.readOnly || !this.isCurrentlyOnline()) {
       this.unconfirmedChange = true;
@@ -582,6 +609,13 @@ export class GhostCardFormSession {
       }
       if (sentGen > this.ackedGen) {
         this.ackedGen = sentGen;
+      }
+      const pending = this.pendingDebounce;
+      if (pending && this.changeGen <= this.ackedGen && pending.expectedFormKey === expectedFormKey) {
+        clearTimeout(pending.timer);
+        this.pendingDebounce = null;
+        pending.resolve(true);
+        this.recomputePending();
       }
       for (const [fieldName, state] of [...this.dirtyFields.entries()]) {
         if (

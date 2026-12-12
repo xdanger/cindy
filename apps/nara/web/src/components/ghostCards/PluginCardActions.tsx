@@ -109,6 +109,7 @@ const EMPTY_FORM_SNAPSHOT: GhostCardFormSessionSnapshot = {
   changePending: false,
   attachPending: false,
   unconfirmedChange: false,
+  submitBlocked: false,
   inFlightClick: null,
   localClick: null,
 };
@@ -303,6 +304,7 @@ function EnlargedMailCardModal({
   mediaContext,
   onPreviewImage,
   onToast,
+  onRevalidateParent,
   onClose,
 }: {
   deviceId: string;
@@ -314,6 +316,7 @@ function EnlargedMailCardModal({
   mediaContext?: MarkdownMediaContext;
   onPreviewImage?: (target: LightboxImageTarget) => void;
   onToast?: (message: string, kind?: 'info' | 'error') => void;
+  onRevalidateParent?: () => void;
   onClose: () => void;
 }) {
   const { t, locale } = useI18n();
@@ -338,21 +341,9 @@ function EnlargedMailCardModal({
   });
   const revalidateRef = useRef(card.revalidate);
   revalidateRef.current = card.revalidate;
+  const onRevalidateParentRef = useRef(onRevalidateParent);
+  onRevalidateParentRef.current = onRevalidateParent;
   const actionsBlock = card.blocks?.find((block) => block.primitive === 'plugin-card-actions');
-  const hasFreshFollowSnapshot = Boolean(
-    actionsBlock &&
-      !card.stale &&
-      !card.loading &&
-      card.updatedAt !== undefined &&
-      card.updatedAt >= openedAtRef.current,
-  );
-  const inlineParsed = useMemo(() => parseGhostCardActionsData(fallbackData), [fallbackData]);
-  const followSupersededAlready = Boolean(
-    actionsBlock &&
-      card.resolvedCallId &&
-      card.resolvedCallId !== callId &&
-      inlineParsed?.mail?.supersededBy,
-  );
   const revalidatedStaleOnOpenRef = useRef(false);
   useEffect(() => {
     if (!online || revalidatedStaleOnOpenRef.current) return;
@@ -366,9 +357,15 @@ function EnlargedMailCardModal({
       revalidateRef.current();
     }
   }, [card.loading, card.updatedAt, online]);
-  const useFollowData = hasFreshFollowSnapshot || followSupersededAlready;
+  const useFollowData = Boolean(
+    actionsBlock && card.resolvedCallId && card.resolvedCallId !== callId,
+  );
   const activeData = useFollowData && actionsBlock ? actionsBlock.data : fallbackData;
-  const activeCallId = useFollowData ? card.resolvedCallId || callId : callId;
+  const activeCallId = useFollowData ? card.resolvedCallId! : callId;
+  const handleRevalidate = useCallback(() => {
+    onRevalidateParentRef.current?.();
+    revalidateRef.current();
+  }, []);
 
   const handleClose = useCallback(() => {
     if (closingRef.current) return;
@@ -418,7 +415,7 @@ function EnlargedMailCardModal({
           mediaContext={mediaContext}
           onPreviewImage={onPreviewImage}
           onToast={onToast}
-          onRevalidate={card.revalidate}
+          onRevalidate={handleRevalidate}
         />
       </div>
     </ActionModal>
@@ -482,10 +479,6 @@ export function PluginCardActions({
   const [uploadError, setUploadError] = useState('');
   const [formSubmitBlocked, setFormSubmitBlocked] = useState(false);
   const formSubmitBlockedRef = useRef(false);
-  const handleFormSubmitBlockedChange = useCallback((blocked: boolean) => {
-    formSubmitBlockedRef.current = blocked;
-    setFormSubmitBlocked(blocked);
-  }, []);
 
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
@@ -591,6 +584,13 @@ export function PluginCardActions({
   const formSyncError = Boolean(formSession && formSessionSnapshot.syncError);
   const formChangePending = Boolean(formSession && formSessionSnapshot.changePending);
   const sessionAttachPending = Boolean(formSession && formSessionSnapshot.attachPending);
+  const effectiveFormSubmitBlocked =
+    formSubmitBlocked || Boolean(formSession && formSessionSnapshot.submitBlocked);
+  const handleFormSubmitBlockedChange = useCallback((blocked: boolean) => {
+    formSubmitBlockedRef.current = blocked;
+    setFormSubmitBlocked(blocked);
+    formSessionRef.current?.setViewSubmitBlocked(formViewIdRef.current!, blocked);
+  }, []);
 
   const latestFormValuesRef = useRef<Record<string, string>>(formValues);
   latestFormValuesRef.current = formValues;
@@ -622,6 +622,7 @@ export function PluginCardActions({
       if (formSubmitBlockedRef.current) {
         formSubmitBlockedRef.current = false;
         setFormSubmitBlocked(false);
+        formSessionRef.current?.setViewSubmitBlocked(formViewIdRef.current!, false);
       }
     }
   }, [mailReadOnly]);
@@ -630,6 +631,7 @@ export function PluginCardActions({
     if (formSubmitBlockedRef.current) {
       formSubmitBlockedRef.current = false;
       setFormSubmitBlocked(false);
+      formSessionRef.current?.setViewSubmitBlocked(formViewIdRef.current!, false);
     }
   }, [formKey]);
 
@@ -726,7 +728,13 @@ export function PluginCardActions({
   const isCardBusyRef = useRef(false);
 
   const handleOpenEnlargedMail = useCallback(() => {
-    if (isCardBusyRef.current) return;
+    if (
+      isCardBusyRef.current ||
+      formSubmitBlockedRef.current ||
+      formSessionRef.current?.isSubmitBlocked()
+    ) {
+      return;
+    }
     setEnlargedMailOpen(true);
   }, []);
 
@@ -1021,7 +1029,11 @@ export function PluginCardActions({
       if (action.submit && !hasWireFormRef.current) {
         return false;
       }
-      if (action.submit && !extra?.mailAttachment && formSubmitBlockedRef.current) {
+      if (
+        action.submit &&
+        !extra?.mailAttachment &&
+        (formSubmitBlockedRef.current || formSessionRef.current?.isSubmitBlocked())
+      ) {
         return false;
       }
       const targetRevision = extra?.expectedRevision ?? revisionRef.current;
@@ -1075,7 +1087,9 @@ export function PluginCardActions({
       const isStaleForInvoke = () =>
         !mountedRef.current ||
         !onlineRef.current ||
-        (action.submit && !extra?.mailAttachment && formSubmitBlockedRef.current) ||
+        (action.submit &&
+          !extra?.mailAttachment &&
+          (formSubmitBlockedRef.current || Boolean(formSessionRef.current?.isSubmitBlocked()))) ||
         hasFormChanged() ||
         hasReviewedValuesChanged() ||
         !isCardActionStillAvailable(
@@ -1490,6 +1504,7 @@ export function PluginCardActions({
           mediaContext={mediaContext}
           onPreviewImage={onPreviewImage}
           onToast={onToast}
+          onRevalidateParent={() => onRevalidateRef.current?.()}
           onClose={() => {
             setEnlargedMailOpen(false);
           }}
@@ -1548,7 +1563,7 @@ export function PluginCardActions({
       : null;
 
   if (parsed.structured) {
-    const structuredItems = formSubmitBlocked
+    const structuredItems = effectiveFormSubmitBlocked
       ? parsed.items.map((item) => (item.submit ? { ...item, disabled: true } : item))
       : parsed.items;
     return (
@@ -1618,7 +1633,7 @@ export function PluginCardActions({
       const isMailSend = Boolean(parsed.mail && action.id === `mail:send:${parsed.mail.key}`);
       const isReadOnlyBlocked =
         mailReadOnly && !isMailActionAllowedWhileReadOnly(parsed.mail, historyMail, action.id);
-      const isSubmitOverflowBlocked = Boolean(action.submit && formSubmitBlocked);
+      const isSubmitOverflowBlocked = Boolean(action.submit && effectiveFormSubmitBlocked);
       return {
         ...action,
         ...(isMailSend ? { primary: true } : {}),
@@ -1912,6 +1927,7 @@ export function PluginCardActions({
             online={online}
             visible={visible}
             busy={busyState !== null}
+            submitBlocked={effectiveFormSubmitBlocked}
             formChangePending={formChangePending}
             formSyncError={formSyncError}
             expanded={expanded}

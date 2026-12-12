@@ -20,6 +20,7 @@ export interface MailCardViewProps {
   online: boolean;
   visible: boolean;
   busy: boolean;
+  submitBlocked?: boolean;
   formChangePending?: boolean;
   formSyncError?: boolean;
   expanded?: boolean;
@@ -60,6 +61,7 @@ export function MailCardView({
   online,
   visible,
   busy,
+  submitBlocked = false,
   formChangePending = false,
   formSyncError = false,
   expanded = false,
@@ -161,7 +163,7 @@ export function MailCardView({
             <button
               type="button"
               className="nara-gcard-icon-btn"
-              disabled={busy || uploadingAttachment}
+              disabled={busy || uploadingAttachment || submitBlocked}
               title={t('ghostCard.mailEnlarge')}
               aria-label={t('ghostCard.mailEnlarge')}
               onClick={onEnlarge}

@@ -1096,6 +1096,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             if (visited.has(nextId) || visited.size >= MAX_MAIL_REPLACEMENT_HOPS) {
               throw Object.assign(new Error('NOT_FOUND: Mail replacement unavailable'), {
                 code: 'NOT_FOUND',
+                supersededCallIds: [...supersededCallIds],
               });
             }
             supersededCallIds.push(currentId);
@@ -1104,13 +1105,26 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             if (activeEntry && activeEntry.readSeq === readSeq) {
               activeEntry.pendingResolvedResourceId = nextId;
             }
-            const nextResource = await transport.remoteResourceGet(
-              parts.deviceId,
-              buildResourceRequest(nextId),
-            );
+            let nextResource: RemoteResource | null;
+            try {
+              nextResource = await transport.remoteResourceGet(
+                parts.deviceId,
+                buildResourceRequest(nextId),
+              );
+            } catch (err) {
+              if (err && typeof err === 'object') {
+                Object.assign(err, {
+                  unavailableCallId: nextId,
+                  supersededCallIds: [...supersededCallIds],
+                });
+              }
+              throw err;
+            }
             if (!nextResource) {
               throw Object.assign(new Error('NOT_FOUND: Mail replacement unavailable'), {
                 code: 'NOT_FOUND',
+                unavailableCallId: nextId,
+                supersededCallIds: [...supersededCallIds],
               });
             }
             const nextCard = extractMailReplacementIdentity(nextResource.blocks);
@@ -1122,6 +1136,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             ) {
               throw Object.assign(new Error('NOT_FOUND: Mail replacement unavailable'), {
                 code: 'NOT_FOUND',
+                supersededCallIds: [...supersededCallIds],
               });
             }
             currentId = nextId;
@@ -1178,7 +1193,6 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           current.invalidationVersion !== expectedInvalidationVersion || current.dirtyWhileInflight;
         current.consecutiveErrors = 0;
         if (!resource) {
-          const prevResolved = current.resolvedResourceId;
           current.resolvedResourceId = undefined;
           current.snapshot = {
             status: 'unavailable',
@@ -1193,14 +1207,10 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           };
           if (parts.collectionId === 'plugin-results' && parts.kind === 'card') {
             notifyCardUnavailable(parts.deviceId, parts.sessionId, parts.resourceId);
-            if (prevResolved && prevResolved !== parts.resourceId) {
-              notifyCardUnavailable(parts.deviceId, parts.sessionId, prevResolved);
-            }
           }
           notifyResource(key);
           return;
         }
-        const prevResolved = current.resolvedResourceId;
         const superseded =
           parts.collectionId === 'plugin-results' && isSupersededCardBlocks(resource.blocks);
         const hidden =
@@ -1218,9 +1228,6 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             if (supersededId !== resolvedCallId || superseded) {
               notifyCardUnavailable(parts.deviceId, parts.sessionId, supersededId);
             }
-          }
-          if (prevResolved && prevResolved !== resolvedCallId) {
-            notifyCardUnavailable(parts.deviceId, parts.sessionId, prevResolved);
           }
         }
         current.snapshot = {
@@ -1253,7 +1260,6 @@ export function createGhostCardStore(transport: GhostCardTransport) {
         const invalidatedDuringFlight =
           current.invalidationVersion !== expectedInvalidationVersion || current.dirtyWhileInflight;
         if (isGhostResourceUnavailableError(error)) {
-          const prevResolved = current.resolvedResourceId;
           current.consecutiveErrors = 0;
           current.resolvedResourceId = undefined;
           current.snapshot = {
@@ -1268,9 +1274,21 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             nextRetryAt: null,
           };
           if (parts.collectionId === 'plugin-results' && parts.kind === 'card') {
-            notifyCardUnavailable(parts.deviceId, parts.sessionId, parts.resourceId);
-            if (prevResolved && prevResolved !== parts.resourceId) {
-              notifyCardUnavailable(parts.deviceId, parts.sessionId, prevResolved);
+            const meta =
+              error && typeof error === 'object'
+                ? (error as { unavailableCallId?: unknown; supersededCallIds?: unknown })
+                : null;
+            const retiredIds = new Set<string>([parts.resourceId]);
+            if (typeof meta?.unavailableCallId === 'string' && meta.unavailableCallId) {
+              retiredIds.add(meta.unavailableCallId);
+            }
+            if (Array.isArray(meta?.supersededCallIds)) {
+              for (const id of meta.supersededCallIds) {
+                if (typeof id === 'string' && id) retiredIds.add(id);
+              }
+            }
+            for (const id of retiredIds) {
+              notifyCardUnavailable(parts.deviceId, parts.sessionId, id);
             }
           }
           notifyResource(key);

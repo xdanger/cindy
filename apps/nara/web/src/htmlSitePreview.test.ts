@@ -486,5 +486,31 @@ describe('FilePreviewPane multi-file HTML site integration', () => {
     expect(classified.skippedCount).toBe(1);
     expect(classified.failedCount).toBe(2);
     expect(classified.transientFailedCount).toBe(1);
+
+    const optionalDynamic = await bundleHtmlSiteForPreview({
+      html: '<!doctype html><html><head><script src="./chart.js"></script></head><body></body></html>',
+      baseDir: '/workspace/opt-dynamic',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      fetchFile: async ({ relPath }) =>
+        relPath === 'chart.js'
+          ? encoder.encode("window.renderChart = () => 1; window.exportCsv = () => import('./optional-export.js');")
+          : null,
+    });
+    expect(optionalDynamic.bundledCount).toBe(1);
+    expect(optionalDynamic.failedCount).toBe(1);
+    expect(optionalDynamic.html).toContain('data:text/javascript;base64,');
+
+    const manyCssUrls = `<style>${'.a{background:url(./dot.png)}'.repeat(150_000)}</style>`;
+    expect(hasHtmlLocalAssetRefs(manyCssUrls, '/workspace/many')).toBe(true);
+    const manyBundled = await bundleHtmlSiteForPreview({
+      html: manyCssUrls,
+      baseDir: '/workspace/many',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      fetchFile: async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+    });
+    expect(manyBundled.bundledCount).toBe(1);
+    expect(manyBundled.failedCount).toBe(0);
   });
 });
