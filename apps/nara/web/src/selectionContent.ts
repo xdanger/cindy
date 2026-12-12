@@ -262,10 +262,17 @@ function isWebUrl(url: string): boolean {
   return /^(?:https?:|mailto:|tel:)/i.test(url);
 }
 
-function inlineMarkdown(node: Node): string {
-  if (isText(node)) return node.data;
+function escapeMarkdownLinkText(text: string): string {
+  return text.replace(/[\\[\]]/g, '\\$&');
+}
+
+function inlineMarkdown(node: Node, escapeLinkText = false): string {
+  if (isText(node)) return escapeLinkText ? escapeMarkdownLinkText(node.data) : node.data;
   if (!isElement(node)) return '';
-  const children = () => Array.from(node.childNodes).map(inlineMarkdown).join('');
+  const children = (escape = escapeLinkText) =>
+    Array.from(node.childNodes)
+      .map((child) => inlineMarkdown(child, escape))
+      .join('');
   switch (node.tagName) {
     case 'BR':
       return '\n';
@@ -281,17 +288,18 @@ function inlineMarkdown(node: Node): string {
     case 'CODE':
       return inlineCode(node.textContent ?? '');
     case 'A': {
-      const label = children();
+      const label = children(false);
       const href = node.getAttribute('href') ?? '';
       if (!label.trim() || !isWebUrl(href)) return label;
       const bare = label.trim();
       if (bare === href || `${bare}/` === href) return label;
-      return `[${bare.replace(/[\\[\]]/g, '\\$&')}](${href})`;
+      return `[${children(true).trim()}](${href})`;
     }
     case 'IMG': {
       const alt = node.getAttribute('alt') ?? '';
       const src = node.getAttribute('src') ?? '';
-      return /^https?:/i.test(src) ? `![${alt}](${src})` : alt;
+      if (/^https?:/i.test(src)) return `![${escapeMarkdownLinkText(alt)}](${src})`;
+      return escapeLinkText ? escapeMarkdownLinkText(alt) : alt;
     }
     case 'INPUT':
       if (node.getAttribute('type') !== 'checkbox') return '';

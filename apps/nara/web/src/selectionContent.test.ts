@@ -195,6 +195,16 @@ describe('readSelectionContent', () => {
     const range = select(root, 'quoted', 'thanks');
     expect(readSelectionContent(range, transcript).markdown).toBe('thanks');
   });
+
+  it('escapes brackets in plain link text and image alt text without corrupting nested inline code', () => {
+    const root = mount(
+      '<p>Check <a href="https://example.com/docs">see <code>items[0]</code> [v1\\a]</a> and <a href="https://example.com/pic"><img src="https://example.com/a.png" alt="a]b" /></a> and <a href="https://example.com/blob"><img src="blob:https://example.com/1" alt="c]d" /></a> now</p>',
+    );
+    const range = select(root, 'Check', 'now');
+    expect(readSelectionContent(range, root).markdown).toBe(
+      'Check [see `items[0]` \\[v1\\\\a\\]](https://example.com/docs) and [![a\\]b](https://example.com/a.png)](https://example.com/pic) and [c\\]d](https://example.com/blob) now',
+    );
+  });
 });
 
 describe('quoteMarkdown', () => {
