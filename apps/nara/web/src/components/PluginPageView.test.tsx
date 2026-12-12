@@ -736,4 +736,271 @@ describe('PluginPageView', () => {
     expect(ackedIntents).toContain('intent-task-2');
     expect(onOpenTask).toHaveBeenCalledWith('runner-studio::sess-after-preview');
   });
+
+  it('reopens an unavailable plugin page after enabling the plugin and uncovering, and recreates the iframe on surface switch', async () => {
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginPageView
+            runnerId="runner-studio"
+            pluginId="cindy-linear"
+            surface="mainView"
+            runners={RUNNERS}
+            authScopeKey="global:demo-user-01"
+            covered={false}
+            onOpenPluginSettings={vi.fn()}
+            onSwitchSurface={vi.fn()}
+            onOpenTask={vi.fn()}
+            onBackToPlugins={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+    expect(container.querySelector('[data-testid="nara-plugin-page-view"] iframe')).toBeNull();
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginPageView
+            runnerId="runner-studio"
+            pluginId="cindy-linear"
+            surface="mainView"
+            runners={RUNNERS}
+            authScopeKey="global:demo-user-01"
+            covered={true}
+            onOpenPluginSettings={vi.fn()}
+            onSwitchSurface={vi.fn()}
+            onOpenTask={vi.fn()}
+            onBackToPlugins={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+
+    demoHostRef.current!.handleInvoke('runner-studio', {
+      client: { protocolVersion: 1, primitives: [] },
+      collectionId: 'plugins',
+      actionId: 'enable',
+      resourceRef: { collectionId: 'plugins', kind: 'plugin', id: 'cindy-linear' },
+    });
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginPageView
+            runnerId="runner-studio"
+            pluginId="cindy-linear"
+            surface="mainView"
+            runners={RUNNERS}
+            authScopeKey="global:demo-user-01"
+            covered={false}
+            onOpenPluginSettings={vi.fn()}
+            onSwitchSurface={vi.fn()}
+            onOpenTask={vi.fn()}
+            onBackToPlugins={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+    const firstIframe = container.querySelector<HTMLIFrameElement>(
+      '[data-testid="nara-plugin-page-view"] iframe',
+    );
+    expect(firstIframe).not.toBeNull();
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginPageView
+            runnerId="runner-studio"
+            pluginId="cindy-github"
+            surface="mainView"
+            runners={RUNNERS}
+            authScopeKey="global:demo-user-01"
+            covered={false}
+            onOpenPluginSettings={vi.fn()}
+            onSwitchSurface={vi.fn()}
+            onOpenTask={vi.fn()}
+            onBackToPlugins={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+    const mainIframe = container.querySelector<HTMLIFrameElement>(
+      '[data-testid="nara-plugin-page-view"] iframe',
+    );
+    expect(mainIframe).not.toBeNull();
+    expect(mainIframe).not.toBe(firstIframe);
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginPageView
+            runnerId="runner-studio"
+            pluginId="cindy-github"
+            surface="panel"
+            runners={RUNNERS}
+            authScopeKey="global:demo-user-01"
+            covered={false}
+            onOpenPluginSettings={vi.fn()}
+            onSwitchSurface={vi.fn()}
+            onOpenTask={vi.fn()}
+            onBackToPlugins={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+    const panelIframe = container.querySelector<HTMLIFrameElement>(
+      '[data-testid="nara-plugin-page-view"] iframe',
+    );
+    expect(panelIframe).not.toBeNull();
+    expect(panelIframe).not.toBe(mainIframe);
+  });
+
+  it('queues notifications from a poll that finishes while covered and delivers them on uncover', async () => {
+    const onToast = vi.fn();
+    let resolvePoll: ((value: unknown) => void) | null = null;
+    let pollCount = 0;
+    invokeOverrideRef.current = (_deviceId, req) => {
+      if (req.actionId === 'poll') {
+        pollCount += 1;
+        if (pollCount === 1) {
+          return new Promise((resolve) => {
+            resolvePoll = resolve;
+          });
+        }
+        return Promise.resolve({
+          effects: [],
+          result: { events: [], confirms: [], notifications: [] },
+        });
+      }
+      return undefined;
+    };
+
+    const postSpy = vi.fn();
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginPageView
+            runnerId="runner-studio"
+            pluginId="cindy-github"
+            surface="mainView"
+            runners={RUNNERS}
+            authScopeKey="global:demo-user-01"
+            covered={false}
+            onOpenPluginSettings={vi.fn()}
+            onSwitchSurface={vi.fn()}
+            onOpenTask={vi.fn()}
+            onBackToPlugins={vi.fn()}
+            onToast={onToast}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+
+    const iframe = container.querySelector<HTMLIFrameElement>(
+      '[data-testid="nara-plugin-page-view"] iframe',
+    )!;
+    const bridgeKey = new URLSearchParams(new URL(iframe.src).hash.slice(1)).get('bridgeKey')!;
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: { postMessage: postSpy },
+    });
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://sandbox.test',
+          source: iframe.contentWindow,
+          data: { bridgeKey, type: 'cindy:sandbox-proxy-ready' },
+        }),
+      );
+    });
+    const renderMsg = postSpy.mock.calls.find(
+      (call) => (call[0] as { type?: string })?.type === 'cindy:sandbox-render',
+    );
+    const html = String((renderMsg?.[0] as { html?: string })?.html ?? '');
+    const pageId = /"pageId":"([^"]+)"/.exec(html)?.[1] ?? '';
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://sandbox.test',
+          source: iframe.contentWindow,
+          data: {
+            bridgeKey,
+            type: 'cindy:sandbox-rpc',
+            message: {
+              jsonrpc: '2.0',
+              method: 'cindy/plugin-bridge',
+              params: { pageId, type: 'ready' },
+            },
+          },
+        }),
+      );
+    });
+    await settle();
+    expect(resolvePoll).not.toBeNull();
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginPageView
+            runnerId="runner-studio"
+            pluginId="cindy-github"
+            surface="mainView"
+            runners={RUNNERS}
+            authScopeKey="global:demo-user-01"
+            covered={true}
+            onOpenPluginSettings={vi.fn()}
+            onSwitchSurface={vi.fn()}
+            onOpenTask={vi.fn()}
+            onBackToPlugins={vi.fn()}
+            onToast={onToast}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+
+    act(() => {
+      resolvePoll!({
+        effects: [],
+        result: {
+          events: [],
+          confirms: [],
+          notifications: [{ id: 'notice-covered-1', text: 'PR #418 checks passed' }],
+        },
+      });
+    });
+    await settle();
+    expect(onToast).not.toHaveBeenCalled();
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginPageView
+            runnerId="runner-studio"
+            pluginId="cindy-github"
+            surface="mainView"
+            runners={RUNNERS}
+            authScopeKey="global:demo-user-01"
+            covered={false}
+            onOpenPluginSettings={vi.fn()}
+            onSwitchSurface={vi.fn()}
+            onOpenTask={vi.fn()}
+            onBackToPlugins={vi.fn()}
+            onToast={onToast}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+    expect(onToast).toHaveBeenCalledWith('PR #418 checks passed', 'info');
+  });
 });

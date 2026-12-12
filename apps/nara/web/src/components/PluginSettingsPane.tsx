@@ -102,6 +102,10 @@ export function PluginSettingsPane({
   const [modelPickerError, setModelPickerError] = useState<string | null>(null);
   const [pendingLinkUrl, setPendingLinkUrl] = useState<string | null>(null);
   const [pendingAuth, setPendingAuth] = useState<PendingAuthorizationUi | null>(null);
+  const hasNestedDialogRef = useRef(false);
+  hasNestedDialogRef.current = Boolean(
+    activeConfirm || activeDirectory || activeModelPicker || pendingLinkUrl || pendingAuth,
+  );
 
   const runnerOnline = Boolean(runner.online && runner.remoteControlEnabled);
   const runnerOnlineRef = useRef(runnerOnline);
@@ -426,6 +430,12 @@ export function PluginSettingsPane({
           iframe,
           html,
           colorScheme: theme.theme,
+          onEscape: () => {
+            if (generationRef.current !== gen || hasNestedDialogRef.current) return;
+            iframeRef.current?.dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+            );
+          },
           onError: (code) => {
             if (generationRef.current !== gen) return;
             setErrorCode(code);
@@ -651,6 +661,7 @@ export function PluginSettingsPane({
             className="nara-btn-secondary nara-plugin-retry-btn"
             onClick={() => {
               autoRecoverCountRef.current = 0;
+              setPhase('loading');
               setReloadNonce((n) => n + 1);
             }}
           >
@@ -669,6 +680,7 @@ export function PluginSettingsPane({
             </div>
           )}
           <iframe
+            key={`${runner.deviceId}:${plugin.id}:${plugin.approvalToken}:${reloadNonce}`}
             ref={iframeRef}
             title={plugin.name}
             className={`nara-plugin-sandbox-iframe${phase === 'ready' ? ' is-ready' : ''}`}

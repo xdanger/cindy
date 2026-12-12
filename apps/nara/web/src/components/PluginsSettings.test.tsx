@@ -467,4 +467,119 @@ describe('PluginsSettings', () => {
     expect(reconciledSwitch).not.toBeNull();
     expect(reconciledSwitch?.getAttribute('aria-checked')).toBe('false');
   });
+
+  it('forwards Escape from embedded plugin settings to parent overlay listeners only when no nested dialog is open', async () => {
+    const onParentEscape = vi.fn();
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <div
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') onParentEscape();
+            }}
+          >
+            <PluginsSettings
+              runners={[RUNNERS[0]!]}
+              auth={AUTH}
+              selectedRunnerId="runner-studio"
+              selectedPluginId="cindy-github"
+              onSelectPlugin={vi.fn()}
+              onClearSelection={vi.fn()}
+              onOpenPluginSurface={vi.fn()}
+            />
+          </div>
+        </I18nProvider>,
+      );
+    });
+    await settle();
+
+    const iframe = container.querySelector<HTMLIFrameElement>(
+      '[data-testid="nara-plugin-settings-pane"] iframe',
+    )!;
+    expect(iframe).not.toBeNull();
+    const bridgeKey = new URLSearchParams(new URL(iframe.src).hash.slice(1)).get('bridgeKey')!;
+    const postSpy = vi.fn();
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: { postMessage: postSpy },
+    });
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://sandbox.test',
+          source: iframe.contentWindow,
+          data: { bridgeKey, type: 'cindy:sandbox-proxy-ready' },
+        }),
+      );
+    });
+    const renderMsg = postSpy.mock.calls.find(
+      (call) => (call[0] as { type?: string })?.type === 'cindy:sandbox-render',
+    );
+    const html = String((renderMsg?.[0] as { html?: string })?.html ?? '');
+    const pageId = /"pageId":"([^"]+)"/.exec(html)?.[1] ?? '';
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://sandbox.test',
+          source: iframe.contentWindow,
+          data: {
+            bridgeKey,
+            type: 'cindy:sandbox-rpc',
+            message: {
+              jsonrpc: '2.0',
+              method: 'cindy/plugin-bridge',
+              params: { settings: pageId, kind: 'link', url: 'https://example.com/docs' },
+            },
+          },
+        }),
+      );
+    });
+    await settle();
+    expect(container.textContent).toContain('https://example.com/docs');
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://sandbox.test',
+          source: iframe.contentWindow,
+          data: {
+            bridgeKey,
+            type: 'cindy:sandbox-rpc',
+            message: {
+              jsonrpc: '2.0',
+              method: 'ui/notifications/sandbox-escape',
+            },
+          },
+        }),
+      );
+    });
+    expect(onParentEscape).not.toHaveBeenCalled();
+
+    const cancelBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Cancel',
+    );
+    expect(cancelBtn).toBeTruthy();
+    act(() => cancelBtn!.click());
+    await settle();
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://sandbox.test',
+          source: iframe.contentWindow,
+          data: {
+            bridgeKey,
+            type: 'cindy:sandbox-rpc',
+            message: {
+              jsonrpc: '2.0',
+              method: 'ui/notifications/sandbox-escape',
+            },
+          },
+        }),
+      );
+    });
+    expect(onParentEscape).toHaveBeenCalledTimes(1);
+  });
 });

@@ -9,16 +9,19 @@ import {
   RotateCcw,
   Settings2,
 } from 'lucide-react';
-import type {
-  PluginDirectoryRequest,
-  PluginModelPickerRequest,
-  PluginModelSelection,
-  PluginNativeIntent,
-  PluginPageConfirm,
-  PluginPageDocument,
-  PluginPageFetchResult,
-  PluginPagePoll,
+import {
+  PLUGIN_COLLECTION,
+  REMOTE_RESOURCE_CHANGED_CHANNEL,
+  type PluginDirectoryRequest,
+  type PluginModelPickerRequest,
+  type PluginModelSelection,
+  type PluginNativeIntent,
+  type PluginPageConfirm,
+  type PluginPageDocument,
+  type PluginPageFetchResult,
+  type PluginPagePoll,
 } from '@cindy/device-link';
+import { api } from '../api';
 import { useI18n } from '../i18n';
 import { observeNaraHostTheme } from '../mcpApps/hostTheme';
 import {
@@ -205,7 +208,11 @@ export function PluginPageView({
   const intentQueueRef = useRef<PluginNativeIntent[]>([]);
   const activeIntentRef = useRef<PluginNativeIntent | null>(null);
   const deferredActionsRef = useRef<
-    Array<{ kind: 'session'; link: SessionDeepLink } | { kind: 'link'; url: string }>
+    Array<
+      | { kind: 'session'; link: SessionDeepLink }
+      | { kind: 'link'; url: string }
+      | { kind: 'notice'; id: string; text: string }
+    >
   >([]);
   const hostCoveredRef = useRef(false);
   const onToastRef = useRef(onToast);
@@ -224,6 +231,9 @@ export function PluginPageView({
   const [phase, setPhase] = useState<'loading' | 'ready' | 'offline' | 'unsupported' | 'error'>(
     'loading',
   );
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  const wasHiddenOrCoveredRef = useRef(hiddenOrCovered);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [doc, setDoc] = useState<PluginPageDocument | null>(null);
   const [pluginMeta, setPluginMeta] = useState<NaraInstalledPlugin | null>(null);
@@ -444,6 +454,17 @@ export function PluginPageView({
   const flushDeferredWork = useCallback(
     (gen: number) => {
       if (generationRef.current !== gen || !isForegroundInteractive()) return;
+      if (deferredActionsRef.current.length > 0) {
+        const remaining: typeof deferredActionsRef.current = [];
+        for (const action of deferredActionsRef.current) {
+          if (action.kind === 'notice') {
+            onToastRef.current?.(action.text, 'info');
+          } else {
+            remaining.push(action);
+          }
+        }
+        deferredActionsRef.current = remaining;
+      }
       if (activeIntentRef.current || pendingLinkRef.current) return;
       while (deferredActionsRef.current.length > 0) {
         if (!isForegroundInteractive()) break;
@@ -452,8 +473,10 @@ export function PluginPageView({
           navigateToSessionLink(action.link);
           return;
         }
-        setPendingLinkState({ url: action.url });
-        return;
+        if (action.kind === 'link') {
+          setPendingLinkState({ url: action.url });
+          return;
+        }
       }
       processNextIntent(gen);
     },
@@ -495,12 +518,21 @@ export function PluginPageView({
             ...(poll.unreadAt !== undefined ? { unreadAt: poll.unreadAt } : {}),
           });
         }
-        if (!isForegroundInteractive()) return;
+        const freshNotices: Array<{ id: string; text: string }> = [];
         for (const notice of Array.isArray(poll.notifications) ? poll.notifications : []) {
           if (notice?.id && notice.text && !seenNoticesRef.current.has(notice.id)) {
             seenNoticesRef.current.add(notice.id);
-            onToastRef.current?.(notice.text, 'info');
+            freshNotices.push({ id: notice.id, text: notice.text });
           }
+        }
+        if (!isForegroundInteractive()) {
+          for (const notice of freshNotices) {
+            deferredActionsRef.current.push({ kind: 'notice', id: notice.id, text: notice.text });
+          }
+          return;
+        }
+        for (const notice of freshNotices) {
+          onToastRef.current?.(notice.text, 'info');
         }
         const confirms = Array.isArray(poll.confirms) ? poll.confirms : [];
         setActiveConfirm((prev) => {
@@ -552,6 +584,34 @@ export function PluginPageView({
     },
     [handleLeaseInvalidated, isForegroundInteractive, locale, pluginId, processNextIntent, runnerId],
   );
+
+  useEffect(() => {
+    const prevHidden = wasHiddenOrCoveredRef.current;
+    wasHiddenOrCoveredRef.current = hiddenOrCovered;
+    if (prevHidden && !hiddenOrCovered && runnerOnline && phaseRef.current === 'unsupported') {
+      autoRecoverCountRef.current = 0;
+      setPhase('loading');
+      setReloadNonce((n) => n + 1);
+    }
+  }, [hiddenOrCovered, runnerOnline]);
+
+  useEffect(() => {
+    const unsub = api.subscribeEvents((event) => {
+      if (event.type !== 'remote-push') return;
+      const data = event.data as { deviceId?: unknown; channel?: unknown; payload?: unknown } | null;
+      if (data?.deviceId !== runnerId || data?.channel !== REMOTE_RESOURCE_CHANGED_CHANNEL) return;
+      const payload = data.payload as { collectionId?: unknown } | null;
+      if (payload?.collectionId !== PLUGIN_COLLECTION) return;
+      if (phaseRef.current === 'unsupported' && runnerOnlineRef.current) {
+        autoRecoverCountRef.current = 0;
+        setPhase('loading');
+        setReloadNonce((n) => n + 1);
+      }
+    });
+    return () => {
+      unsub();
+    };
+  }, [runnerId]);
 
   useEffect(() => {
     const activePageId = pageIdRef.current;
@@ -1173,6 +1233,7 @@ export function PluginPageView({
               className="nara-btn-secondary"
               onClick={() => {
                 autoRecoverCountRef.current = 0;
+                setPhase('loading');
                 setReloadNonce((n) => n + 1);
               }}
             >
@@ -1191,6 +1252,7 @@ export function PluginPageView({
               </div>
             )}
             <iframe
+              key={`${runnerId}:${pluginId}:${surface}:${reloadNonce}`}
               ref={iframeRef}
               title={displayTitle}
               className={`nara-plugin-sandbox-iframe is-full${phase === 'ready' ? ' is-ready' : ''}`}

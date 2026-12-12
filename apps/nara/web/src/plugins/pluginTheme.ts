@@ -15,7 +15,7 @@ export function readPluginSandboxTheme(root?: HTMLElement | null): PluginSandbox
   const dark = theme === 'dark';
   const fallback = dark
     ? {
-        bg: '#161618',
+        bg: '#0e0c17',
         surface: '#1d1d20',
         elevated: '#242428',
         subtle: '#2a2a2f',
@@ -26,27 +26,29 @@ export function readPluginSandboxTheme(root?: HTMLElement | null): PluginSandbox
         fgMuted: '#8a8a94',
         accent: '#6fa8ff',
         accentSoft: 'rgba(111, 168, 255, 0.16)',
-        ctaFg: '#0e1116',
+        ctaBg: '#f7f5fd',
+        ctaFg: '#0e0c17',
         green: '#4ade80',
         red: '#f87171',
         amber: '#fbbf24',
       }
     : {
-        bg: '#f7f7f5',
+        bg: '#fbfafe',
         surface: '#ffffff',
         elevated: '#ffffff',
         subtle: '#f1f1ee',
         border: 'rgba(20, 20, 20, 0.09)',
         borderStrong: 'rgba(20, 20, 20, 0.16)',
-        fg: '#1a1a1a',
-        fgSecondary: '#4d4d4d',
-        fgMuted: '#737373',
+        fg: '#171428',
+        fgSecondary: '#403a51',
+        fgMuted: '#5a546a',
         accent: '#2563eb',
         accentSoft: 'rgba(37, 99, 235, 0.1)',
-        ctaFg: '#ffffff',
-        green: '#16a34a',
+        ctaBg: '#171428',
+        ctaFg: '#fbfafe',
+        green: '#059669',
         red: '#dc2626',
-        amber: '#d97706',
+        amber: '#a07013',
       };
 
   const read = (name: string, fb: string): string => {
@@ -55,7 +57,7 @@ export function readPluginSandboxTheme(root?: HTMLElement | null): PluginSandbox
     return isSafeCssValue(val) ? val : fb;
   };
 
-  const bg = read('--nara-bg', fallback.bg);
+  const bg = read('--nara-background', fallback.bg);
   const surface = read('--nara-surface', fallback.surface);
   const elevated = read('--nara-elevated', fallback.elevated);
   const subtle = read('--nara-subtle', fallback.subtle);
@@ -70,7 +72,8 @@ export function readPluginSandboxTheme(root?: HTMLElement | null): PluginSandbox
   const green = read('--nara-green', fallback.green);
   const red = read('--nara-red', fallback.red);
   const amber = read('--nara-amber', fallback.amber);
-  const ctaFg = read('--nara-accent-fg', fallback.ctaFg);
+  const ctaBg = read('--nara-cta-bg', fallback.ctaBg);
+  const ctaFg = read('--nara-cta-fg', fallback.ctaFg);
 
   const colors: Record<string, string> = {
     'panel-bg': bg,
@@ -92,7 +95,7 @@ export function readPluginSandboxTheme(root?: HTMLElement | null): PluginSandbox
     bg,
     accent,
     'accent-soft': accentSoft,
-    'accent-cta-bg': accent,
+    'accent-cta-bg': ctaBg,
     'accent-pure-cta-fg': ctaFg,
     'status-success': green,
     'status-warning': amber,

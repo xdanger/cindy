@@ -355,7 +355,10 @@ describe('pluginSandboxHtml & URL guard', () => {
       });
       vi.advanceTimersByTime(60);
       expect(onError).toHaveBeenCalledWith('PLUGIN_SANDBOX_BOOT_TIMEOUT');
+      const srcBeforeDispose = iframe.src;
       ctrl.dispose();
+      expect(iframe.src).toBe(srcBeforeDispose);
+      expect(iframe.src).not.toBe('about:blank');
 
       const onError2 = vi.fn();
       const ctrl2 = mountPluginSandbox({
@@ -407,6 +410,25 @@ describe('pluginSandboxHtml & URL guard', () => {
     } finally {
       delete (globalThis as { __NARA_SANDBOX_ORIGIN__?: unknown }).__NARA_SANDBOX_ORIGIN__;
       vi.useRealTimers();
+    }
+  });
+
+  it('maps paired --nara-cta-bg/--nara-cta-fg and --nara-background into plugin sandbox themes', () => {
+    const hostEl = document.createElement('div');
+    hostEl.style.setProperty('--nara-background', '#fbfafe');
+    hostEl.style.setProperty('--nara-accent', '#edc12d');
+    hostEl.style.setProperty('--nara-cta-bg', '#1c1917');
+    hostEl.style.setProperty('--nara-cta-fg', '#fafaf9');
+    document.body.appendChild(hostEl);
+    try {
+      const theme = readPluginSandboxTheme(hostEl);
+      expect(theme.colors.bg).toBe('#fbfafe');
+      expect(theme.colors['panel-bg']).toBe('#fbfafe');
+      expect(theme.colors.accent).toBe('#edc12d');
+      expect(theme.colors['accent-cta-bg']).toBe('#1c1917');
+      expect(theme.colors['accent-pure-cta-fg']).toBe('#fafaf9');
+    } finally {
+      hostEl.remove();
     }
   });
 });

@@ -130,9 +130,6 @@ export function mountPluginSandbox(options: PluginSandboxMountOptions): PluginSa
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     }
-    try {
-      options.iframe.src = 'about:blank';
-    } catch {}
   };
 
   const failSandbox = (code: string) => {
