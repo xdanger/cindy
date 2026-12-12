@@ -28,10 +28,12 @@ import {
   formatRelativeScheduleTime,
   formatScheduleCadence,
   formatScheduleRunDuration,
+  schedulePendingReadCount,
   summarizeScheduleRuns,
 } from '../schedules';
 import {
   describeScheduleRunFailure,
+  describeScheduleRunPrecheck,
   describeScheduleRunSkip,
   latestUnrecoveredFailedRun,
 } from '../scheduleFailureReason';
@@ -129,7 +131,12 @@ export function AutomationDetailView({
   onDelete: (schedule: UnifiedSchedule) => Promise<void>;
   onMarkRead: (schedule: UnifiedSchedule) => Promise<void>;
   onScheduleHydrated?: (schedule: UnifiedSchedule) => void;
-  onLatestRunLoaded?: (scheduleId: string, latest: ScheduleRunEntry) => void;
+  onLatestRunLoaded?: (
+    scheduleId: string,
+    latest: ScheduleRunEntry,
+    runs?: readonly ScheduleRunEntry[],
+    limit?: number,
+  ) => void;
   onOpenThread: (threadId: string) => void;
   onBackToList: () => void;
 }) {
@@ -168,7 +175,7 @@ export function AutomationDetailView({
   const scheduleId = schedule?.id ?? null;
   const executorId = schedule?.executorId ?? null;
   const executorOnline = schedule?.executorOnline ?? false;
-  const unreadCount = schedule?.unreadCount ?? 0;
+  const unreadCount = schedule ? schedulePendingReadCount(schedule) : 0;
   const lastFiredAt = schedule?.lastFiredAt ?? null;
   const latestRunStatus = schedule?.latestRunStatus ?? null;
   const isRunning = schedule?.running ?? false;
@@ -221,7 +228,7 @@ export function AutomationDetailView({
         if (cancelled) return;
         setRunsState({ scheduleId, items: list, loading: false });
         if (list[0]) {
-          onLatestRunLoaded?.(scheduleId, list[0]);
+          onLatestRunLoaded?.(scheduleId, list[0], list, SCHEDULE_RUN_HISTORY_LIMIT);
         }
       })
       .catch(() => {
@@ -479,6 +486,7 @@ export function AutomationDetailView({
   const latestFailure = latestRun
     ? describeScheduleRunFailure(latestRun, t, locale) ?? latestRun.errorMsg
     : null;
+  const latestPrecheckContext = latestRun ? describeScheduleRunPrecheck(latestRun, t) : null;
   const isToggleable = schedule.status !== 'expired';
   const displayedRecent =
     runs.length > 0
@@ -759,7 +767,14 @@ export function AutomationDetailView({
 
           {latestFailure && (
             <div className="nara-msg-error" role="status" title={latestRun?.errorMsg ?? undefined}>
-              {latestFailure}
+              {latestPrecheckContext ? (
+                <>
+                  <div>{latestFailure}</div>
+                  <div className="nara-auto-failure-context">{latestPrecheckContext}</div>
+                </>
+              ) : (
+                latestFailure
+              )}
             </div>
           )}
 
@@ -894,6 +909,7 @@ export function AutomationDetailView({
                       : null;
                   const statusLabel = t(`automations.runs.status.${run.status}`);
                   const failureReason = describeScheduleRunFailure(run, t, locale);
+                  const precheckContext = describeScheduleRunPrecheck(run, t);
                   const skipGuidance = !failureReason && !run.errorMsg ? describeScheduleRunSkip(run, t) : null;
                   const preview = failureReason ?? run.errorMsg ?? skipGuidance?.summary ?? run.resultText;
                   const previewHint = skipGuidance?.hint ?? null;
@@ -935,18 +951,49 @@ export function AutomationDetailView({
                         </div>
                         {preview && (previewHint || previewDetail) ? (
                           <details className="nara-auto-run-failure">
-                            <summary className={`nara-auto-run-preview ${isErrorPreview ? 'is-error' : ''}`}>
-                              <ChevronRight size={12} className="nara-auto-run-failure-chevron" aria-hidden="true" />
-                              {preview}
+                            <summary
+                              className={
+                                precheckContext
+                                  ? 'nara-auto-run-failure-summary'
+                                  : `nara-auto-run-preview ${isErrorPreview ? 'is-error' : ''}`
+                              }
+                            >
+                              {precheckContext ? (
+                                <>
+                                  <span className={`nara-auto-run-preview ${isErrorPreview ? 'is-error' : ''}`}>
+                                    <ChevronRight
+                                      size={12}
+                                      className="nara-auto-run-failure-chevron"
+                                      aria-hidden="true"
+                                    />
+                                    {preview}
+                                  </span>
+                                  <span className="nara-auto-run-precheck">{precheckContext}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <ChevronRight
+                                    size={12}
+                                    className="nara-auto-run-failure-chevron"
+                                    aria-hidden="true"
+                                  />
+                                  {preview}
+                                </>
+                              )}
                             </summary>
                             {previewHint && <div className="nara-auto-run-skip-hint">{previewHint}</div>}
                             {previewDetail && <div className="nara-auto-run-failure-detail mono">{previewDetail}</div>}
                           </details>
                         ) : (
                           preview && (
-                            <div className={`nara-auto-run-preview ${isErrorPreview ? 'is-error' : ''}`}>
-                              {preview}
-                            </div>
+                            <>
+                              <div className={`nara-auto-run-preview ${isErrorPreview ? 'is-error' : ''}`}>
+                                {preview}
+                              </div>
+                              {precheckContext && (
+                                <div className="nara-auto-run-precheck">{precheckContext}</div>
+                              )}
+                            </>
                           )
                         )}
                       </div>
