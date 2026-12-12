@@ -13,7 +13,7 @@
     "directory": "./dist/web",
     "binding": "ASSETS",
     "not_found_handling": "none",
-    "run_worker_first": ["/proxy/*"]
+    "run_worker_first": true
   },
   "r2_buckets": [
     {
@@ -68,6 +68,10 @@
   "routes": [
     {
       "pattern": "runcindy.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "sandbox.runcindy.com",
       "custom_domain": true
     }
   ]

@@ -44,6 +44,8 @@ export interface ThreadTranscriptPaneProps {
   workScope: string;
   isChatTabActive: boolean;
   chatSurfaceVisible?: boolean;
+  surfaceCovered?: boolean;
+  hasPendingInteraction?: boolean;
   inTurn: boolean;
   aborting: boolean;
   loadingMessages: boolean;
@@ -170,6 +172,8 @@ export function ThreadTranscriptPane({
   workScope,
   isChatTabActive,
   chatSurfaceVisible,
+  surfaceCovered = false,
+  hasPendingInteraction = false,
   inTurn,
   aborting,
   loadingMessages,
@@ -258,6 +262,8 @@ export function ThreadTranscriptPane({
         remoteHostId={activeThread.remoteHostId}
         visible={isChatTabActive}
         interactiveVisible={chatSurfaceVisible ?? isChatTabActive}
+        surfaceCovered={surfaceCovered}
+        hasPendingInteraction={hasPendingInteraction}
         inFold={inFold}
         headless={headless}
         reveal={reveal}

@@ -1,6 +1,7 @@
 import type { RawMessage } from '../types';
 
 export const DEMO_PLUGIN_ROWS_SESSION_ID = 'sess-plugin-rows';
+export const DEMO_PLUGIN_PAGE_SESSION_ID = 'sess-plugin-page';
 export const DEMO_FAILED_ATTEMPTS_SESSION_ID = 'sess-failed-attempts';
 
 const tool = (

@@ -92,6 +92,8 @@ export interface TranscriptItemRowProps {
   remoteHostId?: string | null;
   visible: boolean;
   interactiveVisible?: boolean;
+  surfaceCovered?: boolean;
+  hasPendingInteraction?: boolean;
   inFold?: boolean;
   headless?: boolean;
   reveal?: WorkReveal;
@@ -108,7 +110,7 @@ export interface TranscriptItemRowProps {
   onCopiedLink?: (ok: boolean) => void;
   onPreviewImage: (target: LightboxImageTarget) => void;
   onOpenFile?: (target: FilePreviewTarget) => void;
-  onOpenSettingsLink?: (target: SettingsNavigationTarget) => Promise<void>;
+  onOpenSettingsLink?: (target: SettingsNavigationTarget) => Promise<boolean | void>;
   onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
   onOpenSender?: (sender: MessageSender) => void;
   onToast?: (message: string, kind?: 'info' | 'error') => void;
@@ -135,6 +137,9 @@ function areTranscriptItemRowPropsEqual(
     prev.remoteHostId !== next.remoteHostId ||
     prev.visible !== next.visible ||
     prev.interactiveVisible !== next.interactiveVisible ||
+    ((prev.item.kind === 'mcp_app' || next.item.kind === 'mcp_app') &&
+      (prev.surfaceCovered !== next.surfaceCovered ||
+        prev.hasPendingInteraction !== next.hasPendingInteraction)) ||
     prev.inFold !== next.inFold ||
     prev.headless !== next.headless ||
     prev.reveal?.nonce !== next.reveal?.nonce ||
@@ -604,6 +609,8 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
   remoteHostId,
   visible,
   interactiveVisible,
+  surfaceCovered = false,
+  hasPendingInteraction = false,
   inFold = false,
   headless = false,
   reveal,
@@ -969,7 +976,17 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
         data-transcript-key={item.key}
         data-message-client-id={item.clientId}
       >
-        <McpAppCard app={item.app} />
+        <McpAppCard
+          app={item.app}
+          executorId={executorId}
+          executorOnline={executorOnline}
+          sessionId={sessionId}
+          clientId={item.clientId}
+          visible={visible}
+          surfaceCovered={surfaceCovered}
+          hasPendingInteraction={hasPendingInteraction}
+          onOpenSettingsLink={onOpenSettingsLink}
+        />
       </div>
     );
   }

@@ -301,6 +301,7 @@ describe('declarative host endpoints', () => {
     orcaWorkerArchiveRpc: 85_000,
     orcaWorkerArchiveInvoke: 65_000,
     remoteDesktopRpc: 55_000,
+    mcpAppsOpenRpc: 155_000,
   };
 
   function makeHost(overrides?: { proxyResult?: unknown; invokeImpl?: EndpointHost['controller']['invoke'] }) {

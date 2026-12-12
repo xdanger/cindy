@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -24,6 +25,7 @@ import { NaraLinkNavigationProvider } from './components/NaraLink';
 import { NewsButton } from './components/NewsButton';
 import { OrcaLeadMenu } from './components/OrcaLeadMenu';
 import { syncTagCatalogAuthScope } from './components/ThreadContextMenu';
+import { disposeMcpAppRuntime, syncMcpAppAuthState } from './mcpApps/mcpAppRuntime';
 import type { SidebarFilter } from './components/ThreadSidebar';
 import { ThreadView } from './components/ThreadView';
 import type { ThreadViewProps } from './components/thread/types';
@@ -165,6 +167,16 @@ export function App() {
 
   const [bootstrapped, setBootstrapped] = useState(false);
   const [auth, setAuth] = useState<AuthState | null>(null);
+  const [readyPluginPageThreadId, setReadyPluginPageThreadId] = useState<string | null>(null);
+  const readyPluginPageThreadIdRef = useRef<string | null>(null);
+  readyPluginPageThreadIdRef.current = readyPluginPageThreadId;
+  const handlePluginPageReady = useCallback((threadId: string, ready: boolean) => {
+    setReadyPluginPageThreadId((prev) => (ready ? threadId : prev === threadId ? null : prev));
+  }, []);
+  useLayoutEffect(() => {
+    if (auth) syncMcpAppAuthState(auth);
+  }, [auth]);
+  useEffect(() => () => disposeMcpAppRuntime(), []);
   const authScopeKey = auth?.authenticated
     ? `${auth.region}:${auth.user?.id ?? ''}:${auth.user?.orgId ?? ''}`
     : '';
@@ -1013,6 +1025,8 @@ export function App() {
     authenticated: Boolean(auth?.authenticated),
     chatCovered,
     chatCoveredRef,
+    readyPluginPageThreadId,
+    readyPluginPageThreadIdRef,
   });
 
   useDismissableLayer({
@@ -2048,6 +2062,7 @@ export function App() {
                             onForkMessage={actions.handleOpenForkMessageModal}
                             onDeleteMessage={actions.handleOpenDeleteMessageModal}
                             onLoadMessageAroundClientId={actions.handleLoadMessageAroundClientId}
+                            onPluginPageReady={handlePluginPageReady}
                             onToast={actions.showToast}
                           />
                         </div>

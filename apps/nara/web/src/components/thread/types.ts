@@ -162,6 +162,7 @@ export interface ThreadViewProps {
     threadId: string,
     messageClientId: string,
   ) => Promise<'found' | 'more' | 'exhausted'>;
+  onPluginPageReady?: (threadId: string, ready: boolean) => void;
   onToast?: (message: string, kind?: 'info' | 'error') => void;
 }
 

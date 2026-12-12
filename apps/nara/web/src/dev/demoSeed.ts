@@ -16,6 +16,7 @@ import {
 } from './demoQueue';
 import {
   DEMO_FAILED_ATTEMPTS_SESSION_ID,
+  DEMO_PLUGIN_PAGE_SESSION_ID,
   DEMO_PLUGIN_ROWS_SESSION_ID,
   buildDemoFailedAttemptsMessages,
   buildDemoPluginRowsMessages,
@@ -1536,6 +1537,36 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
     inTurn: false,
     pendingInteractions: [],
     messages: buildDemoPluginRowsMessages(now),
+  });
+
+  addRecord({
+    thread: {
+      id: `runner-studio::${DEMO_PLUGIN_PAGE_SESSION_ID}`,
+      sessionId: DEMO_PLUGIN_PAGE_SESSION_ID,
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Release Radar',
+      preview: 'Interactive plugin page · 3 / 4 gates passed',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: null,
+      model: null,
+      source: 'plugin-page',
+      pluginSession: { instanceId: 'demo-release-radar', name: 'Release Radar' },
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 15 * 60 * 1000,
+      updatedAt: now - 14 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [],
   });
 
   addRecord({
