@@ -20,12 +20,8 @@ import {
   type UsageWindow,
 } from './providerUsage';
 
-/** Above this many measured accounts, a provider's accounts fold into one row. */
 export const POOL_ACCOUNT_LIMIT = 6;
-/** A provider needs this many accounts to fold. */
 export const POOL_MIN_MEMBERS = 2;
-export const POOL_LISTED_LOW = 2;
-/** A folded row draws one bar per account up to this many, then a single average bar. */
 export const POOL_MAX_SEGMENTS = 10;
 
 export interface UsageLine {
@@ -219,31 +215,17 @@ function usedUp(line: UsageLine): boolean {
   return line.remaining !== null && line.remaining <= 0;
 }
 
-export interface UsagePoolSummary {
-  /** Low accounts in the pool. */
-  n: number;
-  /** Every member is low. */
-  all: boolean;
-  /** Every low member is used up, not just running low. */
-  used: boolean;
-  level: UsageLevel;
-  firstResetMs: number | null;
-}
-
 export interface UsagePool {
   id: string;
   family: UsageFamily;
   brand: string;
   harnessBrand?: 'antigravity';
   providerId: string;
-  /** Most room first. */
   members: UsageLine[];
   average: number;
   weighted: boolean;
   level: UsageLevel;
-  low: UsageLine[];
   recoversTo: number | null;
-  summary: UsagePoolSummary | null;
 }
 
 export type UsageRow =
@@ -277,20 +259,7 @@ function poolMember(line: UsageLine, nowMs: number): QuotaPoolMemberInput {
 
 function buildPool(id: string, members: UsageLine[], nowMs: number): UsagePool {
   const first = members[0]!.account;
-  const low = members.filter((line) => line.low);
-  let summary: UsagePoolSummary | null = null;
-  if (low.length > POOL_LISTED_LOW || low.length === members.length) {
-    const resets = low
-      .map((line) => line.window?.resetsAtMs ?? null)
-      .filter((at): at is number => at !== null && at > nowMs);
-    summary = {
-      n: low.length,
-      all: low.length === members.length,
-      used: low.every(usedUp),
-      level: low.some((line) => line.level === 'error') ? 'error' : 'warn',
-      firstResetMs: resets.length > 0 ? Math.min(...resets) : null,
-    };
-  }
+  const hasLow = members.some((line) => line.low);
   const weighted = computeWeightedQuotaPool(members.map((line) => poolMember(line, nowMs)), nowMs);
   const average = weighted.usableNowPercent ?? 0;
   const wave = weighted.shortThrottled ? weighted.recovery.nextWave : null;
@@ -305,11 +274,8 @@ function buildPool(id: string, members: UsageLine[], nowMs: number): UsagePool {
     members,
     average,
     weighted: weighted.hasWeightedCapacity,
-    // An average of accounts that are all kept working is not a warning.
-    level: low.length > 0 ? usageLevel(average) : 'normal',
-    low,
+    level: hasLow ? usageLevel(average) : 'normal',
     recoversTo,
-    summary,
   };
 }
 

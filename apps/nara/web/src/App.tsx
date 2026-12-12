@@ -60,7 +60,7 @@ import {
 import { projectSidebarThreadsWithOrca } from './orca';
 import { mergeThreadsWithPendingCreations } from './pendingThreadCreation';
 import { projectDeviceId } from './projects';
-import { ProviderUsageScopeContext } from './providerUsageScope';
+import { ProviderUsageScopeContext, useProviderUsageWarm } from './providerUsageScope';
 import {
   closeAllNotifications,
   resolveInstallHintKind,
@@ -112,7 +112,7 @@ import { formatPluginAuthScopeKey, syncPluginCleanupContext } from './plugins/pl
 import { createUnsentRetryTracker } from './unsentRetryTracker';
 import { useProjectOrders } from './useProjectOrders';
 import { useProjects } from './useProjects';
-import { connectModelPickerUsage, usageAccountScope, usageRunnersOf } from './useProviderUsage';
+import { connectProviderUsage, usageAccountScope, usageRunnersOf } from './useProviderUsage';
 import { AccountMenu } from './app/AccountMenu';
 import { AppModals } from './app/AppModals';
 import { AppIconRail, AppSidebarSwitch } from './app/AppSidebarSwitch';
@@ -508,9 +508,14 @@ export function App() {
     () => ({
       runners: usageRunnersOf(runners),
       accountScope: accountUsageScope,
-      connect: connectModelPickerUsage,
+      connect: connectProviderUsage,
     }),
     [runners, accountUsageScope],
+  );
+  useProviderUsageWarm(
+    auth?.authenticated && tabLeadership === 'leader' ? connectProviderUsage : null,
+    providerUsageScope.runners,
+    accountUsageScope,
   );
 
   useEffect(() => {

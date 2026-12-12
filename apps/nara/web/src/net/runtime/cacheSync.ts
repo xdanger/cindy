@@ -1,3 +1,4 @@
+import { cancelInFlightUsageReads } from './runners';
 import type { BrowserRuntimeContext } from './context';
 import {
   THREAD_PREFETCH_MAX_CONCURRENT,
@@ -81,6 +82,7 @@ export function clearMemoryCaches(runtime: BrowserRuntimeContext, opts?: { prese
   }
   runtime.usageProviderLists.clear();
   runtime.usageProviderListGen.clear();
+  cancelInFlightUsageReads(runtime);
   runtime.prewarmedPrRefs.clear();
   runtime.inFlightPrRefsPrewarm.clear();
   runtime.confirmedThreadSubscriptions.clear();

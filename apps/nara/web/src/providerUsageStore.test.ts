@@ -15,12 +15,16 @@ import { PLUGIN_ENGINE_LIST_FAILED, type ProviderUsageDeviceRead } from './net/p
 import type { UsageAccount, UsageOverview } from './providerUsage';
 import {
   ProviderUsageStore,
+  USAGE_CACHE_MAX_AGE_MS,
   USAGE_CURRENT_MS,
+  USAGE_OVERVIEW_POLL_MS,
   USAGE_POLL_MS,
   USAGE_PUSH_MERGE_MS,
   USAGE_PUSH_MIN_GAP_MS,
   USAGE_RETAIN_MS,
   isUsagePushChannel,
+  type ProviderUsageCachePort,
+  type ProviderUsageCacheState,
 } from './providerUsageStore';
 
 function card(deviceId: string, usedPercent = 10): UsageAccount {
@@ -652,9 +656,1231 @@ describe('ProviderUsageStore', () => {
     expect(isUsagePushChannel('usage:claude-subscription-changed')).toBe(true);
     expect(isUsagePushChannel('maker:plugin-engines:changed')).toBe(true);
     expect(isUsagePushChannel('subscription-accounts:changed')).toBe(true);
-    // Per-turn cost and token ticks fire constantly and say nothing about remaining quota.
     expect(isUsagePushChannel('usage:message-turn-cost')).toBe(false);
     expect(isUsagePushChannel('usage:session-tokens-changed')).toBe(false);
     expect(isUsagePushChannel('local-db:messages:created')).toBe(false);
+  });
+
+  it('hydrates fresh cached reads synchronously, skips redundant RPCs, and schedules the exact remaining poll interval', async () => {
+    const now = Date.now();
+    const cachedAt = now - 100_000;
+    const cachedOverviewAt = now - 240_000;
+    const overview: UsageOverview = {
+      generatedAtMs: cachedOverviewAt,
+      moneySymbol: '$',
+      scope: 'all',
+      balance: null,
+      days: [],
+      models: [],
+    };
+    const cacheState: ProviderUsageCacheState = {
+      devices: {
+        mac: {
+          deviceId: 'mac',
+          accounts: [card('mac', 25)],
+          failedProviderIds: [],
+          readAtMs: cachedAt,
+        },
+      },
+      overview,
+      overviewSourceId: 'mac',
+      overviewReadAtMs: cachedOverviewAt,
+    };
+    const cache: ProviderUsageCachePort = {
+      load: () => cacheState,
+      saveDevice: vi.fn(),
+      saveOverview: vi.fn(),
+    };
+    const readDevice = vi.fn(async (deviceId: string) => ({
+      deviceId,
+      accounts: [card(deviceId, 40)],
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    }));
+    const readOverview = vi.fn(async () => ({ ...overview, generatedAtMs: Date.now() }));
+    const store = new ProviderUsageStore({ readDevice, readOverview, cache, now: () => Date.now() });
+
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac')]);
+    const snapBeforeSubscribe = store.getSnapshot();
+    expect(snapBeforeSubscribe.loading).toBe(false);
+    expect(snapBeforeSubscribe.accounts[0]!.windows[0]!.usedPercent).toBe(25);
+    expect(snapBeforeSubscribe.overview).toBe(overview);
+    expect(Object.keys(snapBeforeSubscribe.currentByDevice)).toEqual(['mac']);
+
+    const unsub = store.subscribe(() => undefined);
+    expect(readDevice).not.toHaveBeenCalled();
+    expect(readOverview).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(USAGE_OVERVIEW_POLL_MS - 240_000 - 1);
+    expect(readOverview).not.toHaveBeenCalled();
+    expect(readDevice).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(readOverview).toHaveBeenCalledTimes(1);
+    expect(readDevice).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(20_000 - 1);
+    expect(readDevice).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(readDevice).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(40);
+    unsub();
+    store.dispose();
+  });
+
+  it('shows aged cached readings immediately as retained while withholding currentByDevice until live refresh completes', async () => {
+    const now = Date.now();
+    const agedAt = now - USAGE_CURRENT_MS - 60_000;
+    const expiredCard: UsageAccount = {
+      ...card('mac', 80),
+      running: 3,
+      windows: [
+        {
+          id: 'session',
+          kind: 'session',
+          label: null,
+          usedPercent: 80,
+          resetsAtMs: now - 1_000,
+          windowMinutes: 300,
+        },
+      ],
+    };
+    const cache: ProviderUsageCachePort = {
+      load: () => ({
+        devices: {
+          mac: { deviceId: 'mac', accounts: [expiredCard], failedProviderIds: [], readAtMs: agedAt },
+          ancient: {
+            deviceId: 'ancient',
+            accounts: [card('ancient', 50)],
+            failedProviderIds: [],
+            readAtMs: now - USAGE_CACHE_MAX_AGE_MS - 1,
+          },
+        },
+        overview: null,
+        overviewSourceId: null,
+        overviewReadAtMs: 0,
+      }),
+      saveDevice: vi.fn(),
+      saveOverview: vi.fn(),
+    };
+    const pending: Pending[] = [];
+    const readDevice = vi.fn(
+      (deviceId: string) =>
+        new Promise<ProviderUsageDeviceRead>((resolve, reject) => {
+          pending.push({ deviceId, resolve, reject });
+        }),
+    );
+    const store = new ProviderUsageStore({ readDevice, cache, now: () => Date.now() });
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac'), runner('ancient')]);
+    const unsub = store.subscribe(() => undefined);
+
+    const hydratedSnap = store.getSnapshot();
+    expect(hydratedSnap.accounts).toHaveLength(1);
+    expect(hydratedSnap.accounts[0]).toMatchObject({
+      lastSeenAtMs: agedAt,
+      running: 0,
+      windows: [{ usedPercent: 0, resetsAtMs: null }],
+    });
+    expect(hydratedSnap.currentByDevice).toEqual({});
+    expect(readDevice.mock.calls.map(([id]) => id).sort()).toEqual(['ancient', 'mac']);
+
+    for (const req of pending.splice(0)) {
+      req.resolve({
+        deviceId: req.deviceId,
+        accounts: [card(req.deviceId, 15)],
+        failedProviderIds: [],
+        readAtMs: Date.now(),
+      });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(Object.keys(store.getSnapshot().currentByDevice).sort()).toEqual(['ancient', 'mac']);
+    expect(store.getSnapshot().accounts.every((a) => a.lastSeenAtMs == null)).toBe(true);
+    unsub();
+    store.dispose();
+  });
+
+  it('persists live reads with pre-captured write tokens and merges cross-tab cache updates safely', async () => {
+    let stored: ProviderUsageCacheState | null = null;
+    const cacheListeners = new Set<() => void>();
+    const saveDevice = vi.fn((_scope: string, read: ProviderUsageDeviceRead) => {
+      stored = {
+        devices: { ...(stored?.devices ?? {}), [read.deviceId]: read },
+        overview: stored?.overview ?? null,
+        overviewSourceId: stored?.overviewSourceId ?? null,
+        overviewReadAtMs: stored?.overviewReadAtMs ?? 0,
+      };
+    });
+    const saveOverview = vi.fn((_scope: string, overview: UsageOverview, sourceId: string, readAtMs: number) => {
+      stored = {
+        devices: stored?.devices ?? {},
+        overview,
+        overviewSourceId: sourceId,
+        overviewReadAtMs: readAtMs,
+      };
+    });
+    const captureWriteToken = vi.fn(() => ({ scopeGen: 2, globalGen: 1 }));
+    const subscribeCache = vi.fn((_scope: string, cb: () => void) => {
+      cacheListeners.add(cb);
+      return () => cacheListeners.delete(cb);
+    });
+    const cache: ProviderUsageCachePort = {
+      load: () => stored,
+      saveDevice,
+      saveOverview,
+      captureWriteToken,
+      subscribe: subscribeCache,
+    };
+
+    const overview: UsageOverview = {
+      generatedAtMs: Date.now(),
+      moneySymbol: '$',
+      scope: 'all',
+      balance: null,
+      days: [],
+      models: [],
+    };
+    const readDevice = vi.fn(async (deviceId: string) => ({
+      deviceId,
+      accounts: [card(deviceId, 10)],
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    }));
+    const readOverview = vi.fn(async () => overview);
+    const store = new ProviderUsageStore({ readDevice, readOverview, cache, now: () => Date.now() });
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac')]);
+    const unsub = store.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(saveDevice).toHaveBeenCalledWith(
+      'global:alice:',
+      expect.objectContaining({ deviceId: 'mac' }),
+      { scopeGen: 2, globalGen: 1 },
+      Date.now(),
+    );
+    expect(saveOverview).toHaveBeenCalledWith(
+      'global:alice:',
+      overview,
+      'mac',
+      Date.now(),
+      { scopeGen: 2, globalGen: 1 },
+      Date.now(),
+    );
+
+    await vi.advanceTimersByTimeAsync(USAGE_PUSH_MIN_GAP_MS);
+    store.notifyChanged('mac');
+    const notifiedAt = Date.now();
+
+    stored = {
+      ...stored!,
+      devices: {
+        mac: { deviceId: 'mac', accounts: [card('mac', 55)], failedProviderIds: [], readAtMs: notifiedAt - 1 },
+      },
+    };
+    for (const cb of cacheListeners) cb();
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(55);
+    await vi.advanceTimersByTimeAsync(USAGE_PUSH_MERGE_MS);
+    expect(readDevice).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(USAGE_PUSH_MIN_GAP_MS);
+    store.notifyChanged('mac');
+    await vi.advanceTimersByTimeAsync(1);
+    stored = {
+      ...stored!,
+      devices: {
+        mac: { deviceId: 'mac', accounts: [card('mac', 77)], failedProviderIds: [], readAtMs: Date.now() },
+      },
+    };
+    for (const cb of cacheListeners) cb();
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(77);
+    await vi.advanceTimersByTimeAsync(USAGE_PUSH_MERGE_MS);
+    expect(readDevice).toHaveBeenCalledTimes(2);
+
+    stored = null;
+    for (const cb of cacheListeners) cb();
+    expect(store.getSnapshot().accounts).toEqual([]);
+    expect(store.getSnapshot().overview).toBeNull();
+    expect(readDevice).toHaveBeenCalledTimes(2);
+
+    unsub();
+    expect(cacheListeners.size).toBe(0);
+    store.dispose();
+  });
+
+  it('preserves hydrated cache across transient empty runners, handles backward clock skew, forgets removed devices, and deactivates on sign-out', async () => {
+    const now = Date.now();
+    const removeDevice = vi.fn();
+    let stored: ProviderUsageCacheState | null = {
+      devices: {
+        mac: { deviceId: 'mac', accounts: [card('mac', 20)], failedProviderIds: [], readAtMs: now - 30_000 },
+        skewed: { deviceId: 'skewed', accounts: [card('skewed', 30)], failedProviderIds: [], readAtMs: now + 60_000 },
+      },
+      overview: { generatedAtMs: now - 30_000, moneySymbol: '$', scope: 'all', balance: null, days: [], models: [] },
+      overviewSourceId: 'mac',
+      overviewReadAtMs: now - 30_000,
+    };
+    const cache: ProviderUsageCachePort = {
+      load: () => stored,
+      saveDevice: vi.fn(),
+      saveOverview: vi.fn(),
+      removeDevice,
+    };
+    const readDevice = vi.fn(async (deviceId: string) => ({
+      deviceId,
+      accounts: [card(deviceId, 5)],
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    }));
+    const readOverview = vi.fn(async () => ({
+      generatedAtMs: Date.now(),
+      moneySymbol: '$',
+      scope: 'all' as const,
+      balance: null,
+      days: [],
+      models: [],
+    }));
+    const store = new ProviderUsageStore({ readDevice, readOverview, cache, now: () => Date.now() });
+    store.setAccountScope('global:alice:');
+    store.setRunners([]);
+    store.setRunners([runner('mac'), runner('skewed')]);
+
+    const preSub = store.getSnapshot();
+    expect(Object.keys(preSub.currentByDevice)).toEqual(['mac']);
+    expect(preSub.accounts.find((a) => a.id === 'skewed:anthropic')?.lastSeenAtMs).toBe(now + 60_000);
+
+    const unsub = store.subscribe(() => undefined);
+    expect(readDevice.mock.calls.map(([id]) => id)).toEqual(['skewed']);
+    await vi.advanceTimersByTimeAsync(0);
+
+    store.setRunners([]);
+    expect(store.getSnapshot().accounts).toEqual([]);
+    store.setRunners([runner('mac')]);
+    expect(store.getSnapshot().accounts).toHaveLength(1);
+    expect(store.getSnapshot().overview).not.toBeNull();
+    expect(readDevice.mock.calls.map(([id]) => id)).toEqual(['skewed']);
+
+    store.forgetDevice('mac');
+    expect(removeDevice).toHaveBeenCalledWith('global:alice:', 'mac');
+    expect(store.getSnapshot().overview).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+
+    store.setAccountScope('');
+    expect(store.getSnapshot().accounts).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS * 2);
+    const callsAfterSignOut = readDevice.mock.calls.length;
+    expect(callsAfterSignOut).toBeGreaterThanOrEqual(1);
+
+    stored = {
+      devices: {
+        mac: { deviceId: 'mac', accounts: [card('mac', 12)], failedProviderIds: [], readAtMs: Date.now() - 10_000 },
+      },
+      overview: null,
+      overviewSourceId: null,
+      overviewReadAtMs: 0,
+    };
+    store.setAccountScope('global:bob:');
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(12);
+    expect(readDevice).toHaveBeenCalledTimes(callsAfterSignOut);
+
+    unsub();
+    store.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ignores older late device reads and failures when a newer cross-tab reading already landed', async () => {
+    let stored: ProviderUsageCacheState | null = null;
+    const cacheListeners = new Set<() => void>();
+    const saveDevice = vi.fn();
+    const cache: ProviderUsageCachePort = {
+      load: () => stored,
+      saveDevice,
+      saveOverview: vi.fn(),
+      subscribe: (_scope, cb) => {
+        cacheListeners.add(cb);
+        return () => cacheListeners.delete(cb);
+      },
+    };
+    const pending: Pending[] = [];
+    const readDevice = vi.fn(
+      (deviceId: string) =>
+        new Promise<ProviderUsageDeviceRead>((resolve, reject) => {
+          pending.push({ deviceId, resolve, reject });
+        }),
+    );
+    const store = new ProviderUsageStore({ readDevice, cache, now: () => Date.now() });
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac')]);
+    const unsub = store.subscribe(() => undefined);
+    const startAt = Date.now();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    const crossTabAt = Date.now();
+    stored = {
+      devices: {
+        mac: { deviceId: 'mac', accounts: [card('mac', 88)], failedProviderIds: [], readAtMs: crossTabAt },
+      },
+      overview: null,
+      overviewSourceId: null,
+      overviewReadAtMs: 0,
+    };
+    for (const cb of cacheListeners) cb();
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(88);
+
+    pending.shift()!.resolve({
+      deviceId: 'mac',
+      accounts: [card('mac', 11)],
+      failedProviderIds: [],
+      readAtMs: startAt,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(88);
+    expect(saveDevice).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS);
+    expect(pending).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    stored = {
+      devices: {
+        mac: { deviceId: 'mac', accounts: [card('mac', 66)], failedProviderIds: [], readAtMs: Date.now() },
+      },
+      overview: null,
+      overviewSourceId: null,
+      overviewReadAtMs: 0,
+    };
+    for (const cb of cacheListeners) cb();
+    pending.shift()!.reject(new Error('late timeout'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(66);
+    expect(store.getSnapshot().accounts[0]!.lastSeenAtMs ?? null).toBeNull();
+    expect(Object.keys(store.getSnapshot().currentByDevice)).toEqual(['mac']);
+
+    unsub();
+    store.dispose();
+  });
+
+  it('retries missing 30-day overviews on schedule even while frequent device pushes postpone runner polls', async () => {
+    let overviewCalls = 0;
+    const readDevice = vi.fn(async (deviceId: string) => ({
+      deviceId,
+      accounts: [card(deviceId, 20)],
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    }));
+    const readOverview = vi.fn(async () => {
+      overviewCalls += 1;
+      return overviewCalls === 1
+        ? null
+        : {
+            generatedAtMs: Date.now(),
+            moneySymbol: '$',
+            scope: 'all' as const,
+            balance: null,
+            days: [],
+            models: [],
+          };
+    });
+    const store = new ProviderUsageStore({ readDevice, readOverview, now: () => Date.now() });
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac')]);
+    const unsub = store.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(overviewCalls).toBe(1);
+    expect(store.getSnapshot().overview).toBeNull();
+
+    for (let i = 0; i < 3; i += 1) {
+      await vi.advanceTimersByTimeAsync(55_000);
+      store.notifyChanged('mac');
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    expect(overviewCalls).toBe(2);
+    expect(store.getSnapshot().overview).not.toBeNull();
+
+    unsub();
+    store.dispose();
+  });
+
+  it('refills expired retained windows on schedule when all runners are offline without issuing RPCs', async () => {
+    const startAt = Date.now();
+    const readDevice = vi.fn(async (deviceId: string) => ({
+      deviceId,
+      accounts: [
+        {
+          ...card(deviceId, 100),
+          windows: [
+            {
+              id: 'week',
+              kind: 'week' as const,
+              label: null,
+              usedPercent: 100,
+              resetsAtMs: startAt + 60_000,
+              windowMinutes: 10_080,
+            },
+          ],
+        },
+      ],
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    }));
+    const store = new ProviderUsageStore({ readDevice, now: () => Date.now() });
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac')]);
+    const unsub = store.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readDevice).toHaveBeenCalledTimes(1);
+
+    store.setRunners([runner('mac', false)]);
+    expect(store.getSnapshot().accounts[0]!.windows[0]).toMatchObject({
+      usedPercent: 100,
+      resetsAtMs: startAt + 60_000,
+    });
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(100);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.getSnapshot().accounts[0]!.windows[0]).toMatchObject({
+      usedPercent: 0,
+      resetsAtMs: null,
+    });
+    expect(readDevice).toHaveBeenCalledTimes(1);
+
+    unsub();
+    store.dispose();
+  });
+
+  it('bounds offline timers by cache max age and caps extreme delays so setTimeout never overflows', async () => {
+    const startAt = Date.now();
+    const thirtyDaysMs = 30 * 24 * 60 * 60_000;
+    const readDevice = vi.fn(async (deviceId: string) => ({
+      deviceId,
+      accounts: [
+        {
+          ...card(deviceId, 100),
+          windows: [
+            {
+              id: 'month',
+              kind: 'month' as const,
+              label: null,
+              usedPercent: 100,
+              resetsAtMs: startAt + thirtyDaysMs,
+              windowMinutes: 43_200,
+            },
+          ],
+        },
+      ],
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    }));
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const store = new ProviderUsageStore({ readDevice, now: () => Date.now() });
+      store.setAccountScope('global:alice:');
+      store.setRunners([runner('mac')]);
+      const unsub = store.subscribe(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      setTimeoutSpy.mockClear();
+
+      store.setRunners([runner('mac', false)]);
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+      expect(setTimeoutSpy.mock.calls[0]![1]).toBe(USAGE_CACHE_MAX_AGE_MS + 1);
+
+      await vi.advanceTimersByTimeAsync(USAGE_CACHE_MAX_AGE_MS);
+      expect(store.getSnapshot().accounts).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.getSnapshot().accounts).toEqual([]);
+
+      unsub();
+      store.dispose();
+
+      setTimeoutSpy.mockClear();
+      const skewedCache: ProviderUsageCachePort = {
+        load: () => ({
+          devices: {
+            mac: {
+              deviceId: 'mac',
+              accounts: [
+                {
+                  ...card('mac', 100),
+                  windows: [
+                    {
+                      id: 'month',
+                      kind: 'month',
+                      label: null,
+                      usedPercent: 100,
+                      resetsAtMs: Date.now() + thirtyDaysMs,
+                      windowMinutes: 43_200,
+                    },
+                  ],
+                },
+              ],
+              failedProviderIds: [],
+              readAtMs: Date.now() + thirtyDaysMs,
+            },
+          },
+          overview: null,
+          overviewSourceId: null,
+          overviewReadAtMs: 0,
+        }),
+        saveDevice: vi.fn(),
+        saveOverview: vi.fn(),
+      };
+      const skewedStore = new ProviderUsageStore({ readDevice, cache: skewedCache, now: () => Date.now() });
+      skewedStore.setAccountScope('global:alice:');
+      skewedStore.setRunners([runner('mac', false)]);
+      const unsubSkewed = skewedStore.subscribe(() => undefined);
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+      expect(setTimeoutSpy.mock.calls[0]![1]).toBe(2_147_483_647);
+      unsubSkewed();
+      skewedStore.dispose();
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
+  it('keeps quota-only subscribers from fetching or replacing shared overview history', async () => {
+    const readDevice = vi.fn(async (deviceId: string) => ({
+      deviceId,
+      accounts: [card(deviceId, 20)],
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    }));
+    const readOverview = vi.fn(async (deviceId: string) => ({
+      generatedAtMs: Date.now(),
+      moneySymbol: '$',
+      scope: deviceId === 'pc' ? ('local' as const) : ('all' as const),
+      balance: null,
+      days: [],
+      models: [],
+    }));
+    const saveOverview = vi.fn();
+    const cache: ProviderUsageCachePort = {
+      load: () => ({
+        devices: {},
+        overview: {
+          generatedAtMs: Date.now() - 10_000,
+          moneySymbol: '$',
+          scope: 'all',
+          balance: null,
+          days: [],
+          models: [],
+        },
+        overviewSourceId: 'mac',
+        overviewReadAtMs: Date.now() - 10_000,
+      }),
+      saveDevice: vi.fn(),
+      saveOverview,
+    };
+    const store = new ProviderUsageStore({ readDevice, readOverview, cache, now: () => Date.now() });
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('pc')]);
+    const unsubQuotaOnly = store.subscribe(() => undefined, { overview: false });
+    await vi.advanceTimersByTimeAsync(USAGE_OVERVIEW_POLL_MS * 2);
+
+    expect(readOverview).not.toHaveBeenCalled();
+    expect(saveOverview).not.toHaveBeenCalled();
+
+    const unsubUsage = store.subscribe(() => undefined, { overview: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readOverview).toHaveBeenCalledTimes(1);
+    expect(readOverview).toHaveBeenCalledWith('pc', expect.any(AbortSignal));
+
+    unsubQuotaOnly();
+    unsubUsage();
+    store.dispose();
+  });
+
+  it('preserves overview retry backoff across device cache writes and rejects late overview responses after cross-tab updates', async () => {
+    const startAt = Date.now();
+    const expiredAt = startAt - USAGE_OVERVIEW_POLL_MS - 60_000;
+    const expiredOverview: UsageOverview = {
+      generatedAtMs: expiredAt,
+      moneySymbol: '$',
+      scope: 'all',
+      balance: null,
+      days: [],
+      models: [],
+    };
+    let stored: ProviderUsageCacheState = {
+      devices: {},
+      overview: expiredOverview,
+      overviewSourceId: 'mac',
+      overviewReadAtMs: expiredAt,
+    };
+    const cacheListeners = new Set<() => void>();
+    const saveOverview = vi.fn((_scope: string, overview: UsageOverview, sourceId: string, readAtMs: number) => {
+      stored = { ...stored, overview, overviewSourceId: sourceId, overviewReadAtMs: readAtMs };
+      for (const cb of cacheListeners) cb();
+    });
+    const cache: ProviderUsageCachePort = {
+      load: () => stored,
+      saveDevice: (_scope, read) => {
+        stored = { ...stored, devices: { ...stored.devices, [read.deviceId]: read } };
+        for (const cb of cacheListeners) cb();
+      },
+      saveOverview,
+      subscribe: (_scope, cb) => {
+        cacheListeners.add(cb);
+        return () => cacheListeners.delete(cb);
+      },
+    };
+    const pendingDevices: Pending[] = [];
+    const pendingOverviews: Array<(val: UsageOverview | null) => void> = [];
+    const readDevice = vi.fn(
+      (deviceId: string) =>
+        new Promise<ProviderUsageDeviceRead>((resolve, reject) => {
+          pendingDevices.push({ deviceId, resolve, reject });
+        }),
+    );
+    const readOverview = vi.fn(
+      () => new Promise<UsageOverview | null>((resolve) => pendingOverviews.push(resolve)),
+    );
+
+    const store = new ProviderUsageStore({ readDevice, readOverview, cache, now: () => Date.now() });
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac')]);
+    const unsub = store.subscribe(() => undefined);
+    expect(readOverview).toHaveBeenCalledTimes(1);
+
+    pendingOverviews.shift()!(null);
+    await vi.advanceTimersByTimeAsync(40);
+    pendingDevices.shift()!.resolve({
+      deviceId: 'mac',
+      accounts: [card('mac', 25)],
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(readOverview).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS - 1_040);
+    expect(readOverview).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    const newerOverview: UsageOverview = {
+      generatedAtMs: Date.now(),
+      moneySymbol: '$',
+      scope: 'all',
+      balance: null,
+      days: [],
+      models: [],
+    };
+    stored = {
+      ...stored,
+      overview: newerOverview,
+      overviewSourceId: 'mac',
+      overviewReadAtMs: Date.now(),
+    };
+    for (const cb of cacheListeners) cb();
+    expect(store.getSnapshot().overview).toBe(newerOverview);
+
+    pendingOverviews.shift()!({
+      generatedAtMs: startAt,
+      moneySymbol: '$',
+      scope: 'local',
+      balance: null,
+      days: [],
+      models: [],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().overview).toBe(newerOverview);
+    expect(saveOverview).not.toHaveBeenCalled();
+
+    unsub();
+    store.dispose();
+  });
+
+  it('prevents future-dated cache sync from displacing valid live readings and repairs future-dated cache on live read', async () => {
+    const startAt = Date.now();
+    let stored: ProviderUsageCacheState = {
+      devices: {
+        mac: { deviceId: 'mac', accounts: [card('mac', 90)], failedProviderIds: [], readAtMs: startAt + 60_000 },
+      },
+      overview: null,
+      overviewSourceId: null,
+      overviewReadAtMs: 0,
+    };
+    const cacheListeners = new Set<() => void>();
+    const saveDevice = vi.fn((_scope: string, read: ProviderUsageDeviceRead, _token?: unknown, nowMs?: number) => {
+      const prev = stored.devices[read.deviceId];
+      const prevFuture = prev !== undefined && nowMs !== undefined && prev.readAtMs > nowMs;
+      if (prev && !prevFuture && prev.readAtMs > read.readAtMs) return;
+      stored = { ...stored, devices: { ...stored.devices, [read.deviceId]: read } };
+      for (const cb of cacheListeners) cb();
+    });
+    const cache: ProviderUsageCachePort = {
+      load: () => stored,
+      saveDevice,
+      saveOverview: vi.fn(),
+      subscribe: (_scope, cb) => {
+        cacheListeners.add(cb);
+        return () => cacheListeners.delete(cb);
+      },
+    };
+    const readDevice = vi.fn(async (deviceId: string) => ({
+      deviceId,
+      accounts: [card(deviceId, 15)],
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    }));
+    const store = new ProviderUsageStore({ readDevice, cache, now: () => Date.now() });
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac')]);
+    const unsub = store.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(stored.devices.mac!.readAtMs).toBe(startAt);
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(15);
+    expect(Object.keys(store.getSnapshot().currentByDevice)).toEqual(['mac']);
+
+    stored = {
+      ...stored,
+      devices: {
+        mac: { deviceId: 'mac', accounts: [card('mac', 99)], failedProviderIds: [], readAtMs: Date.now() + 120_000 },
+      },
+    };
+    for (const cb of cacheListeners) cb();
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(15);
+    expect(Object.keys(store.getSnapshot().currentByDevice)).toEqual(['mac']);
+
+    unsub();
+    store.dispose();
+  });
+
+  it('reuses fresh cached readings across hydrated-offline to online reload transition while still refreshing real reconnects', async () => {
+    const startAt = Date.now();
+    const cache: ProviderUsageCachePort = {
+      load: () => ({
+        devices: {
+          mac: { deviceId: 'mac', accounts: [card('mac', 20)], failedProviderIds: [], readAtMs: startAt - 10_000 },
+        },
+        overview: null,
+        overviewSourceId: null,
+        overviewReadAtMs: 0,
+      }),
+      saveDevice: vi.fn(),
+      saveOverview: vi.fn(),
+    };
+    const readDevice = vi.fn(async (deviceId: string) => ({
+      deviceId,
+      accounts: [card(deviceId, 35)],
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    }));
+    const store = new ProviderUsageStore({ readDevice, cache, now: () => Date.now() });
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac', false)]);
+    const unsub = store.subscribe(() => undefined);
+    expect(readDevice).not.toHaveBeenCalled();
+
+    store.setRunners([runner('mac', true)]);
+    expect(readDevice).not.toHaveBeenCalled();
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(20);
+
+    store.setRunners([runner('mac', false)]);
+    store.setRunners([runner('mac', true)]);
+    expect(readDevice).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(35);
+
+    unsub();
+    store.dispose();
+  });
+
+  it('refreshes online cached readings when a quota window reset passes and prunes retained accounts past max age', async () => {
+    const startAt = Date.now();
+    const readDevice = vi.fn(async (deviceId: string) => ({
+      deviceId,
+      accounts: [card(deviceId, 0)],
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    }));
+    const cache: ProviderUsageCachePort = {
+      load: () => ({
+        devices: {
+          mac: {
+            deviceId: 'mac',
+            accounts: [
+              {
+                ...card('mac', 100),
+                windows: [
+                  {
+                    id: 'session',
+                    kind: 'session',
+                    label: null,
+                    usedPercent: 100,
+                    resetsAtMs: startAt + 20_000,
+                    windowMinutes: 300,
+                  },
+                ],
+              },
+              {
+                ...card('mac', 50),
+                id: 'mac:ancient-provider',
+                providerId: 'openai',
+                family: 'codex',
+                brand: 'Codex',
+                accountKeys: ['codex:identity:old@x.io'],
+                lastSeenAtMs: startAt - USAGE_CACHE_MAX_AGE_MS - 1_000,
+              },
+            ],
+            failedProviderIds: [],
+            readAtMs: startAt - 5_000,
+          },
+        },
+        overview: null,
+        overviewSourceId: null,
+        overviewReadAtMs: 0,
+      }),
+      saveDevice: vi.fn(),
+      saveOverview: vi.fn(),
+    };
+    const store = new ProviderUsageStore({ readDevice, cache, now: () => Date.now() });
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac')]);
+    const unsub = store.subscribe(() => undefined);
+
+    expect(store.getSnapshot().accounts).toHaveLength(1);
+    expect(readDevice).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(readDevice).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(readDevice).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(0);
+
+    unsub();
+    store.dispose();
+  });
+
+  it('resumes polling silently if external cache invalidation clears state while reads are in flight', async () => {
+    let stored: ProviderUsageCacheState | null = {
+      devices: {
+        mac: { deviceId: 'mac', accounts: [card('mac', 20)], failedProviderIds: [], readAtMs: Date.now() - USAGE_POLL_MS },
+      },
+      overview: null,
+      overviewSourceId: null,
+      overviewReadAtMs: 0,
+    };
+    const cacheListeners = new Set<() => void>();
+    const cache: ProviderUsageCachePort = {
+      load: () => stored,
+      saveDevice: vi.fn(),
+      saveOverview: vi.fn(),
+      subscribe: (_scope, cb) => {
+        cacheListeners.add(cb);
+        return () => cacheListeners.delete(cb);
+      },
+    };
+    const pending: Pending[] = [];
+    const readDevice = vi.fn(
+      (deviceId: string) =>
+        new Promise<ProviderUsageDeviceRead>((resolve, reject) => {
+          pending.push({ deviceId, resolve, reject });
+        }),
+    );
+    const store = new ProviderUsageStore({ readDevice, cache, now: () => Date.now() });
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac')]);
+    const unsub = store.subscribe(() => undefined);
+    expect(readDevice).toHaveBeenCalledTimes(1);
+
+    stored = null;
+    for (const cb of cacheListeners) cb();
+    expect(readDevice).toHaveBeenCalledTimes(1);
+    pending.shift()!.resolve({
+      deviceId: 'mac',
+      accounts: [card('mac', 99)],
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().accounts).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS);
+    expect(readDevice).toHaveBeenCalledTimes(2);
+    pending.shift()!.resolve({
+      deviceId: 'mac',
+      accounts: [card('mac', 12)],
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(12);
+
+    unsub();
+    store.dispose();
+  });
+
+  it('discards aborted overview responses so a hidden tab never overwrites newer cache data', async () => {
+    const startAt = Date.now();
+    let stored: ProviderUsageCacheState = {
+      devices: {},
+      overview: null,
+      overviewSourceId: null,
+      overviewReadAtMs: 0,
+    };
+    const saveOverview = vi.fn((_scope: string, overview: UsageOverview, sourceId: string, readAtMs: number) => {
+      stored = { ...stored, overview, overviewSourceId: sourceId, overviewReadAtMs: readAtMs };
+    });
+    const cache: ProviderUsageCachePort = {
+      load: () => stored,
+      saveDevice: vi.fn(),
+      saveOverview,
+    };
+    let resolveOverview!: (val: UsageOverview | null) => void;
+    const readOverview = vi.fn(
+      () =>
+        new Promise<UsageOverview | null>((resolve) => {
+          resolveOverview = resolve;
+        }),
+    );
+    const store = new ProviderUsageStore({
+      readDevice: () => new Promise(() => undefined),
+      readOverview,
+      cache,
+      now: () => Date.now(),
+    });
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac')]);
+    const unsub = store.subscribe(() => undefined);
+    expect(readOverview).toHaveBeenCalledTimes(1);
+
+    store.setVisible(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const newerOverview: UsageOverview = {
+      generatedAtMs: Date.now(),
+      moneySymbol: '$',
+      scope: 'all',
+      balance: null,
+      days: [],
+      models: [],
+    };
+    stored = {
+      ...stored,
+      overview: newerOverview,
+      overviewSourceId: 'mac',
+      overviewReadAtMs: Date.now(),
+    };
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    resolveOverview({
+      generatedAtMs: startAt,
+      moneySymbol: '$',
+      scope: 'local',
+      balance: null,
+      days: [],
+      models: [],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(saveOverview).not.toHaveBeenCalled();
+    expect(stored.overview).toBe(newerOverview);
+    expect(store.getSnapshot().overview).toBeNull();
+
+    store.setVisible(true);
+    expect(store.getSnapshot().overview).toBe(newerOverview);
+    expect(readOverview).toHaveBeenCalledTimes(1);
+
+    unsub();
+    store.dispose();
+  });
+
+  it('prunes already hydrated offline readings and overview once they age past max age across tab sleep', async () => {
+    const startAt = Date.now();
+    const cachedAt = startAt - USAGE_CACHE_MAX_AGE_MS + 60_000;
+    const stored: ProviderUsageCacheState = {
+      devices: {
+        mac: { deviceId: 'mac', accounts: [card('mac', 40)], failedProviderIds: [], readAtMs: cachedAt },
+      },
+      overview: {
+        generatedAtMs: cachedAt,
+        moneySymbol: '$',
+        scope: 'all',
+        balance: null,
+        days: [],
+        models: [],
+      },
+      overviewSourceId: 'mac',
+      overviewReadAtMs: cachedAt,
+    };
+    const cache: ProviderUsageCachePort = {
+      load: () => stored,
+      saveDevice: vi.fn(),
+      saveOverview: vi.fn(),
+    };
+    const store = new ProviderUsageStore({
+      readDevice: vi.fn(),
+      cache,
+      now: () => Date.now(),
+    });
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac', false)]);
+    const unsub = store.subscribe(() => undefined);
+    expect(store.getSnapshot().accounts).toHaveLength(1);
+    expect(store.getSnapshot().overview).not.toBeNull();
+
+    store.setVisible(false);
+    await vi.advanceTimersByTimeAsync(120_000);
+    store.setVisible(true);
+    expect(store.getSnapshot().accounts).toEqual([]);
+    expect(store.getSnapshot().overview).toBeNull();
+
+    unsub();
+    store.dispose();
+  });
+
+  it('schedules a single follow-up read when a quota window resets while a read is in flight', async () => {
+    const startAt = Date.now();
+    const resetsAt = startAt + 500;
+    const pending: Pending[] = [];
+    const readDevice = vi.fn(
+      (deviceId: string) =>
+        new Promise<ProviderUsageDeviceRead>((resolve, reject) => {
+          pending.push({ deviceId, resolve, reject });
+        }),
+    );
+    const store = new ProviderUsageStore({ readDevice, now: () => Date.now() });
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac')]);
+    const unsub = store.subscribe(() => undefined);
+    expect(readDevice).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(700);
+    pending.shift()!.resolve({
+      deviceId: 'mac',
+      accounts: [
+        {
+          ...card('mac', 100),
+          windows: [
+            {
+              id: 'session',
+              kind: 'session',
+              label: null,
+              usedPercent: 100,
+              resetsAtMs: resetsAt,
+              windowMinutes: 300,
+            },
+          ],
+        },
+      ],
+      failedProviderIds: [],
+      readAtMs: startAt + 200,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readDevice).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(USAGE_PUSH_MIN_GAP_MS);
+    expect(readDevice).toHaveBeenCalledTimes(2);
+    pending.shift()!.resolve({
+      deviceId: 'mac',
+      accounts: [
+        {
+          ...card('mac', 100),
+          windows: [
+            {
+              id: 'session',
+              kind: 'session',
+              label: null,
+              usedPercent: 100,
+              resetsAtMs: resetsAt,
+              windowMinutes: 300,
+            },
+          ],
+        },
+      ],
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    });
+    await vi.advanceTimersByTimeAsync(USAGE_PUSH_MIN_GAP_MS * 2);
+    expect(readDevice).toHaveBeenCalledTimes(2);
+
+    unsub();
+    store.dispose();
+  });
+
+  it('preserves pending quota-change invalidations when a runner temporarily leaves the subscriber union', async () => {
+    const startAt = Date.now();
+    const cache: ProviderUsageCachePort = {
+      load: () => ({
+        devices: {
+          mac: { deviceId: 'mac', accounts: [card('mac', 20)], failedProviderIds: [], readAtMs: startAt - 10_000 },
+        },
+        overview: null,
+        overviewSourceId: null,
+        overviewReadAtMs: 0,
+      }),
+      saveDevice: vi.fn(),
+      saveOverview: vi.fn(),
+    };
+    const readDevice = vi.fn(async (deviceId: string) => ({
+      deviceId,
+      accounts: [card(deviceId, 65)],
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    }));
+    const store = new ProviderUsageStore({ readDevice, cache, now: () => Date.now() });
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac')]);
+    const unsub = store.subscribe(() => undefined);
+    expect(readDevice).not.toHaveBeenCalled();
+
+    store.notifyChanged('mac');
+    store.setRunners([]);
+    expect(readDevice).not.toHaveBeenCalled();
+
+    store.setRunners([runner('mac')]);
+    expect(readDevice).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(65);
+
+    unsub();
+    store.dispose();
+  });
+
+  it('schedules a follow-up read if a push-triggered read resolves with a reading older than pushNotifiedAtMs', async () => {
+    const startAt = Date.now();
+    const cache: ProviderUsageCachePort = {
+      load: () => ({
+        devices: {
+          mac: { deviceId: 'mac', accounts: [card('mac', 20)], failedProviderIds: [], readAtMs: startAt - 10_000 },
+        },
+        overview: null,
+        overviewSourceId: null,
+        overviewReadAtMs: 0,
+      }),
+      saveDevice: vi.fn(),
+      saveOverview: vi.fn(),
+    };
+    let call = 0;
+    const readDevice = vi.fn(async (deviceId: string) => {
+      call += 1;
+      return {
+        deviceId,
+        accounts: [card(deviceId, call === 1 ? 30 : 80)],
+        failedProviderIds: [],
+        readAtMs: call === 1 ? startAt - 5_000 : Date.now(),
+      };
+    });
+    const store = new ProviderUsageStore({ readDevice, cache, now: () => Date.now() });
+    store.setAccountScope('global:alice:');
+    store.setRunners([runner('mac')]);
+    const unsub = store.subscribe(() => undefined);
+
+    store.notifyChanged('mac');
+    await vi.advanceTimersByTimeAsync(USAGE_PUSH_MIN_GAP_MS);
+    expect(readDevice).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(30);
+
+    await vi.advanceTimersByTimeAsync(USAGE_PUSH_MIN_GAP_MS);
+    expect(readDevice).toHaveBeenCalledTimes(2);
+    expect(store.getSnapshot().accounts[0]!.windows[0]!.usedPercent).toBe(80);
+
+    await vi.advanceTimersByTimeAsync(USAGE_PUSH_MIN_GAP_MS * 2);
+    expect(readDevice).toHaveBeenCalledTimes(2);
+
+    unsub();
+    store.dispose();
   });
 });

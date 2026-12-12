@@ -428,13 +428,7 @@ function PoolRows({
   const count = pool.members.length;
   const averaged = count > POOL_MAX_SEGMENTS;
   const averageLabel = t(pool.weighted ? 'usage.pool.weighted' : 'usage.pool.average');
-  const { summary } = pool;
-  const listed = open ? pool.members : summary ? [] : pool.low;
-  const summaryText = summary
-    ? summary.all
-      ? t(summary.used ? 'usage.pool.usedAll' : 'usage.pool.lowAll')
-      : t(summary.used ? 'usage.pool.used' : 'usage.pool.low', { n: summary.n })
-    : '';
+  const listed = open ? pool.members : [];
   return (
     <>
       <button
@@ -482,17 +476,6 @@ function PoolRows({
         )}
         <ChevronRight className="nara-usage-chevron" size={13} aria-hidden="true" />
       </button>
-      {!open && summary && (
-        <div className={`nara-usage-line nara-usage-summary ${summary.level}`}>
-          <span className="nara-usage-icon" aria-hidden="true">
-            <span className="nara-usage-dot" />
-          </span>
-          <span className="nara-usage-summary-text">
-            {summary.firstResetMs !== null ? `${summaryText} · ${t('usage.pool.nextReset')}` : summaryText}
-          </span>
-          <ResetCell resetsAtMs={summary.firstResetMs} nowMs={nowMs} urgent={false} />
-        </div>
-      )}
       {listed.map((line) => (
         <AccountRow
           key={line.account.id}

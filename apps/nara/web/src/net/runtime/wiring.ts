@@ -1,3 +1,4 @@
+import { cancelInFlightUsageReads } from './runners';
 import type { BrowserRuntimeContext } from './context';
 import type { BrowserNaraRuntimeOptions } from './helpers';
 import { markHostTurnPushAccepted, readRemotePush } from '../remoteEvents';
@@ -247,6 +248,7 @@ export function bindTabLeadershipEvents(runtime: BrowserRuntimeContext): void {
       runtime.inFlightListThreads.clear();
       runtime.prewarmedPrRefs.clear();
       runtime.inFlightPrRefsPrewarm.clear();
+      cancelInFlightUsageReads(runtime);
       runtime.aggregator.cancelInFlightSyncs();
       runtime.aggregator.suspendErrorAttentionExpiry();
       draftCloudSocket.setSession(null);
@@ -314,6 +316,7 @@ export function bindAuthEvents(runtime: BrowserRuntimeContext): void {
       runtime.inFlightListThreads.clear();
       runtime.prewarmedPrRefs.clear();
       runtime.inFlightPrRefsPrewarm.clear();
+      cancelInFlightUsageReads(runtime);
       if (definitiveLogout) {
         runtime.scopeGeneration += 1;
         runtime.activeScope = null;

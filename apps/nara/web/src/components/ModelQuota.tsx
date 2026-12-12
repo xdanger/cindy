@@ -31,6 +31,7 @@ export function useModelQuotas(
     active && scope ? scope.connect : null,
     runners,
     scope?.accountScope ?? '',
+    { overview: false },
   );
   const clockNow = useVisibleClock(QUOTA_CLOCK_MS, active);
   return useMemo(() => {
@@ -75,6 +76,7 @@ export function useSingleModelQuota(
     enabled && scope ? scope.connect : null,
     runners,
     scope?.accountScope ?? '',
+    { overview: false },
   );
   const clockNow = useVisibleClock(QUOTA_CLOCK_MS, enabled);
   return useMemo(() => {

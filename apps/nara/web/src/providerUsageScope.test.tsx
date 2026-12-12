@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderUsageDeviceRead } from './net/providerUsageRead';
 import type { UsageAccount, UsageOverview } from './providerUsage';
-import { useProviderUsageOf, type ProviderUsageConnector } from './providerUsageScope';
+import { useProviderUsageOf, useProviderUsageWarm, type ProviderUsageConnector } from './providerUsageScope';
 import { EMPTY_USAGE_SNAPSHOT, ProviderUsageStore, type ProviderUsageSnapshot, type UsageRunner } from './providerUsageStore';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -466,5 +466,72 @@ describe('useProviderUsageOf', () => {
     });
     expect(createdStore.matchesRunners([studioRunner])).toBe(true);
     expect(Object.keys(sidebarSnap.currentReadAtByDevice)).toEqual(['studio']);
+  });
+
+  it('warms the shared usage store without re-rendering its host and shares readings with UI subscribers', async () => {
+    const studioRunner: UsageRunner = { deviceId: 'studio', name: 'Studio', online: true };
+    const laptopRunner: UsageRunner = { deviceId: 'laptop', name: 'Laptop', online: true };
+    const readDevice = vi.fn(
+      async (deviceId: string): Promise<ProviderUsageDeviceRead> => ({
+        deviceId,
+        accounts: [makeAccount(`${deviceId}@example.com`)],
+        failedProviderIds: [],
+        readAtMs: 1_000,
+      }),
+    );
+    const createdStore = new ProviderUsageStore({
+      readDevice,
+      readOverview: async () => null,
+      now: () => 1_000,
+    });
+    activeStore = createdStore;
+    const connect: ProviderUsageConnector = Object.assign(() => createdStore, {
+      peek: () => createdStore,
+    });
+
+    let hostRenders = 0;
+    let uiSnapshot: ProviderUsageSnapshot = EMPTY_USAGE_SNAPSHOT;
+
+    function UsageModalProbe({ runners }: { runners: readonly UsageRunner[] }) {
+      uiSnapshot = useProviderUsageOf(connect, runners, 'us:alice:');
+      return null;
+    }
+
+    function Host({
+      warmEnabled,
+      showModal,
+      runners,
+    }: {
+      warmEnabled: boolean;
+      showModal: boolean;
+      runners: readonly UsageRunner[];
+    }) {
+      hostRenders += 1;
+      useProviderUsageWarm(warmEnabled ? connect : null, runners, 'us:alice:');
+      return showModal ? <UsageModalProbe runners={runners} /> : null;
+    }
+
+    await act(async () => {
+      root.render(<Host warmEnabled={true} showModal={false} runners={[studioRunner]} />);
+    });
+    expect(hostRenders).toBe(1);
+    expect(readDevice).toHaveBeenCalledTimes(1);
+    expect(createdStore.getSnapshot().accounts.map((a) => a.identity)).toEqual(['studio@example.com']);
+
+    await act(async () => {
+      root.render(<Host warmEnabled={true} showModal={true} runners={[studioRunner]} />);
+    });
+    expect(uiSnapshot.loading).toBe(false);
+    expect(uiSnapshot.accounts.map((a) => a.identity)).toEqual(['studio@example.com']);
+    expect(readDevice).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.render(<Host warmEnabled={true} showModal={true} runners={[studioRunner, laptopRunner]} />);
+    });
+    expect(uiSnapshot.accounts.map((a) => a.identity).sort()).toEqual([
+      'laptop@example.com',
+      'studio@example.com',
+    ]);
+    expect(readDevice).toHaveBeenCalledTimes(2);
   });
 });
