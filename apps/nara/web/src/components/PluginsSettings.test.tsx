@@ -15,6 +15,9 @@ const demoHostRef = vi.hoisted(() => ({
 }));
 
 const oauthSpy = vi.hoisted(() => vi.fn());
+const oauthOverrideRef = vi.hoisted(() => ({
+  current: null as null | ((deviceId: string, req: { op?: string }) => Promise<unknown> | undefined),
+}));
 const listOverrideRef = vi.hoisted(() => ({
   current: null as null | ((deviceId: string) => unknown),
 }));
@@ -38,6 +41,8 @@ vi.mock('../api', () => ({
     }),
     pluginOauthRequest: vi.fn(async (deviceId: string, req: unknown) => {
       oauthSpy(deviceId, req);
+      const override = oauthOverrideRef.current?.(deviceId, (req ?? {}) as { op?: string });
+      if (override !== undefined) return override;
       return demoHostRef.current!.handlePluginOauth(deviceId, req);
     }),
     subscribeEvents: vi.fn(() => () => undefined),
@@ -113,6 +118,7 @@ describe('PluginsSettings', () => {
 
   beforeEach(() => {
     oauthSpy.mockClear();
+    oauthOverrideRef.current = null;
     listOverrideRef.current = null;
     invokeOverrideRef.current = null;
     demoHostRef.current = createDemoPluginsHost();
@@ -878,9 +884,7 @@ describe('PluginsSettings', () => {
   it('skips stale settings cleanup when the runner disconnects or logs out, while still closing during normal navigation', async () => {
     let resolvePendingIdentity: ((value: unknown) => void) | null = null;
     const seenOauthOps: string[] = [];
-    const { api } = await import('../api');
-    const origOauth = api.pluginOauthRequest;
-    const mockedOauth = vi.fn(async (deviceId: string, req: { op?: string }) => {
+    oauthOverrideRef.current = (deviceId, req) => {
       seenOauthOps.push(String(req?.op ?? ''));
       if (req?.op === 'identity' && !resolvePendingIdentity) {
         return new Promise((resolve) => {
@@ -888,8 +892,7 @@ describe('PluginsSettings', () => {
         });
       }
       return demoHostRef.current!.handlePluginOauth(deviceId, req);
-    });
-    api.pluginOauthRequest = mockedOauth as typeof api.pluginOauthRequest;
+    };
     try {
       const identityPayload = await demoHostRef.current!.handlePluginOauth('runner-studio', {
         op: 'identity',
@@ -989,7 +992,7 @@ describe('PluginsSettings', () => {
       expect(resolvePendingIdentity).not.toBeNull();
       const staleCrossTabResolve = resolvePendingIdentity!;
 
-      invalidateAccountStores('global:demo-user-01', true);
+      invalidateAccountStores('global:demo-user-01', { onlyIfStale: true });
       act(() => {
         root.render(
           <I18nProvider>
@@ -1050,7 +1053,7 @@ describe('PluginsSettings', () => {
       await settle();
       expect(seenOauthOps).toEqual(['identity', 'identity', 'hello', 'exchange']);
     } finally {
-      api.pluginOauthRequest = origOauth;
+      oauthOverrideRef.current = null;
     }
   });
 });
