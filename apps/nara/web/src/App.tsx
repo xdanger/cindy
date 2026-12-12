@@ -15,6 +15,10 @@ import {
   type RecentPresenceSnapshot,
 } from './components/AccountAvatarButton';
 import { HomeView } from './components/HomeView';
+import {
+  InternalLinkCatalogProvider,
+  createInternalLinkCatalog,
+} from './components/InternalLinkChip';
 import { SidebarToggleButton } from './components/MobileDrawerChrome';
 import { NaraLinkNavigationProvider } from './components/NaraLink';
 import { NewsButton } from './components/NewsButton';
@@ -1395,6 +1399,42 @@ export function App() {
     t,
   ]);
 
+  const internalLinkCatalog = useMemo(
+    () =>
+      createInternalLinkCatalog({
+        statusMode,
+        lookupLiveThread: actions.lookupKnownThread,
+        threadById,
+        getCachedThreads: (status) => api.getCachedThreads(status)?.threads ?? [],
+        threads,
+        activeOrcaRoster:
+          orca.activeIsOrcaLead && activeThread
+            ? { leadThreadId: activeThread.id, workers: orca.orcaTeam.workers }
+            : null,
+        buddies,
+        schedules,
+        projects: projectsPage.projects,
+        projectCatalogs: projectsPage.catalogs,
+        runners,
+        threadTabsByThread: routing.threadTabsByThread,
+      }),
+    [
+      statusMode,
+      actions.lookupKnownThread,
+      threadById,
+      threads,
+      orca.activeIsOrcaLead,
+      activeThread,
+      orca.orcaTeam.workers,
+      buddies,
+      schedules,
+      projectsPage.projects,
+      projectsPage.catalogs,
+      runners,
+      routing.threadTabsByThread,
+    ],
+  );
+
   if (!bootstrapped) {
     return <AppLoadingShell />;
   }
@@ -1666,7 +1706,8 @@ export function App() {
       <ArchivedThreadLookupContext.Provider value={actions.isKnownArchivedThread}>
         <BuddyLookupContext.Provider value={buddies}>
           <KnownThreadLookupContext.Provider value={actions.lookupKnownThread}>
-          <ExecutorPresenceContext.Provider value={resolvePresence}>
+            <InternalLinkCatalogProvider catalog={internalLinkCatalog}>
+              <ExecutorPresenceContext.Provider value={resolvePresence}>
             <ProviderUsageScopeContext.Provider value={providerUsageScope}>
               <div
                 className={`nara-shell ${prefs.isMobile ? 'is-mobile' : 'is-desktop'} ${prefs.resizingSidebar ? 'is-resizing' : ''}`}
@@ -2115,7 +2156,8 @@ export function App() {
                 />
               </div>
             </ProviderUsageScopeContext.Provider>
-          </ExecutorPresenceContext.Provider>
+              </ExecutorPresenceContext.Provider>
+            </InternalLinkCatalogProvider>
           </KnownThreadLookupContext.Provider>
         </BuddyLookupContext.Provider>
       </ArchivedThreadLookupContext.Provider>
