@@ -86,10 +86,19 @@ describe('threadSidebarUsage', () => {
     expect(stats.cacheCreateTokens).toBe(1000);
     expect(stats.totalTokens).toBe(5200);
     expect(stats.cacheHitRate).toBeCloseTo(0.6);
-    expect(stats.localEstimatedAmounts).toEqual([
+    expect(stats.localActualAmounts).toEqual([
       { amount: 0.25, currency: 'USD', kind: 'actual-cost', approximate: false },
+    ]);
+    expect(stats.localEstimatedAmounts).toEqual([
       { amount: 1.5, currency: 'CNY', kind: 'value-estimate', approximate: true },
     ]);
+    expect(stats.hasUnmaterializedWork).toBe(false);
+    expect(
+      collectVisibleTokenStats([
+        ...messages,
+        { id: 'hw1', role: 'nara_history_work', content: { kind: 'history_work' } },
+      ]).hasUnmaterializedWork,
+    ).toBe(true);
     expect(stats.modelMismatch).toEqual({
       selected: 'claude-opus-5',
       actual: 'claude-sonnet-4-5',
@@ -208,7 +217,7 @@ describe('threadSidebarUsage', () => {
     expect(resolveRightSidebarAttention(null, 89)).toBeNull();
   });
 
-  it('prefers session totalMoney, then estimatedValue, then local estimate when complete', () => {
+  it('combines recorded paid spend with separate subscription estimates without double counting', () => {
     const local = [{ amount: 0.4, currency: 'USD' as const, kind: 'value-estimate' as const, approximate: true }];
     expect(
       resolveDisplaySessionAmounts({
@@ -227,6 +236,28 @@ describe('threadSidebarUsage', () => {
           costBreakdown: [],
         },
         localEstimatedAmounts: local,
+        localActualAmounts: [
+          { amount: 1.2, currency: 'USD', kind: 'actual-cost', approximate: false },
+        ],
+        hasMoreOlder: false,
+      }),
+    ).toEqual([{ amount: 2.1, currency: 'USD', kind: 'value-estimate', approximate: true }]);
+
+    expect(
+      resolveDisplaySessionAmounts({
+        sessionUsage: {
+          contextTokens: 0,
+          contextWindow: 0,
+          totalTokenUsage: 0,
+          totalMoney: { amount: 1.2, currency: 'USD', kind: 'actual-cost', approximate: false },
+          totalCostUsd: 1.2,
+          compacting: false,
+        },
+        estimatedValue: null,
+        localEstimatedAmounts: [],
+        localActualAmounts: [
+          { amount: 1.2, currency: 'USD', kind: 'actual-cost', approximate: false },
+        ],
         hasMoreOlder: false,
       }),
     ).toEqual([{ amount: 1.2, currency: 'USD', kind: 'actual-cost', approximate: false }]);
@@ -237,6 +268,16 @@ describe('threadSidebarUsage', () => {
         estimatedValue: null,
         localEstimatedAmounts: local,
         hasMoreOlder: true,
+      }),
+    ).toEqual([]);
+
+    expect(
+      resolveDisplaySessionAmounts({
+        sessionUsage: null,
+        estimatedValue: null,
+        localEstimatedAmounts: local,
+        hasMoreOlder: false,
+        hasUnmaterializedWork: true,
       }),
     ).toEqual([]);
 

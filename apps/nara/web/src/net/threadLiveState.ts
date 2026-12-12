@@ -288,7 +288,13 @@ function createEmptySessionUsage(): ThreadSessionUsageSnapshot {
 function mergeSessionUsageFromRecord(
   raw: unknown,
   prev: ThreadSessionUsageSnapshot | undefined,
-  keep: { context: boolean; tokens: boolean; spend: boolean; compacting: boolean },
+  keep: {
+    contextTokens: boolean;
+    contextWindow: boolean;
+    tokens: boolean;
+    spend: boolean;
+    compacting: boolean;
+  },
   reconcileIdleCompacting: boolean,
 ): ThreadSessionUsageSnapshot | undefined {
   const rec = asRecord(raw);
@@ -316,11 +322,11 @@ function mergeSessionUsageFromRecord(
   }
   const base = prev ? cloneSessionUsage(prev) : createEmptySessionUsage();
   const nextContextTokens =
-    !keep.context && contextTokens !== undefined ? contextTokens : base.contextTokens;
+    !keep.contextTokens && contextTokens !== undefined ? contextTokens : base.contextTokens;
   const nextContextWindow =
-    !keep.context && contextWindow !== undefined ? contextWindow : base.contextWindow;
+    !keep.contextWindow && contextWindow !== undefined ? contextWindow : base.contextWindow;
   const nextContextWindowFromRuntime =
-    !keep.context && contextWindow !== undefined ? undefined : base.contextWindowFromRuntime;
+    !keep.contextWindow && contextWindow !== undefined ? undefined : base.contextWindowFromRuntime;
   const nextTotalTokenUsage =
     !keep.tokens && totalTokenUsage !== undefined ? totalTokenUsage : base.totalTokenUsage;
   const nextTotalMoney = !keep.spend
@@ -362,7 +368,7 @@ export function extractSessionUsageFromRecord(
   return mergeSessionUsageFromRecord(
     raw,
     prev,
-    { context: false, tokens: false, spend: false, compacting: false },
+    { contextTokens: false, contextWindow: false, tokens: false, spend: false, compacting: false },
     false,
   );
 }
@@ -420,7 +426,8 @@ const MAX_TRACKED_THREADS = 80;
 
 interface ThreadUsageSeqs {
   max: number;
-  context: number;
+  contextTokens: number;
+  contextWindow: number;
   tokens: number;
   spend: number;
   route: number;
@@ -522,11 +529,12 @@ export class ThreadLiveStateStore {
     return next;
   }
 
-  private markUsageField(threadId: string, ...fields: ThreadUsageField[]): number {
+  private bumpUsageFieldSeq(threadId: string, ...fields: ThreadUsageField[]): number {
     const next = ++this.nextUsageSeq;
     const cur = this.usageSeqs.get(threadId) ?? {
       max: 0,
-      context: 0,
+      contextTokens: 0,
+      contextWindow: 0,
       tokens: 0,
       spend: 0,
       route: 0,
@@ -535,6 +543,11 @@ export class ThreadLiveStateStore {
     cur.max = next;
     for (const field of fields) cur[field] = next;
     this.usageSeqs.set(threadId, cur);
+    return next;
+  }
+
+  private markUsageField(threadId: string, ...fields: ThreadUsageField[]): number {
+    const next = this.bumpUsageFieldSeq(threadId, ...fields);
     this.bumpSyncSeq(threadId);
     return next;
   }
@@ -1002,8 +1015,10 @@ export class ThreadLiveStateStore {
       const uSeq = this.usageSeqs.get(threadId);
       const startUsage = opts?.startedAtUsageSeq;
       const keepUsage = {
-        context:
-          startUsage !== undefined ? (uSeq?.context ?? 0) > startUsage : hasNewerLiveEvents,
+        contextTokens:
+          startUsage !== undefined ? (uSeq?.contextTokens ?? 0) > startUsage : hasNewerLiveEvents,
+        contextWindow:
+          startUsage !== undefined ? (uSeq?.contextWindow ?? 0) > startUsage : hasNewerLiveEvents,
         tokens: startUsage !== undefined ? (uSeq?.tokens ?? 0) > startUsage : false,
         spend: startUsage !== undefined ? (uSeq?.spend ?? 0) > startUsage : false,
         compacting:
@@ -1268,6 +1283,19 @@ export class ThreadLiveStateStore {
                 ? rawCtxTokens
                 : undefined;
             if (ctxTokens !== undefined || ctxWindow !== undefined || manualCompact) {
+              const observedFields: ThreadUsageField[] = [];
+              if (ctxTokens !== undefined) {
+                observedFields.push('contextTokens');
+              }
+              if (ctxWindow !== undefined) {
+                observedFields.push('contextWindow');
+              }
+              if (manualCompact) {
+                observedFields.push('compacting');
+              }
+              if (observedFields.length > 0) {
+                this.bumpUsageFieldSeq(threadId, ...observedFields);
+              }
               const prevUsage = entry.sessionUsage ?? createEmptySessionUsage();
               const nextUsage: ThreadSessionUsageSnapshot = {
                 ...prevUsage,
@@ -1285,16 +1313,7 @@ export class ThreadLiveStateStore {
               if (!sameSessionUsage(prevUsage, nextUsage) || !entry.sessionUsage) {
                 entry.sessionUsage = nextUsage;
                 usageUpdated = true;
-                const updatedFields: ThreadUsageField[] = [];
-                if (ctxTokens !== undefined || ctxWindow !== undefined) {
-                  updatedFields.push('context');
-                }
-                if (manualCompact) {
-                  updatedFields.push('compacting');
-                }
-                if (updatedFields.length > 0) {
-                  this.markUsageField(threadId, ...updatedFields);
-                }
+                this.bumpSyncSeq(threadId);
               }
             }
           }
@@ -1332,7 +1351,10 @@ export class ThreadLiveStateStore {
               ...(postTokens !== undefined ? { contextTokens: postTokens } : {}),
               compacting: false,
             };
-            this.markUsageField(threadId, 'context', 'compacting');
+            this.markUsageField(
+              threadId,
+              ...(postTokens !== undefined ? (['contextTokens', 'compacting'] as const) : (['compacting'] as const)),
+            );
             if (!retryRecovered && !hostTurnReset) {
               entry.updatedAt = Date.now();
               return cloneSnapshot(entry);
@@ -1481,19 +1503,21 @@ export class ThreadLiveStateStore {
             ? { totalCostUsdIsApproximate: true }
             : {}),
         };
+        this.bumpUsageFieldSeq(push.threadId, 'spend');
         if (entry.sessionUsage && sameSessionUsage(prev, nextUsage)) return null;
         entry.sessionUsage = nextUsage;
         entry.updatedAt = Date.now();
-        this.markUsageField(push.threadId, 'spend');
+        this.bumpSyncSeq(push.threadId);
         return cloneSnapshot(entry);
       }
       case 'session-tokens-changed': {
         const entry = this.getOrCreate(push.threadId);
         const prev = entry.sessionUsage ?? createEmptySessionUsage();
+        this.bumpUsageFieldSeq(push.threadId, 'tokens');
         if (entry.sessionUsage && prev.totalTokenUsage === push.totalTokens) return null;
         entry.sessionUsage = { ...prev, totalTokenUsage: push.totalTokens };
         entry.updatedAt = Date.now();
-        this.markUsageField(push.threadId, 'tokens');
+        this.bumpSyncSeq(push.threadId);
         return cloneSnapshot(entry);
       }
       case 'claude-session-route-changed': {
@@ -1522,7 +1546,9 @@ export class ThreadLiveStateStore {
         if (target.sessionUsage && sameSessionUsage(prev, nextUsage)) return null;
         target.sessionUsage = nextUsage;
         target.updatedAt = Date.now();
-        const patchedFields: ThreadUsageField[] = ['context'];
+        const patchedFields: ThreadUsageField[] = [];
+        if (push.hasClearedAt || ctxTokens !== undefined) patchedFields.push('contextTokens');
+        if (ctxWindow !== undefined) patchedFields.push('contextWindow');
         if (push.hasClearedAt) patchedFields.push('compacting', 'route');
         const nextSeq = this.markUsageField(push.threadId, ...patchedFields);
         if (push.hasClearedAt) {

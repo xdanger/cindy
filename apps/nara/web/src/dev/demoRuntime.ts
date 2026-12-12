@@ -1365,10 +1365,11 @@ function createDemoController(
         const mainAmount = Number((primaryMoney.amount * 0.88).toFixed(2));
         const auxAmount = Number(Math.max(0.01, primaryMoney.amount - mainAmount).toFixed(2));
         const modelName = rec.thread.model || 'claude-fable-5-2';
+        const isEstimate = primaryMoney.kind === 'value-estimate';
         return {
-          totalValueMoney: primaryMoney,
-          totalValueAmounts: [primaryMoney],
-          totalValueUsd: primaryMoney.currency === 'USD' ? primaryMoney.amount : 0,
+          totalValueMoney: isEstimate ? primaryMoney : null,
+          totalValueAmounts: isEstimate ? [primaryMoney] : [],
+          totalValueUsd: isEstimate && primaryMoney.currency === 'USD' ? primaryMoney.amount : 0,
           recordedTaskTokens: rec.usage.totalTokenUsage,
           costBreakdown: includeBreakdown
             ? [

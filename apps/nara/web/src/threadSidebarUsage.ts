@@ -5,6 +5,7 @@ import {
   type UsageCostMoney,
 } from '@cindy/maker-shared/usage-cost-details';
 import { localizeCodedError, type CodedErrorTranslate } from './codedError';
+import { HISTORY_WORK_ROLE } from './historyView';
 import { isPluginEngineProviderId, normalizeAgentKindToHarness } from './modelPickerPure';
 import type {
   CompactThreadChannel,
@@ -70,7 +71,9 @@ export interface VisibleThreadTokenStats {
   cacheCreateTokens: number;
   totalTokens: number;
   cacheHitRate: number | null;
+  localActualAmounts: UsageCostMoney[];
   localEstimatedAmounts: UsageCostMoney[];
+  hasUnmaterializedWork: boolean;
   modelMismatch: ThreadModelMismatch | null;
 }
 
@@ -122,9 +125,15 @@ export function collectVisibleTokenStats(
   let cacheReadTokens = 0;
   let cacheCreateTokens = 0;
   let totalTokens = 0;
-  const costAmounts: UsageCostMoney[] = [];
+  let hasUnmaterializedWork = false;
+  const actualAmounts: UsageCostMoney[] = [];
+  const estimateAmounts: UsageCostMoney[] = [];
 
   for (const msg of messages) {
+    if (msg.role === HISTORY_WORK_ROLE) {
+      hasUnmaterializedWork = true;
+      continue;
+    }
     if (msg.role !== 'assistant') continue;
     const meta = asRecord(msg.agentMeta);
     if (!meta) continue;
@@ -143,11 +152,13 @@ export function collectVisibleTokenStats(
     }
     const cost = readAssistantTurnCost(meta);
     if (cost && cost.amount > 0) {
-      costAmounts.push(cost);
+      if (cost.kind === 'value-estimate') estimateAmounts.push(cost);
+      else actualAmounts.push(cost);
     }
     for (const extra of supplementalConversationAmounts(meta)) {
       if (extra.amount > 0) {
-        costAmounts.push(extra);
+        if (extra.kind === 'value-estimate') estimateAmounts.push(extra);
+        else actualAmounts.push(extra);
       }
     }
   }
@@ -181,7 +192,9 @@ export function collectVisibleTokenStats(
     cacheCreateTokens,
     totalTokens,
     cacheHitRate,
-    localEstimatedAmounts: sumUsageAmounts(costAmounts).filter((m) => m.amount > 0),
+    localActualAmounts: sumUsageAmounts(actualAmounts).filter((m) => m.amount > 0),
+    localEstimatedAmounts: sumUsageAmounts(estimateAmounts).filter((m) => m.amount > 0),
+    hasUnmaterializedWork,
     modelMismatch,
   };
 }
@@ -303,43 +316,67 @@ export function resolveDisplaySessionAmounts(opts: {
   sessionUsage: ThreadSessionUsageSnapshot | null;
   estimatedValue: SessionEstimatedValueResult | null;
   localEstimatedAmounts: readonly UsageCostMoney[];
+  localActualAmounts?: readonly UsageCostMoney[];
   hasMoreOlder: boolean;
+  hasUnmaterializedWork?: boolean;
 }): UsageCostMoney[] {
-  const { sessionUsage, estimatedValue, localEstimatedAmounts, hasMoreOlder } = opts;
+  const { sessionUsage, estimatedValue, localEstimatedAmounts, localActualAmounts } = opts;
+  const incompleteLocal = opts.hasMoreOlder || opts.hasUnmaterializedWork === true;
+
+  const recordedAmounts: UsageCostMoney[] = [];
   if (sessionUsage?.totalMoney && sessionUsage.totalMoney.amount > 0) {
-    const amounts: UsageCostMoney[] = [sessionUsage.totalMoney];
+    recordedAmounts.push(sessionUsage.totalMoney);
     if (sessionUsage.totalMoney.currency !== 'USD' && sessionUsage.totalCostUsd > 0) {
-      amounts.push({
+      recordedAmounts.push({
         amount: sessionUsage.totalCostUsd,
         currency: 'USD',
         kind: 'actual-cost',
         approximate: sessionUsage.totalCostUsdIsApproximate === true,
       });
     }
-    return amounts;
+  } else if (sessionUsage && sessionUsage.totalCostUsd > 0) {
+    recordedAmounts.push({
+      amount: sessionUsage.totalCostUsd,
+      currency: 'USD',
+      kind: 'actual-cost',
+      approximate: sessionUsage.totalCostUsdIsApproximate === true,
+    });
   }
-  if (sessionUsage && sessionUsage.totalCostUsd > 0) {
-    return [
-      {
-        amount: sessionUsage.totalCostUsd,
-        currency: 'USD',
-        kind: 'actual-cost',
-        approximate: sessionUsage.totalCostUsdIsApproximate === true,
-      },
-    ];
-  }
+
+  const recordedActual = recordedAmounts.filter((m) => m.kind === 'actual-cost');
+  const recordedEstimate = recordedAmounts.filter((m) => m.kind === 'value-estimate');
+
+  let estimateAmounts: UsageCostMoney[] = [];
   if (estimatedValue) {
-    const positiveAmounts = estimatedValue.totalValueAmounts.filter((m) => m.amount > 0);
-    if (positiveAmounts.length > 0) return positiveAmounts;
-    if (estimatedValue.totalValueMoney && estimatedValue.totalValueMoney.amount > 0) {
-      return [estimatedValue.totalValueMoney];
+    const positiveAmounts = estimatedValue.totalValueAmounts.filter(
+      (m) => m.amount > 0 && m.kind === 'value-estimate',
+    );
+    if (positiveAmounts.length > 0) {
+      estimateAmounts = positiveAmounts;
+    } else if (
+      estimatedValue.totalValueMoney &&
+      estimatedValue.totalValueMoney.amount > 0 &&
+      estimatedValue.totalValueMoney.kind === 'value-estimate'
+    ) {
+      estimateAmounts = [estimatedValue.totalValueMoney];
     }
+  } else if (!incompleteLocal) {
+    estimateAmounts = localEstimatedAmounts.filter(
+      (m) => m.amount > 0 && m.kind === 'value-estimate',
+    );
   }
-  if (!hasMoreOlder) {
-    const positiveLocal = localEstimatedAmounts.filter((m) => m.amount > 0);
-    if (positiveLocal.length > 0) return positiveLocal;
+  if (estimateAmounts.length === 0 && recordedEstimate.length > 0) {
+    estimateAmounts = recordedEstimate;
   }
-  return [];
+
+  const actualAmounts =
+    recordedActual.length > 0
+      ? recordedActual
+      : !incompleteLocal
+        ? (localActualAmounts ?? []).filter((m) => m.amount > 0 && m.kind === 'actual-cost')
+        : [];
+
+  return sumUsageAmounts([...actualAmounts, ...estimateAmounts]).filter((m) => m.amount > 0);
 }
 
 const COMPACT_BUSY_PATTERNS = [

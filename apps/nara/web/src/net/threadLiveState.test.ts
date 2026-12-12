@@ -1819,4 +1819,61 @@ describe('ThreadLiveStateStore host turn identity', () => {
     expect(afterFailedSessionRead.sessionUsage?.totalTokenUsage).toBe(320_000);
     expect(afterFailedSessionRead.sessionUsage?.claudeRoute).toBe('subscription');
   });
+
+  it('advances usage freshness on repeated live context observations during an in-flight history read', () => {
+    const store = new ThreadLiveStateStore();
+    const threadId = 'device-1::session-repeat-ctx';
+    store.applyRemotePush('device-1', 'maker:event', {
+      sessionId: 'session-repeat-ctx',
+      event: {
+        type: 'status',
+        data: { contextTokens: 140_000, contextWindow: 200_000 },
+      },
+    });
+    const startedAtSeq = store.getEventSeq(threadId);
+    const startedAtUsageSeq = store.getUsageSeq(threadId);
+
+    const repeated = store.applyRemotePush('device-1', 'maker:event', {
+      sessionId: 'session-repeat-ctx',
+      event: {
+        type: 'status',
+        data: { contextTokens: 140_000, contextWindow: 200_000 },
+      },
+    });
+    expect(repeated).toBeNull();
+    expect(store.getUsageSeq(threadId)).toBeGreaterThan(startedAtUsageSeq);
+
+    const reconciled = store.applyMessagesResponse(
+      threadId,
+      {
+        messages: [],
+        inTurn: false,
+        session: { contextTokens: 80_000, contextWindow: 200_000 },
+      } as never,
+      { startedAtSeq, startedAtUsageSeq },
+    );
+    expect(reconciled.sessionUsage?.contextTokens).toBe(140_000);
+
+    const windowOnlyThread = 'device-1::session-window-only';
+    const wStartSeq = store.getEventSeq(windowOnlyThread);
+    const wStartUsage = store.getUsageSeq(windowOnlyThread);
+    store.applyRemotePush('device-1', 'maker:event', {
+      sessionId: 'session-window-only',
+      event: {
+        type: 'status',
+        data: { contextTokens: 0, contextWindow: 200_000, isRunning: true },
+      },
+    });
+    const afterWindowOnly = store.applyMessagesResponse(
+      windowOnlyThread,
+      {
+        messages: [],
+        inTurn: true,
+        session: { contextTokens: 95_000, contextWindow: 128_000 },
+      } as never,
+      { startedAtSeq: wStartSeq, startedAtUsageSeq: wStartUsage },
+    );
+    expect(afterWindowOnly.sessionUsage?.contextWindow).toBe(200_000);
+    expect(afterWindowOnly.sessionUsage?.contextTokens).toBe(95_000);
+  });
 });

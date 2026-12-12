@@ -94,8 +94,10 @@ export function useThreadModelContextLimit(
   executorId: string,
   modelTarget: ThreadSidebarUsageModelTarget | null,
   enabled: boolean,
+  refreshKey?: string | number,
 ): ModelContextLimitResult | null {
   const [limit, setLimit] = useState<ModelContextLimitResult | null>(null);
+  const lastTargetKeyRef = useRef<string | null>(null);
   const harness = modelTarget?.harness ?? null;
   const providerId = modelTarget?.providerId?.trim() || (harness === 'codex' ? 'codex' : '');
   const modelId = modelTarget?.modelId?.trim() || '';
@@ -106,14 +108,20 @@ export function useThreadModelContextLimit(
       providerId &&
       modelId,
   );
+  const targetKey = `${threadId}|${executorId}|${providerId}|${harness ?? ''}|${modelId}|${sessionId}`;
 
   useEffect(() => {
     if (!canQuery) {
+      lastTargetKeyRef.current = null;
       setLimit(null);
       return;
     }
+    const targetChanged = lastTargetKeyRef.current !== targetKey;
+    lastTargetKeyRef.current = targetKey;
+    if (targetChanged) {
+      setLimit(null);
+    }
     let cancelled = false;
-    setLimit(null);
     void api
       .getModelContextLimit(executorId, {
         providerId,
@@ -122,15 +130,15 @@ export function useThreadModelContextLimit(
         ...(sessionId ? { sessionId } : {}),
       })
       .then((res) => {
-        if (!cancelled) setLimit(res);
+        if (!cancelled && (res !== null || targetChanged)) setLimit(res);
       })
       .catch(() => {
-        if (!cancelled) setLimit(null);
+        if (!cancelled && targetChanged) setLimit(null);
       });
     return () => {
       cancelled = true;
     };
-  }, [canQuery, threadId, executorId, providerId, harness, modelId, sessionId]);
+  }, [canQuery, targetKey, executorId, providerId, harness, modelId, sessionId, refreshKey]);
 
   return limit;
 }
@@ -819,11 +827,15 @@ function ThreadUsageBody({
     };
   }, [spendBreakdownOpen, online, usage.threadId, estimateKey, onEstimatedValueLoaded]);
 
+  const incompleteVisibleUsage =
+    usage.hasMoreOlder || usage.visibleTokenStats.hasUnmaterializedWork;
   const displayAmounts = resolveDisplaySessionAmounts({
     sessionUsage: usage.sessionUsage,
     estimatedValue,
     localEstimatedAmounts: usage.visibleTokenStats.localEstimatedAmounts,
+    localActualAmounts: usage.visibleTokenStats.localActualAmounts,
     hasMoreOlder: usage.hasMoreOlder,
+    hasUnmaterializedWork: usage.visibleTokenStats.hasUnmaterializedWork,
   });
   const totalTokens = Math.max(
     usage.sessionUsage?.totalTokenUsage ?? 0,
@@ -844,7 +856,7 @@ function ThreadUsageBody({
       : (usage.sessionUsage?.claudeRoute ?? null);
   const modelMismatch = usage.visibleTokenStats.modelMismatch;
   const cacheHitPct =
-    !usage.hasMoreOlder && usage.visibleTokenStats.cacheHitRate !== null
+    !incompleteVisibleUsage && usage.visibleTokenStats.cacheHitRate !== null
       ? Math.round(usage.visibleTokenStats.cacheHitRate * 100)
       : null;
   const hasSessionBlock =
@@ -853,7 +865,7 @@ function ThreadUsageBody({
     Boolean(modelMismatch) ||
     Boolean(claudeRoute);
   const canExpandSession =
-    (!usage.hasMoreOlder && usage.visibleTokenStats.totalTokens > 0) ||
+    (!incompleteVisibleUsage && usage.visibleTokenStats.totalTokens > 0) ||
     (online && (displayAmounts.length > 0 || totalTokens > 0));
 
   const primaryCostText =
@@ -1056,7 +1068,7 @@ function ThreadUsageBody({
           {spendBreakdownOpen && (
             <SessionBreakdownPanel
               visibleTokenStats={usage.visibleTokenStats}
-              hasMoreOlder={usage.hasMoreOlder}
+              hasMoreOlder={incompleteVisibleUsage}
               loading={spendBreakdownLoading}
               rows={spendBreakdownRows}
             />
@@ -1131,36 +1143,53 @@ export const ThreadUsageSection = memo(function ThreadUsageSection({
   const estimatedValue =
     estimatedValueState?.key === estimateKey ? estimatedValueState.value : null;
 
-  const handleEstimatedValueLoaded = useCallback(
+  const mergeEstimatedValue = useCallback(
     (key: string, next: SessionEstimatedValueResult) => {
-      setEstimatedValueState({ key, value: next });
+      setEstimatedValueState((prev) => {
+        if (prev && prev.key === key) {
+          return {
+            key,
+            value: {
+              ...next,
+              costBreakdown:
+                next.costBreakdown.length > 0 ? next.costBreakdown : prev.value.costBreakdown,
+              ...(next.recordedTaskTokens !== undefined
+                ? { recordedTaskTokens: next.recordedTaskTokens }
+                : prev.value.recordedTaskTokens !== undefined
+                  ? { recordedTaskTokens: prev.value.recordedTaskTokens }
+                  : {}),
+            },
+          };
+        }
+        return { key, value: next };
+      });
     },
     [],
   );
 
   const online = usage.executorOnline && usage.controllerOnline;
-  const hasSessionMoney = Boolean(
-    (usage.sessionUsage?.totalMoney && usage.sessionUsage.totalMoney.amount > 0) ||
-      (usage.sessionUsage && usage.sessionUsage.totalCostUsd > 0),
-  );
-  const needsRemoteEstimate = online && !hasSessionMoney && usage.hasMoreOlder;
+  const incompleteVisibleUsage =
+    usage.hasMoreOlder || usage.visibleTokenStats.hasUnmaterializedWork;
+  const needsRemoteEstimate = online && incompleteVisibleUsage;
 
   useEffect(() => {
     if (!needsRemoteEstimate) return;
     const key = estimateKey;
     if (fetchedKeyRef.current === key) return;
-    fetchedKeyRef.current = key;
     let cancelled = false;
     void api
       .getSessionEstimatedValue(usage.threadId)
       .then((res) => {
-        if (!cancelled && res) setEstimatedValueState({ key, value: res });
+        if (!cancelled && res) {
+          fetchedKeyRef.current = key;
+          mergeEstimatedValue(key, res);
+        }
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [needsRemoteEstimate, usage.threadId, estimateKey]);
+  }, [needsRemoteEstimate, usage.threadId, estimateKey, mergeEstimatedValue]);
 
   const quotaTarget = useMemo<SingleModelQuotaTarget | null>(() => {
     if (!usage.modelTarget?.providerId || !usage.modelTarget.modelId) return null;
@@ -1174,11 +1203,16 @@ export const ThreadUsageSection = memo(function ThreadUsageSection({
 
   const { quota, nowMs: quotaNowMs } = useSingleModelQuota(!collapsed, quotaTarget);
   const harness = usage.modelTarget?.harness ?? null;
+  const codexRefreshKey =
+    harness === 'codex'
+      ? `${usage.inTurn ? 1 : 0}:${usage.turnsSettled}:${usage.sessionUsage?.contextWindow ?? 0}`
+      : 0;
   const ownModelContextLimit = useThreadModelContextLimit(
     usage.threadId,
     usage.executorId,
     usage.modelTarget,
     usage.modelContextLimit === undefined && online && (!collapsed || harness === 'codex'),
+    codexRefreshKey,
   );
   const modelContextLimit =
     usage.modelContextLimit !== undefined ? usage.modelContextLimit : ownModelContextLimit;
@@ -1202,7 +1236,9 @@ export const ThreadUsageSection = memo(function ThreadUsageSection({
     sessionUsage: usage.sessionUsage,
     estimatedValue,
     localEstimatedAmounts: usage.visibleTokenStats.localEstimatedAmounts,
+    localActualAmounts: usage.visibleTokenStats.localActualAmounts,
     hasMoreOlder: usage.hasMoreOlder,
+    hasUnmaterializedWork: usage.visibleTokenStats.hasUnmaterializedWork,
   });
   const totalTokens = Math.max(
     usage.sessionUsage?.totalTokenUsage ?? 0,
@@ -1320,7 +1356,7 @@ export const ThreadUsageSection = memo(function ThreadUsageSection({
           quotaNowMs={quotaNowMs}
           estimatedValue={estimatedValue}
           estimateKey={estimateKey}
-          onEstimatedValueLoaded={handleEstimatedValueLoaded}
+          onEstimatedValueLoaded={mergeEstimatedValue}
           isMobile={isMobile}
           onClose={onClose}
           compacting={compacting}

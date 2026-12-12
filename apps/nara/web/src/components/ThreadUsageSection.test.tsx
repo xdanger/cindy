@@ -73,7 +73,9 @@ function makeBaseUsage(overrides: Partial<ThreadSidebarUsageInput> = {}): Thread
       cacheCreateTokens: 10_000,
       totalTokens: 116_000,
       cacheHitRate: 0.78,
+      localActualAmounts: [],
       localEstimatedAmounts: [],
+      hasUnmaterializedWork: false,
       modelMismatch: null,
     },
     hasMoreOlder: false,
@@ -409,7 +411,9 @@ describe('ThreadUsageSection', () => {
         cacheCreateTokens: 0,
         totalTokens: 0,
         cacheHitRate: null,
+        localActualAmounts: [],
         localEstimatedAmounts: [],
+        hasUnmaterializedWork: false,
         modelMismatch: null,
       },
       modelTarget: null,
@@ -704,7 +708,9 @@ describe('ThreadUsageSection', () => {
         cacheCreateTokens: 0,
         totalTokens: 0,
         cacheHitRate: null,
+        localActualAmounts: [],
         localEstimatedAmounts: [],
+        hasUnmaterializedWork: false,
         modelMismatch: null,
       },
     });
@@ -801,5 +807,191 @@ describe('ThreadUsageSection', () => {
     await flushAsync();
     expect(container.querySelector('.nara-rside-kv-list')).toBeNull();
     expect(apiMocks.getThreadContextUsage).not.toHaveBeenCalled();
+  });
+
+  it('refreshes dormant Codex context limits on turn start, retries cancelled estimates after reconnect, and treats unmaterialized work as incomplete', async () => {
+    apiMocks.getModelContextLimit
+      .mockResolvedValueOnce({ limit: null, compactionPct: null })
+      .mockResolvedValueOnce({
+        limit: 272_000,
+        compactionPct: 90,
+        codexContext: {
+          contextWindow: 272_000,
+          usableContextWindow: 258_400,
+          autoCompactTokenLimit: 244_800,
+        },
+      })
+      .mockResolvedValueOnce(null);
+    const dormantCodex = makeBaseUsage({
+      threadId: 'dev-1::sess-dormant-codex',
+      sessionUsage: {
+        contextTokens: 235_000,
+        contextWindow: 258_400,
+        totalTokenUsage: 235_000,
+        totalMoney: null,
+        totalCostUsd: 0,
+        compacting: false,
+      },
+      modelTarget: {
+        harness: 'codex',
+        providerId: 'codex',
+        modelId: 'gpt-5',
+        displayName: 'GPT-5',
+        quotaDeviceId: 'dev-1',
+      },
+      inTurn: false,
+    });
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={dormantCodex}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(container.querySelector('.nara-rside-usage-val')?.textContent).toBe('91%');
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={{ ...dormantCodex, inTurn: true }}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(container.querySelector('.nara-rside-usage-val')?.textContent).toBe('86%');
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={{ ...dormantCodex, inTurn: false, turnsSettled: 2 }}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(container.querySelector('.nara-rside-usage-val')?.textContent).toBe('86%');
+
+    let resolveFirstEstimate: ((val: unknown) => void) | null = null;
+    apiMocks.getSessionEstimatedValue
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstEstimate = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        totalValueMoney: {
+          amount: 1.75,
+          currency: 'USD',
+          kind: 'value-estimate',
+          approximate: true,
+        },
+        totalValueAmounts: [
+          { amount: 1.75, currency: 'USD', kind: 'value-estimate', approximate: true },
+        ],
+        totalValueUsd: 1.75,
+        costBreakdown: [],
+      });
+
+    const foldedUsage = makeBaseUsage({
+      threadId: 'dev-1::sess-folded-retry',
+      sessionUsage: {
+        contextTokens: 100_000,
+        contextWindow: 200_000,
+        totalTokenUsage: 150_000,
+        totalMoney: null,
+        totalCostUsd: 0,
+        compacting: false,
+      },
+      hasMoreOlder: false,
+      visibleTokenStats: {
+        inputTokens: 10_000,
+        outputTokens: 2_000,
+        cacheReadTokens: 30_000,
+        cacheCreateTokens: 0,
+        totalTokens: 42_000,
+        cacheHitRate: 0.75,
+        localActualAmounts: [],
+        localEstimatedAmounts: [
+          { amount: 0.3, currency: 'USD', kind: 'value-estimate', approximate: true },
+        ],
+        hasUnmaterializedWork: true,
+        modelMismatch: null,
+      },
+    });
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={foldedUsage}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(apiMocks.getSessionEstimatedValue).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain('75% cache');
+    expect(container.textContent).not.toContain('~$0.30');
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={{ ...foldedUsage, executorOnline: false }}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    resolveFirstEstimate?.({
+      totalValueMoney: { amount: 9.99, currency: 'USD', kind: 'value-estimate', approximate: true },
+      totalValueAmounts: [],
+      totalValueUsd: 9.99,
+      costBreakdown: [],
+    });
+    await flushAsync();
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={{ ...foldedUsage, executorOnline: true }}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(apiMocks.getSessionEstimatedValue).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('~$1.75');
   });
 });

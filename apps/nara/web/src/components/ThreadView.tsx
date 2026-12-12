@@ -1105,6 +1105,9 @@ export function ThreadView({
     activeThread.executorOnline &&
       canLoadOlderRemote &&
       (threadHarness === 'codex' || Boolean(rightSidebar?.open)),
+    threadHarness === 'codex'
+      ? `${inTurn ? 1 : 0}:${turnsEnded}:${sessionUsage?.contextWindow ?? 0}`
+      : 0,
   );
   const sidebarContextWindow = resolveEffectiveContextWindow({
     harness: threadHarness,
