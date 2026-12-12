@@ -637,6 +637,71 @@ describe('useActiveThreadCommands retry guard', () => {
       intent: null,
     });
     expect(applySessionModelFieldsToThread).toHaveBeenCalledTimes(1);
+
+    applySessionModelFieldsToThread.mockClear();
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      bumpFieldRev('effort');
+      bumpFieldRev('fastMode');
+      return {
+        deferred: false,
+        hostPatchedDuringSwitch: false,
+        kind: 'set-model',
+        intent: null,
+      };
+    });
+
+    const optionPatchRes = await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+      effort: 'medium',
+      fastMode: false,
+    });
+    expect(optionPatchRes).toEqual({
+      deferred: false,
+      hostPatchedDuringSwitch: false,
+      kind: 'set-model',
+      intent: null,
+    });
+    expect(applySessionModelFieldsToThread).toHaveBeenCalledTimes(1);
+    expect(applySessionModelFieldsToThread).toHaveBeenCalledWith(
+      threadId,
+      {
+        agentKind: 'codex',
+        model: 'gpt-5.5',
+        providerId: 'openai',
+      },
+      { authoritative: true },
+    );
+
+    applySessionModelFieldsToThread.mockClear();
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      bumpFieldRev('effort');
+      return {
+        deferred: false,
+        hostPatchedDuringSwitch: false,
+        kind: 'set-model',
+        intent: null,
+      };
+    });
+
+    await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'codex',
+      model: 'gpt-5.6',
+      providerId: 'openai',
+      effort: 'low',
+      fastMode: true,
+    });
+    expect(applySessionModelFieldsToThread).toHaveBeenCalledWith(
+      threadId,
+      {
+        agentKind: 'codex',
+        model: 'gpt-5.6',
+        providerId: 'openai',
+        fastMode: true,
+      },
+      { authoritative: true },
+    );
   });
 
   it('reports authoritativeRoute or superseded when a newer host intent replaces or cancels a deferred switch', async () => {

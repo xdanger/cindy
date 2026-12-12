@@ -123,6 +123,8 @@ export function useActiveThreadCommands({
         agentDeviceId: getSessionModelFieldRev(targetId, 'agentDeviceId'),
         agentKind: getSessionModelFieldRev(targetId, 'agentKind'),
       };
+      const startEffortRev = getSessionModelFieldRev(targetId, 'effort');
+      const startFastModeRev = getSessionModelFieldRev(targetId, 'fastMode');
       const isActiveAtStart = store.getTargetThreadId() === targetId;
       const startThreadIntentRev = bumpThreadModelIntentRev(targetId);
       if (isActiveAtStart) {
@@ -173,8 +175,12 @@ export function useActiveThreadCommands({
                     ...(res.kind === 'switch-agent' && payload.agentDeviceId !== undefined
                       ? { agentDeviceId: payload.agentDeviceId }
                       : {}),
-                    effort: payload.effort ?? null,
-                    fastMode: payload.fastMode ?? false,
+                    ...(getSessionModelFieldRev(targetId, 'effort') === startEffortRev
+                      ? { effort: payload.effort ?? null }
+                      : {}),
+                    ...(getSessionModelFieldRev(targetId, 'fastMode') === startFastModeRev
+                      ? { fastMode: payload.fastMode ?? false }
+                      : {}),
                   }),
           },
           { authoritative: true },
