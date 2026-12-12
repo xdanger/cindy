@@ -15,7 +15,16 @@ interface SyntaxNode {
   position?: { start: SourcePoint; end: SourcePoint };
 }
 
-const parser = unified().use(remarkParse).use(MARKDOWN_SYNTAX_PLUGINS).freeze();
+function buildMathParser() {
+  return unified().use(remarkParse).use(MARKDOWN_SYNTAX_PLUGINS).freeze();
+}
+
+let mathParser: ReturnType<typeof buildMathParser> | null = null;
+
+function getMathParser() {
+  if (!mathParser) mathParser = buildMathParser();
+  return mathParser;
+}
 
 const MATH_HINT_RE = /\\[([]|\$\$/;
 const MAX_CONTAINER_DEPTH = 8;
@@ -217,7 +226,7 @@ function normalizeList(text: string, list: SyntaxNode, from: number, to: number,
 
 export function normalizeMarkdownMath(text: string, depth = 0): string {
   if (!MATH_HINT_RE.test(text)) return text;
-  const nodes = (parser.parse(text) as SyntaxNode).children ?? [];
+  const nodes = (getMathParser().parse(text) as SyntaxNode).children ?? [];
   let out = '';
   let runStart = 0;
   let runNodes: SyntaxNode[] = [];

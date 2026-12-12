@@ -111,6 +111,7 @@ import type {
 import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpdate';
 import { DEMO_CLARA_AVATAR_URL, createDemoBuddySettings } from './demoBuddySettings';
 import { demoFilePdf, demoFileText } from './demoFiles';
+import { createDemoGhostCardController } from './demoGhostCards';
 import { createDemoMcpManagement } from './demoMcpManagement';
 import { createDemoMcpAppsHost } from './demoMcpApps';
 import { createDemoPluginsHost } from './demoPlugins';
@@ -592,6 +593,9 @@ function createDemoController(
   const sharedTasks = new Map<string, { sharedTaskId: string; title: string }>();
   const prReads = new Map<string, number>();
   const mcpManagement = createDemoMcpManagement();
+  const ghostCards = createDemoGhostCardController((devId, ch, payload) =>
+    pushRemote(devId, ch, payload),
+  );
   const mcpAppsHost = createDemoMcpAppsHost();
   const demoPluginsHost = createDemoPluginsHost({
     region: () => auth.getRegion(),
@@ -1340,6 +1344,8 @@ function createDemoController(
       }
       case REMOTE_RESOURCE_LIST_CHANNEL: {
         const req = args[0] as RemoteCollectionListRequest;
+        const listed = ghostCards.handleList(deviceId, req);
+        if (listed !== undefined) return listed;
         if (req?.collectionId === PLUGIN_COLLECTION) {
           return demoPluginsHost.handleList(deviceId);
         }
@@ -1347,6 +1353,8 @@ function createDemoController(
       }
       case REMOTE_RESOURCE_GET_CHANNEL: {
         const req = args[0] as RemoteResourceGetRequest;
+        const cardRes = ghostCards.handleGet(deviceId, req);
+        if (cardRes !== undefined) return cardRes;
         if (req?.ref?.collectionId === PLUGIN_COLLECTION) {
           return demoPluginsHost.handleGet(deviceId, req);
         }
@@ -1354,9 +1362,20 @@ function createDemoController(
       }
       case REMOTE_RESOURCE_INVOKE_CHANNEL: {
         const req = args[0] as RemoteActionInvokeRequest;
-        if (req?.collectionId === PLUGIN_COLLECTION) {
+        if (
+          req?.collectionId === PLUGIN_COLLECTION ||
+          req?.resourceRef?.collectionId === PLUGIN_COLLECTION
+        ) {
+          const input = (req.input ?? {}) as Record<string, unknown>;
+          const pageId = typeof input.pageId === 'string' ? input.pageId : '';
+          if (req.actionId === 'open-interaction' || pageId.startsWith('demo-page-')) {
+            const cardRes = ghostCards.handleInvoke(deviceId, req);
+            if (cardRes !== undefined) return cardRes;
+          }
           return demoPluginsHost.handleInvoke(deviceId, req);
         }
+        const cardRes = ghostCards.handleInvoke(deviceId, req);
+        if (cardRes !== undefined) return cardRes;
         return (
           demoSessionResources.invoke(deviceId, req) ?? buddySettings.handleInvoke(deviceId, req)
         );

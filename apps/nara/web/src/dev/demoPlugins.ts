@@ -1122,7 +1122,7 @@ export function createDemoPluginsHost(opts?: {
       ) {
         throw new Error('Plugin has no mobile page');
       }
-      const pageId = `demo-page-${++seq}`;
+      const pageId = `demo-plugin-page-${++seq}`;
       const files = bundleFor(plugin.id, surface);
       const entry = surface === 'mainView' ? 'pages/dashboard.html' : 'pages/panel.html';
       openPages.set(pageId, {

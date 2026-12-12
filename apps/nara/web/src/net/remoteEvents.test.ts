@@ -203,6 +203,29 @@ describe('remoteEvents', () => {
     });
     expect(isRunnerMetaInvalidation(decodeRemotePush('dev-1', REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'teammates' }))).toBe(true);
     expect(isRunnerMetaInvalidation(decodeRemotePush('dev-1', REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'plugins' }))).toBe(false);
+    expect(
+      decodeRemotePush('dev-1', REMOTE_RESOURCE_CHANGED_CHANNEL, {
+        collectionId: 'plugin-results',
+        revision: 'rev-42',
+        resourceRefs: [{ collectionId: 'plugin-results', kind: 'card', id: '["s-1","call-1"]' }],
+      }),
+    ).toMatchObject({
+      kind: 'remote-resources-changed',
+      collectionId: 'plugin-results',
+      revision: 'rev-42',
+      resourceRefs: [{ collectionId: 'plugin-results', kind: 'card', id: '["s-1","call-1"]' }],
+    });
+    expect(
+      decodeRemotePush('dev-1', REMOTE_RESOURCE_CHANGED_CHANNEL, {
+        collectionId: 'plugin-results',
+        resourceRefs: [{ collectionId: 'plugin-results', kind: 'card', id: '' }],
+      }),
+    ).toMatchObject({
+      kind: 'remote-resources-changed',
+      collectionId: 'plugin-results',
+      revision: undefined,
+      resourceRefs: undefined,
+    });
     expect(isRunnerMetaInvalidation(decodeRemotePush('dev-1', 'local-db:bots:updated', {}))).toBe(true);
     expect(decodeRemotePush('dev-1', 'future:channel', { sessionId: 's-9' })).toMatchObject({
       kind: 'unknown',

@@ -1,10 +1,21 @@
 import {
   extractPayloadToolResultFiles,
   extractPayloadToolResultMedia,
+  managedToolMediaKind,
   parseToolResultPayload,
 } from '@cindy/maker-shared/payload-summary';
+import { splitRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { generatedImageStepImages } from '@cindy/maker-shared/tool-process-media';
+import remarkParse from 'remark-parse';
+import { unified } from 'unified';
 import { asRecord } from '../record';
+import { joinBlocksAcrossDisplayMath, normalizeMarkdownMath } from '../markdownMath';
+import {
+  MARKDOWN_SYNTAX_PLUGINS,
+  advanceMarkdownStreamSplit,
+  markdownStreamBlocks,
+  type MarkdownStreamSplit,
+} from '../markdownStreamBlocks';
 import { basenameOf, isToolResultWrapper, readPositiveNumber, readString } from './contentParsing';
 import type {
   ActivityStep,
@@ -311,101 +322,291 @@ export function parseTranscriptUserFiles(raw: unknown): TranscriptUserFile[] {
   return out;
 }
 
-function stripMarkdownCodeBlocks(markdown: string): string {
-  const lines = markdown.split(/\r?\n/);
-  const proseLines: string[] = [];
-  let fenceChar: '`' | '~' | null = null;
-  let fenceLen = 0;
-  let prevLineBlankOrStart = true;
-  let inIndentedCodeBlock = false;
-  for (const line of lines) {
-    const openMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
-    if (!fenceChar && openMatch) {
-      const token = openMatch[1]!;
-      fenceChar = token[0] as '`' | '~';
-      fenceLen = token.length;
-      inIndentedCodeBlock = false;
-      prevLineBlankOrStart = false;
-      continue;
-    }
-    if (fenceChar) {
-      const closeRe = new RegExp(`^\\s{0,3}${fenceChar}{${fenceLen},}\\s*$`);
-      if (closeRe.test(line)) {
-        fenceChar = null;
-        fenceLen = 0;
-        prevLineBlankOrStart = true;
-      }
-      continue;
-    }
-    if (line.trim() === '') {
-      prevLineBlankOrStart = true;
-      proseLines.push(line);
-      continue;
-    }
-    const isIndented = /^(?: {4}|\t)/.test(line);
-    if (isIndented && (prevLineBlankOrStart || inIndentedCodeBlock)) {
-      inIndentedCodeBlock = true;
-      prevLineBlankOrStart = false;
-      continue;
-    }
-    inIndentedCodeBlock = false;
-    prevLineBlankOrStart = false;
-    proseLines.push(line);
-  }
-  return proseLines
-    .join('\n')
-    .replace(/(`+)([\s\S]*?)\1/g, '')
-    .replace(/<!--[\s\S]*?-->/g, '');
+interface MediaMarkdownNode {
+  type: string;
+  url?: string;
+  identifier?: string;
+  children?: readonly MediaMarkdownNode[];
 }
 
-function collectMarkdownLinkDefinitions(withoutCode: string): Map<string, string> {
+interface StreamingMediaSplitState {
+  split: MarkdownStreamSplit;
+  finalizedBlockCount: number;
+  finalizedBlockEnd: number;
+  finalizedUrls: string[];
+}
+
+const MAX_RENDERED_MEDIA_CACHE_ENTRIES = 256;
+const MAX_CACHED_MARKDOWN_LENGTH = 65_536;
+const MAX_PERSISTED_ASSISTANT_MEDIA_CACHE_ENTRIES = 64;
+const MAX_STREAMING_SPLIT_ENTRIES = 32;
+const renderedMarkdownMediaCache = new Map<string, readonly string[]>();
+const persistedAssistantMediaCache = new Map<
+  string,
+  { text: string; urls: readonly string[] }
+>();
+const streamingMarkdownSplits = new Map<string, StreamingMediaSplitState>();
+
+function isNonImageManagedMediaInsideLink(url: string): boolean {
+  const kind = managedToolMediaKind(url);
+  if (kind === 'video' || kind === 'audio') return true;
+  if (kind === 'image') return false;
+  return url.startsWith('cindy-media://') || url.startsWith('xdt-file://');
+}
+
+function buildMediaMarkdownParser() {
+  return unified().use(remarkParse).use(MARKDOWN_SYNTAX_PLUGINS).freeze();
+}
+
+let cachedMediaMarkdownParser: ReturnType<typeof buildMediaMarkdownParser> | null = null;
+
+function getMediaMarkdownParser() {
+  if (!cachedMediaMarkdownParser) {
+    cachedMediaMarkdownParser = buildMediaMarkdownParser();
+  }
+  return cachedMediaMarkdownParser;
+}
+
+function parseMarkdownMediaUrls(markdown: string, cacheResult = true): readonly string[] {
+  if (
+    !markdown ||
+    (!markdown.includes('](') &&
+      !markdown.includes('][') &&
+      !markdown.includes(']:') &&
+      !markdown.includes('://'))
+  ) {
+    return [];
+  }
+
+  const canCache = cacheResult && markdown.length <= MAX_CACHED_MARKDOWN_LENGTH;
+  if (markdown.length <= MAX_CACHED_MARKDOWN_LENGTH) {
+    const cached = renderedMarkdownMediaCache.get(markdown);
+    if (cached !== undefined) {
+      renderedMarkdownMediaCache.delete(markdown);
+      renderedMarkdownMediaCache.set(markdown, cached);
+      return cached;
+    }
+  }
+
+  const normalized = normalizeMarkdownMath(markdown);
+  const urls = new Set<string>();
+  const root = getMediaMarkdownParser().parse(normalized) as MediaMarkdownNode;
   const definitions = new Map<string, string>();
-  const defRe = /^\s{0,3}\[([^\]]+)\]:\s*<?([^\s>]+)>?/gm;
-  let match: RegExpExecArray | null;
-  while ((match = defRe.exec(withoutCode)) !== null) {
-    const id = match[1]!.trim().toLowerCase();
-    const dest = match[2]!.trim();
-    if (id && dest && !definitions.has(id)) {
-      definitions.set(id, dest);
+  const footnoteDefinitions = new Map<string, MediaMarkdownNode>();
+  const indexDefinitions = (node: MediaMarkdownNode) => {
+    if (
+      node.type === 'definition' &&
+      typeof node.identifier === 'string' &&
+      typeof node.url === 'string'
+    ) {
+      const id = node.identifier.toLowerCase();
+      const dest = node.url.trim();
+      if (id && dest && !definitions.has(id)) {
+        definitions.set(id, dest);
+      }
+      return;
     }
+    if (node.type === 'footnoteDefinition' && typeof node.identifier === 'string') {
+      const id = node.identifier.toLowerCase();
+      if (id && !footnoteDefinitions.has(id)) {
+        footnoteDefinitions.set(id, node);
+      }
+    }
+    if (node.children) {
+      for (const child of node.children) indexDefinitions(child);
+    }
+  };
+  indexDefinitions(root);
+
+  const visitedFootnotes = new Set<string>();
+  const collectUrls = (node: MediaMarkdownNode, insideLink: boolean) => {
+    if (node.type === 'footnoteDefinition') return;
+    if (node.type === 'footnoteReference') {
+      const id = typeof node.identifier === 'string' ? node.identifier.toLowerCase() : '';
+      if (id && !visitedFootnotes.has(id)) {
+        visitedFootnotes.add(id);
+        const def = footnoteDefinitions.get(id);
+        if (def?.children) {
+          for (const child of def.children) collectUrls(child, false);
+        }
+      }
+      return;
+    }
+    if (node.type === 'table') {
+      const rows = node.children ?? [];
+      const columnCount = rows[0]?.children?.length ?? 0;
+      for (const row of rows) {
+        const cells = row.children ?? [];
+        const limit = Math.min(cells.length, columnCount);
+        for (let i = 0; i < limit; i += 1) {
+          collectUrls(cells[i]!, insideLink);
+        }
+      }
+      return;
+    }
+    if (node.type === 'image') {
+      const dest = typeof node.url === 'string' ? node.url.trim() : '';
+      if (dest && (!insideLink || !isNonImageManagedMediaInsideLink(dest))) {
+        urls.add(dest);
+      }
+    } else if (node.type === 'link') {
+      const dest = typeof node.url === 'string' ? node.url.trim() : '';
+      if (dest) urls.add(dest);
+    } else if (node.type === 'imageReference') {
+      const id = typeof node.identifier === 'string' ? node.identifier.toLowerCase() : '';
+      const dest = id ? definitions.get(id) : undefined;
+      if (dest && (!insideLink || !isNonImageManagedMediaInsideLink(dest))) {
+        urls.add(dest);
+      }
+    } else if (node.type === 'linkReference') {
+      const id = typeof node.identifier === 'string' ? node.identifier.toLowerCase() : '';
+      const dest = id ? definitions.get(id) : undefined;
+      if (dest) urls.add(dest);
+    }
+    const nextInsideLink = insideLink || node.type === 'link' || node.type === 'linkReference';
+    if (node.children) {
+      for (const child of node.children) collectUrls(child, nextInsideLink);
+    }
+  };
+  collectUrls(root, false);
+
+  const result = [...urls];
+  if (canCache) {
+    if (renderedMarkdownMediaCache.size >= MAX_RENDERED_MEDIA_CACHE_ENTRIES) {
+      const oldestKey = renderedMarkdownMediaCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        renderedMarkdownMediaCache.delete(oldestKey);
+      }
+    }
+    renderedMarkdownMediaCache.set(markdown, result);
   }
-  return definitions;
+  return result;
 }
 
-function isEscapedAt(source: string, index: number): boolean {
-  let slashes = 0;
-  for (let i = index - 1; i >= 0 && source[i] === '\\'; i -= 1) {
-    slashes += 1;
+function storeStreamingSplitState(splitKey: string, state: StreamingMediaSplitState): void {
+  if (streamingMarkdownSplits.has(splitKey)) {
+    streamingMarkdownSplits.delete(splitKey);
+  } else if (streamingMarkdownSplits.size >= MAX_STREAMING_SPLIT_ENTRIES) {
+    const oldestKey = streamingMarkdownSplits.keys().next().value;
+    if (oldestKey !== undefined) {
+      streamingMarkdownSplits.delete(oldestKey);
+    }
   }
-  return slashes % 2 === 1;
+  streamingMarkdownSplits.set(splitKey, state);
+}
+
+function parseStreamingMarkdownMediaUrls(markdown: string, splitKey: string): readonly string[] {
+  const previous = streamingMarkdownSplits.get(splitKey) ?? null;
+  const split = advanceMarkdownStreamSplit(previous?.split ?? null, markdown);
+  if (split.whole) {
+    storeStreamingSplitState(splitKey, {
+      split,
+      finalizedBlockCount: 0,
+      finalizedBlockEnd: 0,
+      finalizedUrls: [],
+    });
+    return parseMarkdownMediaUrls(markdown, false);
+  }
+  const blocks = joinBlocksAcrossDisplayMath(markdownStreamBlocks(split));
+  if (blocks.length <= 1) {
+    storeStreamingSplitState(splitKey, {
+      split,
+      finalizedBlockCount: 0,
+      finalizedBlockEnd: 0,
+      finalizedUrls: [],
+    });
+    return parseMarkdownMediaUrls(markdown, false);
+  }
+  const finalizedTarget = blocks.length - 1;
+  const canReusePrevious = Boolean(
+    previous &&
+      !previous.split.whole &&
+      markdown.startsWith(previous.split.source) &&
+      previous.finalizedBlockCount <= finalizedTarget &&
+      (previous.finalizedBlockCount === 0 ||
+        blocks[previous.finalizedBlockCount - 1]!.start +
+          blocks[previous.finalizedBlockCount - 1]!.text.length ===
+          previous.finalizedBlockEnd),
+  );
+  const finalizedSet = new Set<string>(canReusePrevious ? previous!.finalizedUrls : []);
+  const startIndex = canReusePrevious ? previous!.finalizedBlockCount : 0;
+  for (let index = startIndex; index < finalizedTarget; index += 1) {
+    for (const url of parseMarkdownMediaUrls(blocks[index]!.text, false)) {
+      finalizedSet.add(url);
+    }
+  }
+  const finalizedUrls = [...finalizedSet];
+  const lastFinalized = blocks[finalizedTarget - 1]!;
+  storeStreamingSplitState(splitKey, {
+    split,
+    finalizedBlockCount: finalizedTarget,
+    finalizedBlockEnd: lastFinalized.start + lastFinalized.text.length,
+    finalizedUrls,
+  });
+  const tailUrls = parseMarkdownMediaUrls(blocks[blocks.length - 1]!.text, false);
+  if (tailUrls.length === 0) return finalizedUrls;
+  const merged = new Set<string>(finalizedUrls);
+  for (const url of tailUrls) merged.add(url);
+  return [...merged];
 }
 
 export function extractRenderedMarkdownMediaUrls(markdown: string): Set<string> {
-  const urls = new Set<string>();
-  if (!markdown.includes('](') && !markdown.includes('][')) return urls;
+  return new Set(parseMarkdownMediaUrls(markdown));
+}
 
-  const withoutCode = stripMarkdownCodeBlocks(markdown);
-  const definitions = collectMarkdownLinkDefinitions(withoutCode);
-
-  const inlineRe = /!?\[(?:[^\]\\]|\\.)*\]\(\s*(?:<([^>\r\n]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g;
-  let match: RegExpExecArray | null;
-  while ((match = inlineRe.exec(withoutCode)) !== null) {
-    const startIdx = match.index;
-    const bracketIdx = withoutCode[startIdx] === '!' ? startIdx + 1 : startIdx;
-    if (isEscapedAt(withoutCode, bracketIdx)) continue;
-    const dest = (match[1] ?? match[2] ?? '').trim();
-    if (dest) urls.add(dest);
+export function extractAssistantRenderedMediaUrls(
+  markdown: string,
+  options?: { streamKey?: string; streaming?: boolean },
+): Set<string> {
+  if (!markdown) return new Set();
+  const streaming = Boolean(options?.streaming);
+  const streamKey = options?.streamKey;
+  if (!streaming && streamKey) {
+    streamingMarkdownSplits.delete(streamKey);
+    const cached = persistedAssistantMediaCache.get(streamKey);
+    if (cached && cached.text === markdown) {
+      persistedAssistantMediaCache.delete(streamKey);
+      persistedAssistantMediaCache.set(streamKey, cached);
+      return new Set(cached.urls);
+    }
   }
-
-  const refRe = /!?\[((?:[^\]\\]|\\.)*)\]\[([^\]]*)\]/g;
-  while ((match = refRe.exec(withoutCode)) !== null) {
-    const startIdx = match.index;
-    const bracketIdx = withoutCode[startIdx] === '!' ? startIdx + 1 : startIdx;
-    if (isEscapedAt(withoutCode, bracketIdx)) continue;
-    const id = (match[2]!.trim() || match[1]!.trim()).toLowerCase();
-    const dest = definitions.get(id);
-    if (dest) urls.add(dest);
+  const cachePersisted = (urls: readonly string[]) => {
+    if (!streaming && streamKey) {
+      if (persistedAssistantMediaCache.has(streamKey)) {
+        persistedAssistantMediaCache.delete(streamKey);
+      } else if (
+        persistedAssistantMediaCache.size >= MAX_PERSISTED_ASSISTANT_MEDIA_CACHE_ENTRIES
+      ) {
+        const oldestKey = persistedAssistantMediaCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          persistedAssistantMediaCache.delete(oldestKey);
+        }
+      }
+      persistedAssistantMediaCache.set(streamKey, { text: markdown, urls });
+    }
+    return new Set(urls);
+  };
+  if (/cindy-ui/i.test(markdown)) {
+    const parts = splitRichAnswer(markdown);
+    if (parts.some((part) => part.kind === 'rich')) {
+      const urls = new Set<string>();
+      for (let index = 0; index < parts.length; index += 1) {
+        const part = parts[index]!;
+        if (part.kind !== 'markdown' || !part.source.trim()) continue;
+        const isTrailingPart = index === parts.length - 1;
+        const partUrls =
+          streaming && isTrailingPart && streamKey
+            ? parseStreamingMarkdownMediaUrls(part.source, `${streamKey}:${part.key}`)
+            : parseMarkdownMediaUrls(part.source, !streaming || !isTrailingPart);
+        for (const url of partUrls) {
+          urls.add(url);
+        }
+      }
+      return cachePersisted([...urls]);
+    }
   }
-
-  return urls;
+  if (streaming && streamKey) {
+    return new Set(parseStreamingMarkdownMediaUrls(markdown, streamKey));
+  }
+  return cachePersisted(parseMarkdownMediaUrls(markdown, !streaming));
 }

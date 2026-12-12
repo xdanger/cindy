@@ -1,0 +1,1167 @@
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  Archive,
+  Check,
+  CircleMinus,
+  CircleX,
+  Clock,
+  Cpu,
+  ExternalLink,
+  GitBranch,
+  Mail,
+  Settings,
+  X,
+} from 'lucide-react';
+import type {
+  PluginModelPickerRequest,
+  PluginModelSelection,
+  PluginNativeIntent,
+  PluginPageConfirm,
+} from '@cindy/device-link';
+import {
+  prStatusItemKeys,
+  type PrStatusItemKey,
+  type PrStatusItemTone,
+  type PrStatusKind,
+} from '@cindy/maker-shared';
+import {
+  GHOST_CARD_PENDING_LEGACY_MS,
+  ghostCardPendingNotice,
+  normalizeGhostCardPendingLabel,
+  resolveGhostCardBusy,
+  shouldReleaseGhostCardLocalClick,
+  type GhostCardLocalClick,
+} from '@cindy/maker-shared/ghost-card-action';
+import {
+  ghostCardSessionLinkId,
+  mailCardStatus,
+  mailSendRemainingFraction,
+  type MailCardData,
+} from '@cindy/maker-shared/ghost-card-form';
+import { useI18n, type MessageKey } from '../../i18n';
+import {
+  ArchivedThreadLookupContext,
+  BuddyLookupContext,
+  parseSessionDeepLink,
+  sessionDeepLinkHref,
+} from '../../messageLinks';
+import { copyTextToClipboard } from '../../threadContextMenuModel';
+import { MarkdownProse, type MarkdownMediaContext } from '../MarkdownProse';
+import { NaraLink, useInternalLinkNavigator } from '../NaraLink';
+import { resolveInternalNaraLink } from '../../router';
+import { PrGlyph } from '../PrGlyph';
+import { createGhostCardLeaseController, type GhostCardLeaseController } from './ghostCardLease';
+import {
+  findCardTitleLink,
+  ghostCardPlainText,
+  parseGhostCardActionsData,
+  type ParsedGhostCardActions,
+  type PrStatusSlot,
+  type StructuredAction,
+} from './ghostCardParser';
+import {
+  GhostCardConfirmModal,
+  GhostCardModelPickerModal,
+  GhostCardPolledModelPicker,
+  GhostCardPromptModal,
+} from './GhostCardPopovers';
+import {
+  CardActionControl,
+  PluginStructuredCard,
+  hasVisibleStructuredBusyAction,
+} from './PluginStructuredCard';
+
+export interface PluginCardActionsProps {
+  data: unknown;
+  deviceId: string;
+  sessionId: string;
+  callId: string;
+  online: boolean;
+  visible: boolean;
+  fallbackText?: string;
+  hasExternalBody?: boolean;
+  mediaContext?: MarkdownMediaContext;
+  onToast?: (message: string, kind?: 'info' | 'error') => void;
+  onRevalidate?: () => void;
+  onInteractionStateChange?: (state: { keepMounted: boolean; visible: boolean }) => void;
+  renderFormExtension?: (parsed: ParsedGhostCardActions) => ReactNode;
+  renderMailExtension?: (parsed: ParsedGhostCardActions) => ReactNode;
+}
+
+const PR_ITEM_LABEL_KEYS: Readonly<Record<PrStatusItemKey, MessageKey>> = {
+  merged: 'thread.pr.headline.merged',
+  closed: 'thread.pr.headline.closed',
+  draft: 'thread.pr.headline.draft',
+  mergeConflict: 'thread.pr.headline.conflict',
+  mergeBehind: 'thread.pr.headline.behind',
+  checksFailed: 'thread.pr.checks.failed',
+  checksPending: 'thread.pr.checks.running',
+  checksPassed: 'thread.pr.checks.passed',
+  checksSkipped: 'thread.pr.checks.skipped',
+  mergeChanges: 'thread.pr.headline.changesRequested',
+  mergeApproval: 'thread.pr.headline.reviewRequired',
+  mergeReady: 'thread.pr.headline.ready',
+  mergeWaiting: 'thread.pr.headline.open',
+  threadsOpen: 'ghostCard.pr.comments',
+  threadsNone: 'ghostCard.pr.noComments',
+};
+
+function badgeToneClass(tone: PrStatusItemTone): string {
+  if (tone === 'good') return 'is-tone-good';
+  if (tone === 'bad') return 'is-tone-bad';
+  if (tone === 'wait') return 'is-tone-wait';
+  return 'is-tone-muted';
+}
+
+function PrStatusRow({ slot }: { slot: PrStatusSlot }) {
+  const { t, tp } = useI18n();
+  if (!slot.status) {
+    if (slot.fallback.length === 0) return null;
+    return (
+      <div className="nara-gcard-pr-badges">
+        {slot.fallback.map((label, idx) => (
+          <span key={`${idx}:${label}`} className="nara-gcard-badge is-tone-muted">
+            {label}
+          </span>
+        ))}
+      </div>
+    );
+  }
+  const entries = prStatusItemKeys(slot.status);
+  if (entries.length === 0) return null;
+  return (
+    <div className="nara-gcard-pr-badges">
+      {entries.map(({ tone, key, count }) => {
+        const isThreadCount = key === 'threadsOpen';
+        const label = isThreadCount
+          ? tp(
+              count ?? 1,
+              'thread.pr.headline.threadsOpenOne',
+              'thread.pr.headline.threadsOpenMany',
+            )
+          : t(PR_ITEM_LABEL_KEYS[key]);
+        const icon =
+          key === 'checksFailed' ? (
+            <CircleX size={11} strokeWidth={2} aria-hidden="true" />
+          ) : key === 'checksPending' ? (
+            <Clock size={11} strokeWidth={2} aria-hidden="true" />
+          ) : key === 'checksPassed' ? (
+            <Check size={11} strokeWidth={2.2} aria-hidden="true" />
+          ) : key === 'checksSkipped' ? (
+            <CircleMinus size={11} strokeWidth={2} aria-hidden="true" />
+          ) : null;
+        const pendingCheck = key === 'checksPending';
+        return (
+          <span
+            key={key}
+            className={`nara-gcard-badge ${badgeToneClass(tone)} ${pendingCheck ? 'is-pending' : ''}`}
+          >
+            {icon}
+            {!isThreadCount && count !== undefined && (
+              <span className="nara-gcard-badge-count">{count}</span>
+            )}
+            <span>{label}</span>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+function readMailField(mail: MailCardData, name: string): string {
+  return mail.fields.find((field) => field.name === name)?.value?.trim() ?? '';
+}
+
+function isModelPickerAction(action: StructuredAction): boolean {
+  return Boolean(action.modelSelect || action.clearAction || action.id === 'prset:modelPick');
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  return (
+    normalized === 'localhost' ||
+    normalized === '127.0.0.1' ||
+    normalized === '0.0.0.0' ||
+    normalized === '::1' ||
+    normalized === '[::1]' ||
+    normalized.endsWith('.localhost')
+  );
+}
+
+function resolvePrState(
+  slots: readonly PrStatusSlot[],
+  items: readonly StructuredAction[],
+): PrStatusKind | null {
+  for (const slot of slots) {
+    if (slot.status) return slot.status.status;
+  }
+  for (const item of items) {
+    if (item.prState) return item.prState;
+  }
+  return null;
+}
+
+export function PluginCardActions({
+  data,
+  deviceId,
+  sessionId,
+  callId,
+  online,
+  visible,
+  fallbackText,
+  hasExternalBody = false,
+  mediaContext,
+  onToast,
+  onRevalidate,
+  onInteractionStateChange,
+  renderFormExtension,
+  renderMailExtension,
+}: PluginCardActionsProps) {
+  const { t } = useI18n();
+  const parsed = useMemo(() => parseGhostCardActionsData(data), [data]);
+  const isArchivedThread = useContext(ArchivedThreadLookupContext);
+  const buddies = useContext(BuddyLookupContext);
+  const navigateInternal = useInternalLinkNavigator();
+  const navigateInternalRef = useRef(navigateInternal);
+  navigateInternalRef.current = navigateInternal;
+  const isArchivedThreadRef = useRef(isArchivedThread);
+  isArchivedThreadRef.current = isArchivedThread;
+  const buddiesRef = useRef(buddies);
+  buddiesRef.current = buddies;
+  const tRef = useRef(t);
+  tRef.current = t;
+
+  const [localClick, setLocalClick] = useState<GhostCardLocalClick | null>(null);
+  const [inFlightClick, setInFlightClick] = useState<GhostCardLocalClick | null>(null);
+  const [leaseActive, setLeaseActive] = useState(false);
+  const [confirmRequest, setConfirmRequest] = useState<PluginPageConfirm | null>(null);
+  const [polledModelPicker, setPolledModelPicker] = useState<PluginModelPickerRequest | null>(null);
+  const [previewLinkIntents, setPreviewLinkIntents] = useState<
+    Array<{ id: string; url: string; host: string }>
+  >([]);
+  const [promptModal, setPromptModal] = useState<{
+    action: StructuredAction;
+    revision: string;
+  } | null>(null);
+  const [modelModal, setModelModal] = useState<{
+    action: StructuredAction;
+    revision: string;
+  } | null>(null);
+  const [modalBusy, setModalBusy] = useState(false);
+  const [countdownNow, setCountdownNow] = useState(() => Date.now());
+
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
+  const onRevalidateRef = useRef(onRevalidate);
+  onRevalidateRef.current = onRevalidate;
+  const onInteractionStateChangeRef = useRef(onInteractionStateChange);
+  onInteractionStateChangeRef.current = onInteractionStateChange;
+  const leaseRef = useRef<GhostCardLeaseController | null>(null);
+  const inFlightClickRef = useRef<GhostCardLocalClick | null>(null);
+  const promptDraftsRef = useRef<Map<string, string>>(new Map());
+
+  const pluginId = parsed?.pluginId;
+  const revision = parsed?.revision ?? '';
+  const pending = parsed?.pending;
+  const revisionRef = useRef(revision);
+  revisionRef.current = revision;
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+
+  useEffect(() => {
+    if (!deviceId || !pluginId) return;
+    const lease = createGhostCardLeaseController({
+      deviceId,
+      pluginId,
+      callbacks: {
+        onNotification: (text) => onToastRef.current?.(text, 'info'),
+        onConfirm: (next) => setConfirmRequest(next),
+        onModelPicker: (next) => setPolledModelPicker(next),
+        onIntent: (intent: PluginNativeIntent) => {
+          if (intent.kind === 'task') {
+            void lease.ackIntent(intent.id);
+            const href = sessionDeepLinkHref(
+              { sessionId: intent.taskId, deviceId: null, messageClientId: null },
+              deviceId,
+              isArchivedThreadRef.current,
+              undefined,
+              buddiesRef.current,
+            );
+            const target = href ? resolveInternalNaraLink(href) : null;
+            if (target && navigateInternalRef.current) {
+              navigateInternalRef.current(target);
+              return;
+            }
+          }
+          if (intent.kind === 'preview') {
+            try {
+              const parsedUrl = new URL(intent.url);
+              if (
+                (parsedUrl.protocol === 'http:' || parsedUrl.protocol === 'https:') &&
+                !isLoopbackHostname(parsedUrl.hostname)
+              ) {
+                setPreviewLinkIntents((prev) =>
+                  prev.some((entry) => entry.id === intent.id)
+                    ? prev
+                    : [...prev, { id: intent.id, url: parsedUrl.href, host: parsedUrl.host }],
+                );
+                return;
+              }
+            } catch {
+            }
+            void lease.ackIntent(intent.id);
+            onToastRef.current?.(tRef.current('ghostCard.openInDesktop'), 'info');
+            return;
+          }
+          void lease.ackIntent(intent.id);
+          onToastRef.current?.(tRef.current('ghostCard.openInDesktop'), 'info');
+        },
+        onDirectoryRequest: (request) => {
+          void lease.answerDirectory(request.id, null);
+          onToastRef.current?.(tRef.current('ghostCard.openInDesktop'), 'info');
+        },
+        onActiveChange: (active) => setLeaseActive(active),
+      },
+    });
+    leaseRef.current = lease;
+    setLeaseActive(false);
+    setPreviewLinkIntents([]);
+    return () => {
+      if (leaseRef.current === lease) leaseRef.current = null;
+      setLeaseActive(false);
+      lease.dispose();
+    };
+  }, [deviceId, pluginId]);
+
+  useEffect(() => {
+    const lease = leaseRef.current;
+    const isHidden = () =>
+      !visible ||
+      !online ||
+      (typeof document !== 'undefined' && document.visibilityState === 'hidden');
+    const clearSuspendedUi = () => {
+      setPreviewLinkIntents([]);
+      setPromptModal(null);
+      setModelModal(null);
+      if (lease) void lease.suspend();
+    };
+    if (isHidden()) {
+      clearSuspendedUi();
+    } else if (lease) {
+      lease.resume();
+    }
+    const onVisibility = () => {
+      if (isHidden()) {
+        clearSuspendedUi();
+      } else if (lease) {
+        lease.resume();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+      return () => document.removeEventListener('visibilitychange', onVisibility);
+    }
+    return undefined;
+  }, [online, visible]);
+
+  useEffect(() => {
+    if (!localClick) return;
+    const inFlight = inFlightClick === localClick || inFlightClickRef.current === localClick;
+    const checkRelease = (now: number) => {
+      if (
+        shouldReleaseGhostCardLocalClick(localClick, {
+          revision: revisionRef.current,
+          host: pendingRef.current,
+          now,
+        })
+      ) {
+        setLocalClick((prev) => (prev === localClick ? null : prev));
+        return true;
+      }
+      return false;
+    };
+    if (checkRelease(inFlight ? localClick.startedAt : Date.now())) return;
+    if (inFlight) return;
+    const remainingMs = Math.max(
+      0,
+      localClick.startedAt + GHOST_CARD_PENDING_LEGACY_MS - Date.now(),
+    );
+    const timer = setTimeout(() => {
+      checkRelease(Date.now());
+    }, remainingMs);
+    return () => clearTimeout(timer);
+  }, [inFlightClick, localClick, pending, revision]);
+
+  useEffect(() => {
+    setPromptModal((prev) => (prev && prev.revision !== revision ? null : prev));
+    setModelModal((prev) => (prev && prev.revision !== revision ? null : prev));
+    for (const key of promptDraftsRef.current.keys()) {
+      if (!key.endsWith(`\0${revision}`)) {
+        promptDraftsRef.current.delete(key);
+      }
+    }
+  }, [revision]);
+
+  const mailPendingDeadline = parsed?.mail?.pendingSend?.deadline;
+  const mailKey = parsed?.mail?.key;
+  useEffect(() => {
+    if (mailPendingDeadline === undefined) return;
+    let expiredNotified = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const stop = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const tick = (): boolean => {
+      const now = Date.now();
+      setCountdownNow(now);
+      if (now >= mailPendingDeadline) {
+        stop();
+        if (!expiredNotified) {
+          expiredNotified = true;
+          onRevalidateRef.current?.();
+        }
+        return true;
+      }
+      return false;
+    };
+    if (!tick()) {
+      timer = setInterval(() => {
+        tick();
+      }, 250);
+    }
+    return stop;
+  }, [mailKey, mailPendingDeadline]);
+
+  const activeLocalClick = inFlightClick ?? localClick;
+  const busyState = useMemo(
+    () => resolveGhostCardBusy(activeLocalClick, pending),
+    [activeLocalClick, pending],
+  );
+  const pendingNotice = useMemo(
+    () => (busyState ? null : ghostCardPendingNotice(pending)),
+    [busyState, pending],
+  );
+  const keepInteractionMounted = Boolean(
+    leaseActive ||
+      inFlightClick ||
+      localClick ||
+      confirmRequest ||
+      polledModelPicker ||
+      modalBusy ||
+      previewLinkIntents.length > 0,
+  );
+  const hasVisibleInteractionUi = Boolean(
+    busyState || pendingNotice || previewLinkIntents.length > 0,
+  );
+
+  useLayoutEffect(() => {
+    onInteractionStateChangeRef.current?.({
+      keepMounted: keepInteractionMounted,
+      visible: hasVisibleInteractionUi,
+    });
+  }, [hasVisibleInteractionUi, keepInteractionMounted]);
+
+  useEffect(() => {
+    return () => {
+      onInteractionStateChangeRef.current?.({ keepMounted: false, visible: false });
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      inFlightClickRef.current = null;
+    };
+  }, []);
+  const plainLines = useMemo(
+    () =>
+      fallbackText
+        ? ghostCardPlainText(fallbackText)
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean)
+        : [],
+    [fallbackText],
+  );
+
+  const resolveLinkHref = useCallback(
+    (url: string): string => {
+      const sessionLinkId = ghostCardSessionLinkId(url);
+      if (sessionLinkId) {
+        return (
+          sessionDeepLinkHref(
+            { sessionId: sessionLinkId, deviceId: null, messageClientId: null },
+            deviceId,
+            isArchivedThread,
+            undefined,
+            buddies,
+          ) ?? url
+        );
+      }
+      const deep = parseSessionDeepLink(url);
+      if (deep) {
+        return sessionDeepLinkHref(deep, deviceId, isArchivedThread, undefined, buddies) ?? url;
+      }
+      return url;
+    },
+    [buddies, deviceId, isArchivedThread],
+  );
+
+  const dispatchAction = useCallback(
+    async (
+      action: StructuredAction,
+      extra?: {
+        prompt?: string;
+        modelSelection?: PluginModelSelection;
+        expectedRevision?: string;
+      },
+    ) => {
+      if (inFlightClickRef.current) return;
+      const targetRevision = extra?.expectedRevision ?? revisionRef.current;
+      if (extra?.expectedRevision !== undefined && extra.expectedRevision !== revisionRef.current) {
+        return;
+      }
+      if (!leaseRef.current || !online) {
+        onToastRef.current?.(t('ghostCard.offlineAction'), 'error');
+        return;
+      }
+      const startedAt = Date.now();
+      const label = normalizeGhostCardPendingLabel(action.pendingLabel);
+      const click: GhostCardLocalClick = {
+        actionId: action.id,
+        ...(label ? { label } : {}),
+        revision: targetRevision,
+        startedAt,
+        ...(pendingRef.current?.clickId ? { seenClickId: pendingRef.current.clickId } : {}),
+      };
+      inFlightClickRef.current = click;
+      setInFlightClick(click);
+      setLocalClick(click);
+      try {
+        await leaseRef.current.dispatchAction({
+          sessionId,
+          callId,
+          actionId: action.id,
+          revision: targetRevision,
+          ...(extra?.prompt !== undefined ? { prompt: extra.prompt } : {}),
+          ...(extra?.modelSelection !== undefined ? { modelSelection: extra.modelSelection } : {}),
+        });
+        if (inFlightClickRef.current === click) {
+          inFlightClickRef.current = null;
+          setInFlightClick((prev) => (prev === click ? null : prev));
+          const delivered: GhostCardLocalClick = { ...click, startedAt: Date.now() };
+          setLocalClick((prev) => (prev === click ? delivered : prev));
+        }
+        onRevalidateRef.current?.();
+      } catch {
+        if (inFlightClickRef.current === click) {
+          inFlightClickRef.current = null;
+          setInFlightClick((prev) => (prev === click ? null : prev));
+        }
+        setLocalClick((prev) => (prev === click ? null : prev));
+        onToastRef.current?.(t('ghostCard.actionFailed'), 'error');
+        onRevalidateRef.current?.();
+      }
+    },
+    [callId, online, sessionId, t],
+  );
+
+  const handleCopy = useCallback(
+    async (text: string) => {
+      const ok = await copyTextToClipboard(text);
+      onToastRef.current?.(
+        t(ok ? 'ghostCard.copied' : 'ghostCard.copyFailed'),
+        ok ? 'info' : 'error',
+      );
+    },
+    [t],
+  );
+
+  const handleTriggerAction = useCallback(
+    (action: StructuredAction) => {
+      if (action.copy !== undefined) {
+        void handleCopy(action.copy);
+        return;
+      }
+      if (action.prompt !== undefined) {
+        setPromptModal({ action, revision: revisionRef.current });
+        return;
+      }
+      if (action.modelSelect) {
+        setModelModal({ action, revision: revisionRef.current });
+        return;
+      }
+      void dispatchAction(action);
+    },
+    [dispatchAction, handleCopy],
+  );
+
+  const dismissPreviewIntent = useCallback((id: string) => {
+    void leaseRef.current?.ackIntent(id);
+    setPreviewLinkIntents((prev) => prev.filter((entry) => entry.id !== id));
+  }, []);
+
+  if (!parsed) return null;
+
+  const liveBadge = parsed.live ? (
+    <span className="nara-gcard-live" title={parsed.live}>
+      <span className="nara-gcard-live-dot" aria-hidden="true" />
+      <span className="nara-gcard-live-label">{parsed.live}</span>
+    </span>
+  ) : undefined;
+
+  const locked = !online || busyState !== null;
+  const busyActionPresent = Boolean(
+    busyState &&
+      (parsed.structured
+        ? hasVisibleStructuredBusyAction(
+            parsed.structured,
+            parsed.items,
+            plainLines,
+            busyState.actionId,
+          )
+        : parsed.items.some((item) => {
+            if (item.id === busyState.actionId) return !item.url;
+            return Boolean(
+              item.clearAction &&
+                !item.clearAction.selected &&
+                item.clearAction.id === busyState.actionId,
+            );
+          })),
+  );
+  const orphanBusyLabel =
+    busyState && !busyActionPresent ? busyState.label || t('ghostCard.status.running') : null;
+  const noticeText = busyState?.slow
+    ? t('ghostCard.actionSlow')
+    : pendingNotice
+      ? pendingNotice.kind === 'rejected'
+        ? pendingNotice.note || t('ghostCard.actionFailed')
+        : t('ghostCard.actionUnconfirmed')
+      : orphanBusyLabel;
+  const noticeBusy = Boolean(busyState?.slow || (!pendingNotice && orphanBusyLabel));
+
+  const modals = (
+    <>
+      {confirmRequest && (
+        <GhostCardConfirmModal
+          confirm={confirmRequest}
+          busy={modalBusy}
+          onAnswer={(confirmed) => {
+            const req = confirmRequest;
+            setModalBusy(true);
+            void leaseRef.current
+              ?.answerConfirm(req.id, confirmed)
+              .catch(() => onToastRef.current?.(t('ghostCard.actionFailed'), 'error'))
+              .finally(() => {
+                setModalBusy(false);
+                onRevalidateRef.current?.();
+              });
+          }}
+        />
+      )}
+      {polledModelPicker && (
+        <GhostCardPolledModelPicker
+          deviceId={deviceId}
+          request={polledModelPicker}
+          busy={modalBusy}
+          onAnswer={(selection) => {
+            const req = polledModelPicker;
+            setModalBusy(true);
+            void leaseRef.current
+              ?.answerModelPicker(req.requestId, selection)
+              .catch(() => onToastRef.current?.(t('ghostCard.actionFailed'), 'error'))
+              .finally(() => {
+                setModalBusy(false);
+                onRevalidateRef.current?.();
+              });
+          }}
+        />
+      )}
+      {promptModal && (
+        <GhostCardPromptModal
+          key={`${promptModal.action.id}\0${promptModal.revision}`}
+          title={promptModal.action.label}
+          placeholder={promptModal.action.prompt}
+          initialValue={
+            promptDraftsRef.current.get(`${promptModal.action.id}\0${promptModal.revision}`) ?? ''
+          }
+          busy={busyState !== null}
+          onDraftChange={(nextValue) => {
+            const draftKey = `${promptModal.action.id}\0${promptModal.revision}`;
+            if (nextValue) promptDraftsRef.current.set(draftKey, nextValue);
+            else promptDraftsRef.current.delete(draftKey);
+          }}
+          onCancel={() => {
+            promptDraftsRef.current.delete(`${promptModal.action.id}\0${promptModal.revision}`);
+            setPromptModal(null);
+          }}
+          onSubmit={(value) => {
+            const target = promptModal;
+            promptDraftsRef.current.delete(`${target.action.id}\0${target.revision}`);
+            setPromptModal(null);
+            void dispatchAction(target.action, {
+              prompt: value,
+              expectedRevision: target.revision,
+            });
+          }}
+        />
+      )}
+      {modelModal && (
+        <GhostCardModelPickerModal
+          deviceId={deviceId}
+          title={modelModal.action.label}
+          clearLabel={modelModal.action.clearAction?.label}
+          busy={busyState !== null}
+          onCancel={() => setModelModal(null)}
+          onClear={
+            modelModal.action.clearAction &&
+            !modelModal.action.clearAction.selected &&
+            !modelModal.action.disabled
+              ? () => {
+                  const target = modelModal;
+                  const clearAct: StructuredAction = {
+                    id: target.action.clearAction!.id,
+                    label: target.action.clearAction!.label,
+                    disabled: false,
+                  };
+                  setModelModal(null);
+                  void dispatchAction(clearAct, { expectedRevision: target.revision });
+                }
+              : undefined
+          }
+          onSelect={(selection) => {
+            const target = modelModal;
+            setModelModal(null);
+            void dispatchAction(target.action, {
+              modelSelection: selection,
+              expectedRevision: target.revision,
+            });
+          }}
+        />
+      )}
+    </>
+  );
+
+  const previewBanner =
+    previewLinkIntents.length > 0 ? (
+      <div className="nara-gcard-preview-list" role="status" aria-live="polite">
+        {previewLinkIntents.map((intent) => (
+          <div key={intent.id} className="nara-gcard-preview-bar">
+            <NaraLink
+              href={intent.url}
+              className="nara-gcard-btn is-secondary is-compact"
+              onClick={() => dismissPreviewIntent(intent.id)}
+            >
+              <ExternalLink size={12} strokeWidth={1.9} aria-hidden="true" />
+              <span className="nara-gcard-btn-label">{intent.host}</span>
+            </NaraLink>
+            <button
+              type="button"
+              className="nara-gcard-icon-btn"
+              aria-label={t('ghostCard.close')}
+              title={t('ghostCard.close')}
+              onClick={() => dismissPreviewIntent(intent.id)}
+            >
+              <X size={12} strokeWidth={2} aria-hidden="true" />
+            </button>
+          </div>
+        ))}
+      </div>
+    ) : null;
+
+  if (parsed.structured) {
+    return (
+      <>
+        <PluginStructuredCard
+          lines={plainLines}
+          structured={parsed.structured}
+          items={parsed.items}
+          liveStatus={liveBadge}
+          busyAction={busyState?.actionId}
+          busyLabel={busyState?.label}
+          locked={locked}
+          resolveLinkHref={resolveLinkHref}
+          onTriggerAction={handleTriggerAction}
+        />
+        {previewBanner}
+        {noticeText && (
+          <div className="nara-gcard-pending-bar" role="status" aria-live="polite">
+            {noticeBusy && (
+              <span className="nara-gcard-breathe-dot is-tone-running" aria-hidden="true" />
+            )}
+            <span>{noticeText}</span>
+          </div>
+        )}
+        {modals}
+      </>
+    );
+  }
+
+  const suppressDuplicateMailBody = Boolean(parsed.mail && hasExternalBody && !renderMailExtension);
+  const title =
+    plainLines[0] ??
+    (parsed.mail && !suppressDuplicateMailBody ? readMailField(parsed.mail, 'subject') : undefined);
+  const subLines = plainLines.slice(1);
+  const titleLink = findCardTitleLink(parsed.items, title);
+  const settingsAction = parsed.items.find(
+    (action) =>
+      action.id === 'prui:settings' || (action.iconOnly && action.icon === 'settings'),
+  );
+  const prState = resolvePrState(parsed.prStatus, parsed.items);
+  const hasPendingPrChecks = parsed.prStatus.some(
+    (slot) => slot.status?.checks && slot.status.checks.pending > 0,
+  );
+  const toggleActions = parsed.items.filter((action) => action.toggle);
+  const modelSelectActions = parsed.items.filter((action) => isModelPickerAction(action));
+  const scopeTabs = parsed.items.filter((action) => action.id.startsWith('prset:scope:'));
+  const scopeTabSet = new Set(scopeTabs.map((action) => action.id));
+  const settingsOpen =
+    Boolean(parsed.prSettings) ||
+    toggleActions.length > 0 ||
+    scopeTabs.length > 0 ||
+    modelSelectActions.length > 0;
+  const footerItems = parsed.items.filter(
+    (action) =>
+      action !== titleLink?.action &&
+      action !== settingsAction &&
+      !action.toggle &&
+      !isModelPickerAction(action) &&
+      !scopeTabSet.has(action.id),
+  );
+  const leftFooter = footerItems.filter((action) => !action.primary && !action.danger);
+  const rightFooter = footerItems.filter((action) => action.primary || action.danger);
+  const mailTo = parsed.mail ? readMailField(parsed.mail, 'to') : '';
+  const mailBody = parsed.mail ? readMailField(parsed.mail, 'body') : '';
+  const mailStateText = parsed.mail ? mailCardStatus(parsed.mail, countdownNow) : '';
+  const mailRemainingFraction = parsed.mail?.pendingSend
+    ? mailSendRemainingFraction(parsed.mail, countdownNow)
+    : 0;
+  const bodyHasMarkdown = Boolean(fallbackText && fallbackText.trim() && plainLines.length === 0);
+  const hasVisibleGenericBody = Boolean(
+    title ||
+      prState ||
+      settingsAction ||
+      (parsed.mail && !suppressDuplicateMailBody) ||
+      bodyHasMarkdown ||
+      parsed.prStatus.length > 0 ||
+      settingsOpen ||
+      parsed.mail ||
+      (parsed.form && parsed.form.length > 0) ||
+      parsed.taskArchive ||
+      previewBanner ||
+      noticeText ||
+      leftFooter.length > 0 ||
+      rightFooter.length > 0 ||
+      liveBadge,
+  );
+
+  if (!hasVisibleGenericBody) {
+    return <>{modals}</>;
+  }
+
+  return (
+    <div className="nara-gcard-generic">
+      {(title || prState || settingsAction || (parsed.mail && !suppressDuplicateMailBody)) && (
+        <div className="nara-gcard-head">
+          <div className="nara-gcard-head-main">
+            {prState ? (
+              <span className="nara-gcard-pr-glyph-wrap" data-state={prState} aria-hidden="true">
+                <PrGlyph state={prState} working={Boolean(busyState) || hasPendingPrChecks} size={17} />
+              </span>
+            ) : settingsAction ? (
+              <span className="nara-gcard-head-glyph" aria-hidden="true">
+                <GitBranch size={15} strokeWidth={1.85} />
+              </span>
+            ) : parsed.mail ? (
+              <span className="nara-gcard-head-glyph" aria-hidden="true">
+                <Mail size={15} strokeWidth={1.85} />
+              </span>
+            ) : null}
+            <div className="nara-gcard-head-titles">
+              {title && (
+                <div className="nara-gcard-title-row">
+                  <span className="nara-gcard-title">{title}</span>
+                  {titleLink?.action.url && (
+                    <NaraLink
+                      href={resolveLinkHref(titleLink.action.url)}
+                      className="nara-gcard-icon-link"
+                      title={`${title} · ${titleLink.host}`}
+                      aria-label={`${title} (${titleLink.host})`}
+                    >
+                      <ExternalLink size={12} strokeWidth={1.9} aria-hidden="true" />
+                    </NaraLink>
+                  )}
+                </div>
+              )}
+              {subLines.map((line, idx) => (
+                <div key={idx} className="nara-gcard-subtitle">
+                  {line}
+                </div>
+              ))}
+            </div>
+          </div>
+          {settingsAction && (
+            <div className="nara-gcard-head-end">
+              <button
+                type="button"
+                className={`nara-gcard-icon-btn ${settingsOpen ? 'is-selected' : ''} ${busyState?.actionId === settingsAction.id ? 'is-busy' : ''}`}
+                disabled={settingsAction.disabled || locked}
+                aria-expanded={settingsOpen}
+                aria-busy={busyState?.actionId === settingsAction.id || undefined}
+                aria-label={settingsAction.label}
+                title={settingsAction.label}
+                onClick={() => handleTriggerAction(settingsAction)}
+              >
+                <Settings size={14} strokeWidth={1.85} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {bodyHasMarkdown && fallbackText && (
+        <div className="nara-gcard-body">
+          <MarkdownProse text={fallbackText.trim()} mediaContext={mediaContext} />
+        </div>
+      )}
+
+      {parsed.prStatus.length > 0 && (
+        <div className="nara-gcard-pr-strip">
+          {parsed.prStatus.map((slot) => (
+            <PrStatusRow key={slot.key} slot={slot} />
+          ))}
+        </div>
+      )}
+
+      {settingsOpen && (
+        <div className="nara-gcard-settings-panel">
+          {parsed.prSettings?.title && (
+            <div className="nara-gcard-detail-actions-label">{parsed.prSettings.title}</div>
+          )}
+          {scopeTabs.length > 0 && (
+            <div className="nara-gcard-segmented" role="tablist">
+              {scopeTabs.map((tab) => {
+                const busy = busyState?.actionId === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab.selected === true}
+                    aria-busy={busy || undefined}
+                    disabled={tab.disabled || locked}
+                    className={`nara-gcard-seg-btn ${tab.selected ? 'is-selected' : ''} ${busy ? 'is-busy' : ''}`}
+                    onClick={() => handleTriggerAction(tab)}
+                  >
+                    {busy && busyState?.label
+                      ? busyState.label
+                      : (tab.displayParts?.[0] ?? tab.label)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {(parsed.prSettings?.lines ?? []).map((line, idx) => (
+            <div key={idx} className="nara-gcard-detail-note">
+              {line}
+            </div>
+          ))}
+          {toggleActions.map((action) => {
+            const busy = busyState?.actionId === action.id;
+            const checked = action.toggle?.on === true;
+            return (
+              <div key={action.id} className="nara-gcard-toggle-row">
+                <div className="nara-gcard-toggle-text">
+                  <span className="nara-gcard-toggle-label">
+                    {action.toggle?.title ?? action.label}
+                  </span>
+                  {action.toggle?.hint && (
+                    <span className="nara-gcard-detail-actions-hint">{action.toggle.hint}</span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={checked}
+                  aria-label={action.toggle?.title ?? action.label}
+                  aria-busy={busy || undefined}
+                  disabled={action.disabled || locked}
+                  className={`nara-gcard-switch ${checked ? 'is-on' : ''} ${busy ? 'is-busy' : ''}`}
+                  onClick={() => handleTriggerAction(action)}
+                >
+                  <span className="nara-gcard-switch-thumb" aria-hidden="true" />
+                </button>
+              </div>
+            );
+          })}
+          {modelSelectActions.map((action) => {
+            const busy = busyState?.actionId === action.id;
+            const clearBusy = Boolean(
+              action.clearAction && busyState?.actionId === action.clearAction.id,
+            );
+            return (
+              <div key={action.id} className="nara-gcard-model-row">
+                <span className="nara-gcard-model-row-label">{action.label}</span>
+                <div className="nara-gcard-model-row-controls">
+                  <button
+                    type="button"
+                    aria-busy={busy || undefined}
+                    className={`nara-gcard-btn is-secondary is-compact ${busy ? 'is-busy' : ''}`}
+                    disabled={action.disabled || locked}
+                    onClick={() => handleTriggerAction(action)}
+                  >
+                    <Cpu size={12} strokeWidth={1.85} aria-hidden="true" />
+                    <span className="nara-gcard-btn-label">
+                      {busy && busyState?.label
+                        ? busyState.label
+                        : action.displayParts?.[0] || t('ghostCard.chooseModel')}
+                    </span>
+                  </button>
+                  {action.clearAction && !action.clearAction.selected && (
+                    <button
+                      type="button"
+                      aria-busy={clearBusy || undefined}
+                      className={`nara-gcard-icon-btn ${clearBusy ? 'is-busy' : ''}`}
+                      disabled={action.disabled || locked}
+                      title={action.clearAction.label}
+                      aria-label={action.clearAction.label}
+                      onClick={() =>
+                        handleTriggerAction({
+                          id: action.clearAction!.id,
+                          label: action.clearAction!.label,
+                          disabled: false,
+                        })
+                      }
+                    >
+                      <X size={13} strokeWidth={2} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {parsed.mail &&
+        (renderMailExtension ? (
+          renderMailExtension(parsed)
+        ) : suppressDuplicateMailBody ? (
+          parsed.mail.pendingSend && mailStateText ? (
+            <div className="nara-gcard-mail-countdown" role="status" aria-live="polite">
+              <div className="nara-gcard-mail-countdown-track" aria-hidden="true">
+                <span
+                  className="nara-gcard-mail-countdown-fill"
+                  style={{ width: `${Math.round((1 - mailRemainingFraction) * 100)}%` }}
+                />
+              </div>
+              <span className="nara-gcard-mail-status">{mailStateText}</span>
+            </div>
+          ) : null
+        ) : (
+          <div className="nara-gcard-mail-preview">
+            <div className="nara-gcard-mail-meta">
+              <span className="nara-gcard-mail-meta-key">{parsed.mail.fromLabel}</span>
+              <span className="nara-gcard-mail-meta-val">{parsed.mail.from}</span>
+            </div>
+            {mailTo && (
+              <div className="nara-gcard-mail-meta">
+                <span className="nara-gcard-mail-meta-key">{t('ghostCard.mailTo')}</span>
+                <span className="nara-gcard-mail-meta-val">{mailTo}</span>
+              </div>
+            )}
+            {parsed.mail.pendingSend ? (
+              <div className="nara-gcard-mail-countdown" role="status" aria-live="polite">
+                <div className="nara-gcard-mail-countdown-track" aria-hidden="true">
+                  <span
+                    className="nara-gcard-mail-countdown-fill"
+                    style={{ width: `${Math.round((1 - mailRemainingFraction) * 100)}%` }}
+                  />
+                </div>
+                <span className="nara-gcard-mail-status">{mailStateText}</span>
+              </div>
+            ) : (
+              mailStateText && <div className="nara-gcard-mail-status">{mailStateText}</div>
+            )}
+            {mailBody && <div className="nara-gcard-mail-body">{mailBody}</div>}
+          </div>
+        ))}
+
+      {parsed.form &&
+        parsed.form.length > 0 &&
+        !parsed.mail &&
+        (renderFormExtension ? (
+          renderFormExtension(parsed)
+        ) : (
+          <div className="nara-gcard-form-summary">
+            {parsed.form
+              .filter((field) => field.kind !== 'hidden')
+              .map((field) => (
+                <div key={field.name} className="nara-gcard-form-row">
+                  <span className="nara-gcard-form-key">{field.label || field.name}</span>
+                  {field.value && <span className="nara-gcard-form-val">{field.value}</span>}
+                </div>
+              ))}
+          </div>
+        ))}
+
+      {parsed.taskArchive && (
+        <div className="nara-gcard-archive-bar">
+          <Archive size={13} strokeWidth={1.85} aria-hidden="true" />
+          <span className="nara-gcard-archive-label">{t('ghostCard.taskArchiveReady')}</span>
+        </div>
+      )}
+
+      {previewBanner}
+
+      {noticeText && (
+        <div className="nara-gcard-pending-bar" role="status" aria-live="polite">
+          {noticeBusy && (
+            <span className="nara-gcard-breathe-dot is-tone-running" aria-hidden="true" />
+          )}
+          <span>{noticeText}</span>
+        </div>
+      )}
+
+      {(leftFooter.length > 0 || rightFooter.length > 0 || liveBadge) && (
+        <div className="nara-gcard-footer">
+          <div className="nara-gcard-footer-left">
+            {leftFooter.map((action) => (
+              <CardActionControl
+                key={action.id}
+                action={action}
+                busyAction={busyState?.actionId}
+                busyLabel={busyState?.label}
+                locked={locked}
+                compact
+                resolveLinkHref={resolveLinkHref}
+                onTrigger={handleTriggerAction}
+              />
+            ))}
+            {liveBadge}
+          </div>
+          {rightFooter.length > 0 && (
+            <div className="nara-gcard-footer-right">
+              {rightFooter.map((action) => (
+                <CardActionControl
+                  key={action.id}
+                  action={action}
+                  busyAction={busyState?.actionId}
+                  busyLabel={busyState?.label}
+                  locked={locked}
+                  compact
+                  resolveLinkHref={resolveLinkHref}
+                  onTrigger={handleTriggerAction}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {modals}
+    </div>
+  );
+}
