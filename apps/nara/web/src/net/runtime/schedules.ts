@@ -89,6 +89,8 @@ function pumpDeviceReconcileQueue(
     if (!currentBefore || currentBefore.pendingFailureReconcile !== true) continue;
     const startLastFiredAt = currentBefore.lastFiredAt;
     const startLastFinishedAt = currentBefore.lastFinishedAt;
+    const startLatestRunAt = currentBefore.latestRunAt;
+    const startLatestRunStatus = currentBefore.latestRunStatus;
     queue.activeCount += 1;
     queue.inFlight.add(scheduleId);
     let shouldRetry = false;
@@ -104,19 +106,28 @@ function pumpDeviceReconcileQueue(
         if (!cached) return;
         const current = cached.find((s) => s.scheduleId === scheduleId);
         if (!current || current.pendingFailureReconcile !== true) return;
+        const latest = runs[0] ?? null;
         const watermarkAdvanced = Boolean(
           (current.lastFiredAt != null &&
             (startLastFiredAt == null || current.lastFiredAt > startLastFiredAt)) ||
-            (current.lastFinishedAt != null && current.lastFinishedAt !== startLastFinishedAt),
+            (current.lastFinishedAt != null && current.lastFinishedAt !== startLastFinishedAt) ||
+            (current.latestRunAt != null &&
+              (startLatestRunAt == null || current.latestRunAt > startLatestRunAt)),
         );
-        if (watermarkAdvanced) {
-          if (!current.running) {
+        const lagsBehindLatestRun = Boolean(
+          current.latestRunStatus != null &&
+            current.latestRunAt != null &&
+            (latest == null || latest.firedAt < current.latestRunAt),
+        );
+        if (watermarkAdvanced || lagsBehindLatestRun) {
+          const progressedDuringFetch =
+            watermarkAdvanced || current.latestRunStatus !== startLatestRunStatus;
+          if (progressedDuringFetch && !current.running) {
             shouldRetry = true;
           }
           return;
         }
         const resolved = resolveScheduleActiveFailure(runs, FAILURE_RECONCILE_RUN_LIMIT, current);
-        const latest = runs[0] ?? null;
         const keepPending = Boolean(current.running && resolved.hasActiveFailure);
         const recentRuns = runs.slice(0, 8).map((r) => ({
           id: r.id,

@@ -1321,4 +1321,111 @@ describe('listSchedules background failure reconciliation', () => {
     expect(cached.find((s) => s.scheduleId === 'sch-2')?.hasActiveFailure).toBe(true);
     expect(cached.find((s) => s.scheduleId === 'sch-3')?.hasActiveFailure).toBe(false);
   });
+
+  it('rejects a lagging background reconciliation response after a foreground short listScheduleRuns advances latestRunAt with a newer failure', async () => {
+    const deferredBgFirst = createDeferred<unknown[]>();
+    const deferredBgRetry = createDeferred<unknown[]>();
+    const scheduleRow = {
+      id: 'sch-1',
+      name: 'Short read ahead of bg',
+      status: 'active',
+      cronExpr: '*/5 * * * *',
+      lastFiredAt: 2_000,
+      lastFinishedAt: 2_050,
+      updatedAt: 2_050,
+    };
+    const newerEightRuns = [
+      {
+        id: 'fail-3',
+        scheduleId: 'sch-1',
+        status: 'failed',
+        firedAt: 3_000,
+        finishedAt: 3_050,
+        errorMsg: 'newer failure',
+      },
+      ...Array.from({ length: 7 }, (_, idx) => ({
+        id: `skip-${idx}`,
+        scheduleId: 'sch-1',
+        status: 'skipped',
+        firedAt: 2_900 - idx * 50,
+        finishedAt: 2_910 - idx * 50,
+      })),
+    ];
+    let bgCalls = 0;
+    const { runtime, emitMock, invokeMock } = createMockRuntime(
+      async (_deviceId, channel, args) => {
+        if (channel === 'maker:schedule:list') return [scheduleRow];
+        if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [], inflightRunIds: [] };
+        if (channel === 'maker:schedule:list-runs') {
+          if (args[1] === 8) return newerEightRuns;
+          bgCalls += 1;
+          return bgCalls === 1 ? deferredBgFirst.promise : deferredBgRetry.promise;
+        }
+        return null;
+      },
+      [makeCachedSchedule({})],
+    );
+
+    await listSchedules(runtime, true);
+
+    await listScheduleRuns(runtime, 'dev-1::sch-1', 8);
+    const afterShortRead = runtime.schedulesCacheByDevice.get('dev-1')?.[0];
+    expect(afterShortRead?.hasActiveFailure).toBe(true);
+    expect(afterShortRead?.activeFailures).toEqual({
+      execution: { runId: 'fail-3', firedAt: 3_000 },
+    });
+    expect(afterShortRead?.latestRunAt).toBe(3_000);
+    expect(afterShortRead?.pendingFailureReconcile).toBe(true);
+
+    deferredBgFirst.resolve([
+      {
+        id: 'ok-2',
+        scheduleId: 'sch-1',
+        status: 'success',
+        firedAt: 2_000,
+        finishedAt: 2_050,
+      },
+      {
+        id: 'exec-1',
+        scheduleId: 'sch-1',
+        status: 'failed',
+        firedAt: 1_000,
+        finishedAt: 1_100,
+        failureRecovered: true,
+      },
+    ]);
+    await flushBackgroundReconciles();
+
+    const afterStaleBg = runtime.schedulesCacheByDevice.get('dev-1')?.[0];
+    expect(afterStaleBg?.hasActiveFailure).toBe(true);
+    expect(afterStaleBg?.activeFailures).toEqual({
+      execution: { runId: 'fail-3', firedAt: 3_000 },
+    });
+    expect(afterStaleBg?.latestRunAt).toBe(3_000);
+    expect(afterStaleBg?.pendingFailureReconcile).toBe(true);
+    expect(emitMock).not.toHaveBeenCalled();
+
+    deferredBgRetry.resolve([
+      ...newerEightRuns,
+      {
+        id: 'ok-2',
+        scheduleId: 'sch-1',
+        status: 'success',
+        firedAt: 2_000,
+        finishedAt: 2_050,
+      },
+    ]);
+    await flushBackgroundReconciles();
+
+    const afterRetryBg = runtime.schedulesCacheByDevice.get('dev-1')?.[0];
+    expect(afterRetryBg?.hasActiveFailure).toBe(true);
+    expect(afterRetryBg?.activeFailures).toEqual({
+      execution: { runId: 'fail-3', firedAt: 3_000 },
+    });
+    expect(afterRetryBg?.latestRunAt).toBe(3_000);
+    expect(afterRetryBg?.pendingFailureReconcile).toBeUndefined();
+    expect(
+      invokeMock.mock.calls.filter(([, channel, args]) => channel === 'maker:schedule:list-runs' && args[1] === 30),
+    ).toHaveLength(2);
+  });
 });
