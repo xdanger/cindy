@@ -60,7 +60,7 @@ import { useFileDropZone } from './useFileDropZone';
 import { useIdempotentSend } from './useIdempotentSend';
 import { runnerRouteKind } from './deviceVisuals';
 import { FeatureTabIcon } from './thread/FeatureTabIcon';
-import { ThreadComposerDock } from './thread/ThreadComposerDock';
+import { ThreadComposerDock, ThreadInteractionDock } from './thread/ThreadComposerDock';
 import { AgentNetUpgradeBanner, ThreadHeader } from './thread/ThreadHeader';
 import { ThreadQueueItemMenu } from './thread/ThreadQueueStrip';
 import { ThreadTranscriptPane } from './thread/ThreadTranscriptPane';
@@ -1123,21 +1123,43 @@ export function ThreadView({
         )}
 
         {isPluginPage ? (
-          <div className="nara-plugin-page-panel">
-            <McpAppCard
-              pageSession
-              executorId={activeThread.executorId}
-              executorOnline={activeThread.executorOnline}
-              sessionId={activeThread.sessionId}
-              clientId="session-page"
-              title={activeThread.pluginSession?.name ?? activeThread.title}
-              visible={isChatTabActive && !covered}
-              surfaceCovered={!chatSurfaceVisible || panelCovered}
-              hasPendingInteraction={pendingInteractions.length > 0 || hasAnyBlockingInteraction}
-              onPageReady={handlePluginPageReady}
-              onOpenSettingsLink={helpers.handleOpenSettingsLink}
-            />
-          </div>
+          <>
+            <div className="nara-plugin-page-panel">
+              <McpAppCard
+                pageSession
+                executorId={activeThread.executorId}
+                executorOnline={activeThread.executorOnline}
+                sessionId={activeThread.sessionId}
+                clientId="session-page"
+                title={activeThread.pluginSession?.name ?? activeThread.title}
+                visible={isChatTabActive && !covered}
+                surfaceCovered={!chatSurfaceVisible || panelCovered}
+                hasPendingInteraction={pendingInteractions.length > 0 || hasAnyBlockingInteraction}
+                onPageReady={handlePluginPageReady}
+                onOpenSettingsLink={helpers.handleOpenSettingsLink}
+              />
+            </div>
+            {pendingInteractions.length > 0 && (
+              <ThreadInteractionDock
+                threadId={activeThread.id}
+                chatSurfaceVisible={chatSurfaceVisible}
+                fileTabContext={fileTabContext}
+                onOpenSettingsLink={helpers.handleOpenSettingsLink}
+                pendingInteractions={pendingInteractions}
+                activeInteractionEntry={activeInteractionEntry}
+                activeInteractionReqId={activeInteractionReqId}
+                resolvedInteractionIndex={resolvedInteractionIndex}
+                hasAnyBlockingInteraction={hasAnyBlockingInteraction}
+                activeInteractionCollapsed={activeInteractionCollapsed}
+                hideComposerForInteraction={false}
+                hasComposerAuxStrip={false}
+                composerHasHiddenDraft={false}
+                setActiveInteractionId={setActiveInteractionId}
+                setInteractionsCollapsed={setInteractionsCollapsed}
+                onResolveInteraction={onResolveInteraction}
+              />
+            )}
+          </>
         ) : (
           <>
             <ThreadTranscriptPane

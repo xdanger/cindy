@@ -581,6 +581,7 @@ describe('McpAppCard interactive lifecycle', () => {
     expect(host.querySelector('iframe.nara-mcp-app-frame')).toBe(iframe);
 
     await act(async () => {
+      dispatchFromSandbox(iframe, { type: 'cindy:sandbox-guest-loaded' });
       dispatchFromSandbox(iframe, {
         type: 'cindy:sandbox-rpc',
         message: { jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} },
@@ -762,6 +763,7 @@ describe('McpAppCard interactive lifecycle', () => {
     });
     fakeHeight = 340;
     await act(async () => {
+      dispatchFromSandbox(cardIframe, { type: 'cindy:sandbox-guest-loaded' });
       dispatchFromSandbox(cardIframe, {
         type: 'cindy:sandbox-rpc',
         message: { jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} },
@@ -790,6 +792,8 @@ describe('McpAppCard interactive lifecycle', () => {
       await new Promise((r) => setTimeout(r, 300));
     });
     expect(host.querySelector('dialog.is-fullscreen')).not.toBeNull();
+    const slot = host.querySelector('.nara-mcp-app-slot') as HTMLDivElement | null;
+    expect(slot?.style.minHeight).toBe('480px');
 
     act(() => {
       root.render(
@@ -930,5 +934,89 @@ describe('McpAppCard interactive lifecycle', () => {
     });
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(en['thread.mcpApp.viewLimit']);
     expect(host.querySelector(`button[aria-label="${en['thread.mcpApp.retry']}"]`)).toBeNull();
+  });
+
+  it('forwards live theme context on theme toggle and delivers ui/resource-teardown in-place without moveBefore', async () => {
+    const postSpy = vi.fn();
+    let teardownConnected = false;
+    const transport: McpAppTransportPort = {
+      peerSupportsViewPackage: vi.fn(async () => false),
+      subscribeEvents: vi.fn(() => () => undefined),
+      mcpAppsInvoke: vi.fn(async (_dev, _sid, op) => {
+        if (op.op === 'open') {
+          return {
+            viewId: 'view-theme-inplace',
+            html: '<div>Static</div>',
+            csp: "default-src 'none'",
+            prefersBorder: true,
+          };
+        }
+        return [];
+      }),
+    };
+
+    delete (document.body as { moveBefore?: unknown }).moveBefore;
+    document.documentElement.dataset.theme = 'light';
+
+    renderCard({
+      app: { title: 'Theme Card', text: 'text' },
+      executorId: 'dev-1',
+      executorOnline: true,
+      sessionId: 'sess-theme',
+      clientId: 'msg-theme',
+      visible: true,
+      transport,
+    });
+    const iframe = host.querySelector('iframe.nara-mcp-app-frame') as HTMLIFrameElement;
+    postSpy.mockImplementation((payload: { type?: string; message?: { method?: string } }) => {
+      if (payload?.type === 'cindy:sandbox-rpc' && payload.message?.method === 'ui/resource-teardown') {
+        teardownConnected = iframe.isConnected;
+      }
+    });
+    Object.defineProperty(iframe, 'contentWindow', {
+      value: { postMessage: postSpy },
+      configurable: true,
+    });
+
+    await act(async () => {
+      dispatchFromSandbox(iframe, { type: 'cindy:sandbox-proxy-ready', swReady: false });
+      await new Promise((r) => setTimeout(r, 240));
+    });
+    const frameHost = host.querySelector('.nara-mcp-app-frame-host') as HTMLDivElement;
+    expect(frameHost.getAttribute('aria-busy')).toBe('true');
+
+    await act(async () => {
+      dispatchFromSandbox(iframe, { type: 'cindy:sandbox-guest-loaded' });
+      await new Promise((r) => setTimeout(r, 240));
+    });
+    expect(frameHost.getAttribute('aria-busy')).toBeNull();
+
+    await act(async () => {
+      document.documentElement.dataset.theme = 'dark';
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(postSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'cindy:sandbox-color-scheme',
+        scheme: 'dark',
+        themeContext: expect.objectContaining({
+          theme: 'dark',
+          styles: expect.objectContaining({ variables: expect.any(Object) }),
+        }),
+      }),
+      TEST_SANDBOX_ORIGIN,
+    );
+
+    renderCard({
+      app: { title: 'Theme Card', text: 'text' },
+      executorId: 'dev-1',
+      executorOnline: true,
+      sessionId: 'sess-theme',
+      clientId: 'msg-theme',
+      visible: false,
+      transport,
+    });
+    expect(teardownConnected).toBe(true);
+    delete document.documentElement.dataset.theme;
   });
 });

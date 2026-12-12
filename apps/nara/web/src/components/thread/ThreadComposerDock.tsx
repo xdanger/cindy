@@ -143,6 +143,99 @@ export interface ThreadComposerDockProps {
   modelQueue: ReturnType<typeof useThreadModelSwitchQueue>;
 }
 
+export interface ThreadInteractionDockProps {
+  threadId: string;
+  chatSurfaceVisible: boolean;
+  fileTabContext: Omit<MarkdownMediaContext, 'cacheScope'>;
+  onOpenSettingsLink: (target: SettingsNavigationTarget) => Promise<boolean | void>;
+  pendingInteractions: readonly PendingInteractionEntry[];
+  activeInteractionEntry: PendingInteractionEntry | null;
+  activeInteractionReqId: string | null;
+  resolvedInteractionIndex: number;
+  hasAnyBlockingInteraction: boolean;
+  activeInteractionCollapsed: boolean;
+  hideComposerForInteraction: boolean;
+  hasComposerAuxStrip: boolean;
+  composerHasHiddenDraft: boolean;
+  setActiveInteractionId: Dispatch<SetStateAction<string | null>>;
+  setInteractionsCollapsed: Dispatch<SetStateAction<boolean>>;
+  onResolveInteraction: (requestId: string, decision: unknown) => Promise<void>;
+}
+
+export function ThreadInteractionDock({
+  threadId,
+  chatSurfaceVisible,
+  fileTabContext,
+  onOpenSettingsLink,
+  pendingInteractions,
+  activeInteractionEntry,
+  activeInteractionReqId,
+  resolvedInteractionIndex,
+  hasAnyBlockingInteraction,
+  activeInteractionCollapsed,
+  hideComposerForInteraction,
+  hasComposerAuxStrip,
+  composerHasHiddenDraft,
+  setActiveInteractionId,
+  setInteractionsCollapsed,
+  onResolveInteraction,
+}: ThreadInteractionDockProps) {
+  if (!activeInteractionEntry) return null;
+  return (
+    <div
+      className={`nara-interactions-wrap ${
+        activeInteractionCollapsed
+          ? 'is-collapsed'
+          : hideComposerForInteraction
+            ? hasComposerAuxStrip
+              ? 'is-composer-hidden'
+              : 'is-composer-hidden is-replacing-composer'
+            : ''
+      }`}
+      data-composer-busy={composerHasHiddenDraft ? 'true' : undefined}
+    >
+      {activeInteractionCollapsed ? (
+        <CollapsedInteractionBar
+          entry={activeInteractionEntry}
+          threadId={threadId}
+          pendingEntries={pendingInteractions}
+          pendingCount={pendingInteractions.length}
+          onExpand={() => setInteractionsCollapsed(false)}
+        />
+      ) : (
+        <InteractionCard
+          key={activeInteractionReqId ?? `inter-${resolvedInteractionIndex}`}
+          entry={activeInteractionEntry}
+          threadId={threadId}
+          mediaContext={{
+            ...fileTabContext,
+            cacheScope: activeInteractionReqId ?? undefined,
+            onOpenSettingsLink,
+            visible: chatSurfaceVisible,
+          }}
+          queueMeta={
+            pendingInteractions.length > 1
+              ? {
+                  index: resolvedInteractionIndex,
+                  total: pendingInteractions.length,
+                  onSelect: (nextIdx) => {
+                    const target = pendingInteractions[nextIdx];
+                    const targetId = target?.request?.requestId ?? target?.requestId ?? null;
+                    setActiveInteractionId(targetId);
+                  },
+                }
+              : undefined
+          }
+          onCollapse={
+            hasAnyBlockingInteraction ? () => setInteractionsCollapsed(true) : undefined
+          }
+          onResolve={onResolveInteraction}
+        />
+      )}
+    </div>
+  );
+}
+
 export function ThreadComposerDock({
   activeThread,
   acceptsInput,
@@ -286,60 +379,24 @@ export function ThreadComposerDock({
 
   return (
     <>
-      {activeInteractionEntry && (
-        <div
-          className={`nara-interactions-wrap ${
-            activeInteractionCollapsed
-              ? 'is-collapsed'
-              : hideComposerForInteraction
-                ? hasComposerAuxStrip
-                  ? 'is-composer-hidden'
-                  : 'is-composer-hidden is-replacing-composer'
-                : ''
-          }`}
-          data-composer-busy={composerHasHiddenDraft ? 'true' : undefined}
-        >
-          {activeInteractionCollapsed ? (
-            <CollapsedInteractionBar
-              entry={activeInteractionEntry}
-              threadId={activeThread.id}
-              pendingEntries={pendingInteractions}
-              pendingCount={pendingInteractions.length}
-              onExpand={() => setInteractionsCollapsed(false)}
-            />
-          ) : (
-            <InteractionCard
-              key={activeInteractionReqId ?? `inter-${resolvedInteractionIndex}`}
-              entry={activeInteractionEntry}
-              threadId={activeThread.id}
-              mediaContext={{
-                ...fileTabContext,
-                cacheScope: activeInteractionReqId ?? undefined,
-                onOpenSettingsLink,
-                visible: chatSurfaceVisible,
-              }}
-              queueMeta={
-                pendingInteractions.length > 1
-                  ? {
-                      index: resolvedInteractionIndex,
-                      total: pendingInteractions.length,
-                      onSelect: (nextIdx) => {
-                        const target = pendingInteractions[nextIdx];
-                        const targetId =
-                          target?.request?.requestId ?? target?.requestId ?? null;
-                        setActiveInteractionId(targetId);
-                      },
-                    }
-                  : undefined
-              }
-              onCollapse={
-                hasAnyBlockingInteraction ? () => setInteractionsCollapsed(true) : undefined
-              }
-              onResolve={onResolveInteraction}
-            />
-          )}
-        </div>
-      )}
+      <ThreadInteractionDock
+        threadId={activeThread.id}
+        chatSurfaceVisible={chatSurfaceVisible}
+        fileTabContext={fileTabContext}
+        onOpenSettingsLink={onOpenSettingsLink}
+        pendingInteractions={pendingInteractions}
+        activeInteractionEntry={activeInteractionEntry}
+        activeInteractionReqId={activeInteractionReqId}
+        resolvedInteractionIndex={resolvedInteractionIndex}
+        hasAnyBlockingInteraction={hasAnyBlockingInteraction}
+        activeInteractionCollapsed={activeInteractionCollapsed}
+        hideComposerForInteraction={hideComposerForInteraction}
+        hasComposerAuxStrip={hasComposerAuxStrip}
+        composerHasHiddenDraft={composerHasHiddenDraft}
+        setActiveInteractionId={setActiveInteractionId}
+        setInteractionsCollapsed={setInteractionsCollapsed}
+        onResolveInteraction={onResolveInteraction}
+      />
 
       <div
         className={`nara-composer-outer ${

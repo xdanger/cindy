@@ -90,6 +90,106 @@ describe('sandbox origin resolution, document preparation, and link routing', ()
     );
   });
 
+  it('inserts theme script at head end for SDK-less srcdoc and sw-package pages and applies dynamic theme updates', () => {
+    const rawHtml = [
+      '<!doctype html>',
+      '<html>',
+      '<head>',
+      '<meta charset="utf-8">',
+      '<meta name="color-scheme" content="light dark">',
+      '<style>:root { color-scheme: light dark; }</style>',
+      '</head>',
+      '<body><p>Static page</p></body>',
+      '</html>',
+    ].join('');
+
+    const srcdocDoc: McpAppDocument = {
+      viewId: 'v-nosdk-1',
+      html: rawHtml,
+      csp: "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'",
+      prefersBorder: true,
+    };
+    const srcdoc = prepareMcpAppSrcdocRender(srcdocDoc, {
+      theme: 'dark',
+      styles: { variables: { '--color-background-primary': '#111111' } },
+    });
+    expect(srcdoc.html.startsWith('<!doctype html><meta http-equiv="Content-Security-Policy"')).toBe(true);
+    const metaPos = srcdoc.html.indexOf('<meta name="color-scheme" content="light dark">');
+    const stylePos = srcdoc.html.indexOf('<style>:root { color-scheme: light dark; }</style>');
+    const themeScriptPos = srcdoc.html.indexOf('<script data-cindy-theme>');
+    const headClosePos = srcdoc.html.indexOf('</head>');
+    expect(metaPos).toBeGreaterThan(-1);
+    expect(themeScriptPos).toBeGreaterThan(metaPos);
+    expect(themeScriptPos).toBeGreaterThan(stylePos);
+    expect(themeScriptPos).toBeLessThan(headClosePos);
+
+    const pkgDoc: McpAppDocument = {
+      viewId: 'v-nosdk-2',
+      html: '',
+      csp: "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'",
+      prefersBorder: false,
+    };
+    const swPkg = prepareMcpAppSwPackageRender(
+      pkgDoc,
+      {
+        entry: 'index.html',
+        html: rawHtml,
+        files: new Map<string, Uint8Array>(),
+        size: rawHtml.length,
+      },
+      { theme: 'dark', styles: { variables: { '--color-text-primary': '#eeeeee' } } },
+    );
+    expect(swPkg.htmlTemplate.startsWith('<!doctype html>')).toBe(true);
+    const pkgMetaPos = swPkg.htmlTemplate.indexOf('<meta name="color-scheme" content="light dark">');
+    const pkgThemePos = swPkg.htmlTemplate.indexOf('<script data-cindy-theme>');
+    const pkgHeadClose = swPkg.htmlTemplate.indexOf('</head>');
+    expect(pkgThemePos).toBeGreaterThan(pkgMetaPos);
+    expect(pkgThemePos).toBeLessThan(pkgHeadClose);
+
+    const scriptMatch = /<script data-cindy-theme>([\s\S]*?)<\/script>/.exec(srcdoc.html);
+    expect(scriptMatch).not.toBeNull();
+    const doc = document.implementation.createHTMLDocument('theme-test');
+    const meta = doc.createElement('meta');
+    meta.setAttribute('name', 'color-scheme');
+    meta.setAttribute('content', 'light dark');
+    doc.head.appendChild(meta);
+    let messageHandler: ((event: { source: unknown; data: unknown }) => void) | null = null;
+    const fakeParent = {};
+    new Function(
+      'document',
+      'getComputedStyle',
+      'parent',
+      'addEventListener',
+      scriptMatch![1]!,
+    )(
+      doc,
+      (el: HTMLElement) => ({
+        colorScheme: el.style.colorScheme || 'light dark',
+        getPropertyValue: (prop: string) => el.style.getPropertyValue(prop),
+      }),
+      fakeParent,
+      (type: string, fn: (event: { source: unknown; data: unknown }) => void) => {
+        if (type === 'message') messageHandler = fn;
+      },
+    );
+    expect(doc.documentElement.style.colorScheme).toBe('dark');
+    expect(doc.documentElement.style.getPropertyValue('--color-background-primary')).toBe('#111111');
+
+    messageHandler!({
+      source: fakeParent,
+      data: {
+        jsonrpc: '2.0',
+        method: 'ui/notifications/host-context-changed',
+        params: {
+          theme: 'light',
+          styles: { variables: { '--color-background-primary': '#ffffff' } },
+        },
+      },
+    });
+    expect(doc.documentElement.style.colorScheme).toBe('light');
+    expect(doc.documentElement.style.getPropertyValue('--color-background-primary')).toBe('#ffffff');
+  });
+
   it('routes https, cindy://session, and cindy://settings links safely and respects staleness', async () => {
     const openExternal = vi.fn();
     const navigateInternal = vi.fn();

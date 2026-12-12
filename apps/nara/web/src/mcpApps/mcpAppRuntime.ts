@@ -639,16 +639,18 @@ export class NaraMcpAppSession {
         throw new Error('MCP_APP_VIEW_UNAVAILABLE');
       }
       assertViewPackageActive(signal);
+      const renderContext = this.opts.readHostContext();
       renderPayload = prepareMcpAppSwPackageRender(
         rawDoc,
         unpacked,
-        initialContext,
+        renderContext,
         this.opts.isPageSession && rawDoc.readyWhen === 'document-load',
       );
     } else {
+      const renderContext = this.opts.readHostContext();
       renderPayload = prepareMcpAppSrcdocRender(
         rawDoc,
-        initialContext,
+        renderContext,
         this.opts.isPageSession && rawDoc.readyWhen === 'document-load',
       );
     }
@@ -660,11 +662,6 @@ export class NaraMcpAppSession {
     this.controller.sandboxReady();
     void this.flushContext();
 
-    this.staticTimer = setTimeout(() => {
-      if (!this.handshakeStarted && !this.revealedFrame && !this.disposed) {
-        this.revealFrame();
-      }
-    }, STATIC_REVEAL_DELAY_MS);
     this.maxRevealTimer = setTimeout(() => {
       if (!this.revealedFrame && !this.disposed) {
         this.revealFrame();
@@ -722,6 +719,17 @@ export class NaraMcpAppSession {
         clearTimeout(this.bootTimer);
         this.bootTimer = undefined;
         this.resolveProxyReady?.(data.swReady === true);
+      }
+      return;
+    }
+
+    if (data.type === 'cindy:sandbox-guest-loaded') {
+      if (!this.handshakeStarted && !this.revealedFrame && !this.disposed && this.staticTimer === undefined) {
+        this.staticTimer = setTimeout(() => {
+          if (!this.handshakeStarted && !this.revealedFrame && !this.disposed) {
+            this.revealFrame();
+          }
+        }, STATIC_REVEAL_DELAY_MS);
       }
       return;
     }
@@ -853,9 +861,19 @@ export class NaraMcpAppSession {
     });
   }
 
-  syncColorScheme(scheme: NaraColorScheme): void {
+  syncColorScheme(scheme: NaraColorScheme, hostContext?: Record<string, unknown>): void {
     if (this.disposed || this.closing) return;
-    this.postSandboxControl({ type: 'cindy:sandbox-color-scheme', scheme });
+    const themeContext = hostContext
+      ? {
+          theme: hostContext.theme,
+          ...(hostContext.styles ? { styles: hostContext.styles } : {}),
+        }
+      : undefined;
+    this.postSandboxControl(
+      themeContext
+        ? { type: 'cindy:sandbox-color-scheme', scheme, themeContext }
+        : { type: 'cindy:sandbox-color-scheme', scheme },
+    );
   }
 
   setTitle(title: string): void {

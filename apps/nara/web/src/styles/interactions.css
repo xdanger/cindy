@@ -1200,6 +1200,10 @@
   color: var(--nara-fg-secondary);
 }
 
+.nara-mcp-app-slot {
+  width: 100%;
+}
+
 .nara-mcp-app {
   position: static;
   margin: 0;
@@ -1220,9 +1224,14 @@
   background: transparent;
 }
 
-.nara-mcp-app .nara-tcard-header {
+.nara-mcp-app.is-interactive .nara-tcard-header {
   flex-wrap: nowrap;
   gap: 8px;
+}
+
+.nara-mcp-app:not(.is-interactive) .nara-tcard-header {
+  flex-wrap: wrap;
+  gap: 6px 8px;
 }
 
 .nara-mcp-app.is-interactive .nara-mcp-app-header {
@@ -1339,7 +1348,8 @@
   gap: 5px;
   font-size: 0.71875rem;
   color: var(--nara-fg-muted);
-  white-space: nowrap;
+  white-space: normal;
+  min-width: 0;
 }
 
 .nara-mcp-app-notice,

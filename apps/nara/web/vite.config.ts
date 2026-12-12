@@ -8,7 +8,7 @@ import react from '@vitejs/plugin-react';
 import { naraReleaseArtifactsPlugin, resolveNaraBuildVersion } from './buildPlugins';
 import { mirrorDarkThemeCss } from './mirrorDarkThemeCss';
 import { SHELL_RUNTIME_MODULE_EXPORTS } from './shellRuntimeExports';
-import { handleSandboxRequest } from '../worker/routes/sandbox';
+import { handleSandboxRequest, isStrictSandboxHost } from '../worker/routes/sandbox';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -73,12 +73,12 @@ function naraSandboxDevPlugin(): Plugin {
       server.middlewares.use((req, res, next) => {
         const rawUrl = req.url ?? '';
         const pathname = rawUrl.split('?', 1)[0] ?? '';
-        if (!pathname.startsWith('/sandbox/')) {
+        const host = req.headers.host || '127.0.0.1';
+        const url = new URL(rawUrl, `http://${host}`);
+        if (!pathname.startsWith('/sandbox/') && !isStrictSandboxHost(url.hostname)) {
           next();
           return;
         }
-        const host = req.headers.host || '127.0.0.1';
-        const url = new URL(rawUrl, `http://${host}`);
         const webRequest = new Request(url.toString(), { method: req.method ?? 'GET' });
         const webResponse = handleSandboxRequest(webRequest, url);
         res.statusCode = webResponse.status;

@@ -93,11 +93,16 @@ const both=()=>{
   meta.getAttribute('content')?.toLowerCase().split(/\\s+/).includes('light')&&
   meta.getAttribute('content')?.toLowerCase().split(/\\s+/).includes('dark'));
 };
-const supportsBoth=both();
+let detectedBoth=false;
+const supportsBoth=()=>{
+ if(detectedBoth)return true;
+ if(both()){detectedBoth=true;return true;}
+ return false;
+};
 const colorName=/^--color-[a-zA-Z0-9_-]+$/;
 const written=new Set();
 const apply=context=>{
- if(!supportsBoth||(context?.theme!=='light'&&context?.theme!=='dark'))return;
+ if(!supportsBoth()||(context?.theme!=='light'&&context?.theme!=='dark'))return;
  root.style.colorScheme=context.theme;
  for(const [name,value] of Object.entries(context.variables||{})){
   if(!name.startsWith('--color-')||!colorName.test(name)||typeof value!=='string')continue;
@@ -108,6 +113,10 @@ const apply=context=>{
 };
 const context={theme:initial.theme,variables:initial.variables};
 apply(context);
+if(document.readyState==='loading'){
+ document.addEventListener('DOMContentLoaded',()=>apply(context),{once:true});
+}
+addEventListener('load',()=>apply(context),{once:true});
 addEventListener('message',event=>{
  if(event.source!==parent)return;
  const message=event.data;
@@ -185,6 +194,45 @@ export function buildPackageHttpCsp(rawCsp: string): string {
   return `${rawCsp}; connect-src 'self'`;
 }
 
+function insertHeadMarker(rawHtml: string, marker: string): string {
+  if (!marker) return rawHtml;
+  const offset = rawHtml.startsWith('\ufeff') ? 1 : 0;
+  const content = rawHtml.slice(offset);
+  const scan = /<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>|(<\/head\s*>)|(<body\b[^>]*>)|(<head\b[^>]*>)|(<html\b[^>]*>)|(<!doctype\b[^>]*>)/gi;
+  let headCloseAt = -1;
+  let bodyOpenAt = -1;
+  let headOpenEnd = -1;
+  let htmlOpenEnd = -1;
+  let doctypeEnd = -1;
+  let match: RegExpExecArray | null;
+  while ((match = scan.exec(content)) !== null) {
+    if (match[1] && headCloseAt < 0) {
+      headCloseAt = match.index;
+      break;
+    }
+    if (match[2] && bodyOpenAt < 0) {
+      bodyOpenAt = match.index;
+      break;
+    }
+    if (match[3] && headOpenEnd < 0) headOpenEnd = match.index + match[0].length;
+    if (match[4] && htmlOpenEnd < 0) htmlOpenEnd = match.index + match[0].length;
+    if (match[5] && doctypeEnd < 0) doctypeEnd = match.index + match[0].length;
+  }
+  const insertAt =
+    headCloseAt >= 0
+      ? headCloseAt
+      : bodyOpenAt >= 0
+        ? bodyOpenAt
+        : headOpenEnd >= 0
+          ? headOpenEnd
+          : htmlOpenEnd >= 0
+            ? htmlOpenEnd
+            : doctypeEnd >= 0
+              ? doctypeEnd
+              : 0;
+  return rawHtml.slice(0, offset + insertAt) + marker + rawHtml.slice(offset + insertAt);
+}
+
 function prependMetaCsp(html: string, csp: string): string {
   const escaped = csp.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
   const trimmed = html.replace(/^\ufeff?/, '');
@@ -237,7 +285,7 @@ export function prepareMcpAppSrcdocRender(
       html = html.replaceAll(composerUrl, jsDataModuleUrl(composer!.source));
     }
   } else {
-    html = `${headMarker}${document.html}`;
+    html = insertHeadMarker(document.html, headMarker);
   }
 
   const metaCsp = buildSrcdocMetaCsp(document.csp, hasSdk);
@@ -292,7 +340,7 @@ export function prepareMcpAppSwPackageRender(
     );
     htmlTemplate = prepared.replaceAll(placeholderOrigin, `/sandbox/views/${viewTokenPlaceholder}`);
   } else {
-    htmlTemplate = `${headMarker}${viewPackage.html}`;
+    htmlTemplate = insertHeadMarker(viewPackage.html, headMarker);
   }
 
   const assetFiles: Record<string, { bytes: Uint8Array; mimeType: string }> = {};

@@ -345,8 +345,9 @@ function InteractiveMcpAppCard({
     session.start();
 
     const stopTheme = observeNaraHostTheme(() => {
-      session.syncColorScheme(readNaraColorScheme());
-      session.updateContext(readContext());
+      const nextContext = readContext();
+      session.syncColorScheme(readNaraColorScheme(), nextContext);
+      session.updateContext(nextContext);
     });
 
     const resizeObserver =
@@ -439,10 +440,11 @@ function InteractiveMcpAppCard({
       : (snapshot.height ?? declaredInitialHeight ?? MCP_APP_DEFAULT_HEIGHT);
 
   useLayoutEffect(() => {
-    if (pageSession || isFullscreen) {
+    if (pageSession) {
       lastMeasuredCardHeightRef.current = null;
       return;
     }
+    if (isFullscreen) return;
     const element = dialogRef.current;
     if (!element) return;
     const height = element.offsetHeight;
@@ -472,7 +474,7 @@ function InteractiveMcpAppCard({
     }
   };
 
-  return (
+  const dialogNode = (
     <dialog
       ref={dialogRef}
       open
@@ -606,5 +608,21 @@ function InteractiveMcpAppCard({
         }}
       />
     </dialog>
+  );
+
+  if (pageSession) return dialogNode;
+
+  const placeholderHeight =
+    isFullscreen && lastMeasuredCardHeightRef.current && lastMeasuredCardHeightRef.current > 0
+      ? lastMeasuredCardHeightRef.current
+      : undefined;
+
+  return (
+    <div
+      className="nara-mcp-app-slot"
+      style={placeholderHeight ? { minHeight: `${placeholderHeight}px` } : undefined}
+    >
+      {dialogNode}
+    </div>
   );
 }
