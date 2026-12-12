@@ -695,19 +695,30 @@ describe('PluginsSettings', () => {
 
       listOverrideRef.current = () => {
         readbackAttempt += 1;
-        if (readbackAttempt <= 2) {
+        if (readbackAttempt <= 3) {
           return Promise.reject(new Error('TRANSIENT_LIST_ERROR'));
         }
         return demoHostRef.current!.handleList('runner-studio');
+      };
+      invokeOverrideRef.current = (_deviceId, req) => {
+        if (req.actionId === 'management:snapshot' && readbackAttempt === 1) {
+          return Promise.reject(new Error('TRANSIENT_SNAPSHOT_ERROR'));
+        }
+        return undefined;
       };
 
       act(() => githubSwitch.click());
       await settle();
 
-      const switchesAfterPartial = Array.from(
+      const switchesAfterFullError = Array.from(
         container.querySelectorAll<HTMLButtonElement>('[role="switch"]'),
       );
-      expect(switchesAfterPartial.length).toBeLessThan(switches.length);
+      expect(switchesAfterFullError.length).toBeLessThan(switches.length);
+
+      act(() => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      await settle();
 
       act(() => {
         window.dispatchEvent(new Event('focus'));
@@ -715,10 +726,11 @@ describe('PluginsSettings', () => {
       await settle();
 
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(950);
+        await vi.advanceTimersByTimeAsync(300);
       });
       await settle();
 
+      expect(readbackAttempt).toBe(4);
       const reconciledSwitches = Array.from(
         container.querySelectorAll<HTMLButtonElement>('[role="switch"]'),
       );

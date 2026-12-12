@@ -232,7 +232,6 @@ export function PluginsSettings({
       if (needsReconcile) {
         const retries = conflictRetriesRef.current.get(deviceId) ?? 0;
         if (retries < 2) {
-          conflictRetriesRef.current.set(deviceId, retries + 1);
           const delayMs = retries === 0 ? 250 : 900;
           const timer = window.setTimeout(() => {
             conflictRetryTimersRef.current.delete(deviceId);
@@ -243,6 +242,7 @@ export function PluginsSettings({
             ) {
               return;
             }
+            conflictRetriesRef.current.set(deviceId, retries + 1);
             void loadRunner(deviceId, true, { isConflictRetry: true });
           }, delayMs);
           conflictRetryTimersRef.current.set(deviceId, timer);
