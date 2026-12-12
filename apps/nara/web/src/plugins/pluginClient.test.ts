@@ -67,6 +67,7 @@ describe('pluginClient', () => {
     expect(conflictResult.plugins).toHaveLength(1);
     expect(conflictResult.plugins[0]!.enabled).toBe(false);
     expect(conflictResult.plugins[0]!.sourceConflict).toBe(true);
+    expect(conflictResult.plugins[0]!.canToggle).toBe(false);
     expect(conflictResult.plugins[0]!.hasSettingsPage).toBe(false);
     expect(conflictResult.plugins[0]!.approvalToken).toBe('approved:rev-1');
 
@@ -78,7 +79,15 @@ describe('pluginClient', () => {
         items: [
           {
             ref: { collectionId: PLUGIN_COLLECTION, kind: 'plugin', id: 'cindy-mobile-settings' },
-            display: { title: 'Mobile Plugin', subtitle: 'Has mobile settings' },
+            display: {
+              title: 'Mobile Plugin',
+              subtitle: 'Has mobile settings',
+              avatar: {
+                kind: 'asset',
+                value: 'data:image/svg+xml;utf8,<svg/>',
+                fallbackText: 'M',
+              },
+            },
             links: [],
             actions: [
               { id: 'disable', label: 'Disable' },
@@ -105,8 +114,11 @@ describe('pluginClient', () => {
     expect(partialResult.supportsSettingsWebview).toBe(false);
     expect(partialResult.plugins[0]!.hasSettingsPage).toBe(false);
     expect(partialResult.plugins[0]!.hasMobileSettingsPage).toBe(true);
+    expect(partialResult.plugins[0]!.iconDataUrl).toBe('data:image/svg+xml;utf8,<svg/>');
+    expect(partialResult.plugins[0]!.canToggle).toBe(true);
     expect(partialResult.plugins[0]!.approval).toEqual({ state: 'unknown' });
     expect(partialResult.plugins[1]!.enabled).toBe(false);
+    expect(partialResult.plugins[1]!.canToggle).toBe(false);
     expect(partialResult.plugins[1]!.approval).toEqual({ state: 'unknown' });
 
     expect(isPluginLeaseInvalidatedError(Object.assign(new Error('gone'), { code: 'NOT_FOUND' }))).toBe(

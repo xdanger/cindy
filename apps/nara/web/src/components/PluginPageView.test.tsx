@@ -585,4 +585,155 @@ describe('PluginPageView', () => {
       }),
     );
   });
+
+  it('restores a pending preview intent dialog after covering and uncovering the page', async () => {
+    const onOpenTask = vi.fn();
+    const ackedIntents: string[] = [];
+    let pollStep = 0;
+    invokeOverrideRef.current = (_deviceId, req) => {
+      if (req.actionId === 'poll') {
+        pollStep += 1;
+        return Promise.resolve({
+          effects: [],
+          result: {
+            events: [],
+            confirms: [],
+            notifications: [],
+            intents: [
+              ...(ackedIntents.includes('intent-preview-1')
+                ? []
+                : [{ id: 'intent-preview-1', kind: 'preview', url: 'https://example.com/pr/418' }]),
+              ...(pollStep >= 2 && !ackedIntents.includes('intent-task-2')
+                ? [{ id: 'intent-task-2', kind: 'task', taskId: 'sess-after-preview' }]
+                : []),
+            ],
+          },
+        });
+      }
+      if (req.actionId === 'intent:ack') {
+        ackedIntents.push(String(req.input?.intentId ?? ''));
+        return Promise.resolve({ effects: [], result: {} });
+      }
+      return undefined;
+    };
+
+    const postSpy = vi.fn();
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginPageView
+            runnerId="runner-studio"
+            pluginId="cindy-github"
+            surface="mainView"
+            runners={RUNNERS}
+            authScopeKey="global:demo-user-01"
+            covered={false}
+            onOpenPluginSettings={vi.fn()}
+            onSwitchSurface={vi.fn()}
+            onOpenTask={onOpenTask}
+            onBackToPlugins={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+
+    const iframe = container.querySelector<HTMLIFrameElement>(
+      '[data-testid="nara-plugin-page-view"] iframe',
+    )!;
+    const bridgeKey = new URLSearchParams(new URL(iframe.src).hash.slice(1)).get('bridgeKey')!;
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: { postMessage: postSpy },
+    });
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://sandbox.test',
+          source: iframe.contentWindow,
+          data: { bridgeKey, type: 'cindy:sandbox-proxy-ready' },
+        }),
+      );
+    });
+    const renderMsg = postSpy.mock.calls.find(
+      (call) => (call[0] as { type?: string })?.type === 'cindy:sandbox-render',
+    );
+    const html = String((renderMsg?.[0] as { html?: string })?.html ?? '');
+    const pageId = /"pageId":"([^"]+)"/.exec(html)?.[1] ?? '';
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://sandbox.test',
+          source: iframe.contentWindow,
+          data: {
+            bridgeKey,
+            type: 'cindy:sandbox-rpc',
+            message: {
+              jsonrpc: '2.0',
+              method: 'cindy/plugin-bridge',
+              params: { pageId, type: 'ready' },
+            },
+          },
+        }),
+      );
+    });
+    await settle();
+
+    expect(container.textContent).toContain('https://example.com/pr/418');
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginPageView
+            runnerId="runner-studio"
+            pluginId="cindy-github"
+            surface="mainView"
+            runners={RUNNERS}
+            authScopeKey="global:demo-user-01"
+            covered={true}
+            onOpenPluginSettings={vi.fn()}
+            onSwitchSurface={vi.fn()}
+            onOpenTask={onOpenTask}
+            onBackToPlugins={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+    expect(container.textContent).not.toContain('https://example.com/pr/418');
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginPageView
+            runnerId="runner-studio"
+            pluginId="cindy-github"
+            surface="mainView"
+            runners={RUNNERS}
+            authScopeKey="global:demo-user-01"
+            covered={false}
+            onOpenPluginSettings={vi.fn()}
+            onSwitchSurface={vi.fn()}
+            onOpenTask={onOpenTask}
+            onBackToPlugins={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+    expect(container.textContent).toContain('https://example.com/pr/418');
+
+    const cancelBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Cancel',
+    );
+    expect(cancelBtn).toBeTruthy();
+    act(() => cancelBtn!.click());
+    await settle();
+
+    expect(ackedIntents).toContain('intent-preview-1');
+    expect(ackedIntents).toContain('intent-task-2');
+    expect(onOpenTask).toHaveBeenCalledWith('runner-studio::sess-after-preview');
+  });
 });

@@ -6,7 +6,7 @@ import {
   type PluginModelPickerRequest,
   type PluginModelSelection,
 } from '@cindy/device-link';
-import { useI18n } from '../i18n';
+import { useI18n, type MessageKey } from '../i18n';
 import {
   filterModelItems,
   getHarnessLabel,
@@ -192,11 +192,77 @@ function harnessToPluginAgentKind(harness: PickerHarnessId): PluginModelSelectio
   return 'acp';
 }
 
-function pluginAgentKindToHarness(kind: PluginModelSelection['agentKind']): PickerHarnessId {
-  if (kind === 'cc') return 'claude-code';
-  if (kind === 'codex') return 'codex';
-  if (kind === 'pi') return 'pi';
-  return 'acp';
+function formatPluginModelEffortLabel(
+  effort: string,
+  t: (key: MessageKey) => string,
+): string {
+  switch (effort) {
+    case 'minimal':
+      return t('newThread.effort.minimal');
+    case 'low':
+      return t('newThread.effort.low');
+    case 'medium':
+      return t('newThread.effort.medium');
+    case 'high':
+      return t('newThread.effort.high');
+    case 'xhigh':
+      return t('newThread.effort.xhigh');
+    case 'max':
+      return t('newThread.effort.max');
+    case 'ultra':
+      return t('newThread.effort.ultra');
+    default:
+      return effort ? effort[0]!.toUpperCase() + effort.slice(1) : '';
+  }
+}
+
+function formatPluginModelSpeedLabel(
+  speed: PluginModelSelection['fastMode'],
+  t: (key: MessageKey) => string,
+): string {
+  if (speed === 'ultrafast') return t('newThread.speed.ultrafast');
+  if (speed === true) return t('newThread.speed.fast');
+  return t('newThread.speed.standard');
+}
+
+function pluginModelRouteKey(route: PluginModelSelection): string {
+  return JSON.stringify([
+    route.agentDeviceId ?? '',
+    route.modelGroup ?? '',
+    route.agentKind,
+    route.providerId,
+    route.model,
+    route.effort,
+    route.fastMode,
+  ]);
+}
+
+function pluginModelSpeedGroupKey(route: PluginModelSelection): string {
+  return JSON.stringify([
+    route.agentDeviceId ?? '',
+    route.modelGroup ?? '',
+    route.agentKind,
+    route.providerId,
+    route.model,
+    route.effort,
+  ]);
+}
+
+function isPluginModelRouteSelected(
+  route: PluginModelSelection,
+  item: ModelPickerItem,
+  initial: PluginModelSelection | undefined,
+): boolean {
+  if (!initial) return false;
+  return (
+    route.agentKind === initial.agentKind &&
+    route.providerId === initial.providerId &&
+    (route.agentDeviceId ?? undefined) === (initial.agentDeviceId ?? undefined) &&
+    (route.modelGroup ?? undefined) === (initial.modelGroup ?? undefined) &&
+    (route.model === initial.model || item.modelId === initial.model) &&
+    route.effort === initial.effort &&
+    route.fastMode === initial.fastMode
+  );
 }
 
 function buildPluginModelSelectionForHarness(
@@ -260,15 +326,15 @@ export function PluginModelPickerModal({
       (item) => !item.offline && (request.allowRemote === true || !item.agentDeviceId),
     );
     const filtered = filterModelItems(base, query);
-    const initialHarness = request.initial
-      ? pluginAgentKindToHarness(request.initial.agentKind)
-      : undefined;
+    const seenRoutes = new Set<string>();
+    const speedVariants = new Map<string, Set<PluginModelSelection['fastMode']>>();
     const out: Array<{
       key: string;
       item: ModelPickerItem;
       harness: PickerHarnessOption;
       route: PluginModelSelection;
       selected: boolean;
+      speedGroupKey: string;
     }> = [];
     for (const item of filtered) {
       const harnessesToShow =
@@ -280,24 +346,31 @@ export function PluginModelPickerModal({
       for (const harness of harnessesToShow) {
         const route = buildPluginModelSelectionForHarness(item, harness);
         if (!route) continue;
-        const selected = Boolean(
-          request.initial &&
-            initialHarness === harness.id &&
-            item.providerId === request.initial.providerId &&
-            (item.agentDeviceId ?? undefined) === (request.initial.agentDeviceId ?? undefined) &&
-            (harness.wireModelId === request.initial.model ||
-              item.modelId === request.initial.model),
-        );
+        const routeKey = pluginModelRouteKey(route);
+        if (seenRoutes.has(routeKey)) continue;
+        seenRoutes.add(routeKey);
+        const speedGroupKey = pluginModelSpeedGroupKey(route);
+        let speeds = speedVariants.get(speedGroupKey);
+        if (!speeds) {
+          speeds = new Set();
+          speedVariants.set(speedGroupKey, speeds);
+        }
+        speeds.add(route.fastMode);
+        const selected = isPluginModelRouteSelected(route, item, request.initial);
         out.push({
-          key: `${item.id}::${harness.id}`,
+          key: routeKey,
           item,
           harness,
           route,
           selected,
+          speedGroupKey,
         });
       }
     }
-    return out;
+    return out.map((row) => ({
+      ...row,
+      showStandardSpeed: (speedVariants.get(row.speedGroupKey)?.size ?? 0) > 1,
+    }));
   }, [catalog.allItems, query, request.allowRemote, request.initial]);
 
   return (
@@ -347,7 +420,7 @@ export function PluginModelPickerModal({
         ) : rows.length === 0 ? (
           <div className="nara-popover-empty">{t('plugins.modelPicker.empty')}</div>
         ) : (
-          rows.map(({ key, item, harness, route, selected }) => (
+          rows.map(({ key, item, harness, route, selected, showStandardSpeed }) => (
             <button
               key={key}
               type="button"
@@ -366,6 +439,10 @@ export function PluginModelPickerModal({
                   {[
                     item.providerName,
                     getHarnessLabel(harness.id),
+                    route.effort ? formatPluginModelEffortLabel(route.effort, t) : null,
+                    route.fastMode !== false || showStandardSpeed
+                      ? formatPluginModelSpeedLabel(route.fastMode, t)
+                      : null,
                     item.agentDeviceName,
                   ]
                     .filter(Boolean)

@@ -73,6 +73,7 @@ export interface HtmlBundleInput {
   includeFetchShim?: boolean;
   stripUnsafeHeadTags?: boolean;
   normalizeRef?: (rawRef: string) => string;
+  decodePath?: (pathname: string) => string | undefined;
 }
 
 export interface RewrittenPackageEntry {
@@ -140,6 +141,7 @@ export function resolvePackageAssetPath(
   rawRef: string,
   availableFiles: ReadonlySet<string>,
   normalizeRef?: (rawRef: string) => string,
+  decodePath: (pathname: string) => string | undefined = decodeAssetPath,
 ): string | null {
   const normalized = normalizeRef ? normalizeRef(rawRef) : rawRef;
   const trimmed = normalized.trim();
@@ -150,12 +152,12 @@ export function resolvePackageAssetPath(
 
   if (clean.startsWith(PACKAGE_ASSET_PREFIX)) {
     const rest = clean.slice(PACKAGE_ASSET_PREFIX.length);
-    const decoded = decodeAssetPath(rest);
+    const decoded = decodePath(rest);
     return decoded && availableFiles.has(decoded) ? decoded : null;
   }
 
   if (clean.startsWith('/')) {
-    const decoded = decodeAssetPath(clean.replace(/^\/+/, ''));
+    const decoded = decodePath(clean.replace(/^\/+/, ''));
     return decoded && availableFiles.has(decoded) ? decoded : null;
   }
 
@@ -164,7 +166,7 @@ export function resolvePackageAssetPath(
     const resolved = new URL(clean, baseUrl);
     if (resolved.origin !== 'https://pkg.cindy.invalid') return null;
     const rawPath = resolved.pathname.replace(/^\/+/, '');
-    const decoded = decodeAssetPath(rawPath);
+    const decoded = decodePath(rawPath);
     return decoded && availableFiles.has(decoded) ? decoded : null;
   } catch {
     return null;
@@ -175,6 +177,7 @@ function resolvePackageDirectoryPrefix(
   baseFilePath: string,
   rawRef: string,
   normalizeRef?: (rawRef: string) => string,
+  decodePath: (pathname: string) => string | undefined = decodeAssetPath,
 ): string | null {
   const normalized = normalizeRef ? normalizeRef(rawRef) : rawRef;
   const trimmed = normalized.trim();
@@ -186,14 +189,14 @@ function resolvePackageDirectoryPrefix(
   if (clean.startsWith(PACKAGE_ASSET_PREFIX)) {
     const rest = clean.slice(PACKAGE_ASSET_PREFIX.length);
     if (!rest) return '';
-    const decoded = decodeAssetPath(rest.replace(/\/+$/, ''));
+    const decoded = decodePath(rest.replace(/\/+$/, ''));
     return decoded ? `${decoded}/` : null;
   }
 
   if (clean.startsWith('/')) {
     const rest = clean.replace(/^\/+/, '');
     if (!rest) return '';
-    const decoded = decodeAssetPath(rest.replace(/\/+$/, ''));
+    const decoded = decodePath(rest.replace(/\/+$/, ''));
     return decoded ? `${decoded}/` : null;
   }
 
@@ -203,7 +206,7 @@ function resolvePackageDirectoryPrefix(
     if (resolved.origin !== 'https://pkg.cindy.invalid') return null;
     const rawPath = resolved.pathname.replace(/^\/+/, '');
     if (!rawPath) return '';
-    const decoded = decodeAssetPath(rawPath.replace(/\/+$/, ''));
+    const decoded = decodePath(rawPath.replace(/\/+$/, ''));
     return decoded ? `${decoded}/` : null;
   } catch {
     return null;
@@ -566,6 +569,7 @@ interface PackageRewriteContext {
   jsSpecifiers: ReadonlyMap<string, string>;
   sdkFlags: PackageSdkFlags;
   normalizeRef?: (rawRef: string) => string;
+  decodePath?: (pathname: string) => string | undefined;
   usesScriptData: boolean;
   usesFontData: boolean;
 }
@@ -865,6 +869,7 @@ function rewriteCssText(
           rawRef,
           ctx.availableFiles,
           ctx.normalizeRef,
+          ctx.decodePath,
         );
         if (resolved && ctx.mimeByFile.get(resolved) === 'text/css' && !visiting.has(resolved)) {
           const nestedBytes = ctx.files.get(resolved);
@@ -916,6 +921,7 @@ function rewriteCssText(
           rawRef,
           ctx.availableFiles,
           ctx.normalizeRef,
+          ctx.decodePath,
         );
         const dataUrl = resolved ? getAssetDataUrl(ctx, resolved) : null;
         if (dataUrl) {
@@ -1030,7 +1036,13 @@ function rewriteSrcsetValue(srcset: string, entryPath: string, ctx: PackageRewri
     const descStart = i;
     while (i < len && srcset[i] !== ',') i += 1;
     const descriptor = srcset.slice(descStart, i).trim();
-    const resolved = resolvePackageAssetPath(entryPath, rawUrl, ctx.availableFiles, ctx.normalizeRef);
+    const resolved = resolvePackageAssetPath(
+      entryPath,
+      rawUrl,
+      ctx.availableFiles,
+      ctx.normalizeRef,
+      ctx.decodePath,
+    );
     const dataUrl = resolved ? getAssetDataUrl(ctx, resolved) : null;
     const finalUrl = dataUrl ?? rawUrl;
     parts.push(descriptor ? `${finalUrl} ${descriptor}` : finalUrl);
@@ -1166,6 +1178,7 @@ export function rewriteHtmlBundleToInlineHtml(bundle: HtmlBundleInput): Rewritte
     jsSpecifiers,
     sdkFlags,
     normalizeRef: bundle.normalizeRef,
+    decodePath: bundle.decodePath,
     usesScriptData: false,
     usesFontData: false,
   };
@@ -1184,7 +1197,13 @@ export function rewriteHtmlBundleToInlineHtml(bundle: HtmlBundleInput): Rewritte
     if (!clean.startsWith('./') && !clean.startsWith('../') && !clean.startsWith('/')) {
       return null;
     }
-    const resolved = resolvePackageAssetPath(importerPath, clean, availableFiles, bundle.normalizeRef);
+    const resolved = resolvePackageAssetPath(
+      importerPath,
+      clean,
+      availableFiles,
+      bundle.normalizeRef,
+      bundle.decodePath,
+    );
     if (!resolved) return null;
     return jsSpecifiers.get(resolved) ?? null;
   };
@@ -1293,7 +1312,12 @@ export function rewriteHtmlBundleToInlineHtml(bundle: HtmlBundleInput): Rewritte
             for (const [key, val] of Object.entries(rawImports)) {
               if (key.endsWith('/') && typeof val === 'string') {
                 allPrefixKeys.push(key);
-                const dirPrefix = resolvePackageDirectoryPrefix(entryPath, val, bundle.normalizeRef);
+                const dirPrefix = resolvePackageDirectoryPrefix(
+                  entryPath,
+                  val,
+                  bundle.normalizeRef,
+                  bundle.decodePath,
+                );
                 if (dirPrefix !== null) {
                   localPrefixEntries.push({ key, dirPrefix });
                   continue;
@@ -1357,6 +1381,7 @@ export function rewriteHtmlBundleToInlineHtml(bundle: HtmlBundleInput): Rewritte
             srcAttr.value,
             availableFiles,
             bundle.normalizeRef,
+            bundle.decodePath,
           );
           const pkgSpec = resolved ? jsSpecifiers.get(resolved) : null;
           if (pkgSpec) {
@@ -1385,6 +1410,7 @@ export function rewriteHtmlBundleToInlineHtml(bundle: HtmlBundleInput): Rewritte
           srcAttr.value,
           availableFiles,
           bundle.normalizeRef,
+          bundle.decodePath,
         );
         if (resolved && bundle.mimeByFile.get(resolved) === 'text/javascript') {
           const dataUrl = getAssetDataUrl(ctx, resolved);
@@ -1431,6 +1457,7 @@ export function rewriteHtmlBundleToInlineHtml(bundle: HtmlBundleInput): Rewritte
           hrefAttr.value,
           availableFiles,
           bundle.normalizeRef,
+          bundle.decodePath,
         );
         if (resolved) {
           if (relTokens.includes('stylesheet') && bundle.mimeByFile.get(resolved) === 'text/css') {
@@ -1490,6 +1517,7 @@ export function rewriteHtmlBundleToInlineHtml(bundle: HtmlBundleInput): Rewritte
           attr.value,
           availableFiles,
           bundle.normalizeRef,
+          bundle.decodePath,
         );
         const dataUrl = resolved ? getAssetDataUrl(ctx, resolved) : null;
         if (dataUrl) {
@@ -1510,6 +1538,7 @@ export function rewriteHtmlBundleToInlineHtml(bundle: HtmlBundleInput): Rewritte
           attr.value,
           availableFiles,
           bundle.normalizeRef,
+          bundle.decodePath,
         );
         const dataUrl = resolved ? getAssetDataUrl(ctx, resolved) : null;
         if (dataUrl) {

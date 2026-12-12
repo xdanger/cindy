@@ -138,6 +138,188 @@ describe('pluginSandboxHtml & URL guard', () => {
     expect(() => new Function(settingsBoot![1]!)).not.toThrow();
   });
 
+  it('inlines main.js and nested ui/main.js plugin scripts for both pages and settings', () => {
+    const encoder = new TextEncoder();
+    const pageHtml = [
+      '<!doctype html><html><head></head><body>',
+      '<script src="./main.js"></script>',
+      '<script type="module" src="./ui/main.js"></script>',
+      '</body></html>',
+    ].join('');
+    const pageDoc: PluginPageDocument = {
+      pageId: 'page-main-js',
+      pluginId: 'cindy-mainjs',
+      title: 'MainJS',
+      surface: 'mainView',
+      entry: 'index.html',
+      channels: [],
+      files: [
+        { path: 'index.html', mime: 'text/html', size: pageHtml.length },
+        { path: 'main.js', mime: 'text/javascript', size: 17 },
+        { path: 'ui/main.js', mime: 'text/javascript', size: 18 },
+      ],
+    };
+    const outPage = preparePluginPageSrcdoc(
+      pageDoc,
+      {
+        entryHtml: pageHtml,
+        files: new Map<string, Uint8Array>([
+          ['index.html', encoder.encode(pageHtml)],
+          ['main.js', encoder.encode('window.__m1 = 1;\n')],
+          ['ui/main.js', encoder.encode('export const m = 2;')],
+        ]),
+        mimeByFile: new Map<string, string>([
+          ['index.html', 'text/html'],
+          ['main.js', 'text/javascript'],
+          ['ui/main.js', 'text/javascript'],
+        ]),
+        base64ByPath: {},
+      },
+      readPluginSandboxTheme(),
+    );
+    expect(outPage).not.toContain('src="./main.js"');
+    expect(outPage).toContain('src="data:text/javascript;base64,');
+    expect(outPage).not.toContain('src="./ui/main.js"');
+    expect(outPage).toContain('/ui/main.js');
+
+    const settingsHtml = '<!doctype html><html><body><script src="./main.js"></script></body></html>';
+    const settingsDoc: PluginSettingsDocument = {
+      pageId: 'settings-main-js',
+      pluginId: 'cindy-mainjs',
+      manifestId: 'cindy-mainjs',
+      entry: 'settings/index.html',
+      files: [
+        { path: 'settings/index.html', mime: 'text/html', size: settingsHtml.length },
+        { path: 'settings/main.js', mime: 'text/javascript', size: 17 },
+      ],
+    };
+    const outSettings = preparePluginSettingsSrcdoc(
+      settingsDoc,
+      {
+        entryHtml: settingsHtml,
+        files: new Map<string, Uint8Array>([
+          ['settings/index.html', encoder.encode(settingsHtml)],
+          ['settings/main.js', encoder.encode('window.__s1 = 1;\n')],
+        ]),
+        mimeByFile: new Map<string, string>([
+          ['settings/index.html', 'text/html'],
+          ['settings/main.js', 'text/javascript'],
+        ]),
+        base64ByPath: {},
+      },
+      readPluginSandboxTheme(),
+    );
+    expect(outSettings).not.toContain('src="./main.js"');
+    expect(outSettings).toContain('src="data:text/javascript;base64,');
+  });
+
+  it('isolates throwing BroadcastChannel handlers and still advances events-ack', () => {
+    const encoder = new TextEncoder();
+    const rawHtml = '<!doctype html><html><head></head><body></body></html>';
+    const doc: PluginPageDocument = {
+      pageId: 'page-ev-1',
+      pluginId: 'cindy-github',
+      title: 'GitHub',
+      surface: 'panel',
+      entry: 'index.html',
+      channels: ['updates'],
+      files: [{ path: 'index.html', mime: 'text/html', size: rawHtml.length }],
+    };
+    const html = preparePluginPageSrcdoc(
+      doc,
+      {
+        entryHtml: rawHtml,
+        files: new Map<string, Uint8Array>([['index.html', encoder.encode(rawHtml)]]),
+        mimeByFile: new Map<string, string>([['index.html', 'text/html']]),
+        base64ByPath: {},
+      },
+      readPluginSandboxTheme(),
+    );
+    const bootMatch = /<script data-cindy-plugin-page>([\s\S]*?)<\/script>/.exec(html);
+    expect(bootMatch?.[1]).toBeTruthy();
+
+    const posted: unknown[] = [];
+    const messageListeners: Array<(ev: MessageEvent) => void> = [];
+    const fakeParent = {
+      postMessage: (data: unknown) => {
+        posted.push(data);
+      },
+    };
+    const fakeWindow: Record<string, unknown> = {
+      parent: fakeParent,
+      addEventListener: (type: string, fn: (ev: MessageEvent) => void) => {
+        if (type === 'message') messageListeners.push(fn);
+      },
+      dispatchEvent: () => true,
+      fetch: globalThis.fetch,
+      open: () => null,
+      scrollTo: () => undefined,
+    };
+    const fakeDoc = {
+      readyState: 'complete',
+      documentElement: {
+        classList: { toggle: () => undefined },
+        dataset: {} as Record<string, string>,
+        style: { setProperty: () => undefined, colorScheme: '' },
+      },
+      addEventListener: () => undefined,
+      querySelectorAll: () => [],
+    };
+    const runBoot = new Function(
+      'window',
+      'document',
+      'MutationObserver',
+      bootMatch![1]!,
+    );
+    runBoot(fakeWindow, fakeDoc, undefined);
+
+    const BC = fakeWindow.BroadcastChannel as new (name: string) => {
+      onmessage: ((ev: MessageEvent) => void) | null;
+      addEventListener: (type: string, listener: (ev: MessageEvent) => void) => void;
+    };
+    const seen: unknown[] = [];
+    const ch1 = new BC('updates');
+    ch1.onmessage = (ev) => {
+      seen.push(['ch1', ev.data]);
+      if (ev.data === 'boom') throw new Error('listener exploded');
+    };
+    const ch2 = new BC('updates');
+    ch2.onmessage = (ev) => {
+      seen.push(['ch2', ev.data]);
+    };
+
+    const handler = messageListeners[0]!;
+    expect(() =>
+      handler({
+        source: fakeParent,
+        data: {
+          jsonrpc: '2.0',
+          method: 'cindy/plugin-bridge',
+          params: {
+            type: 'events',
+            deliveryId: 1,
+            events: [
+              { sequence: 1, channel: 'updates', data: 'boom' },
+              { sequence: 2, channel: 'updates', data: 'after' },
+            ],
+          },
+        },
+      } as unknown as MessageEvent),
+    ).not.toThrow();
+
+    expect(seen).toEqual([
+      ['ch1', 'boom'],
+      ['ch2', 'boom'],
+      ['ch1', 'after'],
+      ['ch2', 'after'],
+    ]);
+    expect(posted).toContainEqual({
+      jsonrpc: '2.0',
+      method: 'cindy/plugin-bridge',
+      params: { pageId: 'page-ev-1', type: 'events-ack', sequence: 2 },
+    });
+  });
+
   it('validates external URLs and blocks loopback, credentials, and unsafe schemes', () => {
     expect(normalizePluginExternalUrl('https://github.com/settings/apps')).toBe(
       'https://github.com/settings/apps',

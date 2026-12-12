@@ -26,6 +26,36 @@ function escapeHtmlAttr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }
 
+export function decodePluginAssetPath(pathname: string): string | undefined {
+  if (!pathname || pathname.length > 256 * 12) return undefined;
+  let segments: string[];
+  try {
+    segments = pathname.split('/').map((segment) => decodeURIComponent(segment));
+  } catch {
+    return undefined;
+  }
+  for (const segment of segments) {
+    if (
+      segment.length === 0 ||
+      segment.length > 64 ||
+      segment === '.' ||
+      segment === '..' ||
+      segment.includes('/') ||
+      segment.includes('\\') ||
+      !/^[\p{L}\p{Nd}_][\p{L}\p{M}\p{Nd} ._-]*$/u.test(segment) ||
+      /[. ]$|\p{Default_Ignorable_Code_Point}/u.test(segment)
+    ) {
+      return undefined;
+    }
+    const normalized = segment.normalize('NFKC').toUpperCase();
+    if (/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/.test(normalized)) {
+      return undefined;
+    }
+  }
+  const relative = segments.join('/');
+  return relative.length <= 256 ? relative : undefined;
+}
+
 function randomNonce(): string {
   const bytes = new Uint8Array(8);
   if (typeof globalThis.crypto?.getRandomValues === 'function') {
@@ -231,15 +261,17 @@ class PageBroadcastChannel extends EventTarget{
   if(!CFG.channels.includes(n))throw new Error('PLUGIN_CHANNEL_UNAVAILABLE');
   this.name=n;
   this.onmessage=null;
+  this._closed=false;
   let set=channels.get(n);
   if(!set){set=new Set();channels.set(n,set);}
   set.add(this);
  }
  postMessage(data){
-  if(closed)return;
+  if(closed||this._closed)return;
   send({type:'post',channel:this.name,data});
  }
  close(){
+  this._closed=true;
   channels.get(this.name)?.delete(this);
  }
 }
@@ -349,12 +381,15 @@ window.addEventListener('message',event=>{
   }
   for(const item of (Array.isArray(message.events)?message.events:[])){
    if(!Number.isSafeInteger(item.sequence)||item.sequence<=delivered)continue;
-   for(const ch of channels.get(item.channel)||[]){
-    const ev=new MessageEvent('message',{data:item.data});
-    ch.dispatchEvent(ev);
-    if(typeof ch.onmessage==='function')ch.onmessage(ev);
-   }
    delivered=item.sequence;
+   for(const ch of [...(channels.get(item.channel)||[])]){
+    if(ch._closed)continue;
+    const ev=new MessageEvent('message',{data:item.data});
+    try{ch.dispatchEvent(ev);}catch{}
+    if(!ch._closed&&typeof ch.onmessage==='function'){
+     try{ch.onmessage(ev);}catch{}
+    }
+   }
   }
   send({type:'events-ack',sequence:delivered});
  }else if(message.type==='theme'){
@@ -574,7 +609,7 @@ window.addEventListener('message',event=>{
   else work.reject(new Error(typeof msg.error==='string'&&msg.error?msg.error:'PLUGIN_SETTINGS_REQUEST_FAILED'));
  }else if(msg.kind==='events'){
   for(const item of (Array.isArray(msg.events)?msg.events:[])){
-   for(const ch of channels.get(item.channel)||[])ch.deliver(item.data);
+   for(const ch of [...(channels.get(item.channel)||[])])ch.deliver(item.data);
   }
  }else if(msg.kind==='theme'){
   applyTheme(msg.theme||msg);
@@ -738,14 +773,14 @@ class RemoteChannel extends EventTarget{
  deliver(data){
   if(this._closed)return;
   const ev=new MessageEvent('message',{data});
-  if(typeof this.onmessage==='function')this.onmessage(ev);
-  this.dispatchEvent(ev);
+  if(typeof this.onmessage==='function'){try{this.onmessage(ev);}catch{}}
+  if(!this._closed){try{this.dispatchEvent(ev);}catch{}}
  }
  _error(){
   if(this._closed)return;
   const ev=new MessageEvent('messageerror');
-  if(typeof this.onmessageerror==='function')this.onmessageerror(ev);
-  this.dispatchEvent(ev);
+  if(typeof this.onmessageerror==='function'){try{this.onmessageerror(ev);}catch{}}
+  if(!this._closed){try{this.dispatchEvent(ev);}catch{}}
  }
 }
 try{window.BroadcastChannel=RemoteChannel;}catch{}
@@ -853,6 +888,7 @@ export function preparePluginPageSrcdoc(
     includeFetchShim: false,
     stripUnsafeHeadTags: true,
     normalizeRef: createGhostRefNormalizer(allowedHosts),
+    decodePath: decodePluginAssetPath,
   });
 
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${escapeHtmlAttr(PLUGIN_PAGE_SANDBOX_CSP)}">`;
@@ -889,6 +925,7 @@ export function preparePluginSettingsSrcdoc(
     includeFetchShim: false,
     stripUnsafeHeadTags: true,
     normalizeRef: createGhostRefNormalizer([doc.manifestId, doc.pluginId]),
+    decodePath: decodePluginAssetPath,
   });
 
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${escapeHtmlAttr(PLUGIN_SANDBOX_CSP)}">`;

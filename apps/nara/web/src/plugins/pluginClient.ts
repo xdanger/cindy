@@ -354,13 +354,18 @@ export async function listRunnerPlugins(
     const avatar = item?.display.avatar ?? null;
     const iconDataUrl =
       ghost?.iconDataUrl ??
-      (avatar?.kind === 'image' && avatar.value.startsWith('data:image/') ? avatar.value : null);
+      ((avatar?.kind === 'asset' || avatar?.kind === 'image') &&
+      avatar.value.startsWith('data:image/')
+        ? avatar.value
+        : null);
     const hasSettingsHtml = ghost?.hasSettingsHtml ?? false;
     const hasSettingsPage = supportsSettingsWebview && hasSettingsHtml && enabled;
     const hasMobileSettingsPage = enabled && itemHasMobileSettingsAction(item);
     if (hasMobileSettingsPage) supportsPages = true;
+    const expectedToggleAction = enabled ? 'disable' : 'enable';
     const canToggle = Boolean(
-      item?.actions?.some((a) => (a.id === 'enable' || a.id === 'disable') && !a.disabled),
+      !sourceConflict &&
+        item?.actions?.some((a) => a.id === expectedToggleAction && !a.disabled),
     );
 
     plugins.push({

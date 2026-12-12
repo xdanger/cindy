@@ -561,6 +561,21 @@ export function PluginPageView({
 
     if (hiddenOrCovered) {
       hostCoveredRef.current = true;
+      const suspendedLink = pendingLinkRef.current;
+      if (suspendedLink) {
+        if (
+          suspendedLink.intentId &&
+          activeIntentRef.current?.id === suspendedLink.intentId
+        ) {
+          const suspendedIntent = activeIntentRef.current;
+          activeIntentRef.current = null;
+          if (!intentQueueRef.current.some((queued) => queued.id === suspendedIntent.id)) {
+            intentQueueRef.current.unshift(suspendedIntent);
+          }
+        } else if (!suspendedLink.intentId) {
+          deferredActionsRef.current.unshift({ kind: 'link', url: suspendedLink.url });
+        }
+      }
       clearDialogs();
       sandboxRef.current?.send({ type: 'lifecycle', active: false });
       void invokePluginAction(

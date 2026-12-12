@@ -375,4 +375,96 @@ describe('PluginsSettings', () => {
     expect(container.textContent).toContain('Partial Plugin');
     expect(container.textContent).not.toContain('Needs approval');
   });
+
+  it('disables toggle during source conflict and reconciles via silent refresh', async () => {
+    let listCalls = 0;
+    listOverrideRef.current = () => {
+      listCalls += 1;
+      if (listCalls === 1) {
+        return {
+          collectionId: 'plugins',
+          revision: 'rev-stale',
+          items: [
+            {
+              ref: { collectionId: 'plugins', kind: 'plugin', id: 'cindy-github' },
+              display: { title: 'GitHub', subtitle: 'PR tools' },
+              links: [],
+              actions: [{ id: 'disable', label: 'Disable' }],
+              revision: 'r1',
+            },
+          ],
+        };
+      }
+      return {
+        collectionId: 'plugins',
+        revision: 'rev-fresh',
+        items: [
+          {
+            ref: { collectionId: 'plugins', kind: 'plugin', id: 'cindy-github' },
+            display: { title: 'GitHub', subtitle: 'PR tools' },
+            links: [],
+            actions: [{ id: 'enable', label: 'Enable' }],
+            revision: 'r2',
+          },
+        ],
+      };
+    };
+    invokeOverrideRef.current = (_deviceId, req) => {
+      if (req.actionId === 'management:snapshot') {
+        return Promise.resolve({
+          effects: [],
+          result: {
+            version: 1,
+            settingsPage: true,
+            ghosts: [
+              {
+                instanceKey: 'cindy-github',
+                manifest: {
+                  schemaVersion: 3,
+                  id: 'cindy-github',
+                  name: 'GitHub',
+                  version: '2.4.0',
+                  settingsHtml: 'settings/index.html',
+                },
+                enabled: false,
+                approval: { state: 'approved', revision: 'rev-1' },
+              },
+            ],
+            market: {
+              items: [],
+              unavailableReason: null,
+              customSourceNames: [],
+              unavailableCustomSourceNames: [],
+            },
+          },
+        });
+      }
+      return undefined;
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginsSettings
+            runners={[RUNNERS[0]!]}
+            auth={AUTH}
+            onSelectPlugin={vi.fn()}
+            onClearSelection={vi.fn()}
+            onOpenPluginSurface={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+    expect(container.querySelector('[role="switch"]')).toBeNull();
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    await settle();
+    expect(listCalls).toBeGreaterThanOrEqual(2);
+    const reconciledSwitch = container.querySelector<HTMLButtonElement>('[role="switch"]');
+    expect(reconciledSwitch).not.toBeNull();
+    expect(reconciledSwitch?.getAttribute('aria-checked')).toBe('false');
+  });
 });

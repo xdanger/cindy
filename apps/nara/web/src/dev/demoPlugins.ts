@@ -584,7 +584,7 @@ export function createDemoPluginsHost(opts?: {
         title: plugin.name,
         subtitle: plugin.description,
         avatar: {
-          kind: 'image',
+          kind: 'asset',
           value: plugin.iconDataUrl,
           fallbackText: plugin.name.slice(0, 1).toUpperCase(),
         },

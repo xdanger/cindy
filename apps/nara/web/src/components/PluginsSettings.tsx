@@ -111,7 +111,7 @@ function mergeSilentCatalogRefresh(
       hasSettingsPage: supportsSettingsWebview && hasSettingsHtml && plugin.enabled,
       hasMobileSettingsPage,
       surfaces,
-      canToggle: preserveList ? prev.canToggle : plugin.canToggle,
+      canToggle: preserveList ? (prev.enabled === plugin.enabled ? prev.canToggle : false) : plugin.canToggle,
       statusLabel: preserveList ? prev.statusLabel : plugin.statusLabel,
       statusTone: preserveList ? prev.statusTone : plugin.statusTone,
     };
@@ -169,9 +169,24 @@ export function PluginsSettings({
   const loadGenByRunnerRef = useRef<Map<string, number>>(new Map());
   const toggleGenRef = useRef<Map<string, number>>(new Map());
   const loadedRunnersRef = useRef<Set<string>>(new Set());
+  const conflictRetryTimersRef = useRef<Map<string, number>>(new Map());
+  const conflictRetriesRef = useRef<Map<string, number>>(new Map());
+  const unmountedRef = useRef(false);
+
+  const clearConflictRetryTimer = useCallback((deviceId: string) => {
+    const timer = conflictRetryTimersRef.current.get(deviceId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      conflictRetryTimersRef.current.delete(deviceId);
+    }
+  }, []);
 
   const loadRunner = useCallback(
-    async (deviceId: string, silent = false) => {
+    async (deviceId: string, silent = false, isConflictRetry = false) => {
+      clearConflictRetryTimer(deviceId);
+      if (!isConflictRetry) {
+        conflictRetriesRef.current.delete(deviceId);
+      }
       const nextGen = (loadGenByRunnerRef.current.get(deviceId) ?? 0) + 1;
       loadGenByRunnerRef.current.set(deviceId, nextGen);
       if (!silent) {
@@ -181,7 +196,7 @@ export function PluginsSettings({
         }));
       }
       const result = await listRunnerPlugins(deviceId, { locale });
-      if (loadGenByRunnerRef.current.get(deviceId) !== nextGen) return;
+      if (unmountedRef.current || loadGenByRunnerRef.current.get(deviceId) !== nextGen) return;
       setCatalogByRunner((prev) => {
         const previousState = prev[deviceId]?.state ?? null;
         const merged = silent ? mergeSilentCatalogRefresh(previousState, result) : result;
@@ -190,9 +205,38 @@ export function PluginsSettings({
           [deviceId]: { loading: false, state: merged },
         };
       });
+      const hasConflict =
+        result.status === 'supported' && result.plugins.some((plugin) => plugin.sourceConflict);
+      if (hasConflict) {
+        const retries = conflictRetriesRef.current.get(deviceId) ?? 0;
+        if (retries < 2) {
+          conflictRetriesRef.current.set(deviceId, retries + 1);
+          const delayMs = retries === 0 ? 250 : 900;
+          const timer = window.setTimeout(() => {
+            conflictRetryTimersRef.current.delete(deviceId);
+            if (unmountedRef.current || loadGenByRunnerRef.current.get(deviceId) !== nextGen) return;
+            void loadRunner(deviceId, true, true);
+          }, delayMs);
+          conflictRetryTimersRef.current.set(deviceId, timer);
+        }
+      } else {
+        conflictRetriesRef.current.delete(deviceId);
+      }
     },
-    [locale],
+    [clearConflictRetryTimer, locale],
   );
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    const timers = conflictRetryTimersRef.current;
+    return () => {
+      unmountedRef.current = true;
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
 
   useEffect(() => {
     const ids = onlineRunnerIdsKey ? onlineRunnerIdsKey.split(',') : [];
@@ -200,6 +244,8 @@ export function PluginsSettings({
     for (const prevId of [...loadedRunnersRef.current]) {
       if (!onlineSet.has(prevId)) {
         loadedRunnersRef.current.delete(prevId);
+        clearConflictRetryTimer(prevId);
+        conflictRetriesRef.current.delete(prevId);
       }
     }
     for (const id of ids) {
@@ -230,7 +276,7 @@ export function PluginsSettings({
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       unsub();
     };
-  }, [loadRunner, onlineRunnerIdsKey]);
+  }, [clearConflictRetryTimer, loadRunner, onlineRunnerIdsKey]);
 
   const handleToggleEnabled = useCallback(
     async (runnerId: string, plugin: NaraInstalledPlugin) => {
