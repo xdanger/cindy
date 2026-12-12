@@ -534,6 +534,12 @@ describe('useActiveThreadCommands retry guard', () => {
       deepLinkThreadRef: { current: null },
     };
     const applySessionModelFieldsToThread = vi.fn();
+    const fieldRevs = new Map<string, number>();
+    const bumpFieldRev = (field: string) => {
+      patchRev += 1;
+      fieldRevs.set(field, patchRev);
+    };
+    const getSessionModelFieldRev = (_id: string, field: string) => fieldRevs.get(field) ?? 0;
     const threadIntentRevs = new Map<string, number>();
     const getThreadModelIntentRev = (id: string) => threadIntentRevs.get(id) ?? 0;
     const bumpThreadModelIntentRev = (id: string) => {
@@ -551,6 +557,7 @@ describe('useActiveThreadCommands retry guard', () => {
         session: {
           applySessionModelFieldsToThread,
           getSessionModelPatchRev: () => patchRev,
+          getSessionModelFieldRev,
           modelIntentRevisionRef: { current: 0 },
           modelSwitchIntentsByThreadRef: { current: new Map() },
           getThreadModelIntentRev,
@@ -570,7 +577,8 @@ describe('useActiveThreadCommands retry guard', () => {
     });
 
     const switchSpy = vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
-      patchRev += 1;
+      bumpFieldRev('model');
+      bumpFieldRev('providerId');
       const patched = {
         ...initialThread,
         model: 'gpt-5.3-codex',
@@ -606,6 +614,29 @@ describe('useActiveThreadCommands retry guard', () => {
       kind: 'set-model',
       intent: null,
     });
+
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      bumpFieldRev('permissionMode');
+      return {
+        deferred: false,
+        hostPatchedDuringSwitch: false,
+        kind: 'set-model',
+        intent: null,
+      };
+    });
+
+    const unrelatedPatchRes = await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+    });
+    expect(unrelatedPatchRes).toEqual({
+      deferred: false,
+      hostPatchedDuringSwitch: false,
+      kind: 'set-model',
+      intent: null,
+    });
+    expect(applySessionModelFieldsToThread).toHaveBeenCalledTimes(1);
   });
 
   it('reports authoritativeRoute or superseded when a newer host intent replaces or cancels a deferred switch', async () => {
@@ -658,6 +689,7 @@ describe('useActiveThreadCommands retry guard', () => {
         session: {
           applySessionModelFieldsToThread: vi.fn(),
           getSessionModelPatchRev: () => 0,
+          getSessionModelFieldRev: () => 0,
           modelIntentRevisionRef,
           modelSwitchIntentsByThreadRef,
           getThreadModelIntentRev,

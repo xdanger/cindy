@@ -117,6 +117,12 @@ export function useActiveThreadCommands({
           : null) ??
         (activeThread?.id === targetId ? activeThread : undefined);
       const startPatchRev = getSessionModelPatchRev(targetId);
+      const startRouteRevs = {
+        model: getSessionModelFieldRev(targetId, 'model'),
+        providerId: getSessionModelFieldRev(targetId, 'providerId'),
+        agentDeviceId: getSessionModelFieldRev(targetId, 'agentDeviceId'),
+        agentKind: getSessionModelFieldRev(targetId, 'agentKind'),
+      };
       const isActiveAtStart = store.getTargetThreadId() === targetId;
       const startThreadIntentRev = bumpThreadModelIntentRev(targetId);
       if (isActiveAtStart) {
@@ -142,7 +148,15 @@ export function useActiveThreadCommands({
         }
       }
       const localPatchChanged = getSessionModelPatchRev(targetId) !== startPatchRev;
-      const hostAlreadyPatched = res.hostPatchedDuringSwitch === true || localPatchChanged;
+      const localRoutePatchChanged =
+        getSessionModelFieldRev(targetId, 'model') !== startRouteRevs.model ||
+        getSessionModelFieldRev(targetId, 'providerId') !== startRouteRevs.providerId ||
+        getSessionModelFieldRev(targetId, 'agentDeviceId') !== startRouteRevs.agentDeviceId ||
+        getSessionModelFieldRev(targetId, 'agentKind') !== startRouteRevs.agentKind;
+      const isModelOrAgentSwitch = res.kind === 'set-model' || res.kind === 'switch-agent';
+      const hostAlreadyPatched =
+        res.hostPatchedDuringSwitch === true ||
+        (isModelOrAgentSwitch ? localRoutePatchChanged : localPatchChanged);
       if (!res.deferred && res.kind !== 'noop' && !hostAlreadyPatched) {
         applySessionModelFieldsToThread(
           targetId,
@@ -172,7 +186,6 @@ export function useActiveThreadCommands({
         (shared.deepLinkThreadRef.current?.id === targetId
           ? shared.deepLinkThreadRef.current
           : null);
-      const isModelOrAgentSwitch = res.kind === 'set-model' || res.kind === 'switch-agent';
       if (isModelOrAgentSwitch && newerIntentForTarget) {
         const latestIntent =
           (activeTarget ? store.getSnapshot().modelSwitchIntent : null) ??
@@ -234,7 +247,7 @@ export function useActiveThreadCommands({
         return res;
       }
       const authoritativeRoute =
-        localPatchChanged && latestThread
+        localRoutePatchChanged && latestThread
           ? {
               model: latestThread.model ?? null,
               providerId: latestThread.providerId ?? null,
@@ -252,6 +265,7 @@ export function useActiveThreadCommands({
       activeThread,
       applySessionModelFieldsToThread,
       bumpThreadModelIntentRev,
+      getSessionModelFieldRev,
       getSessionModelPatchRev,
       getThreadModelIntentRev,
       modelIntentRevisionRef,

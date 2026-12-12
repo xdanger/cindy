@@ -295,6 +295,17 @@ async function switchThreadModelLocal(
   const patchVerBefore = runtime.sessionModelPatchVersion.get(threadId) ?? 0;
   const hostPatched = () =>
     (runtime.sessionModelPatchVersion.get(threadId) ?? 0) !== patchVerBefore;
+  const routeFields = ['agentKind', 'model', 'providerId', 'agentDeviceId'] as const;
+  const routeFieldVer = (field: (typeof routeFields)[number]) =>
+    runtime.sessionModelFieldVersions.get(threadId)?.get(field)?.version ?? 0;
+  const routeVersBefore = {
+    agentKind: routeFieldVer('agentKind'),
+    model: routeFieldVer('model'),
+    providerId: routeFieldVer('providerId'),
+    agentDeviceId: routeFieldVer('agentDeviceId'),
+  };
+  const hostRoutePatched = () =>
+    routeFields.some((field) => routeFieldVer(field) !== routeVersBefore[field]);
   const readAuthoritativeRoute = (): AuthoritativeThreadModelRoute => {
     const currentLive = runtime.sessionModelFieldVersions.get(threadId);
     const currentCachedThread = runtime.aggregator.getCachedThread(threadId);
@@ -379,7 +390,7 @@ async function switchThreadModelLocal(
         };
       }
       if (plan.sameCommittedAcpRoute) {
-        const patched = hostPatched();
+        const patched = hostRoutePatched();
         return {
           deferred: false,
           hostPatchedDuringSwitch: patched,
@@ -437,7 +448,7 @@ async function switchThreadModelLocal(
         },
       };
     }
-    const patched = hostPatched();
+    const patched = hostRoutePatched();
     if (!patched) {
       applyCommittedThreadModelLocally(runtime, threadId, {
         agentKind: plan.targetAgentKind === 'claude-code' ? 'cc' : plan.targetAgentKind,
@@ -517,7 +528,7 @@ async function switchThreadModelLocal(
       },
     };
   }
-  const patched = hostPatched();
+  const patched = hostRoutePatched();
   if (!patched) {
     applyCommittedThreadModelLocally(runtime, threadId, {
       agentKind: plan.targetAgentKind === 'claude-code' ? 'cc' : plan.targetAgentKind,

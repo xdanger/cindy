@@ -211,16 +211,90 @@ describe('useWorkerThreadSession send', () => {
     expect(res).toEqual({
       deferred: true,
       hostPatchedDuringSwitch: true,
-      authoritativeRoute: {
-        model: 'gpt-5',
-        providerId: null,
-        agentDeviceId: null,
-        agentKind: 'codex',
-      },
       kind: 'switch-agent',
       intent: {
         targetAgentKind: 'claude-code',
         model: 'claude-sonnet-4-5',
+        providerId: 'anthropic',
+      },
+    });
+    expect(res?.authoritativeRoute).toBeUndefined();
+  });
+
+  it('builds authoritativeRoute from synchronous host model patch instead of stale render props when clear-intent patch arrives before deferred response', async () => {
+    const refusedWorker: UnifiedThread = {
+      ...workerThread,
+      agentKind: 'cc',
+      model: 'claude-sonnet-5',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+    };
+
+    function RefusedHarness() {
+      latest.current = useWorkerThreadSession({
+        workerThread: refusedWorker,
+        enabled: true,
+        controllerOnline: true,
+      });
+      return null;
+    }
+
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      for (const listener of listeners) {
+        listener({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:sessions:patched',
+            payload: {
+              sessionId: 's-worker',
+              patch: {
+                model: 'claude-opus-5-5',
+                providerId: 'anthropic',
+                agentKind: 'cc',
+                agentSwitchIntent: null,
+              },
+            },
+          },
+        } as NaraRuntimeEvent);
+      }
+      return {
+        deferred: true,
+        hostPatchedDuringSwitch: false,
+        kind: 'switch-agent',
+        intent: {
+          targetAgentKind: 'claude-code',
+          model: 'claude-opus-5-5',
+          providerId: 'anthropic',
+        },
+      };
+    });
+
+    act(() => root.render(<RefusedHarness />));
+
+    let res: Awaited<ReturnType<UseWorkerThreadSessionResult['onSwitchModel']>> | undefined;
+    await act(async () => {
+      res = await latest.current!.onSwitchModel(refusedWorker.id, {
+        targetAgentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+      });
+    });
+
+    expect(latest.current!.modelSwitchIntent).toBeNull();
+    expect(res).toEqual({
+      deferred: true,
+      hostPatchedDuringSwitch: true,
+      authoritativeRoute: {
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+        agentDeviceId: null,
+        agentKind: 'cc',
+      },
+      kind: 'switch-agent',
+      intent: {
+        targetAgentKind: 'claude-code',
+        model: 'claude-opus-5-5',
         providerId: 'anthropic',
       },
     });

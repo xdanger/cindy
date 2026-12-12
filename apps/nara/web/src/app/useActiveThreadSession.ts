@@ -387,9 +387,6 @@ export function useActiveThreadSession({
                 modelIntentRevisionRef.current === startIntentRev
               ) {
                 modelSwitchIntentsByThreadRef.current.set(threadId, intent);
-                if (intent !== null) {
-                  bumpThreadModelIntentRev(threadId);
-                }
                 store.patch({ modelSwitchIntent: intent });
               }
             })
@@ -1193,9 +1190,6 @@ export function useActiveThreadSession({
               modelIntentRevisionRef.current === startIntentRev
             ) {
               modelSwitchIntentsByThreadRef.current.set(thread.id, intent);
-              if (intent !== null) {
-                bumpThreadModelIntentRev(thread.id);
-              }
               store.patch({ modelSwitchIntent: intent });
             }
           })

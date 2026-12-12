@@ -2928,4 +2928,94 @@ describe('ThreadView safety refusal switch-model-and-retry recovery', () => {
     expect(onRetryInputError).not.toHaveBeenCalled();
     expect(findPlainRetryButton()).not.toBeNull();
   });
+
+  it('disarms unverified hostPatchedDuringSwitch when the rendered fallback matches model id on a different provider', async () => {
+    let resolveSwitch: ((res: SwitchThreadModelResult) => void) | null = null;
+    const onSwitchModel = vi.fn(
+      () =>
+        new Promise<SwitchThreadModelResult>((resolve) => {
+          resolveSwitch = resolve;
+        }),
+    );
+    const onRetryInputError = vi.fn(async () => undefined);
+
+    renderView({
+      thread: makeThread({ model: 'gpt-5.4', providerId: 'openai' }),
+      onSwitchModel,
+      onRetryInputError,
+    });
+
+    act(() => {
+      findSwitchPill()?.click();
+    });
+    act(() => {
+      findModelOptionByText('GPT-5.3 Codex')?.click();
+    });
+
+    renderView({
+      thread: makeThread({ model: 'gpt-5.3-codex', providerId: 'openai-alt' }),
+      onSwitchModel,
+      onRetryInputError,
+    });
+
+    act(() => {
+      resolveSwitch?.({
+        deferred: false,
+        hostPatchedDuringSwitch: true,
+        kind: 'set-model',
+        intent: null,
+      });
+    });
+    await flushMicrotasks();
+
+    expect(onRetryInputError).not.toHaveBeenCalled();
+  });
+
+  it('resets an identity-less refusal episode and re-locks Retry when a subsequent refusal has different errorRetryText', async () => {
+    const onSwitchModel = vi.fn(async () => ({
+      deferred: false,
+      kind: 'set-model' as const,
+      intent: null,
+    }));
+    const onRetryInputError = vi.fn(async () => undefined);
+
+    renderView({
+      thread: makeThread({ model: 'gpt-5.4' }),
+      inputProjection: makeSafetyProjection({
+        errorInstanceId: null,
+        errorPersistId: null,
+        recoveryClientId: null,
+        tailRecovery: undefined,
+        errorRetryText: 'First prompt',
+      }),
+      onSwitchModel,
+      onRetryInputError,
+    });
+
+    act(() => {
+      findModelTrigger()?.click();
+    });
+    act(() => {
+      findModelOptionByText('GPT-5.3 Codex')?.click();
+    });
+    await flushMicrotasks();
+    expect(findPlainRetryButton()).not.toBeNull();
+
+    renderView({
+      thread: makeThread({ model: 'gpt-5.3-codex' }),
+      inputProjection: makeSafetyProjection({
+        errorInstanceId: null,
+        errorPersistId: null,
+        recoveryClientId: null,
+        tailRecovery: undefined,
+        errorRetryText: 'Second prompt refused on new model',
+      }),
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+
+    expect(findPlainRetryButton()).toBeNull();
+    expect(findSwitchPill()).not.toBeNull();
+  });
 });

@@ -26,6 +26,7 @@ import {
   ThreadSessionStore,
 } from './threadSessionStore';
 import type {
+  AuthoritativeThreadModelRoute,
   PendingInteractionEntry,
   QueuedInputItem,
   RawMessage,
@@ -35,6 +36,19 @@ import type {
   ThreadModelSwitchIntent,
   UnifiedThread,
 } from './types';
+
+type WorkerModelRouteField = 'model' | 'providerId' | 'agentDeviceId' | 'agentKind';
+
+const WORKER_MODEL_ROUTE_FIELDS: readonly WorkerModelRouteField[] = [
+  'model',
+  'providerId',
+  'agentDeviceId',
+  'agentKind',
+];
+
+function readTrimmedStringOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
 
 export interface UseWorkerThreadSessionResult {
   messages: RawMessage[];
@@ -133,6 +147,10 @@ export function useWorkerThreadSession({
   );
   const modelIntentUpdateRevByThreadRef = useRef<Map<string, number>>(new Map());
   const modelIntentReadRevRef = useRef(0);
+  const hostModelFieldsByThreadRef = useRef<
+    Map<string, Map<WorkerModelRouteField, { rev: number; value: string | null }>>
+  >(new Map());
+  const hostModelPatchRevByThreadRef = useRef<Map<string, number>>(new Map());
   const getWorkerThreadIntentRev = useCallback(
     (targetId: string) => modelIntentUpdateRevByThreadRef.current.get(targetId) ?? 0,
     [],
@@ -142,6 +160,10 @@ export function useWorkerThreadSession({
     modelIntentUpdateRevByThreadRef.current.set(targetId, next);
     return next;
   }, []);
+  const getWorkerModelPatchRev = useCallback(
+    (targetId: string) => hostModelPatchRevByThreadRef.current.get(targetId) ?? 0,
+    [],
+  );
   coveredRef.current = covered;
   const loadSeqRef = useRef(0);
   const prevSubscribedIdRef = useRef<string | null>(null);
@@ -367,6 +389,7 @@ export function useWorkerThreadSession({
     const prevId = prevSubscribedIdRef.current;
     if (prevId && prevId !== threadId) {
       modelSwitchIntentsByThreadRef.current.delete(prevId);
+      hostModelFieldsByThreadRef.current.delete(prevId);
     }
     if (!threadId) {
       if (prevId) {
@@ -394,9 +417,6 @@ export function useWorkerThreadSession({
             modelIntentReadRevRef.current === startIntentReadRev
           ) {
             modelSwitchIntentsByThreadRef.current.set(threadId, intent);
-            if (intent !== null) {
-              bumpWorkerThreadIntentRev(threadId);
-            }
             store.patch({ modelSwitchIntent: intent });
           }
         })
@@ -517,6 +537,7 @@ export function useWorkerThreadSession({
   useEffect(() => {
     return () => {
       clearAwaitingTurnStart();
+      hostModelFieldsByThreadRef.current.clear();
       const last = prevSubscribedIdRef.current;
       if (last) {
         prevSubscribedIdRef.current = null;
@@ -557,6 +578,26 @@ export function useWorkerThreadSession({
       if (event.type !== 'remote-push') return;
       const push = readRemotePush(event.data);
       if (!push) return;
+      if (push.kind === 'session-patched' && push.threadId && push.patch) {
+        const patch = push.patch;
+        const hasModelField = WORKER_MODEL_ROUTE_FIELDS.some(
+          (field) => field in patch && patch[field] !== undefined,
+        );
+        if (hasModelField) {
+          const nextRev = (hostModelPatchRevByThreadRef.current.get(push.threadId) ?? 0) + 1;
+          hostModelPatchRevByThreadRef.current.set(push.threadId, nextRev);
+          let fields = hostModelFieldsByThreadRef.current.get(push.threadId);
+          if (!fields) {
+            fields = new Map();
+            hostModelFieldsByThreadRef.current.set(push.threadId, fields);
+          }
+          for (const field of WORKER_MODEL_ROUTE_FIELDS) {
+            if (field in patch && patch[field] !== undefined) {
+              fields.set(field, { rev: nextRev, value: readTrimmedStringOrNull(patch[field]) });
+            }
+          }
+        }
+      }
       store.applyRemotePush(push, {
           bumpInteractionLiveRev: true,
           bumpInputProjectionLiveRev: true,
@@ -751,6 +792,7 @@ export function useWorkerThreadSession({
   const onSwitchModel = useCallback(
     async (targetThreadId: string, payload: SwitchThreadModelPayload) => {
       const isActiveAtStart = store.getTargetThreadId() === targetThreadId;
+      const startModelPatchRev = getWorkerModelPatchRev(targetThreadId);
       const startThreadIntentRev = bumpWorkerThreadIntentRev(targetThreadId);
       if (isActiveAtStart) {
         modelIntentReadRevRef.current += 1;
@@ -775,6 +817,41 @@ export function useWorkerThreadSession({
         }
       }
       const latestThread = threadRef.current?.id === targetThreadId ? threadRef.current : null;
+      const localModelPatchChanged = getWorkerModelPatchRev(targetThreadId) !== startModelPatchRev;
+      const patchedFields = hostModelFieldsByThreadRef.current.get(targetThreadId);
+      const readPatchedField = (
+        field: WorkerModelRouteField,
+      ): { present: boolean; value: string | null } => {
+        const entry = patchedFields?.get(field);
+        if (entry && entry.rev > startModelPatchRev) {
+          return { present: true, value: entry.value };
+        }
+        return { present: false, value: null };
+      };
+      const readPatchedAuthoritativeRoute = (): AuthoritativeThreadModelRoute => {
+        const readRouteField = (field: WorkerModelRouteField): string | null => {
+          const patched = readPatchedField(field);
+          if (patched.present) return patched.value;
+          if (res.authoritativeRoute && res.authoritativeRoute[field] !== undefined) {
+            return res.authoritativeRoute[field] ?? null;
+          }
+          return latestThread?.[field] ?? null;
+        };
+        return {
+          model: readRouteField('model'),
+          providerId: readRouteField('providerId'),
+          agentDeviceId: readRouteField('agentDeviceId'),
+          agentKind: readRouteField('agentKind'),
+        };
+      };
+      const resolveFallbackAgentDeviceId = (): string | null => {
+        const patchedDevice = readPatchedField('agentDeviceId');
+        if (patchedDevice.present) return patchedDevice.value;
+        if (res.authoritativeRoute?.agentDeviceId !== undefined) {
+          return res.authoritativeRoute.agentDeviceId ?? null;
+        }
+        return latestThread?.agentDeviceId ?? null;
+      };
       const isModelOrAgentSwitch = res.kind === 'set-model' || res.kind === 'switch-agent';
       if (isModelOrAgentSwitch && newerIntentForTarget) {
         const latestIntent =
@@ -795,19 +872,14 @@ export function useWorkerThreadSession({
               agentDeviceId:
                 latestIntent.agentDeviceId !== undefined
                   ? latestIntent.agentDeviceId
-                  : (latestThread?.agentDeviceId ?? null),
+                  : resolveFallbackAgentDeviceId(),
               agentKind: latestIntent.targetAgentKind,
             },
           };
         }
         if (res.deferred) {
-          const authoritativeRoute = latestThread
-            ? {
-                model: latestThread.model ?? null,
-                providerId: latestThread.providerId ?? null,
-                agentDeviceId: latestThread.agentDeviceId ?? null,
-                agentKind: latestThread.agentKind ?? null,
-              }
+          const authoritativeRoute = localModelPatchChanged
+            ? readPatchedAuthoritativeRoute()
             : res.authoritativeRoute;
           return {
             ...res,
@@ -826,15 +898,23 @@ export function useWorkerThreadSession({
               agentDeviceId:
                 res.intent.agentDeviceId !== undefined
                   ? res.intent.agentDeviceId
-                  : (latestThread?.agentDeviceId ?? null),
+                  : resolveFallbackAgentDeviceId(),
               agentKind: res.intent.targetAgentKind,
             },
           };
         }
+        return res;
+      }
+      if (isModelOrAgentSwitch && localModelPatchChanged) {
+        return {
+          ...res,
+          hostPatchedDuringSwitch: true,
+          authoritativeRoute: readPatchedAuthoritativeRoute(),
+        };
       }
       return res;
     },
-    [bumpWorkerThreadIntentRev, getWorkerThreadIntentRev, store],
+    [bumpWorkerThreadIntentRev, getWorkerModelPatchRev, getWorkerThreadIntentRev, store],
   );
 
   const snapshotMatchesThread = Boolean(threadId && snapshot.threadId === threadId);

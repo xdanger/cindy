@@ -163,6 +163,9 @@ function liveInstanceIdForProjection(projection: ThreadInputProjection | null): 
   if (projection.errorInstanceId) return projection.errorInstanceId;
   if (projection.tailRecovery?.id) return `tail-recovery:${projection.tailRecovery.id}`;
   if (projection.recoveryClientId) return `recovery-client:${projection.recoveryClientId}`;
+  if (!projection.errorPersistId && projection.errorRetryText) {
+    return `retry-text:${projection.errorRetryText}`;
+  }
   return null;
 }
 
@@ -180,6 +183,9 @@ function syntheticRecoveryIdsForProjection(
   if (projection.tailRecovery?.targetClientId) {
     ids.push(`recovery-client:${projection.tailRecovery.targetClientId}`);
   }
+  if (projection.errorRetryText) {
+    ids.push(`retry-text:${projection.errorRetryText}`);
+  }
   return ids;
 }
 
@@ -192,12 +198,13 @@ function upgradeSyntheticEpisodeIdentity(
     return prev;
   }
   const nextLiveId = liveInstanceIdForProjection(projection);
-  if (!nextLiveId || prev.liveInstanceId === nextLiveId) {
+  if (prev.liveInstanceId === nextLiveId) {
     return prev;
   }
   const isPrevSynthetic =
     prev.liveInstanceId.startsWith('tail-recovery:') ||
-    prev.liveInstanceId.startsWith('recovery-client:');
+    prev.liveInstanceId.startsWith('recovery-client:') ||
+    prev.liveInstanceId.startsWith('retry-text:');
   if (!isPrevSynthetic) {
     return prev;
   }
@@ -210,6 +217,11 @@ function upgradeSyntheticEpisodeIdentity(
     prev.persistedMessageId !== projection.errorPersistId
   ) {
     return prev;
+  }
+  if (!nextLiveId) {
+    return projection.errorPersistId
+      ? { ...prev, liveInstanceId: null, persistedMessageId: projection.errorPersistId }
+      : prev;
   }
   return { ...prev, liveInstanceId: nextLiveId };
 }
@@ -282,6 +294,46 @@ function intentRouteSignature(
     normalizeRouteAgentKind(intent.targetAgentKind) ?? '',
     intent.preparation ?? '',
   ].join('\u0000');
+}
+
+function effectiveFallbackRoute(
+  thread: UnifiedThread,
+  intent: ThreadModelSwitchIntent | null,
+): AuthoritativeThreadModelRoute {
+  if (intent && intent.preparation !== 'failed') {
+    return {
+      model: intent.model,
+      providerId: intent.providerId ?? null,
+      agentDeviceId:
+        intent.agentDeviceId !== undefined
+          ? intent.agentDeviceId
+          : (thread.agentDeviceId ?? null),
+      agentKind: intent.targetAgentKind,
+    };
+  }
+  return {
+    model: thread.model ?? null,
+    providerId: thread.providerId ?? null,
+    agentDeviceId: thread.agentDeviceId ?? null,
+    agentKind: thread.agentKind ?? null,
+  };
+}
+
+function unconfirmedSwitchMatchesFallback(
+  switched: NonNullable<SafetyRefusalEpisodeState['switchedModel']>,
+  switchedCanonical: string,
+  fallbackCanonical: string | null,
+  thread: UnifiedThread,
+  intent: ThreadModelSwitchIntent | null,
+): boolean {
+  if (fallbackCanonical !== switchedCanonical) return false;
+  const baseline = switchedModelBaselines.get(switched);
+  if (!baseline?.selectedRoute) return true;
+  return authoritativeRouteMatchesSelected(
+    effectiveFallbackRoute(thread, intent),
+    baseline.selectedRoute,
+    thread.executorId,
+  );
 }
 
 function hasConflictingPostSwitchUpdate(
@@ -707,7 +759,13 @@ export function useSafetyRefusalRecovery({
     ((failedIntentCanonical !== null && baseSwitchedCanonical === failedIntentCanonical) ||
       (hostPatchedUnconfirmedSwitches.has(baseSwitched) &&
         fallbackCanonicalModel !== null &&
-        baseSwitchedCanonical !== fallbackCanonicalModel) ||
+        !unconfirmedSwitchMatchesFallback(
+          baseSwitched,
+          baseSwitchedCanonical,
+          fallbackCanonicalModel,
+          activeThread,
+          modelSwitchIntent,
+        )) ||
       hasConflictingPostSwitchUpdate(
         baseSwitched,
         baseSwitchedCanonical,
@@ -967,25 +1025,39 @@ export function useSafetyRefusalRecovery({
       });
       return;
     }
-    if (fallbackCanonicalModel === switchedCanonical) {
-      const wasUnconfirmed = hostPatchedUnconfirmedSwitches.delete(switched);
-      confirmedSwitchedModels.add(switched);
-      if (wasUnconfirmed) {
+    if (hostPatchedUnconfirmedSwitches.has(switched)) {
+      if (
+        unconfirmedSwitchMatchesFallback(
+          switched,
+          switchedCanonical,
+          fallbackCanonicalModel,
+          activeThread,
+          modelSwitchIntent,
+        )
+      ) {
+        hostPatchedUnconfirmedSwitches.delete(switched);
+        confirmedSwitchedModels.add(switched);
         setSwitchSettledSeq((seq) => seq + 1);
+        return;
+      }
+      if (fallbackCanonicalModel !== null) {
+        hostPatchedUnconfirmedSwitches.delete(switched);
+        armedSelectionReadyRef.current = false;
+        armedPickerWasClosedRef.current = false;
+        armedRetryTextRef.current = null;
+        armedErrorTextRef.current = null;
+        updateEpisode((prev) => {
+          if (!prev || prev.switchedModel !== switched) return prev;
+          const disarmed = disarmSafetyRefusalAutoRetry(prev);
+          return disarmed && disarmed.switchedModel !== null
+            ? { ...disarmed, switchedModel: null }
+            : disarmed;
+        });
       }
       return;
     }
-    if (hostPatchedUnconfirmedSwitches.has(switched) && fallbackCanonicalModel !== null) {
-      hostPatchedUnconfirmedSwitches.delete(switched);
-      armedSelectionReadyRef.current = false;
-      armedPickerWasClosedRef.current = false;
-      updateEpisode((prev) => {
-        if (!prev || prev.switchedModel !== switched) return prev;
-        const disarmed = disarmSafetyRefusalAutoRetry(prev);
-        return disarmed && disarmed.switchedModel !== null
-          ? { ...disarmed, switchedModel: null }
-          : disarmed;
-      });
+    if (fallbackCanonicalModel === switchedCanonical) {
+      confirmedSwitchedModels.add(switched);
       return;
     }
     if (confirmedSwitchedModels.has(switched) && fallbackCanonicalModel !== null) {
@@ -1241,7 +1313,16 @@ export function useSafetyRefusalRecovery({
       return false;
     }
     if (hostPatchedUnconfirmedSwitches.has(currentEpisode.switchedModel)) {
-      if (fallbackCanonicalModelRef.current !== latestCanonical) {
+      if (
+        !latestCanonical ||
+        !unconfirmedSwitchMatchesFallback(
+          currentEpisode.switchedModel,
+          latestCanonical,
+          fallbackCanonicalModelRef.current,
+          activeThreadRef.current,
+          modelSwitchIntentRef.current,
+        )
+      ) {
         return false;
       }
       hostPatchedUnconfirmedSwitches.delete(currentEpisode.switchedModel);
