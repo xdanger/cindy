@@ -442,10 +442,20 @@ async function resolveWorktreePlan(
   if (!detected.isGitRepo) {
     return { fallbackToBaseDir: true };
   }
-  const baseRepo =
-    asNonEmptyString(worktree.baseRepo) ??
-    asNonEmptyString(detected.repoRoot) ??
-    asNonEmptyString(detected.baseRepo);
+  const detectedBaseRepo =
+    asNonEmptyString(detected.repoRoot) ?? asNonEmptyString(detected.baseRepo);
+  const requestedBaseRepo = asNonEmptyString(worktree.baseRepo);
+  if (
+    detectedBaseRepo &&
+    requestedBaseRepo &&
+    !workingDirEquals(detectedBaseRepo, requestedBaseRepo)
+  ) {
+    throwIpcError(
+      'PRECONDITION_FAILED',
+      '[WORKTREE_UNAVAILABLE] Worktree base repository does not match detected repository',
+    );
+  }
+  const baseRepo = detectedBaseRepo ?? requestedBaseRepo;
   if (!baseRepo) {
     throwIpcError('PRECONDITION_FAILED', '[WORKTREE_UNAVAILABLE] Repository root unavailable');
   }
@@ -552,6 +562,12 @@ export async function runSessionCreateAndEnqueue(
             existingWorktreeProvisioning = true;
           } else if (provisioningStatus === 'failed') {
             if (!alreadyAccepted) {
+              if (!existingSessionMatchesWorktreeDir(existing, existingRequest.worktree.workingDir)) {
+                throwIpcError(
+                  'PRECONDITION_FAILED',
+                  '[WORKTREE_UNAVAILABLE] Worktree directory does not match existing session',
+                );
+              }
               if (!ports.retryWorktreeProvisioning) {
                 throwIpcError(
                   'PRECONDITION_FAILED',

@@ -1070,6 +1070,48 @@ describe('handoffProvisioning', () => {
         reconcileExistingRegistration: true,
       }),
     ).rejects.toThrow('SQLITE_BUSY');
+    expect(h.locks.get('s-reconcile-guard')).toBe(true);
+    expect(h.service.getSnapshot('s-reconcile-guard')).toMatchObject({ status: 'failed' });
+
+    shouldThrowBind = false;
+    await expect(h.service.retryProvisioning('s-reconcile-guard')).resolves.toMatchObject({ ok: true });
     expect(h.locks.get('s-reconcile-guard')).toBe(false);
+    expect(h.boundWorktrees.get('s-reconcile-guard')?.path).toBe(registered.path);
+  });
+
+  it('preserves host admission fence when background guard rejects after owner token expires', async () => {
+    let owner = 'owner-a';
+    const tokens = { 'owner-a': {}, 'owner-b': {} };
+    const token = () => (owner === 'owner-a' ? tokens['owner-a'] : tokens['owner-b']);
+    const gate = deferred<PrepareHandoffWorktreeResult>();
+    const registeredMeta = makeMeta('s-host-race');
+    const h = await createHarness({
+      getOwnerScopeKey: () => owner,
+      captureOwnerToken: token,
+      isOwnerTokenCurrent: (value) => value === token(),
+      getRegisteredWorktree: () => registeredMeta,
+      isQueueBusy: async () => true,
+      createWorktree: () => gate.promise,
+    });
+    const assertCurrent = () => {
+      if (owner !== 'owner-a') throw new Error('HANDOVER_UNVERIFIED');
+    };
+    await h.service.beginProvisioning({
+      sessionId: 's-host-race',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+      fastWaitMs: 0,
+      assertCurrent,
+    });
+    owner = 'owner-b';
+    gate.resolve({ ok: true, sessionId: 's-host-race', meta: registeredMeta });
+    await h.service.whenIdle('s-host-race');
+
+    owner = 'owner-a';
+    await h.service.reconcileForCurrentOwner();
+    expect(h.boundWorktrees.has('s-host-race')).toBe(false);
+
+    await h.service.reconcileForCurrentOwner(assertCurrent);
+    expect(h.boundWorktrees.get('s-host-race')?.path).toBe(registeredMeta.path);
   });
 });

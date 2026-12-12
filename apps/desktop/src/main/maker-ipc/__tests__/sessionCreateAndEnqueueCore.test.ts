@@ -1097,6 +1097,59 @@ describe('runSessionCreateAndEnqueue', () => {
     await expect(dispatchPorts.retryWorktreeProvisioning?.('session-atomic-1')).resolves.toEqual({ ok: true });
     expect(reconcileMock).toHaveBeenCalledWith(assertOwner);
     expect(retryProvisioningMock).toHaveBeenCalledWith('session-atomic-1', assertOwner, { waitForCompletion: false });
+
+    const staleBaseRepoPorts = makePorts({
+      getExistingSession: vi.fn(async () => ({
+        id: 'session-atomic-1',
+        status: 'active',
+        agentKind: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        workingDir: '/workspace/repo',
+        projectDir: '/workspace/repo',
+        worktreePath: null,
+      })),
+      hasAcceptedInput: vi.fn(async () => false),
+      getWorktreeProvisioningStatus: vi.fn(() => null),
+      detectWorktreeCwd: vi.fn(async () => ({ isGitRepo: true, repoRoot: '/workspace/new-repo', defaultBranch: 'main' })),
+      beginWorktreeProvisioning: vi.fn(async () => ({ state: 'provisioning' as const })),
+    });
+    await expect(
+      runSessionCreateAndEnqueue(
+        baseRequest({
+          worktree: {
+            workingDir: '/workspace/repo',
+            baseRepo: '/workspace/old-repo',
+            recoveryKey: 'rec-stale-base',
+          },
+        }),
+        staleBaseRepoPorts,
+      ),
+    ).rejects.toThrow('[WORKTREE_UNAVAILABLE] Worktree base repository does not match detected repository');
+
+    const failedMovedRetry = vi.fn(async () => ({ ok: true as const }));
+    const failedMovedPorts = makePorts({
+      getExistingSession: vi.fn(async () => ({
+        id: 'session-atomic-1',
+        status: 'active',
+        agentKind: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        workingDir: '/workspace/other-repo',
+        projectDir: '/workspace/other-repo',
+        worktreePath: null,
+      })),
+      hasAcceptedInput: vi.fn(async () => false),
+      getWorktreeProvisioningStatus: vi.fn(() => 'failed' as const),
+      retryWorktreeProvisioning: failedMovedRetry,
+    });
+    await expect(
+      runSessionCreateAndEnqueue(
+        baseRequest({
+          worktree: { workingDir: '/workspace/repo', recoveryKey: 'rec-failed-moved' },
+        }),
+        failedMovedPorts,
+      ),
+    ).rejects.toThrow('[WORKTREE_UNAVAILABLE] Worktree directory does not match existing session');
+    expect(failedMovedRetry).not.toHaveBeenCalled();
   });
 });
 

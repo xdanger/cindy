@@ -512,15 +512,16 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       } catch (error) {
         if (!swallowGuardRejection) throw error;
         if (activeAttempts.get(entry.sessionId) === attempt) {
-          activeAttempts.delete(entry.sessionId);
           if (!ports.isOwnerTokenCurrent(attempt.ownerToken)) {
             yieldActiveAttempts();
           } else if (attempt.assertCurrent) {
+            activeAttempts.delete(entry.sessionId);
             entries.delete(entry.sessionId);
             foreignEntries.set(entry.sessionId, entry);
             if (trackAdmissionFence) needsAdmission.add(entry);
             if (attempt.ownerToken) reconciledOwners.delete(attempt.ownerToken);
           } else {
+            activeAttempts.delete(entry.sessionId);
             entry.status = 'failed';
             delete entry.stage;
             entry.error = sanitizeProvisioningError(
@@ -591,6 +592,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           ports.setProvisioningLock(input.sessionId, true);
           let bindError: unknown = null;
           let bindFailed = false;
+          let keepBlockedLock = false;
           try {
             try {
               await ports.bindWorktreeToSession(
@@ -602,13 +604,39 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
               input.assertCurrent?.();
               bindError = err;
               bindFailed = true;
+              const failedOwnerScopeKey = ports.getOwnerScopeKey();
+              if (
+                failedOwnerScopeKey &&
+                (!ownerToken || ports.isOwnerTokenCurrent(ownerToken)) &&
+                !entries.has(input.sessionId)
+              ) {
+                const failedEntry: PersistedProvisioningEntry = {
+                  sessionId: input.sessionId,
+                  baseRepo: input.baseRepo,
+                  workingDir: input.workingDir,
+                  ...(input.dispatcherSessionId ? { dispatcherSessionId: input.dispatcherSessionId } : {}),
+                  ...(input.sourceRef ? { sourceRef: input.sourceRef } : {}),
+                  ...(candidate.name ? { name: candidate.name } : {}),
+                  status: 'failed',
+                  startedAt: now(),
+                  error: sanitizeProvisioningError(
+                    err instanceof Error ? err.message : String(err),
+                  ),
+                  ownerScopeKey: failedOwnerScopeKey,
+                };
+                entries.set(input.sessionId, failedEntry);
+                foreignEntries.delete(input.sessionId);
+                persistToDisk();
+                emitChange(input.sessionId, toSnapshot(failedEntry));
+                keepBlockedLock = true;
+              }
             }
             if (!bindFailed) {
               input.assertCurrent?.();
               ports.updateQueuedWorkingDir?.(input.sessionId, candidate.path);
             }
           } finally {
-            if (!ownerToken || ports.isOwnerTokenCurrent(ownerToken)) {
+            if (!keepBlockedLock && (!ownerToken || ports.isOwnerTokenCurrent(ownerToken))) {
               ports.setProvisioningLock(input.sessionId, false);
             }
           }
