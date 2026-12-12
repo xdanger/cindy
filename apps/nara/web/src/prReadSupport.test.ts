@@ -680,4 +680,57 @@ describe('prewarmPrRefsForDevice and getThreadPrStatus', () => {
     expect(await offlineWarm).toBe(false);
     expect(runtime.prewarmedPrRefs.size).toBe(0);
   });
+
+  it('chunks status reads into batches of 10 and applies skipStatusFor before chunking', async () => {
+    const refs = Array.from({ length: 23 }, (_, i) => makeRef('s1', i + 1));
+    const batchSizes: number[] = [];
+    const { runtime } = makeRuntime({
+      invoke: async (_deviceId, channel, args) => {
+        if (channel === 'git-context:pr-refs:list') return refs;
+        if (channel === 'git-context:pr-status') {
+          const req = (args?.[0] ?? {}) as { queries: Array<{ prNumber: number }> };
+          batchSizes.push(req.queries.length);
+          return req.queries.slice(0, 10).map((q) => makeOkStatus(q.prNumber));
+        }
+        return [];
+      },
+    });
+
+    const full = await getThreadPrStatus(runtime, 'dev-1::s1');
+    expect(batchSizes).toEqual([10, 10, 3]);
+    expect(full).toHaveLength(23);
+    expect(full.every((item) => item.status?.ok === true)).toBe(true);
+
+    batchSizes.length = 0;
+    const skip = Array.from({ length: 18 }, (_, i) => `github:github.com/acme/app#${i + 1}`);
+    const partial = await getThreadPrStatus(runtime, 'dev-1::s1', skip);
+    expect(batchSizes).toEqual([5]);
+    expect(partial).toHaveLength(23);
+    expect(partial.filter((item) => item.status?.ok === true)).toHaveLength(5);
+  });
+
+  it('isolates a failed status batch so remaining batches still succeed', async () => {
+    const refs = Array.from({ length: 23 }, (_, i) => makeRef('s1', i + 1));
+    let callIdx = 0;
+    const { runtime } = makeRuntime({
+      invoke: async (_deviceId, channel, args) => {
+        if (channel === 'git-context:pr-refs:list') return refs;
+        if (channel === 'git-context:pr-status') {
+          callIdx += 1;
+          if (callIdx === 2) throw new Error('[INVOKE_TIMEOUT] timed out');
+          const req = (args?.[0] ?? {}) as { queries: Array<{ prNumber: number }> };
+          return req.queries.slice(0, 10).map((q) => makeOkStatus(q.prNumber));
+        }
+        return [];
+      },
+    });
+
+    const entries = await getThreadPrStatus(runtime, 'dev-1::s1');
+    expect(callIdx).toBe(3);
+    expect(entries).toHaveLength(23);
+    expect(entries.filter((item) => item.status?.ok === true)).toHaveLength(13);
+    expect(
+      entries.filter((item) => item.status && !item.status.ok && item.status.reason === 'fetch-failed'),
+    ).toHaveLength(10);
+  });
 });

@@ -290,12 +290,38 @@ export function useTurnChangeSets({
     const off = api.subscribeEvents((event) => {
       if (cancelled || event.type !== 'remote-push') return;
       const push = readRemotePush(event.data);
-      if (
-        !push ||
-        push.kind !== 'turn-change-set-updated' ||
-        push.deviceId !== deviceId ||
-        push.sessionId !== sessionId
-      ) {
+      if (!push || push.deviceId !== deviceId || push.sessionId !== sessionId) {
+        return;
+      }
+      if (push.kind === 'session-patched' && push.hasClearedAt) {
+        initialPushes.clear();
+        activeFetchPushes?.clear();
+        lastCommittedById.clear();
+        const keysToBump = new Set<string>();
+        for (const key of inFlightDetailRef.current.keys()) {
+          if (key.startsWith(`${scopeKey}\u0000`)) {
+            keysToBump.add(key);
+            inFlightDetailRef.current.delete(key);
+          }
+        }
+        for (const key of detailGenRef.current.keys()) {
+          if (key.startsWith(`${scopeKey}\u0000`)) {
+            keysToBump.add(key);
+          }
+        }
+        for (const key of keysToBump) {
+          detailGenRef.current.set(key, (detailGenRef.current.get(key) ?? 0) + 1);
+        }
+        setLoadingDetailById({});
+        setState({ scopeKey, summaries: [], detailsById: {}, detailErrorById: {} });
+        recoverListRef.current?.();
+        return;
+      }
+      if (push.kind === 'messages-deleted') {
+        recoverListRef.current?.();
+        return;
+      }
+      if (push.kind !== 'turn-change-set-updated') {
         return;
       }
       const nextSummary = parseTurnChangeSetSummary(push.summary);

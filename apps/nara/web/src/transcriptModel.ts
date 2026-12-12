@@ -21,6 +21,8 @@ export {
 } from './transcript/systemCards';
 export {
   collectGeneratedFilesByTurn,
+  collectThreadGeneratedFiles,
+  collectTrimmedPrefixGeneratedFiles,
   generatedFilesEqual,
   placeTurnChangeSets,
   type GeneratedFileEntry,

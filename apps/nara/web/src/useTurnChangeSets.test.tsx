@@ -411,4 +411,65 @@ describe('useTurnChangeSets', () => {
 
     expect(latestController!.detailsById['cs-1']?.additions).toBe(42);
   });
+
+  it('invalidates in-flight detail requests when session history is cleared', async () => {
+    let resolveDetail!: (value: unknown) => void;
+    mocks.gitReviewRemoteOp
+      .mockResolvedValueOnce({
+        ok: true,
+        result: [makeSummary('cs-1', 100)],
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveDetail = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        result: [],
+      });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    activeContainer = container;
+    activeRoot = createRoot(container);
+    act(() => activeRoot!.render(<Harness />));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toBe('cs-1');
+
+    let detailPromise!: Promise<unknown>;
+    act(() => {
+      detailPromise = latestController!.loadDetail('cs-1');
+    });
+    expect(latestController!.loadingDetailById['cs-1']).toBe(true);
+
+    await act(async () => {
+      mocks.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:patched',
+          payload: {
+            sessionId: 'sess-1',
+            patch: { clearedAt: 500 },
+          },
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toBe('');
+    expect(latestController!.loadingDetailById['cs-1']).toBeUndefined();
+
+    await act(async () => {
+      resolveDetail({ ok: true, result: [{ ...makeSummary('cs-1', 100), diffs: [] }] });
+      await detailPromise;
+      await Promise.resolve();
+    });
+    expect(latestController!.detailsById['cs-1']).toBeUndefined();
+  });
 });

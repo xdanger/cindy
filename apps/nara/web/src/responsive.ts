@@ -16,6 +16,12 @@ export const SIDEBAR_MIN_WIDTH = 220;
 export const SIDEBAR_MAX_WIDTH = 420;
 const SIDEBAR_WIDTH_STORAGE_KEY = 'nara_sidebar_width';
 
+export const RIGHT_SIDEBAR_DEFAULT_WIDTH = 300;
+export const RIGHT_SIDEBAR_MIN_WIDTH = 240;
+export const RIGHT_SIDEBAR_MAX_WIDTH = 480;
+export const RIGHT_SIDEBAR_MIN_CHAT_WIDTH = 360;
+export const RIGHT_SIDEBAR_WIDTH_STORAGE_KEY = 'nara_right_sidebar_width';
+
 export function isMobileViewportWidth(width: number): boolean {
   return Number.isFinite(width) && width <= MOBILE_BREAKPOINT_PX;
 }
@@ -23,6 +29,14 @@ export function isMobileViewportWidth(width: number): boolean {
 export function clampSidebarWidth(width: number): number {
   if (!Number.isFinite(width)) return SIDEBAR_DEFAULT_WIDTH;
   return Math.round(Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width)));
+}
+
+export function clampRightSidebarWidth(width: number, maxWidth = RIGHT_SIDEBAR_MAX_WIDTH): number {
+  const effectiveMax = Number.isFinite(maxWidth)
+    ? Math.max(RIGHT_SIDEBAR_MIN_WIDTH, Math.min(RIGHT_SIDEBAR_MAX_WIDTH, maxWidth))
+    : RIGHT_SIDEBAR_MAX_WIDTH;
+  if (!Number.isFinite(width)) return Math.min(RIGHT_SIDEBAR_DEFAULT_WIDTH, effectiveMax);
+  return Math.round(Math.min(effectiveMax, Math.max(RIGHT_SIDEBAR_MIN_WIDTH, width)));
 }
 
 export function computeNextSidebarWidthForKey(
@@ -48,6 +62,31 @@ export function computeNextSidebarWidthForKey(
   }
 }
 
+export function computeNextRightSidebarWidthForKey(
+  currentWidth: number,
+  key: string,
+  shiftKey = false,
+  maxWidth = RIGHT_SIDEBAR_MAX_WIDTH,
+): number | null {
+  const step = shiftKey ? 32 : 16;
+  const displayedWidth = clampRightSidebarWidth(currentWidth, maxWidth);
+  switch (key) {
+    case 'ArrowLeft':
+      return clampRightSidebarWidth(displayedWidth + step, maxWidth);
+    case 'ArrowRight':
+      return clampRightSidebarWidth(displayedWidth - step, maxWidth);
+    case 'Home':
+      return RIGHT_SIDEBAR_MIN_WIDTH;
+    case 'End':
+      return clampRightSidebarWidth(RIGHT_SIDEBAR_MAX_WIDTH, maxWidth);
+    case 'Enter':
+    case '0':
+      return clampRightSidebarWidth(RIGHT_SIDEBAR_DEFAULT_WIDTH, maxWidth);
+    default:
+      return null;
+  }
+}
+
 export function loadSidebarWidth(): number {
   if (typeof window === 'undefined') return SIDEBAR_DEFAULT_WIDTH;
   try {
@@ -66,6 +105,32 @@ export function saveSidebarWidth(width: number): void {
     window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(clampSidebarWidth(width)));
   } catch {
     // Ignore storage quota errors
+  }
+}
+
+export function loadRightSidebarWidth(): number {
+  if (typeof window === 'undefined') return RIGHT_SIDEBAR_DEFAULT_WIDTH;
+  try {
+    const raw = window.localStorage.getItem(RIGHT_SIDEBAR_WIDTH_STORAGE_KEY);
+    if (!raw) return RIGHT_SIDEBAR_DEFAULT_WIDTH;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed)
+      ? clampRightSidebarWidth(parsed)
+      : RIGHT_SIDEBAR_DEFAULT_WIDTH;
+  } catch {
+    return RIGHT_SIDEBAR_DEFAULT_WIDTH;
+  }
+}
+
+export function saveRightSidebarWidth(width: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      RIGHT_SIDEBAR_WIDTH_STORAGE_KEY,
+      String(clampRightSidebarWidth(width)),
+    );
+  } catch {
+    return;
   }
 }
 

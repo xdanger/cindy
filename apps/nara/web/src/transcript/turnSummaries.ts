@@ -28,11 +28,15 @@ export interface GeneratedFileEntry {
   category: NaraAttachmentCategory;
 }
 
-type ArtifactOp = { kind: 'create'; path: string } | { kind: 'delete'; path: string };
+type ArtifactOp =
+  | { kind: 'create'; path: string }
+  | { kind: 'delete'; path: string; moveTo?: string };
 
 interface ExtractedMessageArtifacts {
+  msg: RawMessage;
   msgKey: string;
   msgClientId?: string;
+  isTurnBoundary: boolean;
   ops: readonly ArtifactOp[];
   sources: readonly string[];
 }
@@ -239,7 +243,17 @@ function extractToolArtifactsForMessage(
       for (const change of desc.changes) {
         if ((change.action === 'delete' || change.action === 'move') && change.path) {
           const normalized = normalizeCandidatePath(change.path);
-          if (normalized) ops.push({ kind: 'delete', path: normalized });
+          if (normalized) {
+            const moveTo =
+              change.action === 'move' && change.movePath
+                ? normalizeCandidatePath(change.movePath)
+                : null;
+            ops.push(
+              moveTo
+                ? { kind: 'delete', path: normalized, moveTo }
+                : { kind: 'delete', path: normalized },
+            );
+          }
         }
       }
     }
@@ -352,8 +366,10 @@ function getExtractedMessageArtifacts(
         : undefined;
     const { ops, sources } = extractToolArtifactsForMessage(item.msg, item.calls, resolvedResults);
     return {
+      msg: item.msg,
       msgKey,
       ...(msgClientId ? { msgClientId } : {}),
+      isTurnBoundary: isUserTurnBoundaryMessage(item.msg),
       ops,
       sources,
     };
@@ -495,6 +511,218 @@ export function collectGeneratedFilesByTurn(
     }
   }
   return placed;
+}
+
+function normalizePathSlashes(value: string): string {
+  return value.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+}
+
+function collapseDotSegments(pathValue: string): string {
+  const winMatch = /^([A-Za-z]:)\//.exec(pathValue);
+  if (winMatch) {
+    const prefix = `${winMatch[1]}/`;
+    const stack: string[] = [];
+    for (const part of pathValue.slice(prefix.length).split('/')) {
+      if (!part || part === '.') continue;
+      if (part === '..') {
+        if (stack.length > 0) stack.pop();
+        continue;
+      }
+      stack.push(part);
+    }
+    return `${prefix}${stack.join('/')}`;
+  }
+  if (pathValue.startsWith('/')) {
+    const stack: string[] = [];
+    for (const part of pathValue.slice(1).split('/')) {
+      if (!part || part === '.') continue;
+      if (part === '..') {
+        if (stack.length > 0) stack.pop();
+        continue;
+      }
+      stack.push(part);
+    }
+    return `/${stack.join('/')}`;
+  }
+  if (pathValue === '~' || pathValue.startsWith('~/')) {
+    const stack: string[] = [];
+    for (const part of pathValue.slice(2).split('/')) {
+      if (!part || part === '.') continue;
+      if (part === '..') {
+        if (stack.length > 0) stack.pop();
+        continue;
+      }
+      stack.push(part);
+    }
+    return stack.length > 0 ? `~/${stack.join('/')}` : '~';
+  }
+  const stack: string[] = [];
+  for (const part of pathValue.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (stack.length > 0 && stack[stack.length - 1] !== '..') {
+        stack.pop();
+      } else {
+        stack.push('..');
+      }
+      continue;
+    }
+    stack.push(part);
+  }
+  return stack.join('/');
+}
+
+function isStandaloneThreadPath(value: string): boolean {
+  return (
+    value.startsWith('/') ||
+    value === '~' ||
+    value.startsWith('~/') ||
+    /^[A-Za-z]:\//.test(value)
+  );
+}
+
+export function resolveThreadFilePath(
+  baseDir: string | null | undefined,
+  filePath: string,
+): string {
+  const cleanBase = baseDir
+    ? collapseDotSegments(normalizePathSlashes(baseDir.trim())).replace(/\/+$/, '')
+    : '';
+  let normalized = normalizePathSlashes(filePath.trim());
+  if (!normalized) return '';
+  if (cleanBase && /^[A-Za-z]:\//.test(cleanBase)) {
+    const msys = /^\/([A-Za-z])\/(.*)$/.exec(normalized);
+    if (msys) {
+      normalized = `${msys[1]!.toUpperCase()}:/${msys[2]!}`;
+    }
+  }
+  if (isStandaloneThreadPath(normalized)) {
+    return collapseDotSegments(normalized);
+  }
+  if (!cleanBase) {
+    return collapseDotSegments(normalized);
+  }
+  return collapseDotSegments(`${cleanBase}/${normalized.replace(/^\/+/, '')}`);
+}
+
+const HOME_DIR_FROM_BASE_RE = /^(\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\/Users\/[^/]+)/i;
+
+function inferHomeDirFromBase(baseDir: string | null | undefined): string | null {
+  if (!baseDir) return null;
+  const normalized = collapseDotSegments(normalizePathSlashes(baseDir.trim()));
+  const match = HOME_DIR_FROM_BASE_RE.exec(normalized);
+  return match?.[1] ?? null;
+}
+
+export function canonicalThreadFileKey(
+  resolvedPath: string,
+  baseDir?: string | null,
+): string {
+  let normalized = collapseDotSegments(normalizePathSlashes(resolvedPath.trim()));
+  if (normalized === '~' || normalized.startsWith('~/')) {
+    const homeDir = inferHomeDirFromBase(baseDir);
+    if (homeDir) {
+      normalized =
+        normalized === '~'
+          ? homeDir
+          : collapseDotSegments(`${homeDir}/${normalized.slice(2)}`);
+    }
+  }
+  const clean = normalized.replace(/\/+$/, '');
+  return /^[A-Za-z]:\//.test(clean) ? clean.toLowerCase() : clean;
+}
+
+function replayThreadGeneratedEntries(
+  entries: readonly ExtractedMessageArtifacts[],
+  workingDir?: string | null,
+  initialRetained?: readonly GeneratedFileEntry[],
+  includedMessages?: ReadonlySet<RawMessage>,
+): GeneratedFileEntry[] {
+  const turns: Array<{ ops: ArtifactOp[]; sources: Set<string> }> = [];
+  let currentTurn: { ops: ArtifactOp[]; sources: Set<string> } | null = null;
+
+  for (const entry of entries) {
+    if (entry.isTurnBoundary) {
+      currentTurn = null;
+      continue;
+    }
+    const includeOps = !includedMessages || includedMessages.has(entry.msg);
+    if ((!includeOps || entry.ops.length === 0) && entry.sources.length === 0) continue;
+    if (!currentTurn) {
+      currentTurn = { ops: [], sources: new Set() };
+      turns.push(currentTurn);
+    }
+    for (const s of entry.sources) {
+      const resolved = resolveThreadFilePath(workingDir, s);
+      if (resolved) currentTurn.sources.add(canonicalThreadFileKey(resolved, workingDir));
+    }
+    if (includeOps) {
+      for (const op of entry.ops) {
+        currentTurn.ops.push(op);
+      }
+    }
+  }
+
+  const live = new Map<string, string>();
+  if (initialRetained) {
+    for (const entry of initialRetained) {
+      const resolved = resolveThreadFilePath(workingDir, entry.path);
+      const key = resolved ? canonicalThreadFileKey(resolved, workingDir) : '';
+      if (key) live.set(key, entry.path);
+    }
+  }
+  for (const turn of turns) {
+    for (const op of turn.ops) {
+      const resolved = resolveThreadFilePath(workingDir, op.path);
+      const key = resolved ? canonicalThreadFileKey(resolved, workingDir) : '';
+      if (!key) continue;
+      if (op.kind === 'delete') {
+        const existed = live.delete(key);
+        if (existed && op.moveTo) {
+          const destResolved = resolveThreadFilePath(workingDir, op.moveTo);
+          const destKey = destResolved ? canonicalThreadFileKey(destResolved, workingDir) : '';
+          if (destKey) {
+            live.delete(destKey);
+            live.set(destKey, op.moveTo);
+          }
+        }
+      } else {
+        if (!live.has(key) && turn.sources.has(key)) continue;
+        live.delete(key);
+        live.set(key, op.path);
+      }
+    }
+  }
+
+  return [...live.values()].map(toGeneratedFileEntry);
+}
+
+export function collectThreadGeneratedFiles(
+  messages: readonly RawMessage[],
+  workingDir?: string | null,
+  initialRetained?: readonly GeneratedFileEntry[],
+): GeneratedFileEntry[] {
+  return replayThreadGeneratedEntries(
+    getExtractedMessageArtifacts(messages),
+    workingDir,
+    initialRetained,
+  );
+}
+
+export function collectTrimmedPrefixGeneratedFiles(
+  fullMessages: readonly RawMessage[],
+  prefixCount: number,
+  workingDir?: string | null,
+  initialRetained?: readonly GeneratedFileEntry[],
+): GeneratedFileEntry[] {
+  if (prefixCount <= 0) return initialRetained ? [...initialRetained] : [];
+  const prefixMessages = new Set(fullMessages.slice(0, prefixCount));
+  return replayThreadGeneratedEntries(
+    getExtractedMessageArtifacts(fullMessages),
+    workingDir,
+    initialRetained,
+    prefixMessages,
+  );
 }
 
 export function placeTurnChangeSets(

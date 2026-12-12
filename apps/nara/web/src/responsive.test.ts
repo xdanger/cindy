@@ -4,6 +4,8 @@ import {
   COARSE_TOUCH_MEDIA_QUERY,
   MOBILE_BREAKPOINT_PX,
   OLDER_LOAD_THRESHOLD_PX,
+  RIGHT_SIDEBAR_DEFAULT_WIDTH,
+  RIGHT_SIDEBAR_MIN_WIDTH,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
@@ -12,6 +14,7 @@ import {
   clampSidebarWidth,
   classifyDrawerSwipe,
   computeMobileViewportMetrics,
+  computeNextRightSidebarWidthForKey,
   computeNextSidebarWidthForKey,
   computeOlderLoadThreshold,
   hasScrollableHorizontalOverflow,
@@ -56,6 +59,14 @@ describe('responsive helpers', () => {
     expect(computeNextSidebarWidthForKey(340, 'Enter')).toBe(SIDEBAR_DEFAULT_WIDTH);
     expect(computeNextSidebarWidthForKey(340, '0')).toBe(SIDEBAR_DEFAULT_WIDTH);
     expect(computeNextSidebarWidthForKey(268, 'Tab')).toBeNull();
+  });
+
+  it('computes right sidebar keyboard steps from the clamped displayed width', () => {
+    expect(computeNextRightSidebarWidthForKey(480, 'ArrowRight', false, 340)).toBe(324);
+    expect(computeNextRightSidebarWidthForKey(480, 'ArrowLeft', false, 340)).toBe(340);
+    expect(computeNextRightSidebarWidthForKey(300, 'Home', false, 340)).toBe(RIGHT_SIDEBAR_MIN_WIDTH);
+    expect(computeNextRightSidebarWidthForKey(300, 'End', false, 340)).toBe(340);
+    expect(computeNextRightSidebarWidthForKey(360, '0', false, 340)).toBe(RIGHT_SIDEBAR_DEFAULT_WIDTH);
   });
 
   it('auto-opens mobile drawer only on root or empty threads home', () => {

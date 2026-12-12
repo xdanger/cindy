@@ -14,7 +14,6 @@ import { useI18n } from '../../i18n';
 import type { TurnChangeSetSummary } from '../../net/gitReview';
 import type { MessageSenderHome } from '../../orca';
 import type { PendingSend } from '../../pendingSends';
-import type { ThreadPrEntry } from '../../prStatus';
 import { isRelayFoldOpen, relayElementKey, type RelayFoldRow } from '../../relayFold';
 import { RichAnswerHostProvider } from '../../richAnswerHost';
 import type { StartedTask } from '../../startedTaskReceipt';
@@ -28,7 +27,6 @@ import type { LightboxImageTarget } from '../ComposerAttachments';
 import { ToolMediaStrip } from '../DesktopMediaViews';
 import { GeneratedFilesCard } from '../GeneratedFilesCard';
 import { MarkdownResizedContext } from '../MarkdownProse';
-import { PrStatusPanel } from '../PrStatusPanel';
 import { RelayFold } from '../RelayFold';
 import { RouteDeviceNameContext } from '../RouteDivider';
 import { Spinner } from '../Spinner';
@@ -91,7 +89,6 @@ export interface ThreadTranscriptPaneProps {
   workDetailsInvalidationRev?: number;
   trailingTurnRow: 'retrying' | 'pulse' | null;
   recoveryLabel: string | null;
-  prEntries: readonly ThreadPrEntry[];
   modelQueue: ReturnType<typeof useThreadModelSwitchQueue>;
   queueEditor: ReturnType<typeof useQueuedItemEditor>;
   helpers: ReturnType<typeof useThreadTranscriptHelpers>;
@@ -227,7 +224,6 @@ export function ThreadTranscriptPane({
   workDetailsInvalidationRev,
   trailingTurnRow,
   recoveryLabel,
-  prEntries,
   modelQueue,
   queueEditor,
   helpers,
@@ -565,8 +561,6 @@ export function ThreadTranscriptPane({
                     </div>
                   )
                 )}
-
-                <PrStatusPanel threadId={activeThread.id} entries={prEntries} />
               </div>
               </RouteDeviceNameContext.Provider>
             </MarkdownResizedContext.Provider>

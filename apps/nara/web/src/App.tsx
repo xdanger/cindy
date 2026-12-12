@@ -26,6 +26,7 @@ import { NewsButton } from './components/NewsButton';
 import { OrcaLeadMenu } from './components/OrcaLeadMenu';
 import { syncTagCatalogAuthScope } from './components/ThreadContextMenu';
 import { disposeMcpAppRuntime, syncMcpAppAuthState } from './mcpApps/mcpAppRuntime';
+import type { ThreadRightSidebarController } from './components/ThreadRightSidebar';
 import type { SidebarFilter } from './components/ThreadSidebar';
 import { ThreadView } from './components/ThreadView';
 import type { ThreadViewProps } from './components/thread/types';
@@ -967,11 +968,40 @@ export function App() {
     return preloadLazyViews(LAZY_VIEWS);
   }, [bootstrapped, lifecycle.versionUpdate.updateAvailable]);
 
+  const surfaceCovered =
+    (prefs.isMobile && prefs.mobileDrawerOpen) ||
+    pendingState.newThreadOpen ||
+    accountOpen ||
+    lifecycle.activeAnnouncement !== null ||
+    routing.isOverlayOpen ||
+    (prefs.isMobile ? prefs.mobileDrawerOpen && searchOpen : searchOpen);
+  const orcaWorkerCovered =
+    surfaceCovered || orca.orcaModalMode !== null || orca.orcaEndCollabLeadId !== null;
+  const visibleRightSidebarThread = orca.orcaWorkerViewOpen
+    ? orca.orcaWorkerViewThread
+    : activeThread;
+  const canShowThreadRightSidebar = Boolean(
+    effectiveBackgroundRoute.kind !== 'plugin-page' &&
+      workspaceNavSection !== 'projects' &&
+      workspaceNavSection !== 'automations' &&
+      visibleRightSidebarThread &&
+      visibleRightSidebarThread.source !== 'plugin-page',
+  );
+  const activeRightSidebarPaneCovered = orca.orcaWorkerViewOpen
+    ? orcaWorkerCovered
+    : routing.isOverlayOpen;
+  const mobileRightDrawerActive =
+    prefs.isMobile &&
+    prefs.mobileRightDrawerOpen &&
+    canShowThreadRightSidebar &&
+    !activeRightSidebarPaneCovered;
+
   shellSwipeBlockedRef.current =
     pendingState.newThreadOpen ||
     accountOpen ||
     lifecycle.activeAnnouncement !== null ||
-    routing.isOverlayOpen;
+    routing.isOverlayOpen ||
+    mobileRightDrawerActive;
 
   const pendingActions = usePendingThreadCreations({
     shared,
@@ -1022,13 +1052,48 @@ export function App() {
     unsentRetryTracker,
   });
 
-  const chatCovered =
-    (prefs.isMobile && prefs.mobileDrawerOpen) ||
-    pendingState.newThreadOpen ||
-    accountOpen ||
-    lifecycle.activeAnnouncement !== null ||
-    routing.isOverlayOpen ||
-    searchOpen;
+  const chatCovered = surfaceCovered || mobileRightDrawerActive;
+
+  useEffect(() => {
+    if (
+      prefs.isMobile &&
+      prefs.mobileRightDrawerOpen &&
+      (!canShowThreadRightSidebar || activeRightSidebarPaneCovered || accountOpen || routing.isOverlayOpen)
+    ) {
+      prefs.setMobileRightDrawerOpen(false);
+    }
+  }, [
+    accountOpen,
+    activeRightSidebarPaneCovered,
+    canShowThreadRightSidebar,
+    prefs.isMobile,
+    prefs.mobileRightDrawerOpen,
+    prefs.setMobileRightDrawerOpen,
+    routing.isOverlayOpen,
+  ]);
+
+  const rightSidebarController = useMemo<ThreadRightSidebarController>(
+    () => ({
+      open: prefs.rightSidebarOpen,
+      setOpen: prefs.setRightSidebarOpen,
+      width: prefs.rightSidebarWidth,
+      resizing: prefs.resizingRightSidebar,
+      startResize: prefs.startRightSidebarResize,
+      resetWidth: prefs.resetRightSidebarWidth,
+      handleResizerKeyDown: prefs.handleRightSidebarResizerKeyDown,
+      shortcutLabel: prefs.displayShortcuts.toggleRightSidebar,
+    }),
+    [
+      prefs.displayShortcuts.toggleRightSidebar,
+      prefs.handleRightSidebarResizerKeyDown,
+      prefs.resetRightSidebarWidth,
+      prefs.resizingRightSidebar,
+      prefs.rightSidebarOpen,
+      prefs.rightSidebarWidth,
+      prefs.setRightSidebarOpen,
+      prefs.startRightSidebarResize,
+    ],
+  );
   const chatCoveredRef = useRef(chatCovered);
   chatCoveredRef.current = chatCovered;
 
@@ -1744,7 +1809,7 @@ export function App() {
               <ExecutorPresenceContext.Provider value={resolvePresence}>
             <ProviderUsageScopeContext.Provider value={providerUsageScope}>
               <div
-                className={`nara-shell ${prefs.isMobile ? 'is-mobile' : 'is-desktop'} ${prefs.resizingSidebar ? 'is-resizing' : ''}`}
+                className={`nara-shell ${prefs.isMobile ? 'is-mobile' : 'is-desktop'} ${prefs.resizingSidebar || prefs.resizingRightSidebar ? 'is-resizing' : ''}`}
                 style={shellStyle}
                 onTouchStart={prefs.handleShellTouchStart}
                 onTouchEnd={prefs.handleShellTouchEnd}
@@ -1830,7 +1895,11 @@ export function App() {
 
                 <div
                   className="nara-main-wrap"
-                  inert={(prefs.isMobile && prefs.mobileDrawerOpen) || routing.isOverlayOpen}
+                  inert={
+                    (prefs.isMobile && prefs.mobileDrawerOpen) ||
+                    mobileRightDrawerActive ||
+                    routing.isOverlayOpen
+                  }
                 >
                   <main className="nara-main-surface">
                     {controller?.issue?.kind === 'device-removed' && (
@@ -2029,6 +2098,7 @@ export function App() {
                               routing.isOverlayOpen ||
                               orca.orcaWorkerViewOpen ||
                               (prefs.isMobile && prefs.mobileDrawerOpen) ||
+                              mobileRightDrawerActive ||
                               pendingState.newThreadOpen ||
                               newProjectOpen ||
                               accountOpen ||
@@ -2049,6 +2119,7 @@ export function App() {
                             }
                             leadingControl={sidebarToggleControl}
                             headerExtraAction={activeThreadHeaderExtraAction}
+                            rightSidebar={rightSidebarController}
                             executorDevice={
                               runners.find((r) => r.deviceId === activeThread.executorId) ?? null
                             }
@@ -2146,11 +2217,8 @@ export function App() {
                             dismissedAgentNetDevices={prefs.dismissedAgentNetDevices}
                             onDismissAgentNetPrompt={prefs.handleDismissAgentNetPrompt}
                             isMobile={prefs.isMobile}
-                            covered={
-                              chatCovered ||
-                              orca.orcaModalMode !== null ||
-                              orca.orcaEndCollabLeadId !== null
-                            }
+                            covered={orcaWorkerCovered}
+                            chatCovered={orcaWorkerCovered || mobileRightDrawerActive}
                             sendMode={prefs.sendMode}
                             shortcuts={{
                               sendMessage: prefs.displayShortcuts.sendMessage,
@@ -2158,6 +2226,7 @@ export function App() {
                             }}
                             shortcutBindings={prefs.shortcutBindings}
                             leadingControl={sidebarToggleControl}
+                            rightSidebar={rightSidebarController}
                             onBackToLead={(hash) =>
                               void session.openThread(
                                 activeThread,

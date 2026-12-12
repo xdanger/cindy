@@ -19,6 +19,7 @@ import { useWorkerThreadSession } from '../useWorkerThreadSession';
 import { ActionModal } from './ActionModal';
 import { Spinner } from './Spinner';
 import { ThreadCrystal } from './ThreadCrystal';
+import type { ThreadRightSidebarController } from './ThreadRightSidebar';
 import { ThreadView } from './ThreadView';
 import {
   ORCA_WORKER_ARCHIVE_REFUSAL_KEYS,
@@ -136,10 +137,12 @@ export function OrcaWorkerPane({
   onDismissAgentNetPrompt,
   isMobile,
   covered,
+  chatCovered,
   sendMode,
   shortcuts,
   shortcutBindings,
   leadingControl,
+  rightSidebar,
   onBackToLead,
   onOpenMessageSender,
   onOpenEditWorker,
@@ -164,6 +167,7 @@ export function OrcaWorkerPane({
   onDismissAgentNetPrompt?: (deviceId: string) => void;
   isMobile: boolean;
   covered: boolean;
+  chatCovered?: boolean;
   sendMode: ComposerSendMode;
   shortcuts: {
     sendMessage: string;
@@ -171,6 +175,7 @@ export function OrcaWorkerPane({
   };
   shortcutBindings?: ShortcutBindings;
   leadingControl?: ReactNode;
+  rightSidebar?: ThreadRightSidebarController;
   onBackToLead: (hash?: string) => void;
   onOpenMessageSender?: (thread: UnifiedThread, sender: MessageSender) => void;
   onOpenEditWorker: (worker: OrcaTeamWorker) => void;
@@ -198,11 +203,12 @@ export function OrcaWorkerPane({
     };
   }, [leadThread.id, worker, workerThread]);
 
+  const workerChatCovered = (chatCovered ?? covered) || Boolean(confirmArchiveWorker);
   const workerSession = useWorkerThreadSession({
     workerThread,
     enabled: Boolean(workerThread),
     controllerOnline,
-    covered: covered || Boolean(confirmArchiveWorker),
+    covered: workerChatCovered,
     onToast,
   });
 
@@ -300,8 +306,9 @@ export function OrcaWorkerPane({
           sendMode={sendMode}
           isMobile={isMobile}
           covered={covered}
-          chatHidden={Boolean(confirmArchiveWorker)}
+          chatHidden={workerChatCovered}
           leadingControl={header}
+          rightSidebar={rightSidebar}
           headerExtraAction={
             canManage && worker ? (
               <button
