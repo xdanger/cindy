@@ -18,6 +18,7 @@ vi.hoisted(() => {
   Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
 });
 
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import { api } from './api';
 import { FilePreviewModal } from './components/FilePreviewModal';
@@ -40,6 +41,7 @@ import {
   createSettingsLinkOpener,
   openSettingsOnDevice,
   parseSessionDeepLink,
+  resolveSessionDeepLinkDeviceId,
   sessionDeepLinkHref,
 } from './messageLinks';
 import { formatNaraUrl, parseNaraUrl, routesEqual } from './router';
@@ -236,6 +238,85 @@ describe('task links', () => {
         fresherOffline,
       ]),
     ).toBe('/threads/old-mac/sess-shared');
+  });
+
+  it('rejects reserved local device and bare scoped-peer fallback while preserving explicit shared-task peer links', () => {
+    const none = () => false;
+    const hostPeer = sharedTaskHostPeer('st-1', 'macbook');
+    const matchingBuddy = {
+      id: 'studio::tap',
+      botId: 'tap',
+      executorId: 'studio',
+      executorName: 'Studio',
+      executorOnline: true,
+      name: 'Tap',
+      description: null,
+      avatar: null,
+      avatarColor: null,
+      status: 'active',
+      canonicalSessionId: 'sess-shared',
+      canonicalThreadId: 'studio::sess-shared',
+      sessionIds: ['sess-shared'],
+      lastActivityAt: 200,
+      running: false,
+      needsYou: false,
+    };
+
+    expect(
+      resolveSessionDeepLinkDeviceId(
+        { sessionId: 'sess-shared', deviceId: 'local' },
+        'macbook',
+        [matchingBuddy],
+      ),
+    ).toBeNull();
+    expect(
+      sessionDeepLinkHref(
+        parseSessionDeepLink('cindy://session/sess-shared?device=local')!,
+        'macbook',
+        none,
+        '',
+        [matchingBuddy],
+      ),
+    ).toBeNull();
+    expect(
+      resolveSessionDeepLinkDeviceId(
+        { sessionId: 'sess-shared', deviceId: null },
+        hostPeer,
+        [matchingBuddy],
+      ),
+    ).toBeNull();
+    expect(
+      sessionDeepLinkHref(
+        parseSessionDeepLink('cindy://session/sess-shared')!,
+        hostPeer,
+        none,
+        '',
+        [matchingBuddy],
+      ),
+    ).toBeNull();
+    expect(
+      resolveSessionDeepLinkDeviceId(
+        { sessionId: 'sess-shared', deviceId: 'studio' },
+        hostPeer,
+        [matchingBuddy],
+      ),
+    ).toBe('studio');
+    expect(
+      resolveSessionDeepLinkDeviceId(
+        { sessionId: 'sess-shared', deviceId: hostPeer },
+        'macbook',
+        [matchingBuddy],
+      ),
+    ).toBe(hostPeer);
+    expect(
+      sessionDeepLinkHref(
+        { sessionId: 'sess-shared', deviceId: hostPeer, messageClientId: null },
+        'macbook',
+        none,
+        '',
+        [matchingBuddy],
+      ),
+    ).toBe(`/threads/${encodeURIComponent(hostPeer)}/sess-shared`);
   });
 
   it('keeps task and settings links through the Markdown URL filter and drops other app links', () => {
