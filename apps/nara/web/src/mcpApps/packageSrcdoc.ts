@@ -1310,17 +1310,19 @@ export function rewriteHtmlBundleToInlineHtml(bundle: HtmlBundleInput): Rewritte
             const localPrefixEntries: Array<{ key: string; dirPrefix: string }> = [];
 
             for (const [key, val] of Object.entries(rawImports)) {
-              if (key.endsWith('/') && typeof val === 'string') {
+              if (key.endsWith('/')) {
                 allPrefixKeys.push(key);
-                const dirPrefix = resolvePackageDirectoryPrefix(
-                  entryPath,
-                  val,
-                  bundle.normalizeRef,
-                  bundle.decodePath,
-                );
-                if (dirPrefix !== null) {
-                  localPrefixEntries.push({ key, dirPrefix });
-                  continue;
+                if (typeof val === 'string') {
+                  const dirPrefix = resolvePackageDirectoryPrefix(
+                    entryPath,
+                    val,
+                    bundle.normalizeRef,
+                    bundle.decodePath,
+                  );
+                  if (dirPrefix !== null) {
+                    localPrefixEntries.push({ key, dirPrefix });
+                    continue;
+                  }
                 }
                 existingImports[key] = val;
                 continue;

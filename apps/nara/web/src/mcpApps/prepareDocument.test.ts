@@ -276,6 +276,7 @@ describe('sandbox origin resolution, document preparation, and link routing', ()
         imports: {
           'lib/': './lib/',
           'lib/sub/': './override/',
+          'lib/private/': null,
           'lib/exact.js': './custom/exact.js',
           'assets/': '/__cindy/assets/shared/',
           'cdn/': 'https://cdn.example.com/pkg/',
@@ -296,6 +297,7 @@ describe('sandbox origin resolution, document preparation, and link routing', ()
           ['lib/exact.js', encoder.encode('export const exact = "shadowed";')],
           ['lib/sub/deep.js', encoder.encode('export const deep = "shadowed-by-longer-prefix";')],
           ['lib/sub/only-in-lib.js', encoder.encode('export const orphan = true;')],
+          ['lib/private/secret.js', encoder.encode('export const secret = true;')],
           ['override/deep.js', encoder.encode('export const deep = "from-override";')],
           ['custom/exact.js', encoder.encode('export const exact = "from-custom";')],
           ['shared/util.js', encoder.encode('export const util = "from-shared";')],
@@ -312,6 +314,8 @@ describe('sandbox origin resolution, document preparation, and link routing', ()
 
     expect(importMap.imports['lib/']).toBeUndefined();
     expect(importMap.imports['lib/sub/']).toBeUndefined();
+    expect(importMap.imports['lib/private/']).toBeNull();
+    expect(importMap.imports['lib/private/secret.js']).toBeUndefined();
     expect(importMap.imports['assets/']).toBeUndefined();
     expect(importMap.imports['cdn/']).toBe('https://cdn.example.com/pkg/');
 
