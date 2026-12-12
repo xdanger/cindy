@@ -141,6 +141,7 @@ export function MailCardView({
             <button
               type="button"
               className="nara-gcard-icon-btn"
+              disabled={busy || uploadingAttachment}
               title={t('ghostCard.mailEnlarge')}
               aria-label={t('ghostCard.mailEnlarge')}
               onClick={onEnlarge}

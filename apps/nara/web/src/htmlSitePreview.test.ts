@@ -399,4 +399,74 @@ describe('FilePreviewPane multi-file HTML site integration', () => {
     expect(mediaBudget.bundledCount).toBe(0);
     expect(mediaBudget.skippedCount).toBe(1);
   });
+
+  it('reserves byte budget across concurrent fetches without starving small files', async () => {
+    const encoder = new TextEncoder();
+    const html = [
+      '<!doctype html><html><head>',
+      '<link rel="stylesheet" href="./a.css">',
+      '<link rel="stylesheet" href="./b.css">',
+      '<link rel="stylesheet" href="./c.css">',
+      '<link rel="stylesheet" href="./d.css">',
+      '</head><body></body></html>',
+    ].join('');
+
+    let inFlightBudget = 0;
+    let maxObservedBudget = 0;
+    let completedBytes = 0;
+    const requested: string[] = [];
+    const resolvers: Array<() => void> = [];
+    const bigCss = encoder.encode(`/*${'x'.repeat(196)}*/`);
+
+    const bigPromise = bundleHtmlSiteForPreview({
+      html,
+      baseDir: '/workspace/budget-concurrency',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      maxFileBytes: 200,
+      maxTotalBytes: 400,
+      fetchFile: async ({ relPath, maxBytes }) => {
+        requested.push(relPath);
+        inFlightBudget += maxBytes;
+        maxObservedBudget = Math.max(maxObservedBudget, completedBytes + inFlightBudget);
+        await new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        });
+        inFlightBudget -= maxBytes;
+        completedBytes += bigCss.byteLength;
+        return bigCss;
+      },
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(requested).toEqual(['a.css', 'b.css']);
+    expect(maxObservedBudget).toBeLessThanOrEqual(400);
+
+    resolvers.shift()!();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(requested).toEqual(['a.css', 'b.css']);
+    expect(maxObservedBudget).toBeLessThanOrEqual(400);
+
+    resolvers.shift()!();
+    const bigResult = await bigPromise;
+    expect(requested).toEqual(['a.css', 'b.css']);
+    expect(maxObservedBudget).toBeLessThanOrEqual(400);
+    expect(bigResult.bundledCount).toBe(2);
+    expect(bigResult.skippedCount).toBe(2);
+
+    const smallResult = await bundleHtmlSiteForPreview({
+      html,
+      baseDir: '/workspace/budget-small',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      maxFileBytes: 200,
+      maxTotalBytes: 400,
+      fetchFile: async ({ relPath }) => encoder.encode(`.${relPath.replace('.', '-')}{color:red}`),
+    });
+    expect(smallResult.bundledCount).toBe(4);
+    expect(smallResult.skippedCount).toBe(0);
+    expect(smallResult.failedCount).toBe(0);
+  });
 });

@@ -1451,4 +1451,219 @@ describe('GhostCardForm & PluginCardActions form lifecycle', () => {
     });
     expect(pendingGhostCardFormDelivery(scope)).toBeUndefined();
   });
+
+  it('preserves earlier outstanding echoes across save and retries unconfirmed edits on online remount', async () => {
+    vi.useFakeTimers();
+    let failChange = false;
+    const changePayloads: Array<Record<string, string>> = [];
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_deviceId, req) => {
+      if ((req.resourceRef?.collectionId ?? req.collectionId) === PLUGIN_COLLECTION) {
+        if (req.actionId === 'open-interaction') return { effects: [], result: { pageId: 'p-echo' } };
+        if (req.actionId === 'poll') return { effects: [], result: { events: [], notifications: [], confirms: [] } };
+        return { effects: [] };
+      }
+      if (req.actionId === 'form:change') {
+        if (failChange) throw new Error('offline failure');
+        changePayloads.push(
+          ((req.input as { formValues?: Record<string, string> })?.formValues ?? {}) as Record<
+            string,
+            string
+          >,
+        );
+      }
+      return { effects: [] };
+    });
+
+    const renderForm = (revision: string, value: string, callId: string, online = true) =>
+      mount(
+        <PluginCardActions
+          data={{
+            pluginId: 'github',
+            revision,
+            changeAction: 'form:change',
+            form: [{ name: 'title', label: 'Title', value }],
+            items: [{ id: 'form:submit', label: 'Save', primary: true, submit: true, disabled: false }],
+          }}
+          deviceId="dev-echo"
+          sessionId="sess-echo"
+          callId={callId}
+          online={online}
+          visible
+        />,
+      );
+
+    renderForm('r1', 'A', 'call-echo-chain');
+    const titleInput = () => container!.querySelector('input[aria-label="Title"]') as HTMLInputElement;
+    act(() => setInputValue(titleInput(), 'B'));
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() => setInputValue(titleInput(), 'C'));
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button.nara-gcard-btn.is-primary')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(titleInput().value).toBe('C');
+
+    renderForm('r2', 'B', 'call-echo-chain');
+    expect(titleInput().value).toBe('C');
+
+    renderForm('r3', 'C', 'call-echo-chain');
+    expect(titleInput().value).toBe('C');
+
+    renderForm('r4', 'A', 'call-echo-chain');
+    expect(titleInput().value).toBe('A');
+
+    renderForm('r1', 'A', 'call-echo-revert');
+    act(() => setInputValue(titleInput(), 'B'));
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() => setInputValue(titleInput(), 'A'));
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button.nara-gcard-btn.is-primary')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    renderForm('r2', 'B', 'call-echo-revert');
+    expect(titleInput().value).toBe('A');
+
+    changePayloads.length = 0;
+    failChange = true;
+    renderForm('r1', 'Init', 'call-remount-retry', true);
+    act(() => setInputValue(titleInput(), 'Pending Offline'));
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const echoScope = JSON.stringify(['dev-echo', 'sess-echo']);
+    expect(await pendingGhostCardFormDelivery(echoScope)).toBe(false);
+
+    renderForm('r1', 'Init', 'call-remount-retry', false);
+    act(() => {
+      root?.unmount();
+      root = null;
+    });
+    container?.remove();
+    container = null;
+
+    failChange = false;
+    renderForm('r1', 'Init', 'call-remount-retry', true);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(changePayloads).toEqual([{ title: 'Pending Offline' }]);
+    expect(pendingGhostCardFormDelivery(echoScope)).toBeUndefined();
+
+    changePayloads.length = 0;
+    failChange = true;
+    mount(
+      <>
+        <PluginCardActions
+          data={{
+            pluginId: 'github',
+            revision: 'r1',
+            changeAction: 'form:change',
+            form: [{ name: 'title', label: 'Title', value: 'Dual' }],
+            items: [],
+          }}
+          deviceId="dev-echo"
+          sessionId="sess-echo"
+          callId="call-dual-retry"
+          online={false}
+          visible
+        />
+        <PluginCardActions
+          data={{
+            pluginId: 'github',
+            revision: 'r1',
+            changeAction: 'form:change',
+            form: [{ name: 'title', label: 'Title', value: 'Dual' }],
+            items: [],
+          }}
+          deviceId="dev-echo"
+          sessionId="sess-echo"
+          callId="call-dual-retry"
+          online={false}
+          visible
+        />
+      </>,
+    );
+    const dualInput = container!.querySelectorAll<HTMLInputElement>('input[aria-label="Title"]')[0]!;
+    act(() => setInputValue(dualInput, 'Dual Retry'));
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    failChange = false;
+    mount(
+      <>
+        <PluginCardActions
+          data={{
+            pluginId: 'github',
+            revision: 'r1',
+            changeAction: 'form:change',
+            form: [{ name: 'title', label: 'Title', value: 'Dual' }],
+            items: [],
+          }}
+          deviceId="dev-echo"
+          sessionId="sess-echo"
+          callId="call-dual-retry"
+          online
+          visible
+        />
+        <PluginCardActions
+          data={{
+            pluginId: 'github',
+            revision: 'r1',
+            changeAction: 'form:change',
+            form: [{ name: 'title', label: 'Title', value: 'Dual' }],
+            items: [],
+          }}
+          deviceId="dev-echo"
+          sessionId="sess-echo"
+          callId="call-dual-retry"
+          online
+          visible
+        />
+      </>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(changePayloads).toEqual([{ title: 'Dual Retry' }]);
+  });
 });

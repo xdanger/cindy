@@ -1143,6 +1143,35 @@ describe('opening a step file', () => {
         'iframe.nara-file-preview-html',
       );
       expect(iframeRefreshed?.getAttribute('srcdoc') ?? '').toContain('seagreen');
+
+      await renderTab(false);
+      failCss = true;
+      vi.setSystemTime(startTime + 180_000);
+      await renderTab(true);
+      for (let i = 0; i < 10; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      const iframePreserved = container.querySelector<HTMLIFrameElement>(
+        'iframe.nara-file-preview-html',
+      );
+      expect(iframePreserved?.getAttribute('srcdoc') ?? '').toContain('seagreen');
+
+      await renderTab(false);
+      failCss = false;
+      css = 'body { color: crimson; }';
+      vi.setSystemTime(startTime + 181_000);
+      await renderTab(true);
+      for (let i = 0; i < 10; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      const iframeRecovered = container.querySelector<HTMLIFrameElement>(
+        'iframe.nara-file-preview-html',
+      );
+      expect(iframeRecovered?.getAttribute('srcdoc') ?? '').toContain('crimson');
     } finally {
       vi.useRealTimers();
     }

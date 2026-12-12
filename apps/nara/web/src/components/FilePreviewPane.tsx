@@ -993,8 +993,13 @@ export function FilePreviewPane({
   const [siteBundle, setSiteBundle] = useState<{
     key: string;
     fetchUrl: string;
+    executorId: string;
+    absDir: string;
+    htmlSource: string;
     result: HtmlSiteBundleResult;
   } | null>(null);
+  const siteBundleRef = useRef(siteBundle);
+  siteBundleRef.current = siteBundle;
   const siteBundleKey = hasHtmlSiteAssets
     ? `${executorId}\0${target.absDir}\0${mediaRevision}\0${text}`
     : '';
@@ -1003,7 +1008,11 @@ export function FilePreviewPane({
   hasHtmlSiteBundleRef.current = hasHtmlSiteAssets;
   const reusableSiteBundle =
     activeSiteBundle ??
-    (hasHtmlSiteAssets && siteBundle?.fetchUrl === target.fetchUrl ? siteBundle.result : null);
+    (hasHtmlSiteAssets &&
+    siteBundle?.fetchUrl === target.fetchUrl &&
+    siteBundle.executorId === executorId
+      ? siteBundle.result
+      : null);
 
   useEffect(() => {
     if (!hasHtmlSiteAssets || text === null || !visible || !executorOnline) {
@@ -1013,6 +1022,18 @@ export function FilePreviewPane({
       return;
     }
     const controller = new AbortController();
+    const canPreserveWorkingBundle = () => {
+      const prev = siteBundleRef.current;
+      return Boolean(
+        prev &&
+          prev.fetchUrl === target.fetchUrl &&
+          prev.executorId === executorId &&
+          prev.absDir === target.absDir &&
+          prev.htmlSource === text &&
+          prev.result.failedCount === 0 &&
+          prev.result.bundledCount > 0,
+      );
+    };
     void bundleHtmlSiteForPreview({
       html: text,
       baseDir: target.absDir,
@@ -1021,13 +1042,31 @@ export function FilePreviewPane({
     })
       .then((result) => {
         if (controller.signal.aborted) return;
-        setSiteBundle({ key: siteBundleKey, fetchUrl: target.fetchUrl, result });
-      })
-      .catch(() => {
-        if (controller.signal.aborted) return;
+        if (result.failedCount > 0 && canPreserveWorkingBundle()) {
+          staleRef.current = true;
+          return;
+        }
         setSiteBundle({
           key: siteBundleKey,
           fetchUrl: target.fetchUrl,
+          executorId,
+          absDir: target.absDir,
+          htmlSource: text,
+          result,
+        });
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        if (canPreserveWorkingBundle()) {
+          staleRef.current = true;
+          return;
+        }
+        setSiteBundle({
+          key: siteBundleKey,
+          fetchUrl: target.fetchUrl,
+          executorId,
+          absDir: target.absDir,
+          htmlSource: text,
           result: { html: text, bundledCount: 0, failedCount: 1, skippedCount: 0 },
         });
       });

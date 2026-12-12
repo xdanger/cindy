@@ -75,7 +75,11 @@ import {
   type GhostCardFormSession,
   type GhostCardFormSessionSnapshot,
 } from './ghostCardFormStore';
-import { createGhostCardLeaseController, type GhostCardLeaseController } from './ghostCardLease';
+import {
+  createGhostCardLeaseController,
+  GhostCardDispatchCancelledError,
+  type GhostCardLeaseController,
+} from './ghostCardLease';
 import {
   findCardTitleLink,
   ghostCardPlainText,
@@ -105,6 +109,8 @@ const EMPTY_FORM_SNAPSHOT: GhostCardFormSessionSnapshot = {
   changePending: false,
   attachPending: false,
   unconfirmedChange: false,
+  inFlightClick: null,
+  localClick: null,
 };
 
 export interface PluginCardActionsProps {
@@ -700,18 +706,12 @@ export function PluginCardActions({
     formSessionRef.current?.commitValues(nextValues, true);
   }, []);
 
+  const isCardBusyRef = useRef(false);
+
   const handleOpenEnlargedMail = useCallback(() => {
+    if (isCardBusyRef.current) return;
     setEnlargedMailOpen(true);
   }, []);
-
-  const prevOnlineRef = useRef(online);
-  useEffect(() => {
-    const cameOnline = !prevOnlineRef.current && online;
-    prevOnlineRef.current = online;
-    if (cameOnline) {
-      formSessionRef.current?.retryIfUnconfirmedOnReconnect();
-    }
-  }, [online]);
 
   useEffect(() => {
     if (!deviceId || !pluginId) return;
@@ -783,6 +783,10 @@ export function PluginCardActions({
   }, [deviceId, pluginId]);
 
   useEffect(() => {
+    formSession?.syncViewOnlineState();
+  }, [formSession, online]);
+
+  useEffect(() => {
     const lease = leaseRef.current;
     const isHidden = () =>
       !visible ||
@@ -813,33 +817,41 @@ export function PluginCardActions({
     return undefined;
   }, [online, visible]);
 
+  const effectiveInFlightClick = formSession ? formSessionSnapshot.inFlightClick : inFlightClick;
+  const effectiveLocalClick = formSession ? formSessionSnapshot.localClick : localClick;
+
   useEffect(() => {
-    if (!localClick) return;
-    const inFlight = inFlightClick === localClick || inFlightClickRef.current === localClick;
+    if (!effectiveLocalClick) return;
+    const targetClick = effectiveLocalClick;
+    const inFlight =
+      effectiveInFlightClick === targetClick ||
+      inFlightClickRef.current === targetClick ||
+      formSessionRef.current?.getSnapshot().inFlightClick === targetClick;
     const checkRelease = (now: number) => {
       if (
-        shouldReleaseGhostCardLocalClick(localClick, {
+        shouldReleaseGhostCardLocalClick(targetClick, {
           revision: revisionRef.current,
           host: pendingRef.current,
           now,
         })
       ) {
-        setLocalClick((prev) => (prev === localClick ? null : prev));
+        setLocalClick((prev) => (prev === targetClick ? null : prev));
+        formSessionRef.current?.clearLocalActionClick(targetClick);
         return true;
       }
       return false;
     };
-    if (checkRelease(inFlight ? localClick.startedAt : Date.now())) return;
+    if (checkRelease(inFlight ? targetClick.startedAt : Date.now())) return;
     if (inFlight) return;
     const remainingMs = Math.max(
       0,
-      localClick.startedAt + GHOST_CARD_PENDING_LEGACY_MS - Date.now(),
+      targetClick.startedAt + GHOST_CARD_PENDING_LEGACY_MS - Date.now(),
     );
     const timer = setTimeout(() => {
       checkRelease(Date.now());
     }, remainingMs);
     return () => clearTimeout(timer);
-  }, [inFlightClick, localClick, pending, revision]);
+  }, [effectiveInFlightClick, effectiveLocalClick, pending, revision]);
 
   useEffect(() => {
     setUploadError('');
@@ -852,11 +864,12 @@ export function PluginCardActions({
     }
   }, [revision]);
 
-  const activeLocalClick = inFlightClick ?? localClick;
+  const activeLocalClick = effectiveInFlightClick ?? effectiveLocalClick;
   const busyState = useMemo(
     () => resolveGhostCardBusy(activeLocalClick, pending),
     [activeLocalClick, pending],
   );
+  isCardBusyRef.current = Boolean(busyState || uploadingAttachment || sessionAttachPending);
   const pendingNotice = useMemo(
     () => (busyState ? null : ghostCardPendingNotice(pending)),
     [busyState, pending],
@@ -898,8 +911,8 @@ export function PluginCardActions({
 
   const keepInteractionMounted = Boolean(
     leaseActive ||
-      inFlightClick ||
-      localClick ||
+      effectiveInFlightClick ||
+      effectiveLocalClick ||
       confirmRequest ||
       polledModelPicker ||
       modalBusy ||
@@ -981,7 +994,7 @@ export function PluginCardActions({
         skipFlush?: boolean;
       },
     ): Promise<boolean> => {
-      if (inFlightClickRef.current) return false;
+      if (inFlightClickRef.current || formSessionRef.current?.hasInFlightAction()) return false;
       if (
         mailReadOnlyRef.current &&
         !isMailActionAllowedWhileReadOnly(parsedMailRef.current, historyMailRef.current, action.id)
@@ -1017,8 +1030,12 @@ export function PluginCardActions({
         ...(pendingRef.current?.clickId ? { seenClickId: pendingRef.current.clickId } : {}),
       };
       inFlightClickRef.current = click;
-      setInFlightClick(click);
-      setLocalClick(click);
+      if (session) {
+        session.beginActionClick(click);
+      } else {
+        setInFlightClick(click);
+        setLocalClick(click);
+      }
       const expectedChangeGen = session?.getChangeGeneration() ?? 0;
       const hasFormChanged = () =>
         formKeyRef.current !== clickedFormKey ||
@@ -1030,12 +1047,25 @@ export function PluginCardActions({
         const currentValues = session ? session.getValues() : latestFormValuesRef.current;
         return JSON.stringify(currentValues) !== clickedValuesSignature;
       };
+      const isStaleForInvoke = () =>
+        !mountedRef.current ||
+        !onlineRef.current ||
+        hasFormChanged() ||
+        hasReviewedValuesChanged() ||
+        !isCardActionStillAvailable(
+          parsedRef.current,
+          historyMailRef.current,
+          mailReadOnlyRef.current,
+          action,
+        ) ||
+        (extra?.expectedRevision !== undefined && extra.expectedRevision !== revisionRef.current);
       const cancelStaleClick = () => {
         if (inFlightClickRef.current === click) {
           inFlightClickRef.current = null;
           setInFlightClick((prev) => (prev === click ? null : prev));
         }
         setLocalClick((prev) => (prev === click ? null : prev));
+        session?.clearActionClick(click);
         onRevalidateRef.current?.();
       };
       const runDispatch = async (): Promise<boolean> => {
@@ -1047,16 +1077,7 @@ export function PluginCardActions({
             if (!mountedRef.current || !leaseRef.current || !onlineRef.current) {
               throw new Error('Card unavailable');
             }
-            if (
-              hasFormChanged() ||
-              hasReviewedValuesChanged() ||
-              !isCardActionStillAvailable(
-                parsedRef.current,
-                historyMailRef.current,
-                mailReadOnlyRef.current,
-                action,
-              )
-            ) {
+            if (isStaleForInvoke()) {
               cancelStaleClick();
               return false;
             }
@@ -1077,17 +1098,7 @@ export function PluginCardActions({
             }
           }
         }
-        if (
-          hasFormChanged() ||
-          hasReviewedValuesChanged() ||
-          !isCardActionStillAvailable(
-            parsedRef.current,
-            historyMailRef.current,
-            mailReadOnlyRef.current,
-            action,
-          ) ||
-          (extra?.expectedRevision !== undefined && extra.expectedRevision !== revisionRef.current)
-        ) {
+        if (isStaleForInvoke()) {
           cancelStaleClick();
           return false;
         }
@@ -1095,7 +1106,7 @@ export function PluginCardActions({
         if (!activeLease) {
           throw new Error('Card unavailable');
         }
-        const dispatchRevision = extra?.expectedRevision ?? revisionRef.current;
+        let dispatchRevision = extra?.expectedRevision ?? revisionRef.current;
         const dispatchValues = session ? session.getValues() : latestFormValuesRef.current;
         await activeLease.dispatchAction({
           sessionId,
@@ -1107,17 +1118,29 @@ export function PluginCardActions({
           ...(action.submit ? { formValues: dispatchValues } : {}),
           ...(clickedChangeAction ? { formKey: clickedChangeAction } : {}),
           ...(extra?.mailAttachment ? { mailAttachment: extra.mailAttachment } : {}),
+          beforeInvoke: () => {
+            if (isStaleForInvoke()) return null;
+            dispatchRevision = extra?.expectedRevision ?? revisionRef.current;
+            const latestValues = session ? session.getValues() : latestFormValuesRef.current;
+            return {
+              revision: dispatchRevision,
+              ...(action.submit ? { formValues: latestValues } : {}),
+            };
+          },
         });
+        const delivered: GhostCardLocalClick = {
+          ...click,
+          revision: dispatchRevision,
+          startedAt: Date.now(),
+        };
         if (inFlightClickRef.current === click) {
           inFlightClickRef.current = null;
           setInFlightClick((prev) => (prev === click ? null : prev));
-          const delivered: GhostCardLocalClick = {
-            ...click,
-            revision: dispatchRevision,
-            startedAt: Date.now(),
-          };
-          setLocalClick((prev) => (prev === click ? delivered : prev));
+          if (!session) {
+            setLocalClick((prev) => (prev === click ? delivered : prev));
+          }
         }
+        session?.finishActionClick(click, delivered);
         if (action.submit && session) {
           session.markSubmitted(expectedChangeGen);
         } else if (clickedChangeAction && flushedOk && session && !session.hasUnconfirmedChange()) {
@@ -1125,12 +1148,17 @@ export function PluginCardActions({
         }
         onRevalidateRef.current?.();
         return true;
-      } catch {
+      } catch (err) {
+        if (err instanceof GhostCardDispatchCancelledError) {
+          cancelStaleClick();
+          return false;
+        }
         if (inFlightClickRef.current === click) {
           inFlightClickRef.current = null;
           setInFlightClick((prev) => (prev === click ? null : prev));
         }
         setLocalClick((prev) => (prev === click ? null : prev));
+        session?.clearActionClick(click);
         onToastRef.current?.(
           t(
             action.submit && session?.hasUnconfirmedChange()
@@ -1166,7 +1194,9 @@ export function PluginCardActions({
         mailReadOnlyRef.current ||
         !onlineRef.current ||
         inFlightClickRef.current ||
-        uploadAbortRef.current
+        session.hasInFlightAction() ||
+        uploadAbortRef.current ||
+        session.getSnapshot().attachPending
       ) {
         return;
       }

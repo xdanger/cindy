@@ -1,3 +1,4 @@
+import type { GhostCardLocalClick } from '@cindy/maker-shared/ghost-card-action';
 import {
   mergeGhostCardFormValues,
   releaseGhostCardFormDelivery,
@@ -63,6 +64,8 @@ export interface GhostCardFormSessionSnapshot {
   changePending: boolean;
   attachPending: boolean;
   unconfirmedChange: boolean;
+  inFlightClick: GhostCardLocalClick | null;
+  localClick: GhostCardLocalClick | null;
 }
 
 function mergeHostSnapshot(
@@ -135,6 +138,7 @@ export class GhostCardFormSession {
   private hostRevision = '';
   private values: Record<string, string> = {};
   private online = false;
+  private hasOnlineView = false;
   private readOnly = false;
   private retired = false;
   private changeGen = 0;
@@ -144,6 +148,8 @@ export class GhostCardFormSession {
   private syncError = false;
   private changePending = false;
   private attachPending = false;
+  private inFlightActionClick: GhostCardLocalClick | null = null;
+  private localActionClick: GhostCardLocalClick | null = null;
   private readonly activeChangeOps = new Set<object>();
   private readonly activeAttachOps = new Set<object>();
   private deliveryQueue: Promise<boolean> = Promise.resolve(true);
@@ -158,6 +164,8 @@ export class GhostCardFormSession {
     changePending: false,
     attachPending: false,
     unconfirmedChange: false,
+    inFlightClick: null,
+    localClick: null,
   };
 
   constructor(params: {
@@ -199,6 +207,48 @@ export class GhostCardFormSession {
     return this.unconfirmedChange;
   }
 
+  hasInFlightAction(): boolean {
+    return this.inFlightActionClick !== null;
+  }
+
+  beginActionClick(click: GhostCardLocalClick): void {
+    this.inFlightActionClick = click;
+    this.localActionClick = click;
+    this.publishSnapshot();
+  }
+
+  finishActionClick(click: GhostCardLocalClick, delivered: GhostCardLocalClick): void {
+    if (this.inFlightActionClick !== click) return;
+    this.inFlightActionClick = null;
+    this.localActionClick =
+      this.views.size > 0 && this.localActionClick === click ? delivered : null;
+    this.publishSnapshot();
+    this.maybePrune();
+  }
+
+  clearActionClick(click: GhostCardLocalClick): void {
+    let changed = false;
+    if (this.inFlightActionClick === click) {
+      this.inFlightActionClick = null;
+      changed = true;
+    }
+    if (this.localActionClick === click) {
+      this.localActionClick = null;
+      changed = true;
+    }
+    if (changed) {
+      this.publishSnapshot();
+      this.maybePrune();
+    }
+  }
+
+  clearLocalActionClick(click: GhostCardLocalClick): void {
+    if (this.localActionClick !== click) return;
+    this.localActionClick = null;
+    this.publishSnapshot();
+    this.maybePrune();
+  }
+
   isIdleUnmounted(): boolean {
     return (
       this.hasAttached &&
@@ -206,7 +256,8 @@ export class GhostCardFormSession {
       !this.pendingDebounce &&
       !this.changePending &&
       !this.attachPending &&
-      !this.unconfirmedChange
+      !this.unconfirmedChange &&
+      !this.inFlightActionClick
     );
   }
 
@@ -218,6 +269,8 @@ export class GhostCardFormSession {
       changePending: this.changePending,
       attachPending: this.attachPending,
       unconfirmedChange: this.unconfirmedChange,
+      inFlightClick: this.inFlightActionClick,
+      localClick: this.localActionClick,
     };
     for (const listener of [...this.listeners]) {
       listener();
@@ -234,7 +287,12 @@ export class GhostCardFormSession {
 
   detachView(viewId: number): void {
     this.views.delete(viewId);
+    this.hasOnlineView = this.hasAttachedOnlineView();
     if (this.views.size > 0) return;
+    if (!this.inFlightActionClick && this.localActionClick) {
+      this.localActionClick = null;
+      this.publishSnapshot();
+    }
     if (this.retired) {
       this.cancelAndRelease();
       this.onPrune(this.sessionKey);
@@ -265,12 +323,16 @@ export class GhostCardFormSession {
     return null;
   }
 
-  private isCurrentlyOnline(): boolean {
-    if (this.views.size === 0) return this.online;
+  private hasAttachedOnlineView(): boolean {
     for (const view of this.views.values()) {
       if (view.isOnline()) return true;
     }
     return false;
+  }
+
+  private isCurrentlyOnline(): boolean {
+    if (this.views.size === 0) return this.online;
+    return this.hasAttachedOnlineView();
   }
 
   private cancelAndRelease(): void {
@@ -286,6 +348,8 @@ export class GhostCardFormSession {
     this.syncError = false;
     this.activeChangeOps.clear();
     this.changePending = false;
+    this.inFlightActionClick = null;
+    this.localActionClick = null;
     this.deliveryQueue = Promise.resolve(true);
     releaseGhostCardFormDelivery(this.deliveryScope, this.callId);
   }
@@ -303,6 +367,7 @@ export class GhostCardFormSession {
       !this.changePending &&
       !this.attachPending &&
       !this.unconfirmedChange &&
+      !this.inFlightActionClick &&
       this.dirtyFields.size === 0
     );
   }
@@ -634,15 +699,20 @@ export class GhostCardFormSession {
     return chained;
   }
 
-  retryIfUnconfirmedOnReconnect(): void {
+  syncViewOnlineState(): void {
+    if (this.disposed || this.retired) return;
+    const nextOnlineView = this.hasAttachedOnlineView();
+    const becameOnlineView = !this.hasOnlineView && nextOnlineView;
+    this.hasOnlineView = nextOnlineView;
     if (
+      becameOnlineView &&
       this.unconfirmedChange &&
       this.changeAction &&
       !this.readOnly &&
-      !this.retired &&
-      !this.pendingDebounce
+      !this.pendingDebounce &&
+      this.activeChangeOps.size === 0
     ) {
-      this.commitValues({ ...this.values }, true, Object.keys(this.values));
+      void this.retryUnconfirmedNow();
     }
   }
 
@@ -676,10 +746,17 @@ export class GhostCardFormSession {
     this.ackedGen = Math.max(this.ackedGen, expectedGen);
     const nextDirty = new Map<string, DirtyFieldState>();
     for (const [fieldName, localVal] of Object.entries(this.values)) {
-      if (this.hostValues[fieldName] === localVal) continue;
+      const existing = this.dirtyFields.get(fieldName);
+      const sentQueue = existing ? [...existing.sentQueue] : [];
+      const hostDiffers = this.hostValues[fieldName] !== localVal;
+      if (!hostDiffers && sentQueue.length === 0) continue;
+      const last = sentQueue[sentQueue.length - 1];
+      if (!last || last.value !== localVal) {
+        sentQueue.push({ value: localVal, seq: (this.sendSeq += 1) });
+      }
       nextDirty.set(fieldName, {
         gen: expectedGen,
-        sentQueue: [{ value: localVal, seq: (this.sendSeq += 1) }],
+        sentQueue,
       });
     }
     this.dirtyFields.clear();
@@ -699,7 +776,10 @@ export class GhostCardFormSession {
 
   markDeliveredBaseline(expectedGen: number): void {
     if (expectedGen !== this.changeGen || this.unconfirmedChange) return;
-    this.anchorSubmittedDirtyFields(expectedGen);
+    this.hostValues = { ...this.values };
+    this.hostSignature = JSON.stringify(this.values);
+    this.dirtyFields.clear();
+    this.ackedGen = Math.max(this.ackedGen, expectedGen);
     this.publishSnapshot();
   }
 

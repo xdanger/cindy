@@ -28,6 +28,13 @@ export interface GhostCardLeaseCallbacks {
   onActiveChange?: (active: boolean) => void;
 }
 
+export class GhostCardDispatchCancelledError extends Error {
+  constructor() {
+    super('Dispatch cancelled');
+    this.name = 'GhostCardDispatchCancelledError';
+  }
+}
+
 export interface GhostCardActionDispatchInput {
   sessionId: string;
   callId: string;
@@ -39,6 +46,7 @@ export interface GhostCardActionDispatchInput {
   formChange?: boolean;
   formKey?: string;
   mailAttachment?: { url: string; name: string };
+  beforeInvoke?: () => { revision: string; formValues?: Record<string, string> } | null;
 }
 
 const POLL_INTERVAL_MS = 1000;
@@ -367,6 +375,18 @@ export function createGhostCardLeaseController(params: {
         clearTimeout(idleTimer);
         idleTimer = null;
       }
+      let invokeRevision = input.revision;
+      let invokeFormValues = input.formValues;
+      if (input.beforeInvoke) {
+        const prepared = input.beforeInvoke();
+        if (!prepared) {
+          throw new GhostCardDispatchCancelledError();
+        }
+        invokeRevision = prepared.revision;
+        if (prepared.formValues !== undefined) {
+          invokeFormValues = prepared.formValues;
+        }
+      }
       await transport.remoteResourceInvoke(deviceId, {
         collectionId: 'plugin-results',
         resourceRef: {
@@ -376,11 +396,11 @@ export function createGhostCardLeaseController(params: {
         },
         actionId: input.actionId,
         input: {
-          revision: input.revision,
+          revision: invokeRevision,
           pageId: activePageId,
           ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
           ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
-          ...(input.formValues !== undefined ? { formValues: input.formValues } : {}),
+          ...(invokeFormValues !== undefined ? { formValues: invokeFormValues } : {}),
           ...(input.formChange === true ? { formChange: true } : {}),
           ...(input.formKey ? { formKey: input.formKey } : {}),
           ...(input.mailAttachment ? { mailAttachment: input.mailAttachment } : {}),

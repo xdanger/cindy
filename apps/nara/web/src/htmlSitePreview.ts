@@ -595,7 +595,34 @@ export async function bundleHtmlSiteForPreview(params: {
   const queue: Array<{ relPath: string; mimeType: string; depth: number }> = [];
   let fetchedCount = 0;
   let totalBytes = 0;
+  let reservedBytes = 0;
   let failedCount = 0;
+  const budgetWaiters: Array<() => void> = [];
+
+  const notifyBudgetWaiters = () => {
+    while (budgetWaiters.length > 0) {
+      budgetWaiters.shift()!();
+    }
+  };
+
+  const waitForBudget = (): Promise<void> =>
+    new Promise((resolve) => {
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
+      const onAbort = () => {
+        const idx = budgetWaiters.indexOf(wake);
+        if (idx >= 0) budgetWaiters.splice(idx, 1);
+        resolve();
+      };
+      const wake = () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      budgetWaiters.push(wake);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
 
   const enqueue = (ref: ResolvedSiteAsset, depth: number) => {
     if (seen.has(ref.relPath)) return;
@@ -612,55 +639,71 @@ export async function bundleHtmlSiteForPreview(params: {
   const worker = async (): Promise<void> => {
     while (queue.length > 0) {
       if (signal.aborted) return;
-      const item = queue.shift()!;
-      const remainingBytes = maxTotalBytes - totalBytes;
-      if (remainingBytes <= 0) {
+      const desiredCap = Math.min(maxFileBytes, maxTotalBytes - totalBytes);
+      if (desiredCap <= 0) {
+        const item = queue.shift()!;
         skippedAssets.add(item.relPath);
         continue;
       }
-      const capBytes = Math.min(maxFileBytes, remainingBytes);
+      const availableBytes = maxTotalBytes - totalBytes - reservedBytes;
+      if (availableBytes < desiredCap) {
+        await waitForBudget();
+        continue;
+      }
+      const item = queue.shift()!;
+      const capBytes = desiredCap;
       const target = buildSiteAssetFetchUrl(baseDir, item.relPath, capBytes);
       if (!target) {
         failedCount += 1;
         continue;
       }
       fetchedCount += 1;
+      reservedBytes += capBytes;
+      let released = false;
       let bytes: Uint8Array | null = null;
+      let failed = false;
       try {
-        bytes = await fetchFile({
-          relPath: item.relPath,
-          absPath: target.absPath,
-          fetchUrl: target.fetchUrl,
-          maxBytes: capBytes,
-          signal,
-        });
-      } catch {
-        if (signal.aborted) return;
-        failedCount += 1;
-        continue;
-      }
-      if (signal.aborted) return;
-      if (!bytes) {
-        failedCount += 1;
-        continue;
-      }
-      if (bytes.byteLength > maxFileBytes || totalBytes + bytes.byteLength > maxTotalBytes) {
-        skippedAssets.add(item.relPath);
-        continue;
-      }
-      totalBytes += bytes.byteLength;
-      loadedFiles.set(item.relPath, { bytes, mimeType: item.mimeType });
-
-      if (item.mimeType === 'text/css' && item.depth < HTML_SITE_MAX_CSS_DEPTH) {
-        const cssText = decoder.decode(bytes);
-        const nested = collectCssRefs(cssText, item.relPath);
-        for (const imp of nested.imports) enqueue(imp, item.depth + 1);
-        for (const asset of nested.assets) enqueue(asset, item.depth + 1);
-      } else if (item.mimeType === 'text/javascript' && item.depth < HTML_SITE_MAX_JS_DEPTH) {
-        const jsText = decoder.decode(bytes);
-        for (const dep of collectJsModuleRefs(jsText, item.relPath)) {
-          enqueue(dep, item.depth + 1);
+        try {
+          bytes = await fetchFile({
+            relPath: item.relPath,
+            absPath: target.absPath,
+            fetchUrl: target.fetchUrl,
+            maxBytes: capBytes,
+            signal,
+          });
+        } catch {
+          failed = true;
         }
+        reservedBytes = Math.max(0, reservedBytes - capBytes);
+        released = true;
+        if (signal.aborted) return;
+        if (failed || !bytes) {
+          failedCount += 1;
+          continue;
+        }
+        if (bytes.byteLength > maxFileBytes || totalBytes + bytes.byteLength > maxTotalBytes) {
+          skippedAssets.add(item.relPath);
+          continue;
+        }
+        totalBytes += bytes.byteLength;
+        loadedFiles.set(item.relPath, { bytes, mimeType: item.mimeType });
+
+        if (item.mimeType === 'text/css' && item.depth < HTML_SITE_MAX_CSS_DEPTH) {
+          const cssText = decoder.decode(bytes);
+          const nested = collectCssRefs(cssText, item.relPath);
+          for (const imp of nested.imports) enqueue(imp, item.depth + 1);
+          for (const asset of nested.assets) enqueue(asset, item.depth + 1);
+        } else if (item.mimeType === 'text/javascript' && item.depth < HTML_SITE_MAX_JS_DEPTH) {
+          const jsText = decoder.decode(bytes);
+          for (const dep of collectJsModuleRefs(jsText, item.relPath)) {
+            enqueue(dep, item.depth + 1);
+          }
+        }
+      } finally {
+        if (!released) {
+          reservedBytes = Math.max(0, reservedBytes - capBytes);
+        }
+        notifyBudgetWaiters();
       }
     }
   };

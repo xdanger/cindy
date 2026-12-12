@@ -1266,4 +1266,211 @@ describe('MailCardView & PluginCardActions mail states', () => {
     });
     expect(getSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('aborts mail submission if another device updates recipients while the lease is opening', async () => {
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    let releaseOpenLease!: () => void;
+    const dispatchedActions: Array<{ actionId: string; input: Record<string, unknown> }> = [];
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_deviceId, req) => {
+      if ((req.resourceRef?.collectionId ?? req.collectionId) === PLUGIN_COLLECTION) {
+        if (req.actionId === 'open-interaction') {
+          await new Promise<void>((resolve) => {
+            releaseOpenLease = resolve;
+          });
+          return { effects: [], result: { pageId: 'p-lease-race' } };
+        }
+        if (req.actionId === 'poll') return { effects: [], result: { events: [], notifications: [], confirms: [] } };
+        return { effects: [] };
+      }
+      dispatchedActions.push({
+        actionId: req.actionId,
+        input: (req.input ?? {}) as Record<string, unknown>,
+      });
+      return { effects: [] };
+    });
+
+    const onToast = vi.fn();
+    const renderDraft = (revision: string, toValue: string) => {
+      const draft = makeMailCard({
+        fields: [
+          { name: 'to', label: 'To', value: toValue, kind: 'recipients' },
+          { name: 'cc', label: 'Cc', value: '', kind: 'recipients' },
+          { name: 'bcc', label: 'Bcc', value: '', kind: 'recipients' },
+          { name: 'subject', label: 'Subject', value: 'Launch Note' },
+          { name: 'body', label: 'Body', value: 'Hello' },
+        ],
+      });
+      mount(
+        <PluginCardActions
+          data={{
+            pluginId: 'mail',
+            revision,
+            changeAction: `mail:change:${MAIL_KEY}`,
+            form: draft.fields,
+            mail: draft,
+            items: [{ id: `mail:send:${MAIL_KEY}`, label: 'Send', primary: true, submit: true, disabled: false }],
+          }}
+          deviceId="dev-lease-race"
+          sessionId="sess-lease-race"
+          callId="call-lease-race"
+          online
+          visible
+          onToast={onToast}
+        />,
+      );
+    };
+
+    renderDraft('r1', 'alice@cindy.app');
+    const sendBtn = container!.querySelector<HTMLButtonElement>('button.nara-gcard-btn.is-primary')!;
+    await act(async () => {
+      sendBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    renderDraft('r2', 'bob@cindy.app');
+
+    await act(async () => {
+      releaseOpenLease();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(dispatchedActions).toEqual([]);
+    expect(onToast).not.toHaveBeenCalled();
+    expect(container!.textContent).toContain('bob@cindy.app');
+  });
+
+  it('shares the mail action lock across inline and enlarged views and blocks expand while sending', async () => {
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    let releaseInvoke!: () => void;
+    let sendCount = 0;
+    const draft = makeMailCard({
+      fields: [
+        { name: 'to', label: 'To', value: 'eng@cindy.app', kind: 'recipients' },
+        { name: 'cc', label: 'Cc', value: '', kind: 'recipients' },
+        { name: 'bcc', label: 'Bcc', value: '', kind: 'recipients' },
+        { name: 'subject', label: 'Subject', value: 'Lock Test' },
+        { name: 'body', label: 'Body', value: 'Body' },
+      ],
+    });
+    vi.spyOn(api, 'remoteResourceGet').mockResolvedValue({
+      ref: {
+        collectionId: 'plugin-results',
+        kind: 'card',
+        id: JSON.stringify(['sess-lock', 'call-lock']),
+      },
+      revision: 'r2',
+      display: { title: 'Draft' },
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'mail',
+            revision: 'r2',
+            changeAction: `mail:change:${MAIL_KEY}`,
+            form: draft.fields,
+            mail: draft,
+            items: [{ id: `mail:send:${MAIL_KEY}`, label: 'Send', primary: true, submit: true, disabled: false }],
+          },
+        },
+      ],
+    });
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_deviceId, req) => {
+      if ((req.resourceRef?.collectionId ?? req.collectionId) === PLUGIN_COLLECTION) {
+        if (req.actionId === 'open-interaction') return { effects: [], result: { pageId: 'p-lock' } };
+        if (req.actionId === 'poll') return { effects: [], result: { events: [], notifications: [], confirms: [] } };
+        return { effects: [] };
+      }
+      if (req.actionId === `mail:send:${MAIL_KEY}`) {
+        sendCount += 1;
+        await new Promise<void>((resolve) => {
+          releaseInvoke = resolve;
+        });
+      }
+      return { effects: [] };
+    });
+
+    const renderDraft = (revision: string) =>
+      mount(
+        <PluginCardActions
+          data={{
+            pluginId: 'mail',
+            revision,
+            changeAction: `mail:change:${MAIL_KEY}`,
+            form: draft.fields,
+            mail: draft,
+            items: [{ id: `mail:send:${MAIL_KEY}`, label: 'Send', primary: true, submit: true, disabled: false }],
+          }}
+          deviceId="dev-lock"
+          sessionId="sess-lock"
+          callId="call-lock"
+          online
+          visible
+        />,
+      );
+
+    renderDraft('r1');
+    const inlineSend = () => container!.querySelector<HTMLButtonElement>('button.nara-gcard-btn.is-primary')!;
+    const expandBtn = () => container!.querySelector<HTMLButtonElement>('button[aria-label="Expand"]')!;
+
+    await act(async () => {
+      inlineSend().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(expandBtn().disabled).toBe(true);
+    act(() => {
+      expandBtn().click();
+    });
+    expect(document.body.querySelector('.nara-gcard-mail-modal')).toBeNull();
+
+    await act(async () => {
+      releaseInvoke();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    renderDraft('r2');
+    expect(expandBtn().disabled).toBe(false);
+
+    await act(async () => {
+      expandBtn().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const modal = document.body.querySelector('.nara-gcard-mail-modal')!;
+    expect(modal).not.toBeNull();
+    const modalSend = modal.querySelector<HTMLButtonElement>('button.nara-gcard-btn.is-primary')!;
+    const inlineSubject = container!.querySelector<HTMLInputElement>('input[aria-label="Subject"]')!;
+
+    await act(async () => {
+      modalSend.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(inlineSend().disabled).toBe(true);
+    expect(inlineSubject.disabled).toBe(true);
+    expect(sendCount).toBe(2);
+
+    await act(async () => {
+      inlineSend().click();
+      await Promise.resolve();
+    });
+    expect(sendCount).toBe(2);
+
+    await act(async () => {
+      releaseInvoke();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(inlineSend().disabled).toBe(true);
+    renderDraft('r3');
+    expect(inlineSend().disabled).toBe(false);
+  });
 });
