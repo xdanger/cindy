@@ -1203,6 +1203,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
           '已完成文档初稿，清晰标注了浏览器 `core.wasm` 密钥生成、Cloudflare Worker 无状态转发边界以及设备端解密校验步骤。',
           '',
           '- 架构说明：[e2ee-architecture.md](docs/e2ee-architecture.md)',
+          '- 架构摘要 PDF：[e2ee-architecture-summary.pdf](docs/e2ee-architecture-summary.pdf)',
           '- 握手校验脚本：[verify-handshake.ts](scripts/verify-handshake.ts)',
           '- 延迟采样：[latency.csv](data/latency.csv)',
           '- 可交互演示：[handshake.html](diagrams/handshake.html)',

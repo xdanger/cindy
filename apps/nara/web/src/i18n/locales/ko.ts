@@ -458,6 +458,16 @@ const ko: MessageCatalog = {
   'filePreview.outline': '개요',
   'filePreview.rowsShown': '전체 {total}행 중 처음 {shown}행',
   'filePreview.columnsShown': '전체 {total}열 중 처음 {shown}열',
+  'filePreview.pageCountOne': '1페이지',
+  'filePreview.pageCount': '{count}페이지',
+  'filePreview.pdfPrevPage': '이전 페이지',
+  'filePreview.pdfNextPage': '다음 페이지',
+  'filePreview.pdfPageNumber': '페이지 번호',
+  'filePreview.pdfFitWidth': '너비에 맞추기',
+  'filePreview.pdfFitPage': '페이지에 맞추기',
+  'filePreview.pdfPassword': 'PDF 암호 입력',
+  'filePreview.pdfWrongPassword': '암호가 올바르지 않습니다. 다시 시도하세요',
+  'filePreview.pdfUnlock': '잠금 해제',
 
   // Answer Components
   'richAnswer.invalidImageReference': '이미지 참조가 올바르지 않아 표시할 수 없습니다.',

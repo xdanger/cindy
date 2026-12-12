@@ -32,7 +32,7 @@ export function FilePreviewModal({
     >
       <div
         ref={panelRef}
-        className={`nara-file-preview ${target.html ? 'is-html' : ''}`}
+        className={`nara-file-preview ${target.html ? 'is-html' : target.kind === 'pdf' ? 'is-pdf' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label={target.fileName}

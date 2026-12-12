@@ -34,6 +34,7 @@ import {
   FilePreviewOversizeError,
   HTML_PREVIEW_MAX_BYTES,
   MARKDOWN_RENDER_MAX_CHARS,
+  PDF_PREVIEW_MAX_BYTES,
   loadFilePreviewContent,
   prepareHtmlPreviewSrcDoc,
   resolveFileTabTarget,
@@ -42,6 +43,7 @@ import {
 } from '../filePreview';
 import { parseDelimitedText } from '../fileTable';
 import { useI18n } from '../i18n';
+import { lazyView } from '../lazyView';
 import type { ThreadFeatureTab } from '../threadTabs';
 import { MarkdownProse, type MarkdownMediaContext } from './MarkdownProse';
 import { Spinner } from './Spinner';
@@ -50,9 +52,31 @@ import { FOCUSABLE_SELECTOR } from './useModalFocusScope';
 /** A file shown again is read again only when the last read is at least this old. */
 const REVALIDATE_MIN_INTERVAL_MS = 2_000;
 
+function FilePreviewSkeleton() {
+  return (
+    <div className="nara-file-preview-status is-loading" role="status" aria-busy="true">
+      <div className="nara-fp-skeleton" aria-hidden="true">
+        {[62, 88, 74, 40, 0, 81, 56, 93, 68, 30].map((width, index) => (
+          <span key={index} style={{ width: `${width}%` }} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const LazyPdfPreview = lazyView(
+  () => import('./PdfPreview'),
+  (mod) => mod.PdfPreview,
+  {
+    fallback: <FilePreviewSkeleton />,
+    isWanted: (props) => props.active !== false,
+  },
+);
+
 type LoadState =
   | { phase: 'loading' }
   | { phase: 'text'; text: string; bytes: Uint8Array; mimeType: string }
+  | { phase: 'pdf'; blob: Blob; size: number; mimeType: string; fingerprint: string }
   /** Nothing to draw: the reason is shown with a download when the device can still send the file. */
   | { phase: 'unavailable'; reason: 'offline' | 'oversize' | 'binary' | 'failed' };
 
@@ -447,6 +471,10 @@ function DocumentOutline({
 
 type DownloadStatus = 'idle' | 'downloading' | 'done' | 'error';
 
+type LoadedDownloadSource =
+  | { bytes: Uint8Array; mimeType: string; html: boolean }
+  | { blob: Blob; mimeType: string };
+
 /**
  * Saving the file: from the bytes already read when there are any, so what is saved is what is
  * shown, otherwise by asking the device for it.
@@ -455,7 +483,7 @@ function useFileDownload(
   target: FilePreviewTarget,
   executorId: string,
   executorOnline: boolean,
-  loaded: { bytes: Uint8Array; mimeType: string; html: boolean } | null,
+  loaded: LoadedDownloadSource | null,
 ) {
   const [status, setStatus] = useState<DownloadStatus>('idle');
   const abortRef = useRef<AbortController | null>(null);
@@ -479,8 +507,13 @@ function useFileDownload(
   const start = () => {
     if (status === 'downloading') return;
     if (loaded) {
-      const mimeType = loaded.mimeType || (loaded.html ? 'text/html' : 'text/plain');
-      const objectUrl = URL.createObjectURL(new Blob([loaded.bytes as BlobPart], { type: mimeType }));
+      const mimeType =
+        'blob' in loaded
+          ? loaded.mimeType || 'application/pdf'
+          : loaded.mimeType || (loaded.html ? 'text/html' : 'text/plain');
+      const blob =
+        'blob' in loaded ? loaded.blob : new Blob([loaded.bytes as BlobPart], { type: mimeType });
+      const objectUrl = URL.createObjectURL(blob);
       void downloadResolvedUrl(objectUrl, target.fileName, { mimeType })
         .then(
           () => settle('done'),
@@ -561,9 +594,10 @@ export function FilePreviewPane({
       ? crypto.randomUUID()
       : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
   );
+  const readable = target.kind === 'text' || target.kind === 'pdf';
   // Going offline after the file was read keeps what is already shown.
   const [load, setLoad] = useState<LoadState>(() =>
-    target.kind !== 'text'
+    !readable
       ? { phase: 'unavailable', reason: 'binary' }
       : executorOnline
         ? { phase: 'loading' }
@@ -571,6 +605,7 @@ export function FilePreviewPane({
   );
   const loadRef = useRef(load);
   loadRef.current = load;
+  const [pdfPageCount, setPdfPageCount] = useState<number | null>(null);
   const [sourceChoice, setShowSource] = useState<boolean | null>(null);
   const [request, setRequest] = useState({ line: target.line, key: lineRequest });
   const requestedLine = request.line;
@@ -586,8 +621,12 @@ export function FilePreviewPane({
   const [wrapChoice, setWrapChoice] = useState<boolean | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const readable = target.kind === 'text';
-  const maxBytes = target.html ? HTML_PREVIEW_MAX_BYTES : FILE_PREVIEW_MAX_BYTES;
+  const maxBytes =
+    target.kind === 'pdf'
+      ? PDF_PREVIEW_MAX_BYTES
+      : target.html
+        ? HTML_PREVIEW_MAX_BYTES
+        : FILE_PREVIEW_MAX_BYTES;
   // On screen: in front in its thread, in a browser tab that is itself in front. Only then is the
   // device asked for the file; a reason to read it that comes up meanwhile is kept for the return.
   const pageVisible = usePageVisible();
@@ -634,9 +673,26 @@ export function FilePreviewPane({
         loadedAtRef.current = Date.now();
         if (showingText !== null && staleRef.current && visibleRef.current && onlineRef.current) read(showingText);
       };
-      loadFilePreviewContent(executorId, target.fetchUrl, controller.signal, maxBytes).then(
+      loadFilePreviewContent(executorId, target.fetchUrl, controller.signal, maxBytes, {
+        expectPdf: target.kind === 'pdf',
+      }).then(
         (content) => {
           if (controller.signal.aborted) return;
+          if (content.kind === 'pdf') {
+            setLoad((prev) =>
+              prev.phase === 'pdf' && prev.fingerprint === content.fingerprint
+                ? prev
+                : {
+                    phase: 'pdf',
+                    blob: content.blob,
+                    size: content.size,
+                    mimeType: content.mimeType,
+                    fingerprint: content.fingerprint,
+                  },
+            );
+            landed(true);
+            return;
+          }
           if (content.kind !== 'text') {
             setLoad({ phase: 'unavailable', reason: 'binary' });
             landed(null);
@@ -657,14 +713,15 @@ export function FilePreviewPane({
         (error: unknown) => {
           if (controller.signal.aborted) return;
           const oversize = error instanceof FilePreviewOversizeError;
-          const keepsText = quiet && !oversize && !(error instanceof FilePreviewGoneError);
-          if (!keepsText) setLoad({ phase: 'unavailable', reason: oversize ? 'oversize' : 'failed' });
-          landed(keepsText);
-          if (keepsText) settleLineRequest();
+          const keepsLoaded = quiet && !oversize && !(error instanceof FilePreviewGoneError);
+          if (!keepsLoaded) setLoad({ phase: 'unavailable', reason: oversize ? 'oversize' : 'failed' });
+          landed(keepsLoaded);
+          if (forChange && keepsLoaded) staleRef.current = true;
+          if (keepsLoaded) settleLineRequest();
         },
       );
     },
-    [executorId, target.fetchUrl, maxBytes, settleLineRequest],
+    [executorId, target.fetchUrl, target.kind, maxBytes, settleLineRequest],
   );
 
   /**
@@ -677,10 +734,11 @@ export function FilePreviewPane({
     const current = loadRef.current;
     if (!readable || !visibleRef.current || !onlineRef.current || readingRef.current) return;
     if (current.phase === 'unavailable' && current.reason === 'binary') return;
+    if (current.phase === 'pdf' && !staleRef.current) return;
     // Flicking between tabs is not worth a read each time.
     const recent = Date.now() - loadedAtRef.current < REVALIDATE_MIN_INTERVAL_MS;
     if (current.phase !== 'loading' && !staleRef.current && recent) return;
-    read(current.phase === 'text');
+    read(current.phase === 'text' || current.phase === 'pdf');
   }, [readable, read]);
 
   const wasVisibleRef = useRef(false);
@@ -857,9 +915,14 @@ export function FilePreviewPane({
     target,
     executorId,
     executorOnline,
-    load.phase === 'text' ? { bytes: load.bytes, mimeType: load.mimeType, html: isHtml } : null,
+    load.phase === 'text'
+      ? { bytes: load.bytes, mimeType: load.mimeType, html: isHtml }
+      : load.phase === 'pdf'
+        ? { blob: load.blob, mimeType: load.mimeType }
+        : null,
   );
 
+  const hasLocalDownload = load.phase === 'text' || load.phase === 'pdf';
   const unavailableText =
     shown.phase !== 'unavailable'
       ? ''
@@ -876,7 +939,7 @@ export function FilePreviewPane({
       ? t('composer.attachDownloading')
       : download.status === 'error'
         ? t('composer.attachDownloadFailed')
-        : load.phase !== 'text' && !executorOnline
+        : !hasLocalDownload && !executorOnline
           ? `${target.fileName} — ${t('composer.attachOffline')}`
           : t('composer.attachDownload', { name: target.fileName });
   const fullPath = target.dir ? `${target.dir}/${target.fileName}` : target.fileName;
@@ -888,10 +951,21 @@ export function FilePreviewPane({
             count: new Intl.NumberFormat(locale).format(lineCount),
           }),
         ]
-      : [];
+      : load.phase === 'pdf'
+        ? [
+            formatAttachmentBytes(load.size, locale),
+            ...(pdfPageCount !== null
+              ? [
+                  tp(pdfPageCount, 'filePreview.pageCountOne', 'filePreview.pageCount', {
+                    count: new Intl.NumberFormat(locale).format(pdfPageCount),
+                  }),
+                ]
+              : []),
+          ]
+        : [];
 
   return (
-    <div ref={rootRef} className={`nara-fp ${isHtml ? 'is-html' : ''}`}>
+    <div ref={rootRef} className={`nara-fp ${isHtml ? 'is-html' : ''} ${shown.phase === 'pdf' ? 'is-pdf' : ''}`}>
       <div className="nara-file-preview-head">
         <div className="nara-file-preview-title" title={fullPath}>
           <span className="nara-fp-glyph" aria-hidden="true">
@@ -981,13 +1055,7 @@ export function FilePreviewPane({
       </div>
 
       {shown.phase === 'loading' ? (
-        <div className="nara-file-preview-status is-loading" role="status" aria-busy="true">
-          <div className="nara-fp-skeleton" aria-hidden="true">
-            {[62, 88, 74, 40, 0, 81, 56, 93, 68, 30].map((width, index) => (
-              <span key={index} style={{ width: `${width}%` }} />
-            ))}
-          </div>
-        </div>
+        <FilePreviewSkeleton />
       ) : shown.phase === 'unavailable' ? (
         <div className="nara-file-preview-status" role="status">
           <span className="nara-fp-empty-glyph" aria-hidden="true">
@@ -1001,12 +1069,27 @@ export function FilePreviewPane({
               className="nara-btn-secondary nara-fp-download-btn"
               onClick={download.start}
               disabled={download.disabled}
-              aria-label={t('composer.attachDownload', { name: target.fileName })}
+              title={downloadLabel}
+              aria-label={downloadLabel}
             >
               <DownloadStatusIcon status={download.status} size={14} />
-              <span>{t('composer.attachDownload', { name: target.fileName })}</span>
+              <span>{downloadLabel}</span>
             </button>
           )}
+        </div>
+      ) : shown.phase === 'pdf' ? (
+        <div className="nara-file-preview-body is-pdf">
+          <LazyPdfPreview
+            blob={shown.blob}
+            fingerprint={shown.fingerprint}
+            fileName={target.fileName}
+            active={active}
+            onPageCount={setPdfPageCount}
+            onDownload={download.start}
+            downloadDisabled={download.disabled}
+            downloadLabel={downloadLabel}
+            downloadStatus={download.status}
+          />
         </div>
       ) : rendered === 'html' ? (
         <div className="nara-file-preview-body is-html">

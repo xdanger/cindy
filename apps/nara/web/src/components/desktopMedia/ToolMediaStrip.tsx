@@ -1,9 +1,12 @@
+import { categorizeAttachment } from '../../attachments';
 import { resolveDesktopMediaTarget, type DesktopMediaContext } from '../../desktopMedia';
+import { resolveLinkedFilePreviewTarget, type FilePreviewTarget } from '../../filePreview';
 import type { TranscriptToolMedia } from '../../transcriptModel';
 import { DesktopFileDownloadButton } from './DesktopFileDownloadButton';
 import { DesktopMarkdownImage } from './DesktopMarkdownImage';
 import { DesktopVideoPreview } from './DesktopVideoPreview';
 import type { LightboxImageTarget } from './helpers';
+import { MediaCategoryIcon } from './MediaCategoryIcon';
 
 export function ToolMediaStrip({
   media,
@@ -11,12 +14,14 @@ export function ToolMediaStrip({
   visible,
   cacheScope,
   onPreviewImage,
+  onPreviewFile,
 }: {
   media: readonly TranscriptToolMedia[];
   mediaContext: DesktopMediaContext;
   visible: boolean;
   cacheScope?: string;
   onPreviewImage: (target: LightboxImageTarget) => void;
+  onPreviewFile?: (target: FilePreviewTarget) => void;
 }) {
   if (media.length === 0) return null;
 
@@ -94,19 +99,47 @@ export function ToolMediaStrip({
             if (resolved.kind !== 'desktop-file' && resolved.kind !== 'desktop-image') {
               return null;
             }
+            const fileName = item.name || resolved.fileName;
             const mediaKind =
               item.kind === 'audio'
                 ? 'audio'
                 : resolved.kind === 'desktop-file'
                   ? resolved.mediaKind
                   : 'file';
+            const previewTarget =
+              onPreviewFile && resolved.kind === 'desktop-file'
+                ? resolveLinkedFilePreviewTarget(
+                    { fetchUrl: resolved.fetchUrl, fileName, mediaKind },
+                    mediaContext,
+                  )
+                : null;
+            if (previewTarget && previewTarget.kind !== 'binary' && onPreviewFile) {
+              return (
+                <button
+                  key={`${item.url}-${idx}`}
+                  type="button"
+                  className="nara-msg-attach-chip is-downloadable"
+                  onClick={() => onPreviewFile(previewTarget)}
+                  title={fileName}
+                >
+                  <span className="nara-msg-attach-chip-icon" aria-hidden="true">
+                    <MediaCategoryIcon
+                      category={categorizeAttachment(fileName)}
+                      mediaKind={mediaKind}
+                      size={12.5}
+                    />
+                  </span>
+                  <span className="nara-msg-attach-chip-name">{fileName}</span>
+                </button>
+              );
+            }
             return (
               <DesktopFileDownloadButton
                 key={`${item.url}-${idx}`}
                 executorId={mediaContext.executorId}
                 executorOnline={mediaContext.executorOnline}
                 fetchUrl={resolved.fetchUrl}
-                fileName={item.name || resolved.fileName}
+                fileName={fileName}
                 mediaKind={mediaKind}
                 variant="chip"
               />

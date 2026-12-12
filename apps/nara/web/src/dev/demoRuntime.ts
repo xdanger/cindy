@@ -97,7 +97,7 @@ import type {
 } from '../types';
 import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpdate';
 import { DEMO_CLARA_AVATAR_URL, createDemoBuddySettings } from './demoBuddySettings';
-import { demoFileText } from './demoFiles';
+import { demoFilePdf, demoFileText } from './demoFiles';
 import { createDemoMcpManagement } from './demoMcpManagement';
 import { DEMO_USAGE_PROVIDERS, createDemoUsageInvoke } from './demoProviderUsage';
 import { buildDemoProviders } from './demoProviders';
@@ -2332,6 +2332,12 @@ function createDemoController(
       if (localHit) return { url: localHit.url, mimeType: localHit.mimeType, size: localHit.size };
       if (url === DEMO_CLARA_AVATAR_URL) {
         const blob = new Blob([DEMO_CLARA_AVATAR_SVG], { type: 'image/svg+xml' });
+        const objectUrl = URL.createObjectURL(blob);
+        return { url: objectUrl, mimeType: blob.type, size: blob.size, revoke: () => URL.revokeObjectURL(objectUrl) };
+      }
+      const pdf = demoFilePdf(url);
+      if (pdf !== null) {
+        const blob = new Blob([pdf as BlobPart], { type: 'application/pdf' });
         const objectUrl = URL.createObjectURL(blob);
         return { url: objectUrl, mimeType: blob.type, size: blob.size, revoke: () => URL.revokeObjectURL(objectUrl) };
       }

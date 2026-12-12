@@ -458,6 +458,16 @@ const fr: MessageCatalog = {
   'filePreview.outline': 'Plan',
   'filePreview.rowsShown': '{shown} premières lignes sur {total}',
   'filePreview.columnsShown': '{shown} premières colonnes sur {total}',
+  'filePreview.pageCountOne': '1 page',
+  'filePreview.pageCount': '{count} pages',
+  'filePreview.pdfPrevPage': 'Page précédente',
+  'filePreview.pdfNextPage': 'Page suivante',
+  'filePreview.pdfPageNumber': 'Numéro de page',
+  'filePreview.pdfFitWidth': 'Ajuster à la largeur',
+  'filePreview.pdfFitPage': 'Ajuster à la page',
+  'filePreview.pdfPassword': 'Saisir le mot de passe du PDF',
+  'filePreview.pdfWrongPassword': 'Mot de passe incorrect, réessayez',
+  'filePreview.pdfUnlock': 'Déverrouiller',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'La référence de cette image est invalide.',

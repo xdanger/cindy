@@ -273,6 +273,7 @@ export function ThreadTranscriptPane({
       visible={isChatTabActive}
       cacheScope={cacheScope}
       onPreviewImage={onPreviewImage}
+      onPreviewFile={onOpenFile}
     />
   );
 

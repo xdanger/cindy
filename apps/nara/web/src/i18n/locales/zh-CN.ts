@@ -1281,6 +1281,16 @@ const zhCN: MessageCatalog = {
   'filePreview.outline': '大纲',
   'filePreview.rowsShown': '显示前 {shown} 行，共 {total} 行',
   'filePreview.columnsShown': '显示前 {shown} 列，共 {total} 列',
+  'filePreview.pageCountOne': '1 页',
+  'filePreview.pageCount': '{count} 页',
+  'filePreview.pdfPrevPage': '上一页',
+  'filePreview.pdfNextPage': '下一页',
+  'filePreview.pdfPageNumber': '页码',
+  'filePreview.pdfFitWidth': '适应宽度',
+  'filePreview.pdfFitPage': '适应页面',
+  'filePreview.pdfPassword': '输入 PDF 密码',
+  'filePreview.pdfWrongPassword': '密码不正确，请重试',
+  'filePreview.pdfUnlock': '解锁',
 
   // Answer Components
   'richAnswer.invalidImageReference': '图片引用无效，无法显示。',

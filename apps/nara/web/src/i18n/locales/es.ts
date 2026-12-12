@@ -458,6 +458,16 @@ const es: MessageCatalog = {
   'filePreview.outline': 'Esquema',
   'filePreview.rowsShown': 'Primeras {shown} de {total} filas',
   'filePreview.columnsShown': 'Primeras {shown} de {total} columnas',
+  'filePreview.pageCountOne': '1 página',
+  'filePreview.pageCount': '{count} páginas',
+  'filePreview.pdfPrevPage': 'Página anterior',
+  'filePreview.pdfNextPage': 'Página siguiente',
+  'filePreview.pdfPageNumber': 'Número de página',
+  'filePreview.pdfFitWidth': 'Ajustar al ancho',
+  'filePreview.pdfFitPage': 'Ajustar a la página',
+  'filePreview.pdfPassword': 'Introduce la contraseña del PDF',
+  'filePreview.pdfWrongPassword': 'Contraseña incorrecta, inténtalo de nuevo',
+  'filePreview.pdfUnlock': 'Desbloquear',
 
   // Answer Components
   'richAnswer.invalidImageReference': 'La referencia de esta imagen no es válida.',
