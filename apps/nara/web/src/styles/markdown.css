@@ -504,9 +504,15 @@
   max-width: 100%;
   min-width: 0;
   padding: 14px 13px;
+  background: var(--nara-elevated);
   overflow-x: auto;
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
+}
+
+.nara-code-diagram p {
+  margin: 0;
+  overflow-wrap: normal;
 }
 
 .nara-code-diagram.is-zoomable {
@@ -865,11 +871,21 @@
 .nara-svg-lightbox-stage[data-backdrop='light'] {
   background-color: #fdfdf8;
   color: #403a51;
+  --nara-elevated: #fdfdf8;
+  --nara-fg: #171428;
+  --nara-fg-secondary: #403a51;
+  --nara-border: rgba(96, 81, 136, 0.13);
+  --nara-blue: #286bbd;
 }
 
 .nara-svg-lightbox-stage[data-backdrop='dark'] {
   background-color: #14111f;
   color: #c4c0ce;
+  --nara-elevated: #14111f;
+  --nara-fg: #d4d2db;
+  --nara-fg-secondary: #c4c0ce;
+  --nara-border: rgba(165, 146, 229, 0.14);
+  --nara-blue: #6ca0e0;
 }
 
 .nara-svg-lightbox-stage[data-backdrop='checker'] {

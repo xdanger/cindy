@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Check, Code2, Copy, Download, Eye, Maximize, Minus, Plus, X } from 'lucide-react';
 import { downloadResolvedUrl } from '../desktopMedia';
 import { useI18n, type MessageKey } from '../i18n';
-import { mermaidNaturalWidth, useDarkTheme } from '../mermaidDiagram';
+import { inlineFlowchartColors, mermaidNaturalWidth, useDarkTheme } from '../mermaidDiagram';
 import { useModalFocusScope } from './useModalFocusScope';
 
 type Backdrop = 'light' | 'dark';
@@ -30,6 +30,22 @@ const BACKDROPS: readonly Backdrop[] = ['light', 'dark'];
 const BACKDROP_KEYS: Readonly<Record<Backdrop, MessageKey>> = {
   light: 'svgBlock.backgroundLight',
   dark: 'svgBlock.backgroundDark',
+};
+const BACKDROP_TOKENS: Readonly<Record<Backdrop, Readonly<Record<string, string>>>> = {
+  light: {
+    '--nara-elevated': '#fdfdf8',
+    '--nara-fg': '#171428',
+    '--nara-fg-secondary': '#403a51',
+    '--nara-border': 'rgba(96, 81, 136, 0.13)',
+    '--nara-blue': '#286bbd',
+  },
+  dark: {
+    '--nara-elevated': '#14111f',
+    '--nara-fg': '#d4d2db',
+    '--nara-fg-secondary': '#c4c0ce',
+    '--nara-border': 'rgba(165, 146, 229, 0.14)',
+    '--nara-blue': '#6ca0e0',
+  },
 };
 
 function parseMermaidSvgSize(svg: string): { width: number; height: number } | null {
@@ -58,10 +74,15 @@ function scopeMermaidSvgIds(svg: string, suffix: string): string {
   return svg.split(rootId).join(`${rootId}-${suffix}`);
 }
 
-function serializeStandaloneSvg(svgMarkup: string, liveContainer: HTMLElement | null): string {
+function serializeStandaloneSvg(
+  svgMarkup: string,
+  liveContainer: HTMLElement | null,
+  fallbackTokens?: Readonly<Record<string, string>>,
+): string {
   let svgEl: SVGSVGElement | null = null;
+  let liveSvg: SVGSVGElement | null = null;
   if (liveContainer) {
-    const liveSvg = liveContainer.querySelector('svg');
+    liveSvg = liveContainer.querySelector('svg');
     if (liveSvg) svgEl = liveSvg.cloneNode(true) as SVGSVGElement;
   }
   if (!svgEl && typeof document !== 'undefined') {
@@ -71,6 +92,21 @@ function serializeStandaloneSvg(svgMarkup: string, liveContainer: HTMLElement | 
     if (parsedSvg) svgEl = parsedSvg.cloneNode(true) as SVGSVGElement;
   }
   if (!svgEl || typeof XMLSerializer === 'undefined') return svgMarkup;
+  inlineFlowchartColors(svgEl, liveSvg, fallbackTokens);
+  if (!svgEl.style.fontFamily || svgEl.style.fontFamily === 'inherit') {
+    const embeddedRootFont = svgEl
+      .querySelector('style')
+      ?.textContent?.match(/font-family\s*:\s*([^;}\n]+)/i)?.[1]
+      ?.trim();
+    const inheritsFont = !embeddedRootFont || embeddedRootFont === 'inherit';
+    if (liveSvg || inheritsFont) {
+      const fontSource = liveSvg ?? (typeof document !== 'undefined' ? document.body : null);
+      const fontFamily = fontSource ? getComputedStyle(fontSource).fontFamily.trim() : '';
+      if (fontFamily && fontFamily !== 'inherit') {
+        svgEl.style.fontFamily = fontFamily;
+      }
+    }
+  }
   const nodes: Element[] = [svgEl, ...Array.from(svgEl.querySelectorAll('*'))];
   for (const node of nodes) {
     if (node.namespaceURI && node.getAttribute('xmlns') === node.namespaceURI) {
@@ -230,7 +266,7 @@ export function MermaidLightbox({
   };
 
   const handleDownload = () => {
-    const standalone = serializeStandaloneSvg(svg, svgWrapRef.current);
+    const standalone = serializeStandaloneSvg(svg, svgWrapRef.current, BACKDROP_TOKENS[backdrop]);
     const blob = new Blob([standalone], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     void downloadResolvedUrl(url, 'diagram.svg', { mimeType: 'image/svg+xml' })
