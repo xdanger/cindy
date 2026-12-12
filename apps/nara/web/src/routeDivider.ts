@@ -26,6 +26,7 @@ export interface AgentSwitchDivider {
   quotaRebalance: boolean;
   handoff: string;
   handoffCoverage: HandoffCoverage | null;
+  handoffWorkLedgerCount?: number;
   badge: 'resumed' | 'fallback' | null;
 }
 
@@ -55,6 +56,10 @@ function readHandoff(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
+function readPositiveCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
 function isMarkerContent(content: unknown, meta: Record<string, unknown> | null): boolean {
   if (content == null) return true;
   if (typeof content === 'string') {
@@ -73,6 +78,7 @@ function parseAgentSwitch(
     'toAgentDeviceId' in data && (data.toAgentDeviceId === null || typeof data.toAgentDeviceId === 'string')
       ? { deviceId: readText(data.toAgentDeviceId), deviceName: readText(data.toAgentDeviceName) }
       : null;
+  const handoffWorkLedgerCount = readPositiveCount(data.handoffWorkLedgerCount);
   return {
     type: 'agent-switch',
     modelOnly,
@@ -86,6 +92,7 @@ function parseAgentSwitch(
     quotaRebalance: data.switchReason === 'quota-rebalance',
     handoff: readHandoff(data.handoff),
     handoffCoverage: readCoverage(data.handoffCoverage),
+    ...(handoffWorkLedgerCount !== undefined ? { handoffWorkLedgerCount } : {}),
     badge: data.nativeHistory === 'fallback' ? 'fallback' : data.resumed === true ? 'resumed' : null,
   };
 }
