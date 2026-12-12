@@ -9,12 +9,14 @@ import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
+  REMOTE_RESOURCE_LIST_CHANNEL,
   REMOTE_RESOURCE_MANIFEST_CHANNEL,
   SESSION_DELETE_STATUS_CHANNEL,
   SESSION_SYNC_CHANNEL,
   SHARED_TASK_HOST_CHANNEL,
   TASK_MIGRATION_CHANNEL,
   type RemoteActionInvokeRequest,
+  type RemoteCollectionListRequest,
   type RemoteDesktopRequest,
   type RemoteResourceGetRequest,
   type SharedTaskHostCommand,
@@ -116,6 +118,11 @@ import { buildDemoProviders } from './demoProviders';
 import { applyDemoQueueMove, applyDemoTailRecovery, applyDemoUnsentMutation } from './demoQueue';
 import { buildDemoSchedules } from './demoSchedules';
 import { DAY, HOUR, buildDemoSeed, type DemoScenario, type DemoThreadRecord } from './demoSeed';
+import {
+  DEMO_SYSTEM_CARDS_SESSION_ID,
+  buildDemoTurnChangeSet,
+  createDemoSessionResources,
+} from './demoSystemCards';
 import {
   DEMO_WORK_FOLD_SESSION_ID,
   buildDemoWorkScript,
@@ -735,6 +742,13 @@ function createDemoController(
       }
     },
   );
+  const demoSessionResources = createDemoSessionResources((deviceId, collectionId, ref) => {
+    pushRemote(deviceId, REMOTE_RESOURCE_CHANGED_CHANNEL, {
+      collectionId,
+      resourceRefs: [ref],
+    });
+  });
+  const demoTurnChangeSet = buildDemoTurnChangeSet(Date.now());
 
   const clearThreadTimers = (threadId: string) => {
     const timers = activeTimers.get(threadId);
@@ -1301,12 +1315,52 @@ function createDemoController(
       }
       case 'local-db:bots:list':
         return buddySettings.listRawBots(deviceId);
-      case REMOTE_RESOURCE_MANIFEST_CHANNEL:
-        return buddySettings.handleManifest(deviceId);
-      case REMOTE_RESOURCE_GET_CHANNEL:
-        return buddySettings.handleGet(deviceId, args[0] as RemoteResourceGetRequest);
-      case REMOTE_RESOURCE_INVOKE_CHANNEL:
-        return buddySettings.handleInvoke(deviceId, args[0] as RemoteActionInvokeRequest);
+      case REMOTE_RESOURCE_MANIFEST_CHANNEL: {
+        const buddyManifest = buddySettings.handleManifest(deviceId);
+        return {
+          protocolVersion: buddyManifest.protocolVersion,
+          collections: [...buddyManifest.collections, demoSessionResources.collectionDescriptor],
+        };
+      }
+      case REMOTE_RESOURCE_LIST_CHANNEL: {
+        const req = args[0] as RemoteCollectionListRequest;
+        return demoSessionResources.list(req);
+      }
+      case REMOTE_RESOURCE_GET_CHANNEL: {
+        const req = args[0] as RemoteResourceGetRequest;
+        return demoSessionResources.get(req) ?? buddySettings.handleGet(deviceId, req);
+      }
+      case REMOTE_RESOURCE_INVOKE_CHANNEL: {
+        const req = args[0] as RemoteActionInvokeRequest;
+        return (
+          demoSessionResources.invoke(deviceId, req) ?? buddySettings.handleInvoke(deviceId, req)
+        );
+      }
+      case 'git-review:remote-op': {
+        const req = (args[0] ?? {}) as { op?: string; payload?: Record<string, unknown> };
+        const sessionId = typeof req.payload?.sessionId === 'string' ? req.payload.sessionId : '';
+        if (req.op === 'turn-list') {
+          return {
+            ok: true,
+            result:
+              sessionId === DEMO_SYSTEM_CARDS_SESSION_ID ? [demoTurnChangeSet.summary] : [],
+          };
+        }
+        if (req.op === 'turn-get') {
+          const ids = Array.isArray(req.payload?.ids)
+            ? req.payload.ids.filter((id): id is string => typeof id === 'string' && id.length > 0)
+            : [];
+          const matched =
+            sessionId === DEMO_SYSTEM_CARDS_SESSION_ID && ids.includes(demoTurnChangeSet.summary.id)
+              ? [demoTurnChangeSet.detail]
+              : [];
+          return {
+            ok: true,
+            result: matched,
+          };
+        }
+        return { ok: true, result: null };
+      }
       case 'maker:create-session': {
         const body = (args[0] ?? {}) as Record<string, unknown>;
         const runner = runners.find((r) => r.deviceId === deviceId) ?? runners[0];

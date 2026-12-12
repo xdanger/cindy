@@ -6,6 +6,7 @@ export type ComposerActionButtonMode = 'send' | 'enqueue' | 'stop';
 
 export interface ComposerActionButtonInput {
   executorOnline: boolean;
+  canAbort?: boolean;
   creationPending: boolean;
   sending: boolean;
   switchingModel?: boolean;
@@ -90,7 +91,8 @@ export function resolveComposerActionButton(
   }
 
   if (input.isStreaming) {
-    if (hasAnyComposerInput) {
+    const canAbort = input.canAbort ?? input.executorOnline;
+    if (hasAnyComposerInput && (input.executorOnline || !canAbort)) {
       return {
         kind: 'send',
         mode: 'enqueue',
@@ -106,7 +108,7 @@ export function resolveComposerActionButton(
     return {
       kind: 'stop',
       mode: 'stop',
-      disabled: !input.executorOnline || input.aborting,
+      disabled: !canAbort || input.aborting,
       loading: input.aborting,
     };
   }

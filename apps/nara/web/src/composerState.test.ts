@@ -242,6 +242,36 @@ describe('resolveComposerActionButton', () => {
       loading: false,
     });
   });
+
+  it('keeps stop enabled when input is blocked by a session resource while canAbort is true', () => {
+    expect(
+      resolveComposerActionButton({
+        ...BASE_INPUT,
+        executorOnline: false,
+        canAbort: true,
+        isStreaming: true,
+      }),
+    ).toEqual({
+      kind: 'stop',
+      mode: 'stop',
+      disabled: false,
+      loading: false,
+    });
+    expect(
+      resolveComposerActionButton({
+        ...BASE_INPUT,
+        executorOnline: false,
+        canAbort: true,
+        isStreaming: true,
+        hasText: true,
+      }),
+    ).toEqual({
+      kind: 'stop',
+      mode: 'stop',
+      disabled: false,
+      loading: false,
+    });
+  });
 });
 
 describe('stashed composer drafts', () => {

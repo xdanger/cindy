@@ -22,6 +22,10 @@ import {
   buildDemoPluginRowsMessages,
 } from './demoPluginRows';
 import { DEMO_RICH_ANSWER } from './demoRichAnswer';
+import {
+  DEMO_SYSTEM_CARDS_SESSION_ID,
+  buildDemoSystemCardsMessages,
+} from './demoSystemCards';
 import { DEMO_WORK_FOLD_SESSION_ID, buildDemoWorkFoldMessages } from './demoWorkFold';
 
 export type DemoScenario = 'default' | 'empty' | 'offline' | 'login' | 'legacy';
@@ -2092,6 +2096,36 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
         createdAt: now - 9 * 60 * 1000,
       },
     ],
+  });
+
+  addRecord({
+    thread: {
+      id: `runner-studio::${DEMO_SYSTEM_CARDS_SESSION_ID}`,
+      sessionId: DEMO_SYSTEM_CARDS_SESSION_ID,
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Cards & Session Controls Showcase',
+      preview: 'Goal finished · 6 turns · 4m 12s',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      source: 'cindy-make',
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 30 * 60 * 1000,
+      updatedAt: now - 2 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: buildDemoSystemCardsMessages(now),
   });
 
   return { runners, records, orcaWorkersByLead, logs };

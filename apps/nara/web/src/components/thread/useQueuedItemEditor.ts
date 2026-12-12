@@ -94,6 +94,7 @@ export interface UseQueuedItemEditorParams {
   draftBridge: ReturnType<typeof useThreadDraftBridge>;
   modelQueue: ReturnType<typeof useThreadModelSwitchQueue>;
   aborting: boolean;
+  inputBlocked?: boolean;
   hasUploadingAttachments: boolean;
   hasFailedAttachments: boolean;
   withdrawingEditClientId: string | null;
@@ -123,6 +124,7 @@ export function useQueuedItemEditor({
   draftBridge,
   modelQueue,
   aborting,
+  inputBlocked = false,
   hasUploadingAttachments,
   hasFailedAttachments,
   withdrawingEditClientId,
@@ -149,6 +151,8 @@ export function useQueuedItemEditor({
   const [steeringClientId, setSteeringClientId] = useState<string | null>(null);
   const [unsentActions, setUnsentActions] = useState<Record<string, UnsentInputMutation>>({});
   const unsentActionsRef = useRef(unsentActions);
+  const inputBlockedRef = useRef(inputBlocked);
+  inputBlockedRef.current = inputBlocked;
   const uncertainUnsentErrorRef = useRef<
     (UnsentInputMutation & { threadId: string; message: string }) | null
   >(null);
@@ -193,13 +197,17 @@ export function useQueuedItemEditor({
 
   useEffect(() => {
     if (!openQueueMenu) return;
+    if (inputBlocked || !activeThread.executorOnline) {
+      setOpenQueueMenu(null);
+      return;
+    }
     const stillQueued = inputProjection?.pendingQueue.some(
       (item) => item.clientId === openQueueMenu.clientId,
     );
     if (!stillQueued) {
       setOpenQueueMenu(null);
     }
-  }, [inputProjection?.pendingQueue, openQueueMenu]);
+  }, [activeThread.executorOnline, inputBlocked, inputProjection?.pendingQueue, openQueueMenu]);
 
   const abortAndReleaseTempLock = useCallback((onlyIfNotThreadId?: string) => {
     editAbortControllerRef.current?.abort();
@@ -690,7 +698,8 @@ export function useQueuedItemEditor({
         lock.startsWith('unsent-retry:'),
       ) ||
       (mutation.action === 'retry' &&
-        (aborting ||
+        (inputBlockedRef.current ||
+          aborting ||
           switchingModel ||
           switchingPermission ||
           inFlightModelSwitchThreadsRef.current.has(targetThreadId) ||
@@ -764,6 +773,7 @@ export function useQueuedItemEditor({
       item.nonSteerable ||
       !onSteerQueuedInput ||
       !activeThread.executorOnline ||
+      inputBlockedRef.current ||
       steeringClientId !== null ||
       withdrawingEditClientId !== null ||
       removingClientId !== null

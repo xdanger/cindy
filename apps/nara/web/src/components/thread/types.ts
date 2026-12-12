@@ -165,6 +165,9 @@ export interface ThreadViewProps {
     messageClientId: string,
   ) => Promise<'found' | 'more' | 'exhausted'>;
   onPluginPageReady?: (threadId: string, ready: boolean) => void;
+  canEnableOrcaTeam?: boolean;
+  orcaTeamActive?: boolean;
+  onEnableOrcaTeam?: () => void;
   onToast?: (message: string, kind?: 'info' | 'error') => void;
 }
 
