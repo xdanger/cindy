@@ -27,7 +27,7 @@ export const PLUGIN_RESULT_CARD_PRIMITIVES = [
 export const PLUGIN_RESOURCE_PR_REFRESH_MS = 60_000;
 export const PLUGIN_PENDING_RECONCILE_MS = 15_000;
 export const MAX_PENDING_RECONCILE_ATTEMPTS = 24;
-export const GHOST_RESOURCE_RETRY_DELAYS_MS = [2_000, 6_000, 15_000] as const;
+export const GHOST_RESOURCE_RETRY_DELAYS_MS = [2_000, 6_000, 15_000, 45_000] as const;
 export const MAX_REMOTE_ICON_DATA_URL_CHARS = 128 * 1024;
 export const MAX_SPAWN_CARDS = 5000;
 export const MAX_SPAWN_PAGES = 25;
@@ -282,9 +282,47 @@ export function matchesResourceChangedRefs(
 export function createGhostCardStore(transport: GhostCardTransport) {
   const resources = new Map<string, InternalResourceEntry>();
   const spawns = new Map<string, InternalSpawnEntry>();
-  const resourceListeners = new Map<string, Set<() => void>>();
-  const spawnListeners = new Map<string, Set<() => void>>();
+  const resourceListeners = new Map<string, Map<() => void, boolean>>();
+  const spawnListeners = new Map<string, Map<() => void, boolean>>();
+  const resourceActiveTokens = new Map<string, Map<object, boolean>>();
+  const spawnActiveTokens = new Map<string, Map<object, boolean>>();
+  const isDocumentVisible = (): boolean =>
+    typeof document === 'undefined' || document.visibilityState !== 'hidden';
+  const hasActiveResourceConsumer = (key: string): boolean => {
+    if (!isDocumentVisible()) return false;
+    const tokens = resourceActiveTokens.get(key);
+    if (tokens && tokens.size > 0) {
+      for (const active of tokens.values()) {
+        if (active) return true;
+      }
+      return false;
+    }
+    const map = resourceListeners.get(key);
+    if (!map) return false;
+    for (const active of map.values()) {
+      if (active) return true;
+    }
+    return false;
+  };
+  const hasActiveSpawnConsumer = (key: string): boolean => {
+    if (!isDocumentVisible()) return false;
+    const tokens = spawnActiveTokens.get(key);
+    if (tokens && tokens.size > 0) {
+      for (const active of tokens.values()) {
+        if (active) return true;
+      }
+      return false;
+    }
+    const map = spawnListeners.get(key);
+    if (!map) return false;
+    for (const active of map.values()) {
+      if (active) return true;
+    }
+    return false;
+  };
   interface DeviceReadWaiter {
+    deviceId: string;
+    waiterKey: string;
     clearEpoch: number;
     deviceEpoch: number;
     isActive: () => boolean;
@@ -292,7 +330,8 @@ export function createGhostCardStore(transport: GhostCardTransport) {
   }
 
   const deviceEpochs = new Map<string, number>();
-  const deviceQueues = new Map<string, { active: number; waiting: DeviceReadWaiter[] }>();
+  const deviceQueues = new Map<string, { active: number; waiting: Set<DeviceReadWaiter> }>();
+  const waitersByKey = new Map<string, Set<DeviceReadWaiter>>();
   let clearEpoch = 0;
   let globalSeq = 0;
   let unsubscribeEvents: (() => void) | null = null;
@@ -303,18 +342,54 @@ export function createGhostCardStore(transport: GhostCardTransport) {
   const getDeviceQueue = (deviceId: string) => {
     let queue = deviceQueues.get(deviceId);
     if (!queue) {
-      queue = { active: 0, waiting: [] };
+      queue = { active: 0, waiting: new Set() };
       deviceQueues.set(deviceId, queue);
     }
     return queue;
+  };
+
+  const detachWaiter = (waiter: DeviceReadWaiter) => {
+    const queue = deviceQueues.get(waiter.deviceId);
+    if (queue) {
+      queue.waiting.delete(waiter);
+    }
+    const keySet = waitersByKey.get(waiter.waiterKey);
+    if (keySet) {
+      keySet.delete(waiter);
+      if (keySet.size === 0) waitersByKey.delete(waiter.waiterKey);
+    }
+  };
+
+  const cleanupDeviceQueue = (deviceId: string) => {
+    const queue = deviceQueues.get(deviceId);
+    if (queue && queue.active === 0 && queue.waiting.size === 0) {
+      deviceQueues.delete(deviceId);
+    }
+  };
+
+  const cancelWaitersForKey = (waiterKey: string) => {
+    const keySet = waitersByKey.get(waiterKey);
+    if (!keySet) return;
+    for (const waiter of [...keySet]) {
+      if (
+        waiter.clearEpoch !== clearEpoch ||
+        waiter.deviceEpoch !== getDeviceEpoch(waiter.deviceId) ||
+        !waiter.isActive()
+      ) {
+        detachWaiter(waiter);
+        cleanupDeviceQueue(waiter.deviceId);
+        waiter.resolve(false);
+      }
+    }
   };
 
   const releaseDeviceReadSlot = (deviceId: string) => {
     const queue = deviceQueues.get(deviceId);
     if (!queue) return;
     queue.active = Math.max(0, queue.active - 1);
-    while (queue.active < MAX_CONCURRENT_READS_PER_DEVICE && queue.waiting.length > 0) {
-      const waiter = queue.waiting.shift()!;
+    while (queue.active < MAX_CONCURRENT_READS_PER_DEVICE && queue.waiting.size > 0) {
+      const waiter = queue.waiting.values().next().value!;
+      detachWaiter(waiter);
       if (
         waiter.clearEpoch !== clearEpoch ||
         waiter.deviceEpoch !== getDeviceEpoch(deviceId) ||
@@ -326,29 +401,22 @@ export function createGhostCardStore(transport: GhostCardTransport) {
       queue.active += 1;
       waiter.resolve(true);
     }
-    if (queue.active === 0 && queue.waiting.length === 0) {
-      deviceQueues.delete(deviceId);
-    }
+    cleanupDeviceQueue(deviceId);
   };
 
   const wakeQueuedReads = (deviceId?: string) => {
-    const prune = (id: string, queue: { active: number; waiting: DeviceReadWaiter[] }) => {
-      const kept: DeviceReadWaiter[] = [];
-      for (const waiter of queue.waiting) {
+    const prune = (id: string, queue: { active: number; waiting: Set<DeviceReadWaiter> }) => {
+      for (const waiter of [...queue.waiting]) {
         if (
           waiter.clearEpoch !== clearEpoch ||
           waiter.deviceEpoch !== getDeviceEpoch(id) ||
           !waiter.isActive()
         ) {
+          detachWaiter(waiter);
           waiter.resolve(false);
-        } else {
-          kept.push(waiter);
         }
       }
-      queue.waiting = kept;
-      if (queue.active === 0 && queue.waiting.length === 0) {
-        deviceQueues.delete(id);
-      }
+      cleanupDeviceQueue(id);
     };
     if (deviceId) {
       const queue = deviceQueues.get(deviceId);
@@ -396,6 +464,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
 
   const withDeviceReadSlot = <T>(
     deviceId: string,
+    waiterKey: string,
     expectedClearEpoch: number,
     expectedDeviceEpoch: number,
     isActive: () => boolean,
@@ -414,12 +483,21 @@ export function createGhostCardStore(transport: GhostCardTransport) {
       return runWithReservedSlot(deviceId, expectedClearEpoch, expectedDeviceEpoch, isActive, work);
     }
     return new Promise<boolean>((resolve) => {
-      queue.waiting.push({
+      const waiter: DeviceReadWaiter = {
+        deviceId,
+        waiterKey,
         clearEpoch: expectedClearEpoch,
         deviceEpoch: expectedDeviceEpoch,
         isActive,
         resolve,
-      });
+      };
+      queue.waiting.add(waiter);
+      let keySet = waitersByKey.get(waiterKey);
+      if (!keySet) {
+        keySet = new Set();
+        waitersByKey.set(waiterKey, keySet);
+      }
+      keySet.add(waiter);
     }).then((granted) =>
       granted
         ? runWithReservedSlot(deviceId, expectedClearEpoch, expectedDeviceEpoch, isActive, work)
@@ -434,9 +512,9 @@ export function createGhostCardStore(transport: GhostCardTransport) {
   };
 
   const notifyResource = (key: string): void => {
-    const set = resourceListeners.get(key);
-    if (!set) return;
-    for (const listener of [...set]) {
+    const map = resourceListeners.get(key);
+    if (!map) return;
+    for (const listener of [...map.keys()]) {
       try {
         listener();
       } catch {
@@ -445,9 +523,9 @@ export function createGhostCardStore(transport: GhostCardTransport) {
   };
 
   const notifySpawn = (key: string): void => {
-    const set = spawnListeners.get(key);
-    if (!set) return;
-    for (const listener of [...set]) {
+    const map = spawnListeners.get(key);
+    if (!map) return;
+    for (const listener of [...map.keys()]) {
       try {
         listener();
       } catch {
@@ -690,39 +768,99 @@ export function createGhostCardStore(transport: GhostCardTransport) {
   const getSpawnSnapshot = (key: string): GhostSpawnSnapshot =>
     spawns.get(key)?.snapshot ?? IDLE_SPAWN_SNAPSHOT;
 
-  const subscribeResource = (key: string, listener: () => void): (() => void) => {
-    ensureEventSubscription();
-    let set = resourceListeners.get(key);
-    if (!set) {
-      set = new Set();
-      resourceListeners.set(key, set);
+  const setResourceConsumerActive = (
+    key: string,
+    token: object,
+    active: boolean | null,
+  ): void => {
+    let tokens = resourceActiveTokens.get(key);
+    if (active === null) {
+      if (!tokens) return;
+      tokens.delete(token);
+      if (tokens.size === 0) resourceActiveTokens.delete(key);
+    } else {
+      if (!tokens) {
+        tokens = new Map();
+        resourceActiveTokens.set(key, tokens);
+      }
+      tokens.set(token, active);
     }
-    set.add(listener);
+    if (!hasActiveResourceConsumer(key)) {
+      cancelWaitersForKey(`r:${key}`);
+    }
+  };
+
+  const setSpawnConsumerActive = (
+    key: string,
+    token: object,
+    active: boolean | null,
+  ): void => {
+    let tokens = spawnActiveTokens.get(key);
+    if (active === null) {
+      if (!tokens) return;
+      tokens.delete(token);
+      if (tokens.size === 0) spawnActiveTokens.delete(key);
+    } else {
+      if (!tokens) {
+        tokens = new Map();
+        spawnActiveTokens.set(key, tokens);
+      }
+      tokens.set(token, active);
+    }
+    if (!hasActiveSpawnConsumer(key)) {
+      cancelWaitersForKey(`s:${key}`);
+    }
+  };
+
+  const subscribeResource = (
+    key: string,
+    listener: () => void,
+    opts?: { active?: boolean },
+  ): (() => void) => {
+    ensureEventSubscription();
+    let map = resourceListeners.get(key);
+    if (!map) {
+      map = new Map();
+      resourceListeners.set(key, map);
+    }
+    map.set(listener, opts?.active !== false);
     return () => {
-      set?.delete(listener);
-      if (set && set.size === 0) {
+      map?.delete(listener);
+      const becameEmpty = Boolean(map && map.size === 0);
+      if (becameEmpty) {
         resourceListeners.delete(key);
-        const deviceId = resources.get(key)?.deviceId;
-        if (deviceId) wakeQueuedReads(deviceId);
+      }
+      if (!hasActiveResourceConsumer(key)) {
+        cancelWaitersForKey(`r:${key}`);
+      }
+      if (becameEmpty) {
         evictOverflow();
       }
     };
   };
 
-  const subscribeSpawn = (key: string, listener: () => void): (() => void) => {
+  const subscribeSpawn = (
+    key: string,
+    listener: () => void,
+    opts?: { active?: boolean },
+  ): (() => void) => {
     ensureEventSubscription();
-    let set = spawnListeners.get(key);
-    if (!set) {
-      set = new Set();
-      spawnListeners.set(key, set);
+    let map = spawnListeners.get(key);
+    if (!map) {
+      map = new Map();
+      spawnListeners.set(key, map);
     }
-    set.add(listener);
+    map.set(listener, opts?.active !== false);
     return () => {
-      set?.delete(listener);
-      if (set && set.size === 0) {
+      map?.delete(listener);
+      const becameEmpty = Boolean(map && map.size === 0);
+      if (becameEmpty) {
         spawnListeners.delete(key);
-        const deviceId = spawns.get(key)?.deviceId;
-        if (deviceId) wakeQueuedReads(deviceId);
+      }
+      if (!hasActiveSpawnConsumer(key)) {
+        cancelWaitersForKey(`s:${key}`);
+      }
+      if (becameEmpty) {
         evictOverflow();
       }
     };
@@ -730,7 +868,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
 
   const fetchResource = (
     parts: GhostResourceKeyParts,
-    opts?: { force?: boolean; retry?: boolean; locale?: string },
+    opts?: { force?: boolean; retry?: boolean; coalesceInflight?: boolean; locale?: string },
   ): Promise<void> => {
     ensureEventSubscription();
     const key = buildGhostResourceCacheKey(parts);
@@ -753,12 +891,16 @@ export function createGhostCardStore(transport: GhostCardTransport) {
       touchResource(key, entry);
     }
 
+    const localeChanged = Boolean(opts?.locale && entry.lastLocale && entry.lastLocale !== opts.locale);
     if (entry.inflight) {
-      if (opts?.force) entry.dirtyWhileInflight = true;
+      if (localeChanged) {
+        entry.lastLocale = opts?.locale;
+        entry.dirtyWhileInflight = true;
+      } else if (opts?.force && !opts.coalesceInflight) {
+        entry.dirtyWhileInflight = true;
+      }
       return entry.inflight;
     }
-
-    const localeChanged = Boolean(opts?.locale && entry.lastLocale && entry.lastLocale !== opts.locale);
     if (
       !opts?.force &&
       !opts?.retry &&
@@ -787,6 +929,10 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     entry.lastLocale = opts?.locale;
 
     const wasStale = entry.snapshot.stale;
+    const prevStatus = entry.snapshot.status;
+    const prevNextRetryAt = entry.snapshot.nextRetryAt;
+    const forcedRefresh = Boolean(opts?.force || localeChanged);
+    const preserveStaleOnAbort = Boolean(wasStale || forcedRefresh);
     if (
       entry.snapshot.status === 'idle' ||
       entry.snapshot.status === 'error' ||
@@ -822,11 +968,14 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     };
 
     const trackConsumer = (resourceListeners.get(key)?.size ?? 0) > 0;
-    const isConsumerActive = () => !trackConsumer || (resourceListeners.get(key)?.size ?? 0) > 0;
+    const isConsumerActive = () =>
+      resources.get(key)?.readSeq === readSeq &&
+      (!trackConsumer || hasActiveResourceConsumer(key));
     let aborted = false;
 
     const run = withDeviceReadSlot(
       parts.deviceId,
+      `r:${key}`,
       expectedClearEpoch,
       expectedDeviceEpoch,
       isConsumerActive,
@@ -841,14 +990,24 @@ export function createGhostCardStore(transport: GhostCardTransport) {
               current.snapshot.status === 'loading'
                 ? current.snapshot.blocks?.length
                   ? 'ready'
-                  : 'idle'
+                  : prevStatus === 'error'
+                    ? 'error'
+                    : 'idle'
                 : current.snapshot.status;
-            const nextStale = current.snapshot.stale || wasStale;
-            if (nextStatus !== current.snapshot.status || nextStale !== current.snapshot.stale) {
+            const nextStale = current.snapshot.stale || preserveStaleOnAbort;
+            const nextRetryAt =
+              current.snapshot.nextRetryAt ??
+              (opts?.retry && !preserveStaleOnAbort ? (prevNextRetryAt ?? Date.now()) : null);
+            if (
+              nextStatus !== current.snapshot.status ||
+              nextStale !== current.snapshot.stale ||
+              nextRetryAt !== current.snapshot.nextRetryAt
+            ) {
               current.snapshot = {
                 ...current.snapshot,
                 status: nextStatus,
                 stale: nextStale,
+                nextRetryAt,
               };
               notifyResource(key);
             }
@@ -948,14 +1107,25 @@ export function createGhostCardStore(transport: GhostCardTransport) {
         current.inflight = undefined;
         const invalidated =
           current.dirtyWhileInflight || current.invalidationVersion !== expectedInvalidationVersion;
-        const needsFollowUp =
+        const canFollowUp =
           clearEpoch === expectedClearEpoch &&
           getDeviceEpoch(parts.deviceId) === expectedDeviceEpoch &&
-          (aborted || invalidated) &&
-          (resourceListeners.get(key)?.size ?? 0) > 0;
+          (aborted || invalidated);
         current.dirtyWhileInflight = false;
-        if (needsFollowUp) {
-          void fetchResource(parts, { force: invalidated, locale: current.lastLocale });
+        if (canFollowUp) {
+          if (hasActiveResourceConsumer(key)) {
+            void fetchResource(parts, {
+              force: invalidated || (aborted && forcedRefresh),
+              retry: !invalidated && aborted && Boolean(opts?.retry) && !forcedRefresh,
+              locale: current.lastLocale,
+            });
+          } else if (
+            (invalidated || (aborted && preserveStaleOnAbort)) &&
+            !current.snapshot.stale
+          ) {
+            current.snapshot = { ...current.snapshot, stale: true };
+            notifyResource(key);
+          }
         }
       });
 
@@ -970,7 +1140,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
       sessionId: string;
       rootCallId: string;
     },
-    opts?: { force?: boolean; retry?: boolean },
+    opts?: { force?: boolean; retry?: boolean; coalesceInflight?: boolean },
   ): Promise<void> => {
     ensureEventSubscription();
     if (parts.rootCallId.includes('::sp')) return Promise.resolve();
@@ -994,7 +1164,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     }
 
     if (entry.inflight) {
-      if (opts?.force) entry.dirtyWhileInflight = true;
+      if (opts?.force && !opts.coalesceInflight) entry.dirtyWhileInflight = true;
       return entry.inflight;
     }
 
@@ -1024,6 +1194,10 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     entry.dirtyWhileInflight = false;
 
     const wasStale = entry.snapshot.stale;
+    const prevStatus = entry.snapshot.status;
+    const prevNextRetryAt = entry.snapshot.nextRetryAt;
+    const forcedRefresh = Boolean(opts?.force);
+    const preserveStaleOnAbort = Boolean(wasStale || forcedRefresh);
     if (
       entry.snapshot.status === 'idle' ||
       entry.snapshot.status === 'error' ||
@@ -1043,7 +1217,8 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     }
 
     const trackConsumer = (spawnListeners.get(key)?.size ?? 0) > 0;
-    const isConsumerActive = () => !trackConsumer || (spawnListeners.get(key)?.size ?? 0) > 0;
+    const isConsumerActive = () =>
+      spawns.get(key)?.readSeq === readSeq && (!trackConsumer || hasActiveSpawnConsumer(key));
     let aborted = false;
 
     const restoreAbortedSpawn = () => {
@@ -1054,14 +1229,24 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           current.snapshot.status === 'loading'
             ? current.snapshot.ids.length > 0
               ? 'ready'
-              : 'idle'
+              : prevStatus === 'error'
+                ? 'error'
+                : 'idle'
             : current.snapshot.status;
-        const nextStale = current.snapshot.stale || wasStale;
-        if (nextStatus !== current.snapshot.status || nextStale !== current.snapshot.stale) {
+        const nextStale = current.snapshot.stale || preserveStaleOnAbort;
+        const nextRetryAt =
+          current.snapshot.nextRetryAt ??
+          (opts?.retry && !preserveStaleOnAbort ? (prevNextRetryAt ?? Date.now()) : null);
+        if (
+          nextStatus !== current.snapshot.status ||
+          nextStale !== current.snapshot.stale ||
+          nextRetryAt !== current.snapshot.nextRetryAt
+        ) {
           current.snapshot = {
             ...current.snapshot,
             status: nextStatus,
             stale: nextStale,
+            nextRetryAt,
           };
           notifySpawn(key);
         }
@@ -1084,6 +1269,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           }
           const outcome = await withDeviceReadSlot(
             parts.deviceId,
+            `s:${key}`,
             expectedClearEpoch,
             expectedDeviceEpoch,
             isConsumerActive,
@@ -1101,6 +1287,13 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           );
           if (outcome.aborted) {
             restoreAbortedSpawn();
+            return;
+          }
+          if (
+            clearEpoch !== expectedClearEpoch ||
+            getDeviceEpoch(parts.deviceId) !== expectedDeviceEpoch ||
+            spawns.get(key)?.readSeq !== readSeq
+          ) {
             return;
           }
           const result = outcome.value;
@@ -1187,19 +1380,195 @@ export function createGhostCardStore(transport: GhostCardTransport) {
         current.inflight = undefined;
         const invalidated =
           current.dirtyWhileInflight || current.invalidationVersion !== expectedInvalidationVersion;
-        const needsFollowUp =
+        const canFollowUp =
           clearEpoch === expectedClearEpoch &&
           getDeviceEpoch(parts.deviceId) === expectedDeviceEpoch &&
-          (aborted || invalidated) &&
-          (spawnListeners.get(key)?.size ?? 0) > 0;
+          (aborted || invalidated);
         current.dirtyWhileInflight = false;
-        if (needsFollowUp) {
-          void fetchSpawns(parts, { force: invalidated });
+        if (canFollowUp) {
+          if (hasActiveSpawnConsumer(key)) {
+            void fetchSpawns(parts, {
+              force: invalidated || (aborted && forcedRefresh),
+              retry: !invalidated && aborted && Boolean(opts?.retry) && !forcedRefresh,
+            });
+          } else if (
+            (invalidated || (aborted && preserveStaleOnAbort)) &&
+            !current.snapshot.stale
+          ) {
+            current.snapshot = { ...current.snapshot, stale: true };
+            notifySpawn(key);
+          }
         }
       });
 
     entry.inflight = run;
     return run;
+  };
+
+  const markResourceStale = (parts: GhostResourceKeyParts): void => {
+    const key = buildGhostResourceCacheKey(parts);
+    const entry = resources.get(key);
+    if (!entry) return;
+    entry.invalidationVersion += 1;
+    entry.consecutiveErrors = 0;
+    if (entry.inflight) {
+      entry.dirtyWhileInflight = true;
+    }
+    entry.snapshot = {
+      ...entry.snapshot,
+      stale: true,
+      invalidationEpoch: entry.invalidationVersion,
+      refreshFailed: false,
+      nextRetryAt: null,
+      ...(entry.snapshot.unavailable ? { unavailable: false, hidden: false } : {}),
+    };
+    notifyResource(key);
+  };
+
+  const markSpawnStale = (parts: {
+    accountScope: string;
+    deviceId: string;
+    sessionId: string;
+    rootCallId: string;
+  }): void => {
+    if (parts.rootCallId.includes('::sp')) return;
+    const key = buildGhostSpawnCacheKey(parts);
+    const entry = spawns.get(key);
+    if (!entry) return;
+    entry.invalidationVersion += 1;
+    entry.consecutiveErrors = 0;
+    if (entry.inflight) {
+      entry.dirtyWhileInflight = true;
+    }
+    entry.snapshot = {
+      ...entry.snapshot,
+      stale: true,
+      invalidationEpoch: entry.invalidationVersion,
+      refreshFailed: false,
+      nextRetryAt: null,
+      ...(entry.snapshot.unavailable ? { unavailable: false } : {}),
+    };
+    notifySpawn(key);
+  };
+
+  const markResourceOffline = (parts: GhostResourceKeyParts): void => {
+    const key = buildGhostResourceCacheKey(parts);
+    const entry = resources.get(key);
+    if (
+      !entry ||
+      hasActiveResourceConsumer(key) ||
+      (!entry.inflight &&
+        entry.snapshot.stale &&
+        entry.snapshot.status !== 'loading' &&
+        entry.snapshot.nextRetryAt === null)
+    ) {
+      return;
+    }
+    entry.readSeq += 1;
+    entry.inflight = undefined;
+    entry.dirtyWhileInflight = false;
+    entry.consecutiveErrors = 0;
+    entry.invalidationVersion += 1;
+    const nextStatus =
+      entry.snapshot.status === 'loading'
+        ? entry.snapshot.blocks?.length
+          ? 'ready'
+          : 'idle'
+        : entry.snapshot.status;
+    entry.snapshot = {
+      ...entry.snapshot,
+      status: nextStatus,
+      stale: true,
+      invalidationEpoch: entry.invalidationVersion,
+      refreshFailed: false,
+      nextRetryAt: null,
+    };
+    notifyResource(key);
+  };
+
+  const markResourceReconnect = (parts: GhostResourceKeyParts): void => {
+    const key = buildGhostResourceCacheKey(parts);
+    const entry = resources.get(key);
+    if (!entry || entry.inflight) return;
+    if (entry.snapshot.stale && !entry.snapshot.unavailable) return;
+    entry.invalidationVersion += 1;
+    entry.consecutiveErrors = 0;
+    entry.snapshot = entry.snapshot.unavailable
+      ? { ...IDLE_RESOURCE_SNAPSHOT, stale: true, invalidationEpoch: entry.invalidationVersion }
+      : {
+          ...entry.snapshot,
+          stale: true,
+          invalidationEpoch: entry.invalidationVersion,
+          refreshFailed: false,
+          nextRetryAt: null,
+        };
+    notifyResource(key);
+  };
+
+  const markSpawnOffline = (parts: {
+    accountScope: string;
+    deviceId: string;
+    sessionId: string;
+    rootCallId: string;
+  }): void => {
+    if (parts.rootCallId.includes('::sp')) return;
+    const key = buildGhostSpawnCacheKey(parts);
+    const entry = spawns.get(key);
+    if (
+      !entry ||
+      hasActiveSpawnConsumer(key) ||
+      (!entry.inflight &&
+        entry.snapshot.stale &&
+        entry.snapshot.status !== 'loading' &&
+        entry.snapshot.nextRetryAt === null)
+    ) {
+      return;
+    }
+    entry.readSeq += 1;
+    entry.inflight = undefined;
+    entry.dirtyWhileInflight = false;
+    entry.consecutiveErrors = 0;
+    entry.invalidationVersion += 1;
+    const nextStatus =
+      entry.snapshot.status === 'loading'
+        ? entry.snapshot.ids.length > 0
+          ? 'ready'
+          : 'idle'
+        : entry.snapshot.status;
+    entry.snapshot = {
+      ...entry.snapshot,
+      status: nextStatus,
+      stale: true,
+      invalidationEpoch: entry.invalidationVersion,
+      refreshFailed: false,
+      nextRetryAt: null,
+    };
+    notifySpawn(key);
+  };
+
+  const markSpawnReconnect = (parts: {
+    accountScope: string;
+    deviceId: string;
+    sessionId: string;
+    rootCallId: string;
+  }): void => {
+    if (parts.rootCallId.includes('::sp')) return;
+    const key = buildGhostSpawnCacheKey(parts);
+    const entry = spawns.get(key);
+    if (!entry || entry.inflight) return;
+    if (entry.snapshot.stale && !entry.snapshot.unavailable) return;
+    entry.invalidationVersion += 1;
+    entry.consecutiveErrors = 0;
+    entry.snapshot = entry.snapshot.unavailable
+      ? { ...IDLE_SPAWN_SNAPSHOT, stale: true, invalidationEpoch: entry.invalidationVersion }
+      : {
+          ...entry.snapshot,
+          stale: true,
+          invalidationEpoch: entry.invalidationVersion,
+          refreshFailed: false,
+          nextRetryAt: null,
+        };
+    notifySpawn(key);
   };
 
   const invalidateCard = (deviceId: string, sessionId: string, callId: string): void => {
@@ -1225,8 +1594,16 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     getSpawnSnapshot,
     subscribeResource,
     subscribeSpawn,
+    setResourceConsumerActive,
+    setSpawnConsumerActive,
     fetchResource,
     fetchSpawns,
+    markResourceStale,
+    markSpawnStale,
+    markResourceOffline,
+    markResourceReconnect,
+    markSpawnOffline,
+    markSpawnReconnect,
     invalidateCard,
     handleRemoteResourcesChanged,
     markDeviceStale,

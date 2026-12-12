@@ -1,9 +1,12 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { RefreshCw } from 'lucide-react';
 import type { RemoteResourceBlock } from '@cindy/device-link';
 import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
 import { useGhostCardRegistry } from '../../ghostCards/ghostCardRegistry';
-import { usePluginIdentity, usePluginResultCard } from '../../ghostCards/useGhostCard';
+import {
+  useDocumentVisible,
+  usePluginIdentity,
+  usePluginResultCard,
+} from '../../ghostCards/useGhostCard';
 import { useI18n } from '../../i18n';
 import { prettifyPluginId } from '../../pluginCalls';
 import { extractRenderedMarkdownMediaUrls } from '../../transcript/media';
@@ -325,7 +328,7 @@ function SpawnedGhostCard({
   onPreviewImage: (target: LightboxImageTarget) => void;
   onToast?: (message: string, kind?: 'info' | 'error') => void;
 }) {
-  const { locale, t } = useI18n();
+  const { locale } = useI18n();
   const card = usePluginResultCard({
     deviceId: executorId,
     sessionId,
@@ -337,27 +340,7 @@ function SpawnedGhostCard({
     includeSpawnCards: false,
   });
 
-  if (card.hidden) return null;
-  if (!hasRenderableGhostCardBlocks(card.blocks)) {
-    if (!card.error) return null;
-    return (
-      <div className="nara-gcard-spawn-child">
-        <div className="nara-gcard-spawn-error">
-          <span>{t('thread.activity.loadDetailsFailed')}</span>
-          <button
-            type="button"
-            className="nara-gcard-icon-btn"
-            disabled={!executorOnline}
-            title={t('ghostCard.retry')}
-            aria-label={t('ghostCard.retry')}
-            onClick={card.retry}
-          >
-            <RefreshCw size={12} strokeWidth={1.9} aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-    );
-  }
+  if (card.hidden || !hasRenderableGhostCardBlocks(card.blocks)) return null;
 
   return (
     <div className="nara-gcard-spawn-child">
@@ -390,7 +373,8 @@ export function GhostToolCard({
   onPreviewImage,
   onToast,
 }: GhostToolCardProps) {
-  const effectiveInteractiveVisible = interactiveVisible ?? visible;
+  const docVisible = useDocumentVisible();
+  const effectiveInteractiveVisible = (interactiveVisible ?? visible) && docVisible;
   const { locale, t } = useI18n();
   const registry = useGhostCardRegistry();
   const onResized = useContext(MarkdownResizedContext);
@@ -505,7 +489,7 @@ export function GhostToolCard({
     const anchoredSet = new Set(item.anchoredCallIds ?? []);
     const childSpawns = card.spawnCallIds.filter((child) => !anchoredSet.has(child));
     const spawnsSection =
-      childSpawns.length > 0 || card.spawnError ? (
+      childSpawns.length > 0 ? (
         <div className="nara-gcard-spawns">
           {childSpawns.map((childId) => (
             <SpawnedGhostCard
@@ -522,54 +506,12 @@ export function GhostToolCard({
               onToast={onToast}
             />
           ))}
-          {card.spawnError && (
-            <div className="nara-gcard-spawn-child">
-              <div className="nara-gcard-spawn-error">
-                <span>{t('thread.activity.loadDetailsFailed')}</span>
-                <button
-                  type="button"
-                  className="nara-gcard-icon-btn"
-                  disabled={!executorOnline}
-                  title={t('ghostCard.retry')}
-                  aria-label={t('ghostCard.retry')}
-                  onClick={card.retrySpawns}
-                >
-                  <RefreshCw size={12} strokeWidth={1.9} aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-          )}
         </div>
       ) : null;
 
     if (!hasRenderableCard) {
-      if (card.error || spawnsSection) {
-        content = (
-          <div className={`nara-gcard-wrap ${card.error ? 'is-error' : ''}`}>
-            {card.error && (
-              <div className="nara-gcard-error-bar">
-                <GhostCardHeaderPill
-                  pluginName={displayName}
-                  iconUrl={identity.iconUrl}
-                  error
-                  toolName={item.toolName}
-                  rawInput={item.rawInput}
-                />
-                <button
-                  type="button"
-                  className="nara-gcard-icon-btn"
-                  disabled={!executorOnline}
-                  title={t('ghostCard.retry')}
-                  aria-label={t('ghostCard.retry')}
-                  onClick={card.retry}
-                >
-                  <RefreshCw size={13} strokeWidth={1.9} aria-hidden="true" />
-                </button>
-              </div>
-            )}
-            {spawnsSection}
-          </div>
-        );
+      if (spawnsSection) {
+        content = <div className="nara-gcard-wrap">{spawnsSection}</div>;
       }
     } else {
       const structuredStatus = card.blocks

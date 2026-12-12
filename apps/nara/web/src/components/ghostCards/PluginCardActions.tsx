@@ -248,6 +248,7 @@ export function PluginCardActions({
   onRevalidateRef.current = onRevalidate;
   const leaseRef = useRef<GhostCardLeaseController | null>(null);
   const inFlightClickRef = useRef<GhostCardLocalClick | null>(null);
+  const promptDraftsRef = useRef<Map<string, string>>(new Map());
 
   const pluginId = parsed?.pluginId;
   const revision = parsed?.revision ?? '';
@@ -321,22 +322,25 @@ export function PluginCardActions({
 
   useEffect(() => {
     const lease = leaseRef.current;
-    if (!lease) return;
     const isHidden = () =>
       !visible ||
       !online ||
       (typeof document !== 'undefined' && document.visibilityState === 'hidden');
-    if (isHidden()) {
+    const clearSuspendedUi = () => {
       setPreviewLinkIntents([]);
-      void lease.suspend();
-    } else {
+      setPromptModal(null);
+      setModelModal(null);
+      if (lease) void lease.suspend();
+    };
+    if (isHidden()) {
+      clearSuspendedUi();
+    } else if (lease) {
       lease.resume();
     }
     const onVisibility = () => {
       if (isHidden()) {
-        setPreviewLinkIntents([]);
-        void lease.suspend();
-      } else {
+        clearSuspendedUi();
+      } else if (lease) {
         lease.resume();
       }
     };
@@ -378,6 +382,11 @@ export function PluginCardActions({
   useEffect(() => {
     setPromptModal((prev) => (prev && prev.revision !== revision ? null : prev));
     setModelModal((prev) => (prev && prev.revision !== revision ? null : prev));
+    for (const key of promptDraftsRef.current.keys()) {
+      if (!key.endsWith(`\0${revision}`)) {
+        promptDraftsRef.current.delete(key);
+      }
+    }
   }, [revision]);
 
   const mailPendingDeadline = parsed?.mail?.pendingSend?.deadline;
@@ -609,12 +618,25 @@ export function PluginCardActions({
       )}
       {promptModal && (
         <GhostCardPromptModal
+          key={`${promptModal.action.id}\0${promptModal.revision}`}
           title={promptModal.action.label}
           placeholder={promptModal.action.prompt}
+          initialValue={
+            promptDraftsRef.current.get(`${promptModal.action.id}\0${promptModal.revision}`) ?? ''
+          }
           busy={busyState !== null}
-          onCancel={() => setPromptModal(null)}
+          onDraftChange={(nextValue) => {
+            const draftKey = `${promptModal.action.id}\0${promptModal.revision}`;
+            if (nextValue) promptDraftsRef.current.set(draftKey, nextValue);
+            else promptDraftsRef.current.delete(draftKey);
+          }}
+          onCancel={() => {
+            promptDraftsRef.current.delete(`${promptModal.action.id}\0${promptModal.revision}`);
+            setPromptModal(null);
+          }}
           onSubmit={(value) => {
             const target = promptModal;
+            promptDraftsRef.current.delete(`${target.action.id}\0${target.revision}`);
             setPromptModal(null);
             void dispatchAction(target.action, {
               prompt: value,

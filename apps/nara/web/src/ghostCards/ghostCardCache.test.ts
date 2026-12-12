@@ -895,4 +895,393 @@ describe('ghostCardCache remote state edges', () => {
     for (const unsub of activeUnsubs) unsub();
     store.dispose();
   });
+
+  it('suppresses post-inflight follow-up reads for inactive consumers while preserving stale for visibility restore', async () => {
+    const { transport, remoteResourceGet, emit } = createMockTransport();
+    const store = createGhostCardStore(transport);
+    const parts = {
+      accountScope: 'global:u1',
+      deviceId: 'dev-hidden',
+      sessionId: 'sess-1',
+      resourceId: 'card-hidden-follow',
+      collectionId: 'plugin-results' as const,
+      kind: 'card' as const,
+    };
+    const key = buildGhostResourceCacheKey(parts);
+    const firstRead = createDeferred<RemoteResource | null>();
+    remoteResourceGet.mockReturnValueOnce(firstRead.promise);
+
+    let unsub = store.subscribeResource(key, () => undefined, { active: true });
+    const inflight = store.fetchResource(parts);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+
+    unsub();
+    unsub = store.subscribeResource(key, () => undefined, { active: false });
+
+    emit({
+      type: 'remote-resources-changed',
+      data: { deviceId: 'dev-hidden', collectionId: 'plugin-results' },
+    });
+
+    firstRead.resolve(makeCardResource('sess-1', 'card-hidden-follow', 'rev-1'));
+    await inflight;
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+    expect(store.getResourceSnapshot(key).stale).toBe(true);
+
+    unsub();
+    unsub = store.subscribeResource(key, () => undefined, { active: true });
+    remoteResourceGet.mockResolvedValueOnce(
+      makeCardResource('sess-1', 'card-hidden-follow', 'rev-2'),
+    );
+    await store.fetchResource(parts);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+    expect(store.getResourceSnapshot(key).revision).toBe('rev-2');
+    expect(store.getResourceSnapshot(key).stale).toBe(false);
+
+    unsub();
+    store.dispose();
+  });
+
+  it('preserves forced refresh intent as stale when a queued resource or spawn refresh aborts on inactive consumer', async () => {
+    const { transport, remoteResourceGet, remoteResourceList } = createMockTransport();
+    const store = createGhostCardStore(transport);
+    const targetParts = {
+      accountScope: 'global:u1',
+      deviceId: 'dev-slot-force',
+      sessionId: 'sess-1',
+      resourceId: 'card-force-target',
+      collectionId: 'plugin-results' as const,
+      kind: 'card' as const,
+    };
+    const spawnParts = {
+      accountScope: 'global:u1',
+      deviceId: 'dev-slot-force',
+      sessionId: 'sess-1',
+      rootCallId: 'card-force-target',
+    };
+    const targetKey = buildGhostResourceCacheKey(targetParts);
+    const spawnKey = buildGhostSpawnCacheKey(spawnParts);
+    const resToken = {};
+    const spawnToken = {};
+    const unsubRes = store.subscribeResource(targetKey, () => undefined);
+    const unsubSpawn = store.subscribeSpawn(spawnKey, () => undefined);
+    store.setResourceConsumerActive(targetKey, resToken, true);
+    store.setSpawnConsumerActive(spawnKey, spawnToken, true);
+
+    remoteResourceGet.mockResolvedValueOnce(
+      makeCardResource('sess-1', 'card-force-target', 'rev-1'),
+    );
+    remoteResourceList.mockResolvedValueOnce({ items: [] });
+    await Promise.all([store.fetchResource(targetParts), store.fetchSpawns(spawnParts)]);
+    expect(store.getResourceSnapshot(targetKey).stale).toBe(false);
+    expect(store.getSpawnSnapshot(spawnKey).stale).toBe(false);
+
+    const blockers = Array.from({ length: 4 }, () => createDeferred<RemoteResource | null>());
+    const blockerUnsubs: Array<() => void> = [];
+    const blockerReads: Array<Promise<void>> = [];
+    for (let i = 0; i < blockers.length; i += 1) {
+      const p = {
+        accountScope: 'global:u1',
+        deviceId: 'dev-slot-force',
+        sessionId: 'sess-1',
+        resourceId: `blocker-${i}`,
+        collectionId: 'plugin-results' as const,
+        kind: 'card' as const,
+      };
+      blockerUnsubs.push(store.subscribeResource(buildGhostResourceCacheKey(p), () => undefined));
+      remoteResourceGet.mockReturnValueOnce(blockers[i]!.promise);
+      blockerReads.push(store.fetchResource(p));
+    }
+
+    const queuedCardRefresh = store.fetchResource(targetParts, { force: true });
+    const queuedSpawnRefresh = store.fetchSpawns(spawnParts, { force: true });
+    await Promise.resolve();
+
+    store.setResourceConsumerActive(targetKey, resToken, false);
+    store.setSpawnConsumerActive(spawnKey, spawnToken, false);
+
+    await Promise.all([queuedCardRefresh, queuedSpawnRefresh]);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(5);
+    expect(remoteResourceList).toHaveBeenCalledTimes(1);
+    expect(store.getResourceSnapshot(targetKey).status).toBe('ready');
+    expect(store.getResourceSnapshot(targetKey).stale).toBe(true);
+    expect(store.getSpawnSnapshot(spawnKey).status).toBe('ready');
+    expect(store.getSpawnSnapshot(spawnKey).stale).toBe(true);
+
+    blockers.forEach((d, i) => d.resolve(makeCardResource('sess-1', `blocker-${i}`, 'rev-b')));
+    await Promise.all(blockerReads);
+
+    store.setResourceConsumerActive(targetKey, resToken, true);
+    store.setSpawnConsumerActive(spawnKey, spawnToken, true);
+    remoteResourceGet.mockResolvedValueOnce(
+      makeCardResource('sess-1', 'card-force-target', 'rev-2'),
+    );
+    remoteResourceList.mockResolvedValueOnce({
+      items: [
+        {
+          ref: {
+            collectionId: 'plugin-results',
+            kind: 'card',
+            id: JSON.stringify(['sess-1', 'card-force-target::sp1']),
+          },
+          revision: 'rev-sp-1',
+        },
+      ],
+    });
+    await Promise.all([store.fetchResource(targetParts), store.fetchSpawns(spawnParts)]);
+    expect(store.getResourceSnapshot(targetKey).revision).toBe('rev-2');
+    expect(store.getResourceSnapshot(targetKey).stale).toBe(false);
+    expect(store.getSpawnSnapshot(spawnKey).ids).toEqual(['card-force-target::sp1']);
+    expect(store.getSpawnSnapshot(spawnKey).stale).toBe(false);
+
+    store.setResourceConsumerActive(targetKey, resToken, null);
+    store.setSpawnConsumerActive(spawnKey, spawnToken, null);
+    unsubRes();
+    unsubSpawn();
+    for (const unsub of blockerUnsubs) unsub();
+    store.dispose();
+  });
+
+  it('settles queued reads immediately when unsubscribing past cache capacity', async () => {
+    const { transport, remoteResourceGet, remoteResourceList } = createMockTransport();
+    const store = createGhostCardStore(transport);
+    remoteResourceGet.mockImplementation(() => new Promise<RemoteResource | null>(() => undefined));
+    remoteResourceList.mockImplementation(() => new Promise(() => undefined));
+
+    const subscribed: Array<{
+      key: string;
+      token: object;
+      unsub: () => void;
+      read: Promise<void>;
+    }> = [];
+    for (let i = 0; i < 245; i += 1) {
+      const parts = {
+        accountScope: 'global:u1',
+        deviceId: 'dev-overflow',
+        sessionId: 'sess-1',
+        resourceId: `parent::sp${i}`,
+        collectionId: 'plugin-results' as const,
+        kind: 'card' as const,
+      };
+      const key = buildGhostResourceCacheKey(parts);
+      const token = {};
+      const unsub = store.subscribeResource(key, () => undefined);
+      store.setResourceConsumerActive(key, token, true);
+      subscribed.push({ key, token, unsub, read: store.fetchResource(parts) });
+    }
+
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    };
+    const last = subscribed[subscribed.length - 1]!;
+    let resSettled = false;
+    void last.read.then(() => {
+      resSettled = true;
+    });
+    await flushMicrotasks();
+    expect(resSettled).toBe(false);
+    store.setResourceConsumerActive(last.key, last.token, null);
+    last.unsub();
+    await flushMicrotasks();
+    expect(resSettled).toBe(true);
+
+    const spawnEntries: Array<{
+      key: string;
+      token: object;
+      unsub: () => void;
+      read: Promise<void>;
+    }> = [];
+    for (let i = 0; i < 245; i += 1) {
+      const parts = {
+        accountScope: 'global:u1',
+        deviceId: 'dev-overflow',
+        sessionId: 'sess-1',
+        rootCallId: `root-${i}`,
+      };
+      const key = buildGhostSpawnCacheKey(parts);
+      const token = {};
+      const unsub = store.subscribeSpawn(key, () => undefined);
+      store.setSpawnConsumerActive(key, token, true);
+      spawnEntries.push({ key, token, unsub, read: store.fetchSpawns(parts) });
+    }
+    const lastSpawn = spawnEntries[spawnEntries.length - 1]!;
+    let spawnSettled = false;
+    void lastSpawn.read.then(() => {
+      spawnSettled = true;
+    });
+    await flushMicrotasks();
+    expect(spawnSettled).toBe(false);
+    store.setSpawnConsumerActive(lastSpawn.key, lastSpawn.token, null);
+    lastSpawn.unsub();
+    await flushMicrotasks();
+    expect(spawnSettled).toBe(true);
+
+    for (const entry of subscribed.slice(0, -1)) {
+      store.setResourceConsumerActive(entry.key, entry.token, null);
+      entry.unsub();
+    }
+    for (const entry of spawnEntries.slice(0, -1)) {
+      store.setSpawnConsumerActive(entry.key, entry.token, null);
+      entry.unsub();
+    }
+    store.dispose();
+  });
+
+  it('stops superseded spawn pagination, preserves retry budgets on queued retry cancellation, and deduplicates offline notifications', async () => {
+    const { transport, remoteResourceGet, remoteResourceList } = createMockTransport();
+    const store = createGhostCardStore(transport);
+
+    const spawnParts = {
+      accountScope: 'global:u1',
+      deviceId: 'dev-spawn-page',
+      sessionId: 'sess-1',
+      rootCallId: 'root-page',
+    };
+    const spawnKey = buildGhostSpawnCacheKey(spawnParts);
+    const spawnToken = {};
+    const unsubSpawn = store.subscribeSpawn(spawnKey, () => undefined);
+    store.setSpawnConsumerActive(spawnKey, spawnToken, true);
+
+    const oldPage1 = createDeferred<{
+      items: Array<{ ref: { collectionId: string; kind: string; id: string }; revision: string }>;
+      nextCursor?: string;
+    } | null>();
+    remoteResourceList.mockReturnValueOnce(oldPage1.promise).mockResolvedValueOnce({
+      items: [
+        {
+          ref: {
+            collectionId: 'plugin-results',
+            kind: 'card',
+            id: JSON.stringify(['sess-1', 'root-page::sp-new']),
+          },
+          revision: 'rev-new',
+        },
+      ],
+    });
+
+    const oldRead = store.fetchSpawns(spawnParts);
+    await Promise.resolve();
+    expect(remoteResourceList).toHaveBeenCalledTimes(1);
+
+    store.setSpawnConsumerActive(spawnKey, spawnToken, false);
+    store.markSpawnOffline(spawnParts);
+    store.setSpawnConsumerActive(spawnKey, spawnToken, true);
+    const replacementRead = store.fetchSpawns(spawnParts, { force: true });
+    await replacementRead;
+    expect(remoteResourceList).toHaveBeenCalledTimes(2);
+
+    oldPage1.resolve({
+      items: [
+        {
+          ref: {
+            collectionId: 'plugin-results',
+            kind: 'card',
+            id: JSON.stringify(['sess-1', 'root-page::sp-old']),
+          },
+          revision: 'rev-old',
+        },
+      ],
+      nextCursor: 'cursor-page-2',
+    });
+    await oldRead;
+    expect(remoteResourceList).toHaveBeenCalledTimes(2);
+    expect(store.getSpawnSnapshot(spawnKey).ids).toEqual(['root-page::sp-new']);
+
+    const retryParts = {
+      accountScope: 'global:u1',
+      deviceId: 'dev-retry-budget',
+      sessionId: 'sess-1',
+      resourceId: 'card-budget',
+      collectionId: 'plugin-results' as const,
+      kind: 'card' as const,
+    };
+    const retryKey = buildGhostResourceCacheKey(retryParts);
+    const retryToken = {};
+    const unsubRetry = store.subscribeResource(retryKey, () => undefined);
+    store.setResourceConsumerActive(retryKey, retryToken, true);
+    remoteResourceGet.mockRejectedValue(new Error('Persistent error'));
+
+    await store.fetchResource(retryParts);
+    for (let i = 0; i < GHOST_RESOURCE_RETRY_DELAYS_MS.length - 1; i += 1) {
+      await store.fetchResource(retryParts, { retry: true });
+    }
+    expect(store.getResourceSnapshot(retryKey).nextRetryAt).not.toBeNull();
+
+    const blockers = Array.from({ length: 4 }, () => createDeferred<RemoteResource | null>());
+    const blockerUnsubs: Array<() => void> = [];
+    const blockerReads: Array<Promise<void>> = [];
+    for (let i = 0; i < blockers.length; i += 1) {
+      const bp = {
+        accountScope: 'global:u1',
+        deviceId: 'dev-retry-budget',
+        sessionId: 'sess-1',
+        resourceId: `blk-${i}`,
+        collectionId: 'plugin-results' as const,
+        kind: 'card' as const,
+      };
+      blockerUnsubs.push(store.subscribeResource(buildGhostResourceCacheKey(bp), () => undefined));
+      remoteResourceGet.mockReturnValueOnce(blockers[i]!.promise);
+      blockerReads.push(store.fetchResource(bp));
+    }
+
+    const cancelledRetry = store.fetchResource(retryParts, { retry: true });
+    store.setResourceConsumerActive(retryKey, retryToken, false);
+    await cancelledRetry;
+    const afterAbort = store.getResourceSnapshot(retryKey);
+    expect(afterAbort.status).toBe('error');
+    expect(afterAbort.stale).toBe(false);
+    expect(afterAbort.nextRetryAt).not.toBeNull();
+
+    blockers.forEach((d, i) => d.resolve(makeCardResource('sess-1', `blk-${i}`, 'rev-b')));
+    await Promise.all(blockerReads);
+
+    store.setResourceConsumerActive(retryKey, retryToken, true);
+    await store.fetchResource(retryParts, { retry: true });
+    expect(store.getResourceSnapshot(retryKey).nextRetryAt).toBeNull();
+
+    const idParts = {
+      accountScope: 'global:u1',
+      deviceId: 'dev-idempotent-off',
+      sessionId: 'sess-1',
+      resourceId: 'github',
+      collectionId: 'plugin-identities' as const,
+      kind: 'plugin' as const,
+    };
+    const idKey = buildGhostResourceCacheKey(idParts);
+    let notifications = 0;
+    const unsubId = store.subscribeResource(idKey, () => {
+      notifications += 1;
+    });
+    const idToken = {};
+    store.setResourceConsumerActive(idKey, idToken, true);
+    remoteResourceGet.mockResolvedValueOnce({
+      ref: {
+        collectionId: 'plugin-identities',
+        kind: 'plugin',
+        id: JSON.stringify(['sess-1', 'github']),
+      },
+      revision: 'rev-id-1',
+      display: { title: 'GitHub' },
+      blocks: [],
+    });
+    await store.fetchResource(idParts);
+    notifications = 0;
+    store.setResourceConsumerActive(idKey, idToken, false);
+    store.markResourceOffline(idParts);
+    store.markResourceOffline(idParts);
+    store.markResourceOffline(idParts);
+    expect(notifications).toBe(1);
+
+    store.setSpawnConsumerActive(spawnKey, spawnToken, null);
+    store.setResourceConsumerActive(retryKey, retryToken, null);
+    store.setResourceConsumerActive(idKey, idToken, null);
+    unsubSpawn();
+    unsubRetry();
+    unsubId();
+    for (const unsub of blockerUnsubs) unsub();
+    store.dispose();
+  });
 });

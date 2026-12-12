@@ -5,11 +5,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GHOST_CARD_PENDING_LEGACY_MS } from '@cindy/maker-shared/ghost-card-action';
 import {
   GHOST_RESOURCE_RETRY_DELAYS_MS,
+  MAX_PENDING_RECONCILE_ATTEMPTS,
   PLUGIN_PENDING_RECONCILE_MS,
+  PLUGIN_RESOURCE_PR_REFRESH_MS,
   createGhostCardStore,
   type GhostCardStore,
 } from '../../ghostCards/ghostCardCache';
-import { usePluginResultCard } from '../../ghostCards/useGhostCard';
+import { usePluginIdentity, usePluginResultCard } from '../../ghostCards/useGhostCard';
 import { I18nProvider } from '../../i18n';
 import { api } from '../../api';
 import * as runnerCatalogModule from '../../useRunnerModelCatalog';
@@ -542,6 +544,7 @@ describe('PluginCardActions lifecycle and badges', () => {
   });
 
   it('revalidates on rejected action, reconciles unsupported effort to empty, and does not open loopback preview intents in browser', async () => {
+    vi.useFakeTimers();
     const onRevalidate = vi.fn();
     const onToast = vi.fn();
     const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
@@ -615,9 +618,7 @@ describe('PluginCardActions lifecycle and badges', () => {
     const btn = container!.querySelector('button')!;
     await act(async () => {
       btn.click();
-      await Promise.resolve();
-      await Promise.resolve();
-      await new Promise((r) => setTimeout(r, 80));
+      await vi.advanceTimersByTimeAsync(100);
     });
     expect(onRevalidate).toHaveBeenCalled();
     expect(openSpy).not.toHaveBeenCalled();
@@ -683,6 +684,7 @@ describe('PluginCardActions lifecycle and badges', () => {
   });
 
   it('exposes PR model reset without modelSelect, preserves favorite effort/speed, and renders clickable preview link intents', async () => {
+    vi.useFakeTimers();
     const acked: string[] = [];
     const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
     vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_d, req) => {
@@ -749,9 +751,7 @@ describe('PluginCardActions lifecycle and badges', () => {
 
     await act(async () => {
       pickerBtn.click();
-      await Promise.resolve();
-      await Promise.resolve();
-      await new Promise((r) => setTimeout(r, 80));
+      await vi.advanceTimersByTimeAsync(100);
     });
     expect(openSpy).not.toHaveBeenCalled();
     const previewLink = container?.querySelector('.nara-gcard-preview-bar a') as HTMLAnchorElement | null;
@@ -1111,10 +1111,12 @@ describe('PluginCardActions lifecycle and badges', () => {
       await vi.advanceTimersByTimeAsync(PLUGIN_PENDING_RECONCILE_MS + 10);
     });
     expect(container?.querySelector('[data-rev="rev-clear"]')).not.toBeNull();
+    mount(<div />);
     store.dispose();
   });
 
   it('queues multiple preview intents from a single poll and acknowledges each individually', async () => {
+    vi.useFakeTimers();
     const acked: string[] = [];
     vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_d, req) => {
       if (req.actionId === 'open-interaction') {
@@ -1171,9 +1173,7 @@ describe('PluginCardActions lifecycle and badges', () => {
     const btn = container?.querySelector('button') as HTMLButtonElement;
     await act(async () => {
       btn.click();
-      await Promise.resolve();
-      await Promise.resolve();
-      await new Promise((r) => setTimeout(r, 80));
+      await vi.advanceTimersByTimeAsync(100);
     });
 
     const links = Array.from(
@@ -1243,6 +1243,7 @@ describe('PluginCardActions lifecycle and badges', () => {
       await vi.advanceTimersByTimeAsync(500);
     });
     expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+    mount(<div />);
     store.dispose();
   });
 
@@ -1264,6 +1265,9 @@ describe('PluginCardActions lifecycle and badges', () => {
       />,
     );
     expect(container?.querySelector('.nara-gcard-head-glyph')).not.toBeNull();
+    const statusRegion = container?.querySelector('.nara-gcard-head-glyph[role="status"]');
+    expect(statusRegion?.getAttribute('aria-live')).toBe('polite');
+    expect(statusRegion?.querySelector('.nara-sr-only')?.textContent).toBe('Waiting');
 
     mount(
       <PluginCardActions
@@ -1297,5 +1301,1258 @@ describe('PluginCardActions lifecycle and badges', () => {
       'button[aria-label="Follow current task"]',
     ) as HTMLButtonElement;
     expect(clearBtn.disabled).toBe(true);
+  });
+
+  it('keeps local copy buttons enabled offline and clears prompt/model modals on hide, offline, or visibility hidden', () => {
+    vi.spyOn(runnerCatalogModule, 'useRunnerModelCatalog').mockReturnValue({
+      loading: false,
+      catalog: { primaryItems: [], otherItems: [] },
+    } as unknown as ReturnType<typeof runnerCatalogModule.useRunnerModelCatalog>);
+    const data = {
+      pluginId: 'github',
+      revision: 'rev-local-copy',
+      items: [
+        {
+          id: 'actions:copy-sha',
+          label: 'Copy SHA',
+          copy: 'c8f41a2',
+          disabled: false,
+          icon: 'copy',
+        },
+        {
+          id: 'actions:copy-btn',
+          label: 'Copy log',
+          copy: 'log output',
+          disabled: false,
+          icon: 'copy',
+        },
+        {
+          id: 'actions:copy-disabled',
+          label: 'Disabled copy',
+          copy: 'disabled',
+          disabled: true,
+        },
+        {
+          id: 'actions:comment',
+          label: 'Add comment',
+          prompt: 'Enter comment',
+          disabled: false,
+        },
+        {
+          id: 'actions:model',
+          label: 'Choose model',
+          modelSelect: true,
+          disabled: false,
+        },
+      ],
+      structured: {
+        status: 'running',
+        details: [
+          { row: { level: 1, lines: ['Copy SHA row'], action: 'actions:copy-sha' } },
+        ],
+      },
+    };
+
+    mount(
+      <PluginCardActions
+        data={data}
+        deviceId="dev-1"
+        sessionId="sess-1"
+        callId="call-copy-offline"
+        online={false}
+        visible
+        fallbackText="Deploy Staging"
+      />,
+    );
+
+    const copyRowBtn = Array.from(container?.querySelectorAll('button') ?? []).find((btn) =>
+      btn.textContent?.includes('Copy SHA row'),
+    ) as HTMLButtonElement | undefined;
+    expect(copyRowBtn?.disabled).toBe(false);
+    const copyControlBtn = Array.from(container?.querySelectorAll('button') ?? []).find((btn) =>
+      btn.textContent?.includes('Copy log'),
+    ) as HTMLButtonElement | undefined;
+    expect(copyControlBtn?.disabled).toBe(false);
+    const disabledCopyBtn = Array.from(container?.querySelectorAll('button') ?? []).find((btn) =>
+      btn.textContent?.includes('Disabled copy'),
+    ) as HTMLButtonElement | undefined;
+    expect(disabledCopyBtn?.disabled).toBe(true);
+    const remotePromptBtn = Array.from(container?.querySelectorAll('button') ?? []).find((btn) =>
+      btn.textContent?.includes('Add comment'),
+    ) as HTMLButtonElement | undefined;
+    expect(remotePromptBtn?.disabled).toBe(true);
+
+    mount(
+      <PluginCardActions
+        data={data}
+        deviceId="dev-1"
+        sessionId="sess-1"
+        callId="call-copy-offline"
+        online
+        visible
+        fallbackText="Deploy Staging"
+      />,
+    );
+    const promptBtn = Array.from(container?.querySelectorAll('button') ?? []).find((btn) =>
+      btn.textContent?.includes('Add comment'),
+    ) as HTMLButtonElement;
+    act(() => {
+      promptBtn.click();
+    });
+    const promptInput = document.body.querySelector(
+      '.nara-gcard-prompt-input',
+    ) as HTMLInputElement | null;
+    expect(promptInput).not.toBeNull();
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(promptInput, 'Draft comment before tab switch');
+      promptInput?.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    mount(
+      <PluginCardActions
+        data={data}
+        deviceId="dev-1"
+        sessionId="sess-1"
+        callId="call-copy-offline"
+        online
+        visible={false}
+        fallbackText="Deploy Staging"
+      />,
+    );
+    expect(document.body.querySelector('.nara-gcard-prompt-input')).toBeNull();
+
+    mount(
+      <PluginCardActions
+        data={data}
+        deviceId="dev-1"
+        sessionId="sess-1"
+        callId="call-copy-offline"
+        online
+        visible
+        fallbackText="Deploy Staging"
+      />,
+    );
+    const reopenPromptBtn = Array.from(container?.querySelectorAll('button') ?? []).find((btn) =>
+      btn.textContent?.includes('Add comment'),
+    ) as HTMLButtonElement;
+    act(() => {
+      reopenPromptBtn.click();
+    });
+    const reopenedInput = document.body.querySelector(
+      '.nara-gcard-prompt-input',
+    ) as HTMLInputElement | null;
+    expect(reopenedInput?.value).toBe('Draft comment before tab switch');
+    const cancelPromptBtn = Array.from(document.body.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'Cancel',
+    ) as HTMLButtonElement | undefined;
+    act(() => {
+      cancelPromptBtn?.click();
+    });
+    expect(document.body.querySelector('.nara-gcard-prompt-input')).toBeNull();
+
+    const modelBtn = Array.from(container?.querySelectorAll('button') ?? []).find((btn) =>
+      btn.textContent?.includes('Choose model'),
+    ) as HTMLButtonElement;
+    act(() => {
+      modelBtn.click();
+    });
+    expect(document.body.querySelector('.nara-gcard-model-list')).not.toBeNull();
+
+    const originalVis = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'hidden',
+    });
+    try {
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(document.body.querySelector('.nara-gcard-model-list')).toBeNull();
+    } finally {
+      if (originalVis) {
+        Object.defineProperty(document, 'visibilityState', originalVis);
+      } else {
+        delete (document as { visibilityState?: string }).visibilityState;
+      }
+    }
+  });
+
+  it('defers hidden revalidations until visible and coalesces stale live PR restores into a single read', async () => {
+    let emitEvent: ((ev: import('../../net/runtimeContract').NaraRuntimeEvent) => void) | null = null;
+    let rev = 0;
+    const remoteResourceGet = vi.fn(async () => {
+      rev += 1;
+      return {
+        ref: {
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify(['sess-1', 'call-pr-coalesce']),
+        },
+        revision: `rev-${rev}`,
+        blocks: [
+          {
+            id: 'actions',
+            primitive: 'plugin-card-actions',
+            fallbackMarkdown: '',
+            data: {
+              pluginId: 'github',
+              revision: `rev-${rev}`,
+              items: [
+                {
+                  id: 'link:0',
+                  label: 'PR #482',
+                  url: 'https://github.com/makecindy/cindy/pull/482',
+                  prState: 'open',
+                  disabled: false,
+                },
+              ],
+            },
+          },
+        ],
+      };
+    });
+    const store: GhostCardStore = createGhostCardStore({
+      remoteResourceGet,
+      remoteResourceList: vi.fn(async () => ({ items: [] })),
+      subscribeEvents: (listener) => {
+        emitEvent = listener;
+        return () => {
+          emitEvent = null;
+        };
+      },
+    });
+
+    let triggerRevalidate: (() => void) | null = null;
+    function Probe({ visible }: { visible: boolean }) {
+      const card = usePluginResultCard({
+        deviceId: 'dev-pr',
+        sessionId: 'sess-1',
+        callId: 'call-pr-coalesce',
+        online: true,
+        visible,
+        store,
+      });
+      triggerRevalidate = card.revalidate;
+      return <div data-rev={card.revision ?? ''} />;
+    }
+
+    mount(<Probe visible />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+
+    mount(<Probe visible={false} />);
+    await act(async () => {
+      emitEvent?.({
+        type: 'remote-resources-changed',
+        data: { deviceId: 'dev-pr', collectionId: 'plugin-results' },
+      });
+      triggerRevalidate?.();
+      await Promise.resolve();
+    });
+    expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+
+    mount(<Probe visible />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+    mount(<div />);
+    store.dispose();
+  });
+
+  it('preserves hidden revalidate across unmount so a remounted visible card refreshes silently', async () => {
+    let rev = 0;
+    const remoteResourceGet = vi.fn(async () => {
+      rev += 1;
+      return {
+        ref: {
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify(['sess-1', 'call-unmount-reval']),
+        },
+        revision: `rev-${rev}`,
+        blocks: [
+          {
+            id: 'actions',
+            primitive: 'plugin-card-actions',
+            fallbackMarkdown: '',
+            data: {
+              pluginId: 'github',
+              revision: `rev-${rev}`,
+              items: [],
+            },
+          },
+        ],
+      };
+    });
+    const store: GhostCardStore = createGhostCardStore({
+      remoteResourceGet,
+      remoteResourceList: vi.fn(async () => ({ items: [] })),
+      subscribeEvents: () => () => undefined,
+    });
+
+    let triggerRevalidate: (() => void) | null = null;
+    function Probe({ visible }: { visible: boolean }) {
+      const card = usePluginResultCard({
+        deviceId: 'dev-unmount',
+        sessionId: 'sess-1',
+        callId: 'call-unmount-reval',
+        online: true,
+        visible,
+        store,
+      });
+      triggerRevalidate = card.revalidate;
+      return <div data-rev={card.revision ?? ''} />;
+    }
+
+    mount(<Probe visible />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+    expect(container?.querySelector('[data-rev]')?.getAttribute('data-rev')).toBe('rev-1');
+
+    mount(<Probe visible={false} />);
+    await act(async () => {
+      triggerRevalidate?.();
+      await Promise.resolve();
+    });
+    expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+
+    mount(<div />);
+    mount(<Probe visible />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+    expect(container?.querySelector('[data-rev]')?.getAttribute('data-rev')).toBe('rev-2');
+    mount(<div />);
+    store.dispose();
+  });
+
+  it('coalesces shared plugin identity recovery reads across consumers on visibility restore without suppressing mid-flight invalidations', async () => {
+    let emitEvent: ((ev: import('../../net/runtimeContract').NaraRuntimeEvent) => void) | null = null;
+    const secondRead = createDeferred<import('@cindy/device-link').RemoteResource | null>();
+    const thirdRead = createDeferred<import('@cindy/device-link').RemoteResource | null>();
+    const remoteResourceGet = vi
+      .fn(async (): Promise<import('@cindy/device-link').RemoteResource | null> => null)
+      .mockRejectedValueOnce(new Error('Temporary identity failure'))
+      .mockReturnValueOnce(secondRead.promise)
+      .mockReturnValueOnce(thirdRead.promise)
+      .mockResolvedValueOnce({
+        ref: {
+          collectionId: 'plugin-identities',
+          kind: 'plugin',
+          id: JSON.stringify(['sess-1', 'github']),
+        },
+        revision: 'rev-id-4',
+        display: { title: 'GitHub Updated' },
+        blocks: [],
+      });
+    const store: GhostCardStore = createGhostCardStore({
+      remoteResourceGet,
+      remoteResourceList: vi.fn(async () => ({ items: [] })),
+      subscribeEvents: (listener) => {
+        emitEvent = listener;
+        return () => {
+          emitEvent = null;
+        };
+      },
+    });
+
+    function IdentityProbe({ visible }: { visible: boolean }) {
+      const identity = usePluginIdentity({
+        deviceId: 'dev-id',
+        sessionId: 'sess-1',
+        pluginId: 'github',
+        online: true,
+        visible,
+        store,
+      });
+      return <span data-name={identity.name ?? ''} />;
+    }
+
+    const originalVis = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let docVis: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => docVis,
+    });
+    try {
+      mount(
+        <>
+          <IdentityProbe visible />
+          <IdentityProbe visible />
+        </>,
+      );
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        docVis = 'hidden';
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      act(() => {
+        docVis = 'visible';
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        secondRead.resolve({
+          ref: {
+            collectionId: 'plugin-identities',
+            kind: 'plugin',
+            id: JSON.stringify(['sess-1', 'github']),
+          },
+          revision: 'rev-id-2',
+          display: { title: 'GitHub' },
+          blocks: [],
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        emitEvent?.({
+          type: 'remote-resources-changed',
+          data: { deviceId: 'dev-id', collectionId: 'plugin-identities' },
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(remoteResourceGet).toHaveBeenCalledTimes(3);
+
+      await act(async () => {
+        emitEvent?.({
+          type: 'remote-resources-changed',
+          data: { deviceId: 'dev-id', collectionId: 'plugin-identities' },
+        });
+        thirdRead.resolve({
+          ref: {
+            collectionId: 'plugin-identities',
+            kind: 'plugin',
+            id: JSON.stringify(['sess-1', 'github']),
+          },
+          revision: 'rev-id-3-mid',
+          display: { title: 'GitHub Mid' },
+          blocks: [],
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(remoteResourceGet).toHaveBeenCalledTimes(4);
+    } finally {
+      mount(<div />);
+      if (originalVis) {
+        Object.defineProperty(document, 'visibilityState', originalVis);
+      } else {
+        delete (document as { visibilityState?: string }).visibilityState;
+      }
+      store.dispose();
+    }
+  });
+
+  it('does not force PR reads or reset pending reconciliation budget when closing transient overlays', async () => {
+    vi.useFakeTimers();
+    const prGet = vi.fn(async () => ({
+      ref: {
+        collectionId: 'plugin-results',
+        kind: 'card',
+        id: JSON.stringify(['sess-1', 'call-pr-overlay']),
+      },
+      revision: 'rev-pr-1',
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'github',
+            revision: 'rev-pr-1',
+            items: [
+              {
+                id: 'link:0',
+                label: 'PR #482',
+                url: 'https://github.com/makecindy/cindy/pull/482',
+                prState: 'open',
+                disabled: false,
+              },
+            ],
+          },
+        },
+      ],
+    }));
+    const pendingGet = vi.fn(async () => ({
+      ref: {
+        collectionId: 'plugin-results',
+        kind: 'card',
+        id: JSON.stringify(['sess-1', 'call-pending-overlay']),
+      },
+      revision: 'rev-pend-1',
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'github',
+            revision: 'rev-pend-1',
+            items: [{ id: 'actions:follow', label: 'Enable notifications', disabled: false }],
+            pending: {
+              clickId: 'click-overlay-1',
+              actionId: 'actions:follow',
+              phase: 'pending',
+              label: 'Updating...',
+            },
+          },
+        },
+      ],
+    }));
+    const remoteResourceGet = vi.fn(
+      async (_dev: string, req: import('@cindy/device-link').RemoteResourceGetRequest) =>
+        req.ref.id.includes('call-pr-overlay') ? prGet() : pendingGet(),
+    );
+    const store: GhostCardStore = createGhostCardStore({
+      remoteResourceGet,
+      remoteResourceList: vi.fn(async () => ({ items: [] })),
+      subscribeEvents: () => () => undefined,
+    });
+
+    function OverlayProbe({ visible }: { visible: boolean }) {
+      const pr = usePluginResultCard({
+        deviceId: 'dev-overlay',
+        sessionId: 'sess-1',
+        callId: 'call-pr-overlay',
+        online: true,
+        visible,
+        store,
+      });
+      const pending = usePluginResultCard({
+        deviceId: 'dev-overlay',
+        sessionId: 'sess-1',
+        callId: 'call-pending-overlay',
+        online: true,
+        visible,
+        store,
+      });
+      return <div data-pr={pr.revision ?? ''} data-pending={pending.revision ?? ''} />;
+    }
+
+    mount(<OverlayProbe visible />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(prGet).toHaveBeenCalledTimes(1);
+    expect(pendingGet).toHaveBeenCalledTimes(1);
+
+    mount(<OverlayProbe visible={false} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    mount(<OverlayProbe visible />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(prGet).toHaveBeenCalledTimes(1);
+    expect(pendingGet).toHaveBeenCalledTimes(1);
+
+    for (let i = 0; i < MAX_PENDING_RECONCILE_ATTEMPTS; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PLUGIN_PENDING_RECONCILE_MS);
+      });
+    }
+    expect(pendingGet).toHaveBeenCalledTimes(1 + MAX_PENDING_RECONCILE_ATTEMPTS);
+
+    mount(<OverlayProbe visible={false} />);
+    mount(<OverlayProbe visible />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PLUGIN_PENDING_RECONCILE_MS);
+    });
+    expect(pendingGet).toHaveBeenCalledTimes(1 + MAX_PENDING_RECONCILE_ATTEMPTS);
+
+    const prCallsBeforeStaleClose = prGet.mock.calls.length;
+    mount(<OverlayProbe visible={false} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PLUGIN_RESOURCE_PR_REFRESH_MS + 1_000);
+    });
+    mount(<OverlayProbe visible />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(prGet).toHaveBeenCalledTimes(prCallsBeforeStaleClose + 1);
+
+    mount(<div />);
+    store.dispose();
+  });
+
+  it('preserves hidden reconnects and resumes PR and pending polling with remaining intervals', async () => {
+    vi.useFakeTimers();
+    const prGet = vi.fn(async () => ({
+      ref: {
+        collectionId: 'plugin-results',
+        kind: 'card',
+        id: JSON.stringify(['sess-1', 'call-pr-rem']),
+      },
+      revision: 'rev-pr-rem',
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'github',
+            revision: 'rev-pr-rem',
+            items: [
+              {
+                id: 'link:0',
+                label: 'PR #482',
+                url: 'https://github.com/makecindy/cindy/pull/482',
+                prState: 'open',
+                disabled: false,
+              },
+            ],
+          },
+        },
+      ],
+    }));
+    const pendingGet = vi.fn(async () => ({
+      ref: {
+        collectionId: 'plugin-results',
+        kind: 'card',
+        id: JSON.stringify(['sess-1', 'call-pend-rem']),
+      },
+      revision: 'rev-pend-rem',
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'github',
+            revision: 'rev-pend-rem',
+            items: [{ id: 'actions:follow', label: 'Enable notifications', disabled: false }],
+            pending: {
+              clickId: 'click-rem-1',
+              actionId: 'actions:follow',
+              phase: 'pending',
+              label: 'Updating...',
+            },
+          },
+        },
+      ],
+    }));
+    const ordinaryGet = vi.fn(async () => ({
+      ref: {
+        collectionId: 'plugin-results',
+        kind: 'card',
+        id: JSON.stringify(['sess-1', 'call-reconnect']),
+      },
+      revision: 'rev-ord-1',
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'github',
+            revision: 'rev-ord-1',
+            items: [],
+          },
+        },
+      ],
+    }));
+    const store: GhostCardStore = createGhostCardStore({
+      remoteResourceGet: vi.fn(
+        async (_dev: string, req: import('@cindy/device-link').RemoteResourceGetRequest) => {
+          if (req.ref.id.includes('call-pr-rem')) return prGet();
+          if (req.ref.id.includes('call-pend-rem')) return pendingGet();
+          return ordinaryGet();
+        },
+      ),
+      remoteResourceList: vi.fn(async () => ({ items: [] })),
+      subscribeEvents: () => () => undefined,
+    });
+
+    function ResumeProbe({ visible, online }: { visible: boolean; online: boolean }) {
+      const pr = usePluginResultCard({
+        deviceId: 'dev-rem',
+        sessionId: 'sess-1',
+        callId: 'call-pr-rem',
+        online,
+        visible,
+        store,
+      });
+      const pending = usePluginResultCard({
+        deviceId: 'dev-rem',
+        sessionId: 'sess-1',
+        callId: 'call-pend-rem',
+        online,
+        visible,
+        store,
+      });
+      const ord = usePluginResultCard({
+        deviceId: 'dev-rem',
+        sessionId: 'sess-1',
+        callId: 'call-reconnect',
+        online,
+        visible,
+        store,
+      });
+      return (
+        <div
+          data-pr={pr.revision ?? ''}
+          data-pending={pending.revision ?? ''}
+          data-ord={ord.revision ?? ''}
+        />
+      );
+    }
+
+    mount(<ResumeProbe visible online />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(prGet).toHaveBeenCalledTimes(1);
+    expect(pendingGet).toHaveBeenCalledTimes(1);
+    expect(ordinaryGet).toHaveBeenCalledTimes(1);
+
+    mount(<ResumeProbe visible={false} online />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PLUGIN_PENDING_RECONCILE_MS - 1_000);
+    });
+    mount(<ResumeProbe visible online />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(pendingGet).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(pendingGet).toHaveBeenCalledTimes(2);
+
+    mount(<ResumeProbe visible={false} online />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(
+        PLUGIN_RESOURCE_PR_REFRESH_MS - PLUGIN_PENDING_RECONCILE_MS - 1_000,
+      );
+    });
+    mount(<ResumeProbe visible online />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(prGet).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(prGet).toHaveBeenCalledTimes(2);
+
+    mount(<ResumeProbe visible={false} online />);
+    mount(<ResumeProbe visible={false} online={false} />);
+    mount(<ResumeProbe visible={false} online />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(ordinaryGet).toHaveBeenCalledTimes(1);
+
+    mount(<ResumeProbe visible online />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(ordinaryGet).toHaveBeenCalledTimes(2);
+
+    mount(<div />);
+    store.dispose();
+  });
+
+  it('discards pre-disconnect inflight reads on reconnect, reschedules PR polling after recovery, and avoids dirtying shared identity reconnect reads', async () => {
+    vi.useFakeTimers();
+    let emitEvent: ((ev: import('../../net/runtimeContract').NaraRuntimeEvent) => void) | null = null;
+    const preDisconnectFlight = createDeferred<import('@cindy/device-link').RemoteResource | null>();
+    const cardGet = vi
+      .fn(async (): Promise<import('@cindy/device-link').RemoteResource | null> => ({
+        ref: {
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify(['sess-1', 'call-inflight-recon']),
+        },
+        revision: 'rev-post-reconnect',
+        blocks: [
+          {
+            id: 'actions',
+            primitive: 'plugin-card-actions',
+            fallbackMarkdown: '',
+            data: { pluginId: 'github', revision: 'rev-post-reconnect', items: [] },
+          },
+        ],
+      }))
+      .mockReturnValueOnce(preDisconnectFlight.promise);
+
+    let prRev = 0;
+    const prGet = vi.fn(async () => {
+      prRev += 1;
+      return {
+        ref: {
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify(['sess-1', 'call-pr-resched']),
+        },
+        revision: `rev-pr-${prRev}`,
+        blocks: [
+          {
+            id: 'actions',
+            primitive: 'plugin-card-actions',
+            fallbackMarkdown: '',
+            data: {
+              pluginId: 'github',
+              revision: `rev-pr-${prRev}`,
+              items: [
+                {
+                  id: 'link:0',
+                  label: 'PR #482',
+                  url: 'https://github.com/makecindy/cindy/pull/482',
+                  prState: 'open',
+                  disabled: false,
+                },
+              ],
+            },
+          },
+        ],
+      };
+    });
+
+    const idGet = vi.fn(async () => ({
+      ref: {
+        collectionId: 'plugin-identities',
+        kind: 'plugin',
+        id: JSON.stringify(['sess-1', 'github']),
+      },
+      revision: 'rev-id-recon',
+      display: { title: 'GitHub' },
+      blocks: [],
+    }));
+
+    const store: GhostCardStore = createGhostCardStore({
+      remoteResourceGet: vi.fn(
+        async (_dev: string, req: import('@cindy/device-link').RemoteResourceGetRequest) => {
+          if (req.ref.collectionId === 'plugin-identities') return idGet();
+          if (req.ref.id.includes('call-pr-resched')) return prGet();
+          return cardGet();
+        },
+      ),
+      remoteResourceList: vi.fn(async () => ({ items: [] })),
+      subscribeEvents: (listener) => {
+        emitEvent = listener;
+        return () => {
+          emitEvent = null;
+        };
+      },
+    });
+
+    function CombinedProbe({
+      online,
+      prVisible,
+      idSecondVisible,
+    }: {
+      online: boolean;
+      prVisible: boolean;
+      idSecondVisible: boolean;
+    }) {
+      const card = usePluginResultCard({
+        deviceId: 'dev-recon',
+        sessionId: 'sess-1',
+        callId: 'call-inflight-recon',
+        online,
+        visible: true,
+        store,
+      });
+      const pr = usePluginResultCard({
+        deviceId: 'dev-pr-resched',
+        sessionId: 'sess-1',
+        callId: 'call-pr-resched',
+        online: true,
+        visible: prVisible,
+        store,
+      });
+      const id1 = usePluginIdentity({
+        deviceId: 'dev-recon',
+        sessionId: 'sess-1',
+        pluginId: 'github',
+        online,
+        visible: true,
+        store,
+      });
+      const id2 = usePluginIdentity({
+        deviceId: 'dev-recon',
+        sessionId: 'sess-1',
+        pluginId: 'github',
+        online,
+        visible: idSecondVisible,
+        store,
+      });
+      return (
+        <div
+          data-card={card.revision ?? ''}
+          data-pr={pr.revision ?? ''}
+          data-id={`${id1.name ?? ''}:${id2.name ?? ''}`}
+        />
+      );
+    }
+
+    mount(<CombinedProbe online prVisible idSecondVisible={false} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(cardGet).toHaveBeenCalledTimes(1);
+    expect(idGet).toHaveBeenCalledTimes(1);
+    expect(prGet).toHaveBeenCalledTimes(1);
+
+    mount(<CombinedProbe online={false} prVisible idSecondVisible={false} />);
+    mount(<CombinedProbe online prVisible idSecondVisible={false} />);
+    await act(async () => {
+      preDisconnectFlight.resolve({
+        ref: {
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify(['sess-1', 'call-inflight-recon']),
+        },
+        revision: 'rev-pre-disconnect',
+        blocks: [
+          {
+            id: 'actions',
+            primitive: 'plugin-card-actions',
+            fallbackMarkdown: '',
+            data: { pluginId: 'github', revision: 'rev-pre-disconnect', items: [] },
+          },
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(cardGet).toHaveBeenCalledTimes(2);
+    expect(container?.querySelector('[data-card]')?.getAttribute('data-card')).toBe(
+      'rev-post-reconnect',
+    );
+    expect(idGet).toHaveBeenCalledTimes(2);
+
+    mount(<CombinedProbe online prVisible={false} idSecondVisible={false} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PLUGIN_RESOURCE_PR_REFRESH_MS - 1_000);
+      emitEvent?.({
+        type: 'remote-resources-changed',
+        data: { deviceId: 'dev-pr-resched', collectionId: 'plugin-results' },
+      });
+      await Promise.resolve();
+    });
+    expect(prGet).toHaveBeenCalledTimes(1);
+
+    mount(<CombinedProbe online prVisible idSecondVisible={false} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(prGet).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(prGet).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PLUGIN_RESOURCE_PR_REFRESH_MS - 2_000);
+    });
+    expect(prGet).toHaveBeenCalledTimes(3);
+
+    mount(<div />);
+    store.dispose();
+  });
+
+  it('does not loop invalidations when mounted cards on the same device disagree on online state', async () => {
+    const remoteResourceGet = vi.fn(
+      async (_dev: string, req: import('@cindy/device-link').RemoteResourceGetRequest) => ({
+        ref: req.ref,
+        revision: 'rev-stable',
+        blocks: [
+          {
+            id: 'actions',
+            primitive: 'plugin-card-actions',
+            fallbackMarkdown: '',
+            data: { pluginId: 'github', revision: 'rev-stable', items: [] },
+          },
+        ],
+      }),
+    );
+    const store: GhostCardStore = createGhostCardStore({
+      remoteResourceGet,
+      remoteResourceList: vi.fn(async () => ({ items: [] })),
+      subscribeEvents: () => () => undefined,
+    });
+
+    let renders = 0;
+    function ConflictProbe({ workerOnline }: { workerOnline: boolean }) {
+      renders += 1;
+      const lead = usePluginResultCard({
+        deviceId: 'dev-orca',
+        sessionId: 'sess-lead',
+        callId: 'call-lead',
+        online: true,
+        visible: true,
+        store,
+      });
+      const worker = usePluginResultCard({
+        deviceId: 'dev-orca',
+        sessionId: 'sess-worker',
+        callId: 'call-worker',
+        online: workerOnline,
+        visible: true,
+        store,
+      });
+      return <div data-lead={lead.revision ?? ''} data-worker={worker.revision ?? ''} />;
+    }
+
+    mount(<ConflictProbe workerOnline />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+
+    const rendersBefore = renders;
+    mount(<ConflictProbe workerOnline={false} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(renders - rendersBefore).toBeLessThan(6);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+
+    mount(<div />);
+    store.dispose();
+  });
+
+  it('invalidates an inflight pre-disconnect read when a card unmounts and remounts offline before reconnecting', async () => {
+    const preDisconnectFlight = createDeferred<import('@cindy/device-link').RemoteResource | null>();
+    const remoteResourceGet = vi
+      .fn(async (): Promise<import('@cindy/device-link').RemoteResource | null> => ({
+        ref: {
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify(['sess-1', 'call-remount-off']),
+        },
+        revision: 'rev-fresh-after-remount',
+        blocks: [
+          {
+            id: 'actions',
+            primitive: 'plugin-card-actions',
+            fallbackMarkdown: '',
+            data: { pluginId: 'github', revision: 'rev-fresh-after-remount', items: [] },
+          },
+        ],
+      }))
+      .mockReturnValueOnce(preDisconnectFlight.promise);
+    const store: GhostCardStore = createGhostCardStore({
+      remoteResourceGet,
+      remoteResourceList: vi.fn(async () => ({ items: [] })),
+      subscribeEvents: () => () => undefined,
+    });
+
+    function RemountProbe({ online }: { online: boolean }) {
+      const card = usePluginResultCard({
+        deviceId: 'dev-remount-off',
+        sessionId: 'sess-1',
+        callId: 'call-remount-off',
+        online,
+        visible: true,
+        store,
+      });
+      return <div data-rev={card.revision ?? ''} />;
+    }
+
+    mount(<RemountProbe online />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+
+    mount(<div />);
+    mount(<RemountProbe online={false} />);
+    mount(<RemountProbe online />);
+    await act(async () => {
+      preDisconnectFlight.resolve({
+        ref: {
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify(['sess-1', 'call-remount-off']),
+        },
+        revision: 'rev-stale-pre-disconnect',
+        blocks: [
+          {
+            id: 'actions',
+            primitive: 'plugin-card-actions',
+            fallbackMarkdown: '',
+            data: { pluginId: 'github', revision: 'rev-stale-pre-disconnect', items: [] },
+          },
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+    expect(container?.querySelector('[data-rev]')?.getAttribute('data-rev')).toBe(
+      'rev-fresh-after-remount',
+    );
+
+    mount(<div />);
+    store.dispose();
+  });
+
+  it('reconciles an overdue locking pending card immediately on first document visibility restore', async () => {
+    vi.useFakeTimers();
+    const firstRead = createDeferred<import('@cindy/device-link').RemoteResource | null>();
+    const remoteResourceGet = vi
+      .fn(async (): Promise<import('@cindy/device-link').RemoteResource | null> => ({
+        ref: {
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify(['sess-1', 'call-hidden-pending']),
+        },
+        revision: 'rev-cleared-on-return',
+        blocks: [
+          {
+            id: 'actions',
+            primitive: 'plugin-card-actions',
+            fallbackMarkdown: '',
+            data: {
+              pluginId: 'github',
+              revision: 'rev-cleared-on-return',
+              items: [{ id: 'actions:follow', label: 'Enable notifications', disabled: false }],
+            },
+          },
+        ],
+      }))
+      .mockReturnValueOnce(firstRead.promise);
+    const store: GhostCardStore = createGhostCardStore({
+      remoteResourceGet,
+      remoteResourceList: vi.fn(async () => ({ items: [] })),
+      subscribeEvents: () => () => undefined,
+    });
+
+    function HiddenPendingProbe() {
+      const card = usePluginResultCard({
+        deviceId: 'dev-hid-pend',
+        sessionId: 'sess-1',
+        callId: 'call-hidden-pending',
+        online: true,
+        visible: true,
+        store,
+      });
+      return <div data-rev={card.revision ?? ''} />;
+    }
+
+    const originalVis = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let docVis: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => docVis,
+    });
+    try {
+      mount(<HiddenPendingProbe />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        docVis = 'hidden';
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await act(async () => {
+        firstRead.resolve({
+          ref: {
+            collectionId: 'plugin-results',
+            kind: 'card',
+            id: JSON.stringify(['sess-1', 'call-hidden-pending']),
+          },
+          revision: 'rev-pending-hidden',
+          blocks: [
+            {
+              id: 'actions',
+              primitive: 'plugin-card-actions',
+              fallbackMarkdown: '',
+              data: {
+                pluginId: 'github',
+                revision: 'rev-pending-hidden',
+                pending: {
+                  clickId: 'click-hidden-1',
+                  actionId: 'actions:follow',
+                  phase: 'pending',
+                  label: 'Working...',
+                },
+                items: [{ id: 'actions:follow', label: 'Enable notifications', disabled: false }],
+              },
+            },
+          ],
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PLUGIN_PENDING_RECONCILE_MS + 1_000);
+      });
+      expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        docVis = 'visible';
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+      expect(container?.querySelector('[data-rev]')?.getAttribute('data-rev')).toBe(
+        'rev-cleared-on-return',
+      );
+    } finally {
+      mount(<div />);
+      if (originalVis) {
+        Object.defineProperty(document, 'visibilityState', originalVis);
+      } else {
+        delete (document as { visibilityState?: string }).visibilityState;
+      }
+      store.dispose();
+    }
   });
 });

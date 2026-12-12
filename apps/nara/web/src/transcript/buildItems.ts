@@ -9,7 +9,7 @@ import {
 } from '../autoResume';
 import { historyWorkLinesToActivitySteps, type HistoryWorkSummary } from '../historyView';
 import { parseMessageTimestamp } from '../messageOrder';
-import type { PluginNames } from '../pluginCalls';
+import { pluginNameKey, type PluginNames } from '../pluginCalls';
 import { asRecord } from '../record';
 import { isRepeatedIdleGap } from '../routeDivider';
 import { startedTaskFromTool } from '../startedTaskReceipt';
@@ -503,8 +503,10 @@ function sameGhostPluginOwner(
   incoming: { pluginId?: string; pluginNamespace?: string | null },
 ): boolean {
   if (!existing.pluginId || !incoming.pluginId) return false;
-  if (existing.pluginId !== incoming.pluginId) return false;
-  return (existing.pluginNamespace ?? null) === (incoming.pluginNamespace ?? null);
+  return (
+    pluginNameKey({ id: existing.pluginId, namespace: existing.pluginNamespace }) ===
+    pluginNameKey({ id: incoming.pluginId, namespace: incoming.pluginNamespace })
+  );
 }
 
 function appendUniqueCardMedia(

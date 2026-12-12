@@ -500,4 +500,53 @@ describe('transcript ghost cards', () => {
       expect(streamingCard.assistantRenderedMediaUrls).toEqual([clipUrl]);
     }
   });
+
+  it('distinguishes omitted namespace from explicit root null namespace while matching qualified root ids', () => {
+    const blockedUrl = `cindy-media://blobs/${'9'.repeat(64)}.png`;
+    const allowedUrl = `cindy-media://blobs/${'8'.repeat(64)}.png`;
+    const messages: RawMessage[] = [
+      { id: 'u-ns', role: 'user', content: 'Check namespaces', createdAt: 1000 },
+      ...makeToolPair(
+        'root-create',
+        2000,
+        'mcp__cindy__ghost_call',
+        { ghost_id: 'video', namespace: null, tool: 'create' },
+        { ok: true, xdt_card_id: 'card-root-ns' },
+      ),
+      ...makeToolPair(
+        'omitted-poll',
+        2500,
+        'mcp__cindy__ghost_call',
+        { ghost_id: 'video', tool: 'poll' },
+        { ok: true, xdt_anchor_card_id: 'card-root-ns', xdt_image_url: blockedUrl },
+      ),
+      ...makeToolPair(
+        'qualified-poll',
+        3000,
+        'mcp__cindy__ghost_call',
+        { ghost_id: '_root__video', tool: 'poll' },
+        { ok: true, xdt_anchor_card_id: 'card-root-ns', xdt_image_url: allowedUrl },
+      ),
+    ];
+
+    const items = buildTranscriptItems(messages, null, false);
+    const rootCard = items.find(
+      (item) => item.kind === 'ghost_card' && item.callId === 'card-root-ns',
+    );
+    expect(rootCard?.kind).toBe('ghost_card');
+    if (rootCard?.kind === 'ghost_card') {
+      expect(rootCard.anchoredMedia?.map((entry) => entry.url)).toEqual([allowedUrl]);
+    }
+
+    const blockedActivity = items.find(
+      (item) =>
+        item.kind === 'activity' && item.media?.some((entry) => entry.url === blockedUrl),
+    );
+    expect(blockedActivity?.kind).toBe('activity');
+    if (blockedActivity?.kind === 'activity') {
+      expect(
+        blockedActivity.media?.find((entry) => entry.url === blockedUrl)?.ghostCardId,
+      ).toBeUndefined();
+    }
+  });
 });

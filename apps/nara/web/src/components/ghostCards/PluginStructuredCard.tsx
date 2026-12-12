@@ -249,7 +249,8 @@ export function CardActionControl({
   onTrigger: (action: StructuredAction) => void;
 }) {
   const busy = busyAction === action.id;
-  const disabled = action.disabled || (!action.url && locked) || busy;
+  const isLocalAction = Boolean(action.url) || action.copy !== undefined;
+  const disabled = action.disabled || (!isLocalAction && locked) || busy;
   const label = actionDisplayLabel(action, busyAction, busyLabel);
   const trailingExt = hasTrailingExternalIcon(action);
 
@@ -367,7 +368,9 @@ export function PluginStructuredCard({
   if (looseSettings.length) units.push(...controlUnits(looseSettings));
 
   const isDisabled = (action: StructuredAction) =>
-    action.disabled || (!action.url && locked) || busyAction === action.id;
+    action.disabled ||
+    (!action.url && action.copy === undefined && locked) ||
+    busyAction === action.id;
 
   const renderToggleUnit = (action: StructuredAction, accessory?: StructuredAction, key?: string) => {
     const busy = busyAction === action.id;
@@ -516,8 +519,11 @@ export function PluginStructuredCard({
         <div className="nara-gcard-head">
           <div className="nara-gcard-head-main">
             {structured.status && (
-              <span className="nara-gcard-head-glyph">
+              <span className="nara-gcard-head-glyph" role="status" aria-live="polite">
                 <StatusGlyph status={structured.status} size={16} />
+                <span className="nara-sr-only">
+                  {t(`ghostCard.status.${structured.status}`)}
+                </span>
               </span>
             )}
             <div className="nara-gcard-head-titles">

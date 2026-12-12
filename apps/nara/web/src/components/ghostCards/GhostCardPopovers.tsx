@@ -64,20 +64,24 @@ export function GhostCardConfirmModal({
 export function GhostCardPromptModal({
   title,
   placeholder,
+  initialValue = '',
   busy,
+  onDraftChange,
   onSubmit,
   onCancel,
 }: {
   title: string;
   placeholder?: string;
+  initialValue?: string;
   busy?: boolean;
+  onDraftChange?: (value: string) => void;
   onSubmit: (value: string) => void;
   onCancel: () => void;
 }) {
   const { t } = useI18n();
   const titleId = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [value, setValue] = useState('');
+  const [value, setValue] = useState(initialValue);
   const trimmed = value.trim();
 
   const submit = () => {
@@ -125,7 +129,10 @@ export function GhostCardPromptModal({
           maxLength={2000}
           placeholder={placeholder || t('ghostCard.promptPlaceholder')}
           disabled={busy}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => {
+            setValue(e.target.value);
+            onDraftChange?.(e.target.value);
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !isImeComposing(e)) {
               e.preventDefault();

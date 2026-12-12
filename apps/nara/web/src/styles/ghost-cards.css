@@ -1170,12 +1170,6 @@
   min-width: 0;
 }
 
-.nara-gcard-error-bar {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .nara-gcard-prompt-form {
   display: flex;
   flex-direction: column;
@@ -1220,19 +1214,6 @@
   justify-content: center;
   gap: 8px;
   width: 100%;
-}
-
-.nara-gcard-spawn-error {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
-  border: 1px solid var(--nara-border);
-  border-radius: 10px;
-  background: var(--nara-surface);
-  color: var(--nara-fg-muted);
-  font-size: 0.76rem;
 }
 
 .nara-gcard-preview-bar {
