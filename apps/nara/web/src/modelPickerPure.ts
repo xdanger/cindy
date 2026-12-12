@@ -105,6 +105,7 @@ export interface ModelPickerCatalog {
   hasPrimarySplit: boolean;
   availableAgents: AgentOption[];
   sources?: ModelPickerSources;
+  aliasSources?: ModelPickerSources;
 }
 
 export interface ModelSelectionState {

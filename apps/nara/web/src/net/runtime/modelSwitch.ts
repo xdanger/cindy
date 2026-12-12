@@ -8,6 +8,7 @@ import {
   type ThreadModelRoute,
 } from '../../modelPickerPure';
 import type {
+  AuthoritativeThreadModelRoute,
   SwitchThreadModelPayload,
   SwitchThreadModelResult,
   UnifiedThread,
@@ -294,6 +295,38 @@ async function switchThreadModelLocal(
   const patchVerBefore = runtime.sessionModelPatchVersion.get(threadId) ?? 0;
   const hostPatched = () =>
     (runtime.sessionModelPatchVersion.get(threadId) ?? 0) !== patchVerBefore;
+  const readAuthoritativeRoute = (): AuthoritativeThreadModelRoute => {
+    const currentLive = runtime.sessionModelFieldVersions.get(threadId);
+    const currentCachedThread = runtime.aggregator.getCachedThread(threadId);
+    const currentCachedSession = runtime.threadMessagesMemCache.get(threadId)?.session ?? null;
+    const readField = (
+      field: 'agentKind' | 'model' | 'providerId' | 'agentDeviceId',
+    ): string | null => {
+      if (currentLive?.has(field)) {
+        const raw = currentLive.get(field)?.value;
+        return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+      }
+      if (
+        currentCachedSession &&
+        field in currentCachedSession &&
+        currentCachedSession[field] !== undefined
+      ) {
+        const raw = currentCachedSession[field];
+        return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+      }
+      if (currentCachedThread && currentCachedThread[field] !== undefined) {
+        const raw = currentCachedThread[field];
+        return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+      }
+      return committed[field] ?? null;
+    };
+    return {
+      model: readField('model'),
+      providerId: readField('providerId'),
+      agentDeviceId: readField('agentDeviceId'),
+      agentKind: readField('agentKind'),
+    };
+  };
 
   if (plan.kind === 'set-effort') {
     await runtime.controller.invoke(parsed.executorId, 'maker:set-effort', [
@@ -346,9 +379,11 @@ async function switchThreadModelLocal(
         };
       }
       if (plan.sameCommittedAcpRoute) {
+        const patched = hostPatched();
         return {
           deferred: false,
-          hostPatchedDuringSwitch: hostPatched(),
+          hostPatchedDuringSwitch: patched,
+          ...(patched ? { authoritativeRoute: readAuthoritativeRoute() } : {}),
           kind: 'set-model',
           intent: null,
         };
@@ -412,7 +447,13 @@ async function switchThreadModelLocal(
         fastMode: plan.fastMode,
       });
     }
-    return { deferred: false, hostPatchedDuringSwitch: patched, kind: 'set-model', intent: null };
+    return {
+      deferred: false,
+      hostPatchedDuringSwitch: patched,
+      ...(patched ? { authoritativeRoute: readAuthoritativeRoute() } : {}),
+      kind: 'set-model',
+      intent: null,
+    };
   }
 
   const switchArgs = plan.relocateAgentDevice
@@ -487,5 +528,11 @@ async function switchThreadModelLocal(
       fastMode: plan.fastMode,
     });
   }
-  return { deferred: false, hostPatchedDuringSwitch: patched, kind: 'switch-agent', intent: null };
+  return {
+    deferred: false,
+    hostPatchedDuringSwitch: patched,
+    ...(patched ? { authoritativeRoute: readAuthoritativeRoute() } : {}),
+    kind: 'switch-agent',
+    intent: null,
+  };
 }

@@ -6879,6 +6879,61 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt.dispose();
     });
 
+    it('includes authoritativeRoute when a host patch updates the model during switchThreadModel', async () => {
+      const rt = new BrowserNaraRuntime();
+      const intern = rt.state as unknown as {
+        controller: { invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown> };
+        threadMessagesMemCache: Map<string, { session: Record<string, unknown>; messages: unknown[] }>;
+        recordSessionModelFields: (
+          threadId: string,
+          patch: Record<string, unknown>,
+          opts?: { fromHost?: boolean },
+        ) => void;
+      };
+      intern.threadMessagesMemCache.set('dev-1::s-auth-route', {
+        session: {
+          id: 's-auth-route',
+          agentKind: 'codex',
+          model: 'gpt-5.4',
+          providerId: 'openai',
+        },
+        messages: [],
+      });
+      vi.spyOn(intern.controller, 'invoke').mockImplementation(async () => {
+        intern.recordSessionModelFields(
+          'dev-1::s-auth-route',
+          {
+            agentKind: 'codex',
+            model: 'gpt-5.3-codex',
+            providerId: 'openai',
+            agentDeviceId: null,
+          },
+          { fromHost: true },
+        );
+        return { deferred: false };
+      });
+
+      const res = await rt.switchThreadModel('dev-1::s-auth-route', {
+        targetAgentKind: 'codex',
+        model: 'gpt-5.3-codex',
+        providerId: 'openai',
+      });
+      expect(res).toEqual({
+        deferred: false,
+        hostPatchedDuringSwitch: true,
+        authoritativeRoute: {
+          model: 'gpt-5.3-codex',
+          providerId: 'openai',
+          agentDeviceId: null,
+          agentKind: 'codex',
+        },
+        kind: 'set-model',
+        intent: null,
+      });
+
+      rt.dispose();
+    });
+
     // Test value:
     // - Production entry & observable result: `BrowserNaraRuntime.logout()` and single-tab definitive session rejection (401/403 refresh failure) purge account-scoped saved project filters while keeping browser-wide filter preferences intact.
     // - Rule basis: Account-scoped data isolation on sign-out (`docs/dev-rules/engineering-conventions.md` §8.4).

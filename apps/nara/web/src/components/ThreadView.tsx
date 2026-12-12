@@ -17,7 +17,7 @@ import type { FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
 import { isWebActionableInteraction } from '../interactionQuestionModel';
 import { lazyView } from '../lazyView';
-import { isPluginEngineProviderId } from '../modelPicker';
+import { isPluginEngineProviderId, type ModelPickerSources } from '../modelPicker';
 import { formatModelRetryProgress } from '../modelRetry';
 import { isPendingSendSettled } from '../pendingSends';
 import { DEFAULT_PERMISSION_MODE } from '../permissionMode';
@@ -94,7 +94,9 @@ import {
 import {
   useThreadModelSwitchQueue,
   type ModelSwitchSettleOutcome,
+  type ModelSwitchSucceededMeta,
 } from './thread/useThreadModelSwitchQueue';
+import type { SafetyRefusalModelRoute } from '../safetyRefusalModel';
 import {
   useScrollFollowTail,
   useThreadScrollPagination,
@@ -472,12 +474,14 @@ export function ThreadView({
     onModelSwitchSucceeded?: (
       threadId: string,
       modelId: string,
-      meta?: { hostPatchedDuringSwitch?: boolean; deferred?: boolean },
+      meta?: ModelSwitchSucceededMeta,
     ) => void;
     onModelSwitchSettled?: (
       threadId: string,
       outcome: ModelSwitchSettleOutcome,
       modelId?: string,
+      route?: SafetyRefusalModelRoute,
+      catalogSources?: ModelPickerSources,
     ) => void;
   }>({});
   const modelQueue = useThreadModelSwitchQueue({
@@ -494,8 +498,14 @@ export function ThreadView({
     onSwitchModel,
     onModelSwitchSucceeded: (threadId, modelId, meta) =>
       safetyRefusalCallbacksRef.current.onModelSwitchSucceeded?.(threadId, modelId, meta),
-    onModelSwitchSettled: (threadId, outcome, modelId) =>
-      safetyRefusalCallbacksRef.current.onModelSwitchSettled?.(threadId, outcome, modelId),
+    onModelSwitchSettled: (threadId, outcome, modelId, route, catalogSources) =>
+      safetyRefusalCallbacksRef.current.onModelSwitchSettled?.(
+        threadId,
+        outcome,
+        modelId,
+        route,
+        catalogSources,
+      ),
     onSetPermissionMode,
     setSendError,
     tRef,
@@ -1089,6 +1099,7 @@ export function ThreadView({
     acceptsInput,
     canSwitchModel: modelQueue.canSwitchModel,
     catalogItems: modelQueue.modelCatalog.allItems,
+    catalogSources: modelQueue.modelCatalog.aliasSources ?? modelQueue.modelCatalog.sources,
     hideComposerForInteraction,
     modelPickerOpen: modelQueue.modelPickerOpen,
     setModelPickerOpen: modelQueue.setModelPickerOpen,

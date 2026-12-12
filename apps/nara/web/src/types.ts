@@ -733,10 +733,18 @@ export interface SwitchThreadModelPayload {
   fastMode?: ModelSpeed;
 }
 
+export interface AuthoritativeThreadModelRoute {
+  model: string | null;
+  providerId?: string | null;
+  agentDeviceId?: string | null;
+  agentKind?: string | null;
+}
+
 export interface SwitchThreadModelResult {
   deferred: boolean;
   superseded?: boolean;
   hostPatchedDuringSwitch?: boolean;
+  authoritativeRoute?: AuthoritativeThreadModelRoute;
   kind: 'noop' | 'set-model' | 'set-effort' | 'set-fast-mode' | 'switch-agent';
   intent: ThreadModelSwitchIntent | null;
 }

@@ -513,4 +513,265 @@ describe('useActiveThreadCommands retry guard', () => {
     });
     expect(armAwaitingTurnStart).toHaveBeenCalledWith(threadId);
   });
+
+  it('returns the synchronously updated authoritativeRoute when a host patch arrives during handleSwitchModel', async () => {
+    const threadId = 'dev-1::s-switch-race';
+    const store = new ThreadSessionStore();
+    store.setThreadId(threadId);
+    const initialThread = {
+      id: threadId,
+      executorId: 'dev-1',
+      sessionId: 's-switch-race',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      agentDeviceId: null,
+    } as UnifiedThread;
+    let patchRev = 0;
+    const shared = {
+      activeThreadRef: { current: initialThread },
+      threadsRef: { current: [initialThread] },
+      deepLinkThreadRef: { current: null },
+    };
+    const applySessionModelFieldsToThread = vi.fn();
+    let latest!: ReturnType<typeof useActiveThreadCommands>;
+
+    function Harness() {
+      latest = useActiveThreadCommands({
+        activeThread: initialThread,
+        store,
+        shared: shared as never,
+        session: {
+          applySessionModelFieldsToThread,
+          getSessionModelPatchRev: () => patchRev,
+          modelIntentRevisionRef: { current: 0 },
+          modelSwitchIntentsByThreadRef: { current: new Map() },
+        } as never,
+        sync: { scheduleThreadsSync: vi.fn() } as never,
+        pendingState: { pendingCreationsRef: { current: new Map() } } as never,
+        actions: { unarchiveAfterSend: {}, findLatestThread: vi.fn() } as never,
+        notificationTrackerRef: { current: {} as never },
+        unsentRetryTracker: {} as never,
+      });
+      return null;
+    }
+
+    act(() => {
+      root.render(<Harness />);
+    });
+
+    const switchSpy = vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      patchRev += 1;
+      const patched = {
+        ...initialThread,
+        model: 'gpt-5.3-codex',
+        providerId: 'openai',
+      };
+      shared.activeThreadRef.current = patched;
+      shared.threadsRef.current = [patched];
+      return {
+        deferred: false,
+        hostPatchedDuringSwitch: false,
+        kind: 'set-model',
+        intent: null,
+      };
+    });
+
+    const res = await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'codex',
+      model: 'gpt-5.3-codex',
+      providerId: 'openai',
+    });
+
+    expect(switchSpy).toHaveBeenCalledTimes(1);
+    expect(applySessionModelFieldsToThread).not.toHaveBeenCalled();
+    expect(res).toEqual({
+      deferred: false,
+      hostPatchedDuringSwitch: true,
+      authoritativeRoute: {
+        model: 'gpt-5.3-codex',
+        providerId: 'openai',
+        agentDeviceId: null,
+        agentKind: 'codex',
+      },
+      kind: 'set-model',
+      intent: null,
+    });
+  });
+
+  it('reports authoritativeRoute or superseded when a newer host intent replaces or cancels a deferred switch', async () => {
+    const threadId = 'dev-1::s-deferred-race';
+    const store = new ThreadSessionStore();
+    store.setThreadId(threadId);
+    const initialThread = {
+      id: threadId,
+      executorId: 'dev-1',
+      sessionId: 's-deferred-race',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      agentDeviceId: null,
+    } as UnifiedThread;
+    const shared = {
+      activeThreadRef: { current: initialThread },
+      threadsRef: { current: [initialThread] },
+      deepLinkThreadRef: { current: null },
+    };
+    const modelIntentRevisionRef = { current: 0 };
+    const modelSwitchIntentsByThreadRef = {
+      current: new Map<string, ReturnType<typeof store.getSnapshot>['modelSwitchIntent']>(),
+    };
+    let latest!: ReturnType<typeof useActiveThreadCommands>;
+
+    function Harness() {
+      latest = useActiveThreadCommands({
+        activeThread: initialThread,
+        store,
+        shared: shared as never,
+        session: {
+          applySessionModelFieldsToThread: vi.fn(),
+          getSessionModelPatchRev: () => 0,
+          modelIntentRevisionRef,
+          modelSwitchIntentsByThreadRef,
+        } as never,
+        sync: { scheduleThreadsSync: vi.fn() } as never,
+        pendingState: { pendingCreationsRef: { current: new Map() } } as never,
+        actions: { unarchiveAfterSend: {}, findLatestThread: vi.fn() } as never,
+        notificationTrackerRef: { current: {} as never },
+        unsentRetryTracker: {} as never,
+      });
+      return null;
+    }
+
+    act(() => {
+      root.render(<Harness />);
+    });
+
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      modelIntentRevisionRef.current += 1;
+      store.patch({ modelSwitchIntent: null });
+      return {
+        deferred: true,
+        hostPatchedDuringSwitch: false,
+        kind: 'switch-agent',
+        intent: {
+          targetAgentKind: 'claude-code',
+          model: 'claude-sonnet-4-5',
+          providerId: 'anthropic',
+        },
+      };
+    });
+
+    const cancelledRes = await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      providerId: 'anthropic',
+    });
+    expect(cancelledRes).toEqual({
+      deferred: true,
+      hostPatchedDuringSwitch: true,
+      authoritativeRoute: {
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        agentDeviceId: null,
+        agentKind: 'codex',
+      },
+      kind: 'switch-agent',
+      intent: {
+        targetAgentKind: 'claude-code',
+        model: 'claude-sonnet-4-5',
+        providerId: 'anthropic',
+      },
+    });
+    expect(store.getSnapshot().modelSwitchIntent).toBeNull();
+
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      modelIntentRevisionRef.current += 1;
+      store.patch({
+        modelSwitchIntent: {
+          targetAgentKind: 'pi',
+          model: 'gemini-2.5-pro',
+          providerId: 'google',
+          preparation: 'failed',
+        },
+      });
+      return {
+        deferred: true,
+        hostPatchedDuringSwitch: false,
+        kind: 'switch-agent',
+        intent: {
+          targetAgentKind: 'claude-code',
+          model: 'claude-sonnet-4-5',
+          providerId: 'anthropic',
+        },
+      };
+    });
+
+    const failedRes = await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      providerId: 'anthropic',
+    });
+    expect(failedRes.superseded).toBe(true);
+    expect(failedRes.intent?.preparation).toBe('failed');
+
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      modelIntentRevisionRef.current += 1;
+      store.patch({
+        modelSwitchIntent: {
+          targetAgentKind: 'codex',
+          model: 'gpt-5.4',
+          providerId: 'openai',
+        },
+      });
+      return {
+        deferred: false,
+        hostPatchedDuringSwitch: false,
+        kind: 'set-model',
+        intent: null,
+      };
+    });
+
+    const nonDeferredSuperseded = await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'codex',
+      model: 'gpt-5.3-codex',
+      providerId: 'openai',
+    });
+    expect(nonDeferredSuperseded).toEqual({
+      deferred: false,
+      hostPatchedDuringSwitch: true,
+      authoritativeRoute: {
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        agentDeviceId: null,
+        agentKind: 'codex',
+      },
+      kind: 'set-model',
+      intent: null,
+    });
+    expect(store.getSnapshot().modelSwitchIntent?.model).toBe('gpt-5.4');
+
+    const navigatedIntent = {
+      targetAgentKind: 'claude-code' as const,
+      model: 'claude-sonnet-4-5',
+      providerId: 'anthropic',
+    };
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      modelIntentRevisionRef.current += 1;
+      store.setThreadId('dev-1::s-other');
+      return {
+        deferred: true,
+        hostPatchedDuringSwitch: false,
+        kind: 'switch-agent',
+        intent: navigatedIntent,
+      };
+    });
+
+    await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      providerId: 'anthropic',
+    });
+    expect(modelSwitchIntentsByThreadRef.current.get(threadId)).toEqual(navigatedIntent);
+  });
 });

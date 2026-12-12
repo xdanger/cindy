@@ -1,5 +1,7 @@
+import type { ProviderView } from '@cindy/model-providers';
 import { describe, expect, it } from 'vitest';
-import { canonicalSafetyModelId } from './safetyRefusalModel';
+import type { ModelPickerSources } from './modelPickerPure';
+import { canonicalSafetyModelId, canonicalSafetyModelIdForRoute } from './safetyRefusalModel';
 
 describe('canonicalSafetyModelId', () => {
   it('returns null for blank or billing-only values', () => {
@@ -75,6 +77,334 @@ describe('canonicalSafetyModelId', () => {
     );
     expect(canonicalSafetyModelId('openai/gpt-5.4')).not.toBe(
       canonicalSafetyModelId('openai/gpt-5.5'),
+    );
+  });
+});
+
+function makeProvider(overrides: Partial<ProviderView> & Pick<ProviderView, 'id'>): ProviderView {
+  return {
+    name: overrides.id,
+    source: 'user',
+    connected: true,
+    agents: ['claude-code', 'codex', 'pi'],
+    auth: { method: 'apiKey' },
+    routing: {},
+    models: {},
+    ...overrides,
+  };
+}
+
+describe('canonicalSafetyModelIdForRoute', () => {
+  const officialDeepSeek = makeProvider({
+    id: 'deepseek',
+    name: 'DeepSeek',
+    routing: {
+      'claude-code': {
+        upstream: 'https://api.deepseek.com/anthropic',
+        authStrategy: 'api-key-header',
+      },
+      codex: {
+        upstream: 'https://api.deepseek.com',
+        wireProtocol: 'openai-chat',
+        authStrategy: 'api-key-header',
+      },
+      pi: {
+        upstream: 'https://api.deepseek.com/',
+        wireProtocol: 'openai-chat',
+        authStrategy: 'api-key-header',
+      },
+    },
+    models: {
+      codex: [
+        {
+          id: 'deepseek-flash',
+          name: 'DeepSeek V4.1 Flash',
+          contextWindow: 1_048_576,
+          efforts: [],
+          defaultEffort: null,
+        },
+      ],
+      'claude-code': [
+        {
+          id: 'deepseek-flash',
+          name: 'DeepSeek V4.1 Flash',
+          contextWindow: 1_048_576,
+          efforts: [],
+          defaultEffort: null,
+        },
+      ],
+    },
+  });
+
+  const projectedAliasProvider = makeProvider({
+    id: 'deepseek-projected',
+    models: {
+      codex: [
+        {
+          id: 'deepseek-v4-flash',
+          name: 'DeepSeek V4 Flash',
+          selectionAliasKey: 'deepseek-flash',
+          contextWindow: 1_048_576,
+          efforts: [],
+          defaultEffort: null,
+        },
+      ],
+    },
+  });
+
+  const openRouterProvider = makeProvider({
+    id: 'openrouter',
+    routing: {
+      codex: {
+        upstream: 'https://openrouter.ai/api/v1',
+        wireProtocol: 'openai-chat',
+        authStrategy: 'api-key-header',
+      },
+    },
+    models: {
+      codex: [
+        {
+          id: 'deepseek/deepseek-v4-flash',
+          name: 'DeepSeek V4 Flash',
+          contextWindow: 1_000_000,
+          efforts: [],
+          defaultEffort: null,
+        },
+        {
+          id: 'deepseek/deepseek-flash',
+          name: 'DeepSeek Flash',
+          contextWindow: 1_000_000,
+          efforts: [],
+          defaultEffort: null,
+        },
+      ],
+    },
+  });
+
+  const proxyProvider = makeProvider({
+    id: 'custom-proxy',
+    routing: {
+      codex: {
+        upstream: 'https://proxy.example/v1',
+        wireProtocol: 'openai-chat',
+        authStrategy: 'api-key-header',
+      },
+    },
+  });
+
+  const rewriteProvider = makeProvider({
+    id: 'deepseek-rewrite',
+    routing: {
+      codex: {
+        upstream: 'https://api.deepseek.com',
+        wireProtocol: 'openai-chat',
+        modelIdRewrite: { stripPrefix: 'deepseek/' },
+        authStrategy: 'api-key-header',
+      },
+    },
+  });
+
+  const customPathProvider = makeProvider({
+    id: 'deepseek-custom-path',
+    routing: {
+      codex: {
+        upstream: 'https://api.deepseek.com',
+        wireProtocol: 'openai-chat',
+        requestPath: '/v2/chat/completions',
+        authStrategy: 'api-key-header',
+      },
+    },
+  });
+
+  const mismatchedApiProvider = makeProvider({
+    id: 'deepseek-bad-api',
+    routing: {
+      pi: {
+        upstream: 'https://api.deepseek.com',
+        wireProtocol: 'openai-chat',
+        authStrategy: 'api-key-header',
+      },
+    },
+    models: {
+      pi: [
+        {
+          id: 'deepseek-v4-flash',
+          name: 'DeepSeek V4 Flash',
+          piApi: 'anthropic-messages',
+          contextWindow: 1_000_000,
+          efforts: [],
+          defaultEffort: null,
+        },
+      ],
+    },
+  });
+
+  const modelRouteOverrideProvider = makeProvider({
+    id: 'deepseek-model-override',
+    routing: {
+      codex: {
+        upstream: 'https://api.deepseek.com',
+        wireProtocol: 'openai-chat',
+        authStrategy: 'api-key-header',
+      },
+    },
+    models: {
+      codex: [
+        {
+          id: 'deepseek-v4-flash',
+          name: 'DeepSeek V4 Flash',
+          route: {
+            baseUrl: 'https://proxy.example/v1',
+            wireProtocol: 'openai-chat',
+          },
+          contextWindow: 1_000_000,
+          efforts: [],
+          defaultEffort: null,
+        },
+      ],
+    },
+  });
+
+  const sources: ModelPickerSources = {
+    base: [
+      officialDeepSeek,
+      projectedAliasProvider,
+      openRouterProvider,
+      proxyProvider,
+      rewriteProvider,
+      customPathProvider,
+      mismatchedApiProvider,
+      modelRouteOverrideProvider,
+    ],
+    others: [
+      {
+        deviceId: 'dev-remote',
+        providers: [officialDeepSeek],
+      },
+    ],
+  };
+
+  it('unifies legacy deepseek-v4-flash and deepseek-flash on verified official DeepSeek routes and projected aliases', () => {
+    expect(
+      canonicalSafetyModelIdForRoute(
+        'deepseek-v4-flash',
+        { providerId: 'deepseek', agentKind: 'codex' },
+        sources,
+      ),
+    ).toBe('deepseek-flash');
+    expect(
+      canonicalSafetyModelIdForRoute(
+        'deepseek-v4-flash',
+        { providerId: 'deepseek', agentKind: 'cc' },
+        sources,
+      ),
+    ).toBe('deepseek-flash');
+    expect(
+      canonicalSafetyModelIdForRoute(
+        'deepseek-v4-flash',
+        { providerId: 'deepseek', agentKind: 'pi' },
+        sources,
+      ),
+    ).toBe('deepseek-flash');
+    expect(
+      canonicalSafetyModelIdForRoute(
+        'deepseek-v4-flash',
+        { providerId: 'deepseek', agentKind: null },
+        sources,
+      ),
+    ).toBe('deepseek-flash');
+    expect(
+      canonicalSafetyModelIdForRoute(
+        'deepseek-v4-flash',
+        { providerId: 'deepseek-projected', agentKind: 'codex' },
+        sources,
+      ),
+    ).toBe('deepseek-flash');
+    expect(
+      canonicalSafetyModelIdForRoute(
+        'deepseek-v4-flash',
+        {
+          providerId: 'deepseek',
+          agentDeviceId: 'dev-remote',
+          localDeviceId: 'dev-local',
+          agentKind: 'codex',
+        },
+        sources,
+      ),
+    ).toBe('deepseek-flash');
+    expect(
+      canonicalSafetyModelIdForRoute(
+        'deepseek-v4-flash',
+        {
+          providerId: 'deepseek',
+          agentDeviceId: 'dev-local',
+          localDeviceId: 'dev-local',
+          agentKind: 'codex',
+        },
+        sources,
+      ),
+    ).toBe('deepseek-flash');
+  });
+
+  it('does not globally merge deepseek-v4-flash and deepseek-flash on third-party, rewritten, or custom-path routes', () => {
+    expect(
+      canonicalSafetyModelIdForRoute(
+        'deepseek/deepseek-v4-flash',
+        { providerId: 'openrouter', agentKind: 'codex' },
+        sources,
+      ),
+    ).toBe('deepseek-v4-flash');
+    expect(
+      canonicalSafetyModelIdForRoute(
+        'deepseek/deepseek-flash',
+        { providerId: 'openrouter', agentKind: 'codex' },
+        sources,
+      ),
+    ).toBe('deepseek-flash');
+    expect(
+      canonicalSafetyModelIdForRoute(
+        'deepseek-v4-flash',
+        { providerId: 'custom-proxy', agentKind: 'codex' },
+        sources,
+      ),
+    ).toBe('deepseek-v4-flash');
+    expect(
+      canonicalSafetyModelIdForRoute(
+        'deepseek-v4-flash',
+        { providerId: 'deepseek-rewrite', agentKind: 'codex' },
+        sources,
+      ),
+    ).toBe('deepseek-v4-flash');
+    expect(
+      canonicalSafetyModelIdForRoute(
+        'deepseek-v4-flash',
+        { providerId: 'deepseek-custom-path', agentKind: 'codex' },
+        sources,
+      ),
+    ).toBe('deepseek-v4-flash');
+    expect(
+      canonicalSafetyModelIdForRoute(
+        'deepseek-v4-flash',
+        { providerId: 'deepseek-bad-api', agentKind: 'pi' },
+        sources,
+      ),
+    ).toBe('deepseek-v4-flash');
+    expect(
+      canonicalSafetyModelIdForRoute(
+        'deepseek-v4-flash',
+        { providerId: 'deepseek-model-override', agentKind: 'codex' },
+        sources,
+      ),
+    ).toBe('deepseek-v4-flash');
+    expect(
+      canonicalSafetyModelIdForRoute(
+        'deepseek-v4-flash',
+        { providerId: 'deepseek', agentKind: 'acp' },
+        sources,
+      ),
+    ).toBe('deepseek-v4-flash');
+    expect(canonicalSafetyModelIdForRoute('deepseek-v4-flash', null, sources)).toBe(
+      'deepseek-v4-flash',
     );
   });
 });
