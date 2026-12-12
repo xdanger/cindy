@@ -82,7 +82,9 @@ export function useProviderUsageOf(
   connect: ProviderUsageConnector | null,
   runners: readonly UsageRunner[],
   accountScope: string,
+  opts?: { overview?: boolean },
 ): ProviderUsageSnapshot {
+  const wantsOverview = opts?.overview !== false;
   const storeEntryRef = useRef<{
     connect: ProviderUsageConnector;
     store: ProviderUsageStore;
@@ -108,7 +110,7 @@ export function useProviderUsageOf(
       storeEntryRef.current = { connect, store, token };
       store.setAccountScope(desiredRef.current.accountScope);
       setSubscriberRunners(store, token, desiredRef.current.runners);
-      const unsubscribe = store.subscribe(listener);
+      const unsubscribe = store.subscribe(listener, { overview: wantsOverview });
       return () => {
         unsubscribe();
         clearSubscriberRunners(store, token);
@@ -118,7 +120,7 @@ export function useProviderUsageOf(
         projectionRef.current = null;
       };
     },
-    [connect],
+    [connect, wantsOverview],
   );
 
   const getSnapshot = useCallback((): ProviderUsageSnapshot => {
@@ -168,4 +170,47 @@ export function useProviderUsageOf(
   }, [connect, accountScope, runners]);
 
   return snapshot;
+}
+
+const noopListener = () => undefined;
+
+export function useProviderUsageWarm(
+  connect: ProviderUsageConnector | null,
+  runners: readonly UsageRunner[],
+  accountScope: string,
+): void {
+  const entryRef = useRef<{
+    connect: ProviderUsageConnector;
+    store: ProviderUsageStore;
+    token: symbol;
+  } | null>(null);
+  const desiredRef = useRef({ runners, accountScope });
+  desiredRef.current = { runners, accountScope };
+
+  useEffect(() => {
+    if (!connect) {
+      entryRef.current = null;
+      return;
+    }
+    const store = connect();
+    const token = Symbol('provider-usage-warm');
+    entryRef.current = { connect, store, token };
+    store.setAccountScope(desiredRef.current.accountScope);
+    setSubscriberRunners(store, token, desiredRef.current.runners);
+    const unsubscribe = store.subscribe(noopListener, { overview: true });
+    return () => {
+      unsubscribe();
+      clearSubscriberRunners(store, token);
+      if (entryRef.current?.token === token) {
+        entryRef.current = null;
+      }
+    };
+  }, [connect]);
+
+  useEffect(() => {
+    const entry = entryRef.current;
+    if (!entry || entry.connect !== connect) return;
+    entry.store.setAccountScope(accountScope);
+    setSubscriberRunners(entry.store, entry.token, runners);
+  }, [connect, accountScope, runners]);
 }

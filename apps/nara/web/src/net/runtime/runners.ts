@@ -603,21 +603,132 @@ export async function resolveInteraction(runtime: BrowserRuntimeContext, executo
   });
 }
 
+export interface InFlightUsageRead<T> {
+  promise: Promise<T>;
+  controller: AbortController;
+  waiters: number;
+}
+
+function coalesceUsageRead<T>(
+  map: Map<string, InFlightUsageRead<T>>,
+  activeControllers: Set<AbortController> | undefined,
+  key: string,
+  start: (signal: AbortSignal) => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (signal?.aborted) {
+    return Promise.reject(createRuntimeError('Aborted', { name: 'AbortError', code: 'ABORTED' }));
+  }
+  let flight = map.get(key);
+  if (!flight) {
+    const controller = new AbortController();
+    activeControllers?.add(controller);
+    const created: InFlightUsageRead<T> = {
+      promise: Promise.resolve() as Promise<T>,
+      controller,
+      waiters: 0,
+    };
+    const raw = start(controller.signal);
+    created.promise = new Promise<T>((resolve, reject) => {
+      const onCancel = (): void => {
+        reject(createRuntimeError('Aborted', { name: 'AbortError', code: 'ABORTED' }));
+      };
+      if (controller.signal.aborted) {
+        onCancel();
+        void raw.catch(() => undefined);
+        return;
+      }
+      controller.signal.addEventListener('abort', onCancel, { once: true });
+      raw.then(
+        (value) => {
+          controller.signal.removeEventListener('abort', onCancel);
+          resolve(value);
+        },
+        (error) => {
+          controller.signal.removeEventListener('abort', onCancel);
+          reject(error);
+        },
+      );
+    }).finally(() => {
+      activeControllers?.delete(controller);
+      if (map.get(key) === created) map.delete(key);
+    });
+    map.set(key, created);
+    flight = created;
+  }
+  const active = flight;
+  active.waiters += 1;
+  if (!signal) {
+    return active.promise.finally(() => {
+      active.waiters = Math.max(0, active.waiters - 1);
+    });
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const release = (): boolean => {
+      if (settled) return false;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      active.waiters = Math.max(0, active.waiters - 1);
+      return true;
+    };
+    const onAbort = (): void => {
+      if (!release()) return;
+      if (active.waiters === 0) {
+        if (map.get(key) === active) map.delete(key);
+        active.controller.abort();
+      }
+      reject(createRuntimeError('Aborted', { name: 'AbortError', code: 'ABORTED' }));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    active.promise.then(
+      (value) => {
+        if (release()) resolve(value);
+      },
+      (error) => {
+        if (release()) reject(error);
+      },
+    );
+  });
+}
+
+export function cancelInFlightUsageReads(runtime: BrowserRuntimeContext): void {
+  if (runtime.activeUsageReadControllers) {
+    for (const controller of [...runtime.activeUsageReadControllers]) controller.abort();
+    runtime.activeUsageReadControllers.clear();
+  }
+  if (runtime.inFlightProviderUsageReads) {
+    for (const flight of runtime.inFlightProviderUsageReads.values()) flight.controller.abort();
+    runtime.inFlightProviderUsageReads.clear();
+  }
+  if (runtime.inFlightUsageOverviewReads) {
+    for (const flight of runtime.inFlightUsageOverviewReads.values()) flight.controller.abort();
+    runtime.inFlightUsageOverviewReads.clear();
+  }
+}
+
 export async function readProviderUsage(runtime: BrowserRuntimeContext, deviceId: string, signal?: AbortSignal): Promise<ProviderUsageDeviceRead> {
   return runtime.runOrProxy(
     'readProviderUsage',
     [deviceId],
-    async () => {
-      const invoke = runtime.usageInvoke(signal);
-      void runtime.controller.subscribe?.(deviceId, ['sessions'])?.catch(() => undefined);
-      const providers = await usageProviderList(runtime, deviceId, signal);
-      return readDeviceProviderUsage({
-        invoke,
-        device: { id: deviceId, name: deviceId },
-        providers,
-        nowMs: Date.now(),
-      });
-    },
+    () =>
+      coalesceUsageRead(
+        runtime.inFlightProviderUsageReads,
+        runtime.activeUsageReadControllers,
+        deviceId,
+        async (sharedSignal) => {
+          const invoke = runtime.usageInvoke(sharedSignal);
+          void runtime.controller.subscribe?.(deviceId, ['sessions'])?.catch(() => undefined);
+          const providers = await usageProviderList(runtime, deviceId, sharedSignal);
+          return readDeviceProviderUsage({
+            invoke,
+            device: { id: deviceId, name: deviceId },
+            providers,
+            nowMs: Date.now(),
+          });
+        },
+        signal,
+      ),
     { retryOnFailover: true, ...(signal ? { signal } : {}) },
   );
 }
@@ -654,13 +765,21 @@ async function usageProviderList(runtime: BrowserRuntimeContext, deviceId: strin
 export function invalidateUsageProviderList(runtime: BrowserRuntimeContext, deviceId: string): void {
   runtime.usageProviderLists.delete(deviceId);
   runtime.usageProviderListGen.set(deviceId, (runtime.usageProviderListGen.get(deviceId) ?? 0) + 1);
+  runtime.inFlightProviderUsageReads?.delete(deviceId);
 }
 
 export async function readUsageOverview(runtime: BrowserRuntimeContext, deviceId: string, signal?: AbortSignal): Promise<UsageOverview | null> {
   return runtime.runOrProxy(
     'readUsageOverview',
     [deviceId],
-    () => readDeviceUsageOverview(runtime.usageInvoke(signal), deviceId),
+    () =>
+      coalesceUsageRead(
+        runtime.inFlightUsageOverviewReads,
+        runtime.activeUsageReadControllers,
+        deviceId,
+        (sharedSignal) => readDeviceUsageOverview(runtime.usageInvoke(sharedSignal), deviceId),
+        signal,
+      ),
     { retryOnFailover: true, ...(signal ? { signal } : {}) },
   );
 }

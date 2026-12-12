@@ -55,13 +55,11 @@
   align-self: center;
 }
 
-.nara-usage-verdict.warn .nara-usage-dot,
-.nara-usage-summary.warn .nara-usage-dot {
+.nara-usage-verdict.warn .nara-usage-dot {
   background: var(--nara-amber);
 }
 
-.nara-usage-verdict.error .nara-usage-dot,
-.nara-usage-summary.error .nara-usage-dot {
+.nara-usage-verdict.error .nara-usage-dot {
   background: var(--nara-red);
 }
 
@@ -391,17 +389,6 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   opacity: 0.8;
 }
 
-.nara-usage-summary-text {
-  grid-column: 2 / 5;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  color: var(--nara-fg);
-}
-
-/* Everything read about one account, its meters in the same column as the rows above. */
 .nara-usage-detail {
   display: flex;
   flex-direction: column;
@@ -802,8 +789,7 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
 
   .nara-usage-icon,
   .nara-usage-name,
-  .nara-usage-chevron,
-  .nara-usage-summary-text {
+  .nara-usage-chevron {
     grid-row: 1;
   }
 
@@ -842,15 +828,6 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
     grid-row: 3;
   }
 
-  .nara-usage-summary-text {
-    grid-column: 2 / 4;
-  }
-
-  .nara-usage-summary .nara-usage-reset {
-    grid-row: 1;
-  }
-
-  /* A window's name is short, so its row stays on one line. */
   .nara-usage-window {
     grid-template-columns: 18px 46px minmax(0, 1fr) 50px 62px 12px;
     padding-top: 0;

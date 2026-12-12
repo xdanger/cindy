@@ -508,10 +508,10 @@ describe('buildUsageRows', () => {
     const rows = buildUsageRows(seven, balance(0.5), NOW);
     expect(rows.map((row) => row.kind)).toEqual(['pool', 'pool', 'account', 'balance']);
     const claudePool = rows[0]!.kind === 'pool' ? rows[0]!.pool : null;
-    expect(claudePool).toMatchObject({ brand: 'Claude', average: 80, level: 'normal', summary: null });
+    expect(claudePool).toMatchObject({ brand: 'Claude', average: 80, level: 'normal' });
     expect(claudePool!.members.map((line) => line.remaining)).toEqual([90, 80, 70]);
     const codexPool = rows[1]!.kind === 'pool' ? rows[1]!.pool : null;
-    expect(codexPool).toMatchObject({ brand: 'Codex', average: 45, level: 'normal', summary: null });
+    expect(codexPool).toMatchObject({ brand: 'Codex', average: 45, level: 'normal' });
     expect(codexPool!.members.map((line) => line.remaining)).toEqual([50, 40]);
     expect(rows[2]!.kind === 'account' && rows[2]!.line.account.brand).toBe('Grok');
   });
@@ -539,9 +539,8 @@ describe('buildUsageRows', () => {
     );
     expect(rows.map((row) => row.kind)).toEqual(['pool', 'pool', 'account', 'pool']);
     const pool = rows[3]!.kind === 'pool' ? rows[3]!.pool : null;
-    expect(pool).toMatchObject({ brand: 'Gemini', harnessBrand: 'antigravity', summary: null });
+    expect(pool).toMatchObject({ brand: 'Gemini', harnessBrand: 'antigravity', level: 'normal' });
     expect(pool!.members.map((line) => line.remaining)).toEqual([63, 13]);
-    expect(pool!.low.map((line) => line.remaining)).toEqual([13]);
 
     const bothLowRows = buildUsageRows(
       [
@@ -565,13 +564,8 @@ describe('buildUsageRows', () => {
       NOW,
     );
     const bothLowPool = bothLowRows[2]!.kind === 'pool' ? bothLowRows[2]!.pool : null;
-    expect(bothLowPool?.summary).toEqual({
-      n: 2,
-      all: true,
-      used: false,
-      level: 'warn',
-      firstResetMs: NOW + 12 * HOUR,
-    });
+    expect(bothLowPool).toMatchObject({ level: 'warn' });
+    expect(bothLowPool!.members.map((line) => line.remaining)).toEqual([20, 13]);
   });
 
   it('keeps the Antigravity identity on a folded Google Gemini pool', () => {
@@ -588,25 +582,15 @@ describe('buildUsageRows', () => {
     });
   });
 
-  it('lists up to two low accounts and sums up more, with the first reset', () => {
+  it('keeps low and exhausted accounts folded inside pool members without summary rows', () => {
     const base = [claude(90), claude(80), claude(70), claude(60), claude(50)];
-    const two = buildUsageRows([...base, claude(12), claude(3)], null, NOW)[0]!;
-    expect(two.kind === 'pool' && two.pool).toMatchObject({ summary: null });
-    expect(two.kind === 'pool' && two.pool.low.map((line) => line.remaining)).toEqual([12, 3]);
-
-    const low = [
-      account('Claude', [win('week', 12, 30)]),
-      account('Claude', [win('week', 3, 9)]),
-      account('Claude', [win('week', 0, 20)]),
-    ];
-    const three = buildUsageRows([...base, ...low], null, NOW)[0]!;
-    expect(three.kind === 'pool' && three.pool.summary).toEqual({
-      n: 3,
-      all: false,
-      used: false,
-      level: 'error',
-      firstResetMs: NOW + 9 * HOUR,
-    });
+    const withLow = buildUsageRows([...base, claude(12), claude(0)], null, NOW)[0]!;
+    expect(withLow.kind).toBe('pool');
+    expect(withLow.kind === 'pool' && withLow.pool.members.map((line) => line.remaining)).toEqual([
+      90, 80, 70, 60, 50, 12, 0,
+    ]);
+    expect(withLow.kind === 'pool' && 'summary' in withLow.pool).toBe(false);
+    expect(withLow.kind === 'pool' && 'low' in withLow.pool).toBe(false);
   });
 
   it('never folds an offline reading or an account without one', () => {

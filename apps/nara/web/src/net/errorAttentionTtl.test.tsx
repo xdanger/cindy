@@ -924,6 +924,9 @@ describe('ordinary task error attention 4-hour TTL', () => {
       inFlightListThreads: new Map(),
       prewarmedPrRefs: new Map(),
       inFlightPrRefsPrewarm: new Map(),
+      inFlightProviderUsageReads: new Map(),
+      inFlightUsageOverviewReads: new Map(),
+      activeUsageReadControllers: new Set(),
       aggregator: h.agg,
     } as never);
 
@@ -1289,6 +1292,9 @@ describe('ordinary task error attention 4-hour TTL', () => {
       inFlightListThreads: new Map(),
       prewarmedPrRefs: new Map(),
       inFlightPrRefsPrewarm: new Map(),
+      inFlightProviderUsageReads: new Map(),
+      inFlightUsageOverviewReads: new Map(),
+      activeUsageReadControllers: new Set(),
       aggregator: h.agg,
     } as never);
 

@@ -3,6 +3,9 @@ import type { HistoryWorkPatch } from '../../historyView';
 import type { ModelNameInvalidationGenerations } from '../../modelNameCache';
 import type { PendingThreadCreation } from '../../pendingThreadCreation';
 import type { InFlightPrRefsPrewarm, PrewarmedPrRefsEntry } from './projects';
+import type { InFlightUsageRead } from './runners';
+import type { ProviderUsageDeviceRead } from '../providerUsageRead';
+import type { UsageOverview } from '../../providerUsage';
 import type {
   AppStateResponse,
   RawMessage,
@@ -161,6 +164,9 @@ export function createRuntimeState(deps: RuntimeStateDeps) {
     runnerMetaMemCache: new Map<string, RunnerMetaResponse>(),
     usageProviderLists: new Map<string, { providers: unknown[]; at: number }>(),
     usageProviderListGen: new Map<string, number>(),
+    inFlightProviderUsageReads: new Map<string, InFlightUsageRead<ProviderUsageDeviceRead>>(),
+    inFlightUsageOverviewReads: new Map<string, InFlightUsageRead<UsageOverview | null>>(),
+    activeUsageReadControllers: new Set<AbortController>(),
     prewarmedPrRefs: new Map<string, PrewarmedPrRefsEntry>(),
     inFlightPrRefsPrewarm: new Map<string, InFlightPrRefsPrewarm>(),
     runnerMetaLiveVersion: new Map<string, number>(),

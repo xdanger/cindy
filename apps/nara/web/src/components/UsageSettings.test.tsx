@@ -373,4 +373,89 @@ describe('UsageSettings', () => {
     expect(container.querySelector('.nara-usage-readout-day')?.textContent).toBe('Today');
     expect(readoutEntries()).toEqual([['ACP', 'No estimate']]);
   });
+
+  it('keeps exhausted and low-quota accounts folded inside collapsed provider pools until expanded', () => {
+    const claudeAccount = (id: string, identity: string, leftPercent: number): UsageAccount => ({
+      id: `mac:claude:${id}`,
+      family: 'claude',
+      providerId: 'anthropic',
+      brand: 'Claude',
+      label: null,
+      identity,
+      plan: 'Max 5×',
+      status: 'ready',
+      windows: [
+        {
+          id: 'week',
+          kind: 'week',
+          label: null,
+          usedPercent: 100 - leftPercent,
+          resetsAtMs: NOW + 24 * HOUR,
+          windowMinutes: 10_080,
+        },
+      ],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW - 5 * MINUTE,
+      running: 0,
+      pooled: true,
+      accountKeys: [`claude:identity:${identity}`],
+      devices: [{ id: 'mac', name: 'Studio' }],
+    });
+    const geminiAccount = (id: string, identity: string, leftPercent: number): UsageAccount =>
+      makePluginAccount({
+        id: `mac:gemini:${id}`,
+        identity,
+        accountKeys: [`plugin-verified:${id}`],
+        windows: [
+          {
+            id: 'Gemini Models · weekly',
+            kind: 'week',
+            label: null,
+            usedPercent: 100 - leftPercent,
+            resetsAtMs: NOW + 96 * HOUR,
+            windowMinutes: 10_080,
+            group: 'Gemini Models',
+          },
+        ],
+      });
+
+    renderPage({
+      accounts: [
+        claudeAccount('1', 'a@acme.dev', 90),
+        claudeAccount('2', 'b@acme.dev', 80),
+        claudeAccount('3', 'c@acme.dev', 70),
+        claudeAccount('4', 'zero@acme.dev', 0),
+        geminiAccount('1', 'g1@acme.dev', 95),
+        geminiAccount('2', 'g2@acme.dev', 75),
+        geminiAccount('3', 'one@acme.dev', 1),
+      ],
+    });
+
+    const poolButtons = [...container.querySelectorAll<HTMLButtonElement>('button.nara-usage-pool')];
+    expect(poolButtons).toHaveLength(2);
+    expect(container.querySelectorAll('button.nara-usage-account')).toHaveLength(0);
+    expect(container.querySelectorAll('.nara-usage-summary')).toHaveLength(0);
+    expect(container.textContent).not.toContain('zero@acme.dev');
+    expect(container.textContent).not.toContain('one@acme.dev');
+
+    act(() => {
+      poolButtons[0]!.click();
+    });
+    const expandedClaude = [...container.querySelectorAll<HTMLButtonElement>('button.nara-usage-account')];
+    expect(expandedClaude).toHaveLength(4);
+    expect(expandedClaude.map((button) => button.querySelector('.nara-usage-name-main')?.textContent)).toEqual([
+      'a@acme.dev',
+      'b@acme.dev',
+      'c@acme.dev',
+      'zero@acme.dev',
+    ]);
+    expect(container.textContent).not.toContain('one@acme.dev');
+
+    act(() => {
+      poolButtons[1]!.click();
+    });
+    expect(container.textContent).toContain('one@acme.dev');
+  });
 });
