@@ -203,6 +203,136 @@ describe('sandbox origin resolution, document preparation, and link routing', ()
     expect(nativeFetch).toHaveBeenCalledWith('https://example.com/secret', undefined);
   });
 
+  it('preserves layer, supports, and media qualifiers when inlining relative CSS @import rules', () => {
+    const encoder = new TextEncoder();
+    const doc: McpAppDocument = {
+      viewId: 'v-css-qualifiers',
+      html: '',
+      csp: "default-src 'none'; style-src 'self' 'unsafe-inline'",
+      prefersBorder: false,
+    };
+    const prepared = prepareMcpAppPackageSrcdocRender(
+      doc,
+      {
+        entry: 'index.html',
+        html: '<!doctype html><html><head><link rel="stylesheet" href="./main.css"></head><body></body></html>',
+        files: new Map<string, Uint8Array>([
+          [
+            'main.css',
+            encoder.encode(
+              [
+                '@import "./anon.css" layer;',
+                '@import "./base.css" layer(design.base);',
+                '@import "./grid.css" supports(display: grid);',
+                '@import "./combo.css" /* note */ layer(framework.theme) supports((display: flex) and (gap: 1rem)) screen and (min-width: 640px);',
+                '@import "./sel.css" supports(selector(:has(> img))) print;',
+                '@import "./neg.css" supports(not (display: subgrid));',
+                '@import "./print.css" print;',
+              ].join('\n'),
+            ),
+          ],
+          ['anon.css', encoder.encode('@charset "utf-8";\n.anon{color:red}')],
+          ['base.css', encoder.encode('.base{color:blue}')],
+          ['grid.css', encoder.encode('.grid{display:grid}')],
+          ['combo.css', encoder.encode('.combo{display:flex;gap:1rem}')],
+          ['sel.css', encoder.encode('.sel{border:1px solid}')],
+          ['neg.css', encoder.encode('.neg{display:block}')],
+          ['print.css', encoder.encode('.print{display:none}')],
+        ]),
+        size: 512,
+      },
+      { theme: 'light' },
+    );
+
+    expect(prepared.mode).toBe('srcdoc');
+    expect(prepared.html).toContain('@layer {\n.anon{color:red}\n}');
+    expect(prepared.html).not.toContain('@charset');
+    expect(prepared.html).toContain('@layer design.base {\n.base{color:blue}\n}');
+    expect(prepared.html).toContain('@supports (display: grid) {\n.grid{display:grid}\n}');
+    expect(prepared.html).toContain(
+      '@layer framework.theme {\n@supports (display: flex) and (gap: 1rem) {\n@media screen and (min-width: 640px) {\n.combo{display:flex;gap:1rem}\n}\n}\n}',
+    );
+    expect(prepared.html).toContain(
+      '@supports selector(:has(> img)) {\n@media print {\n.sel{border:1px solid}\n}\n}',
+    );
+    expect(prepared.html).toContain('@supports not (display: subgrid) {\n.neg{display:block}\n}');
+    expect(prepared.html).toContain('@media print {\n.print{display:none}\n}');
+    expect(prepared.html).not.toContain('@media layer');
+    expect(prepared.html).not.toContain('@media supports');
+  });
+
+  it('expands local directory prefix mappings in importmap while honoring longest-prefix and exact precedence', () => {
+    const encoder = new TextEncoder();
+    const doc: McpAppDocument = {
+      viewId: 'v-importmap-prefix',
+      html: '',
+      csp: "default-src 'none'; script-src 'self' 'unsafe-inline'",
+      prefersBorder: false,
+    };
+    const html = [
+      '<!doctype html><html><head>',
+      '<script type="importmap">',
+      JSON.stringify({
+        imports: {
+          'lib/': './lib/',
+          'lib/sub/': './override/',
+          'lib/exact.js': './custom/exact.js',
+          'assets/': '/__cindy/assets/shared/',
+          'cdn/': 'https://cdn.example.com/pkg/',
+        },
+      }),
+      '</script>',
+      '</head><body><script type="module" src="./app.js"></script></body></html>',
+    ].join('');
+
+    const prepared = prepareMcpAppPackageSrcdocRender(
+      doc,
+      {
+        entry: 'index.html',
+        html,
+        files: new Map<string, Uint8Array>([
+          ['app.js', encoder.encode("import 'lib/helper.js'; import 'lib/sub/deep.js'; import 'lib/exact.js';")],
+          ['lib/helper.js', encoder.encode('export const helper = "from-lib";')],
+          ['lib/exact.js', encoder.encode('export const exact = "shadowed";')],
+          ['lib/sub/deep.js', encoder.encode('export const deep = "shadowed-by-longer-prefix";')],
+          ['lib/sub/only-in-lib.js', encoder.encode('export const orphan = true;')],
+          ['override/deep.js', encoder.encode('export const deep = "from-override";')],
+          ['custom/exact.js', encoder.encode('export const exact = "from-custom";')],
+          ['shared/util.js', encoder.encode('export const util = "from-shared";')],
+        ]),
+        size: 512,
+      },
+      { theme: 'light' },
+    );
+
+    expect(prepared.mode).toBe('srcdoc');
+    const importMapMatches = [...prepared.html.matchAll(/<script type="importmap">([\s\S]*?)<\/script>/g)];
+    expect(importMapMatches).toHaveLength(1);
+    const importMap = JSON.parse(importMapMatches[0]![1]!) as { imports: Record<string, string> };
+
+    expect(importMap.imports['lib/']).toBeUndefined();
+    expect(importMap.imports['lib/sub/']).toBeUndefined();
+    expect(importMap.imports['assets/']).toBeUndefined();
+    expect(importMap.imports['cdn/']).toBe('https://cdn.example.com/pkg/');
+
+    const decodeModule = (key: string): string =>
+      atob(importMap.imports[key]!.replace('data:text/javascript;base64,', ''));
+
+    expect(importMap.imports['lib/helper.js']).toMatch(/^data:text\/javascript;base64,/);
+    expect(decodeModule('lib/helper.js')).toContain('from-lib');
+
+    expect(importMap.imports['lib/sub/deep.js']).toMatch(/^data:text\/javascript;base64,/);
+    expect(decodeModule('lib/sub/deep.js')).toContain('from-override');
+
+    expect(importMap.imports['lib/sub/only-in-lib.js']).toBeUndefined();
+
+    expect(importMap.imports['lib/exact.js']).toMatch(/^data:text\/javascript;base64,/);
+    expect(decodeModule('lib/exact.js')).toContain('from-custom');
+
+    expect(importMap.imports['assets/util.js']).toMatch(/^data:text\/javascript;base64,/);
+    expect(decodeModule('assets/util.js')).toContain('from-shared');
+  });
+
   it('inserts theme script at head end for SDK-less srcdoc and packaged pages and applies dynamic theme updates', () => {
     const rawHtml = [
       '<!doctype html>',
