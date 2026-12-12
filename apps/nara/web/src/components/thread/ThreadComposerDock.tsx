@@ -25,6 +25,7 @@ import type { ComposerActionButtonState } from '../../composerState';
 import { useI18n } from '../../i18n';
 import type { LiveGeneration } from '../../liveGeneration';
 import type { ModelRetryProgress } from '../../modelRetry';
+import type { WebPluginAuthIdentity } from '../../net/pluginOauthClient';
 import type { PendingSend } from '../../pendingSends';
 import type { PendingThreadCreation } from '../../pendingThreadCreation';
 import type { resolveQueuePauseState } from '../../queuePauseState';
@@ -90,6 +91,9 @@ export interface ThreadComposerDockProps {
   setActiveInteractionId: Dispatch<SetStateAction<string | null>>;
   setInteractionsCollapsed: Dispatch<SetStateAction<boolean>>;
   onResolveInteraction: (requestId: string, decision: unknown) => Promise<void>;
+  authIdentity?: WebPluginAuthIdentity | null;
+  onOpenRemoteDesktop?: () => void;
+  onOpenHandoffLiveView?: (requestId: string, title?: string) => void;
   threadPlan: ThreadPlan | null;
   pendingCreation: PendingThreadCreation | null;
   onEditPendingCreation?: () => void;
@@ -145,6 +149,8 @@ export interface ThreadComposerDockProps {
 
 export interface ThreadInteractionDockProps {
   threadId: string;
+  executorId: string;
+  executorOnline: boolean;
   chatSurfaceVisible: boolean;
   fileTabContext: Omit<MarkdownMediaContext, 'cacheScope'>;
   onOpenSettingsLink: (target: SettingsNavigationTarget) => Promise<boolean | void>;
@@ -160,10 +166,15 @@ export interface ThreadInteractionDockProps {
   setActiveInteractionId: Dispatch<SetStateAction<string | null>>;
   setInteractionsCollapsed: Dispatch<SetStateAction<boolean>>;
   onResolveInteraction: (requestId: string, decision: unknown) => Promise<void>;
+  authIdentity?: WebPluginAuthIdentity | null;
+  onOpenRemoteDesktop?: () => void;
+  onOpenHandoffLiveView?: (requestId: string, title?: string) => void;
 }
 
 export function ThreadInteractionDock({
   threadId,
+  executorId,
+  executorOnline,
   chatSurfaceVisible,
   fileTabContext,
   onOpenSettingsLink,
@@ -179,6 +190,9 @@ export function ThreadInteractionDock({
   setActiveInteractionId,
   setInteractionsCollapsed,
   onResolveInteraction,
+  authIdentity,
+  onOpenRemoteDesktop,
+  onOpenHandoffLiveView,
 }: ThreadInteractionDockProps) {
   if (!activeInteractionEntry) return null;
   return (
@@ -207,6 +221,12 @@ export function ThreadInteractionDock({
           key={activeInteractionReqId ?? `inter-${resolvedInteractionIndex}`}
           entry={activeInteractionEntry}
           threadId={threadId}
+          executorId={executorId}
+          executorOnline={executorOnline}
+          active={chatSurfaceVisible}
+          authIdentity={authIdentity}
+          onOpenRemoteDesktop={onOpenRemoteDesktop}
+          onOpenHandoffLiveView={onOpenHandoffLiveView}
           mediaContext={{
             ...fileTabContext,
             cacheScope: activeInteractionReqId ?? undefined,
@@ -261,6 +281,9 @@ export function ThreadComposerDock({
   setActiveInteractionId,
   setInteractionsCollapsed,
   onResolveInteraction,
+  authIdentity,
+  onOpenRemoteDesktop,
+  onOpenHandoffLiveView,
   threadPlan,
   pendingCreation,
   onEditPendingCreation,
@@ -381,6 +404,8 @@ export function ThreadComposerDock({
     <>
       <ThreadInteractionDock
         threadId={activeThread.id}
+        executorId={activeThread.executorId}
+        executorOnline={activeThread.executorOnline}
         chatSurfaceVisible={chatSurfaceVisible}
         fileTabContext={fileTabContext}
         onOpenSettingsLink={onOpenSettingsLink}
@@ -396,6 +421,9 @@ export function ThreadComposerDock({
         setActiveInteractionId={setActiveInteractionId}
         setInteractionsCollapsed={setInteractionsCollapsed}
         onResolveInteraction={onResolveInteraction}
+        authIdentity={authIdentity}
+        onOpenRemoteDesktop={onOpenRemoteDesktop}
+        onOpenHandoffLiveView={onOpenHandoffLiveView}
       />
 
       <div

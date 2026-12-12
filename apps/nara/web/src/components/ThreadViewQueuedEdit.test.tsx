@@ -22,6 +22,7 @@ vi.hoisted(() => {
   Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
 });
 
+import { REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { api } from '../api';
 import { threadDraftSync } from '../draftSync';
 import { I18nProvider } from '../i18n';
@@ -154,6 +155,7 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     activeThread?: UnifiedThread;
     inputProjection?: ThreadInputProjection;
     inTurn?: boolean;
+    isMobile?: boolean;
     modelSwitchIntent?: import('../types').ThreadModelSwitchIntent | null;
     defaultPermissionMode?: 'ask' | 'acceptEdits' | 'auto' | 'bypassPermissions';
     onSetPermissionMode?: ReturnType<typeof vi.fn>;
@@ -210,6 +212,7 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
             pendingInteractions={[]}
             inputProjection={inputProjection}
             inTurn={opts.inTurn ?? true}
+            isMobile={opts.isMobile}
             loadingMessages={false}
             shortcuts={{ sendMessage: '⌘↩', closeTab: '⌘W' }}
             defaultPermissionMode={opts.defaultPermissionMode}
@@ -854,5 +857,105 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     );
     expect(lockedTrigger).not.toBeNull();
     expect(lockedTrigger!.disabled).toBe(true);
+  });
+
+  it('dismisses mobile queue menu and blocks steering when session resource controls block input', async () => {
+    vi.useFakeTimers();
+    const listeners = new Set<(event: { type: string; data: unknown }) => void>();
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((cb) => {
+      listeners.add(cb as (event: { type: string; data: unknown }) => void);
+      return () => {
+        listeners.delete(cb as (event: { type: string; data: unknown }) => void);
+      };
+    });
+    vi.spyOn(api, 'remoteResourceManifest').mockResolvedValue({
+      protocolVersion: 1,
+      collections: [
+        { id: 'make-col', resourceKind: 'make-session', placement: 'session:cindy-make' },
+      ],
+    });
+    const resourceGet = vi.spyOn(api, 'remoteResourceGet').mockResolvedValue({
+      ref: { collectionId: 'make-col', kind: 'make-session', id: 's-make' },
+      revision: 'rev-1',
+      display: { title: 'Preview workspace' },
+      blocks: [
+        {
+          id: 'controls',
+          primitive: 'session-controls',
+          fallbackMarkdown: 'Ready.',
+          data: { input: 'available', busy: false },
+        },
+      ],
+      links: [],
+      actions: [],
+    });
+
+    const onSteerQueuedInput = vi.fn(async () => true);
+    renderView({
+      activeThread: makeThread({
+        id: 'dev-1::s-make',
+        sessionId: 's-make',
+        source: 'cindy-make',
+      }),
+      inputProjection: {
+        pendingQueue: [{ clientId: 'q-steer', text: 'Send now' }],
+        queuePaused: false,
+        turnInProgress: true,
+        error: null,
+        errorRetryText: null,
+      },
+      inTurn: true,
+      isMobile: true,
+      onSteerQueuedInput,
+    });
+    await flushMicrotasks();
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-queue-menu-trigger="q-steer"]',
+    );
+    expect(trigger).not.toBeNull();
+    act(() => trigger!.click());
+    expect(container.querySelector('.nara-queue-item-menu')).not.toBeNull();
+
+    resourceGet.mockResolvedValue({
+      ref: { collectionId: 'make-col', kind: 'make-session', id: 's-make' },
+      revision: 'rev-2',
+      display: { title: 'Preview workspace' },
+      blocks: [
+        {
+          id: 'controls',
+          primitive: 'session-controls',
+          fallbackMarkdown: 'Building preview.',
+          data: { input: 'busy', busy: true },
+        },
+      ],
+      links: [],
+      actions: [],
+    });
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+            payload: {
+              collectionId: 'make-col',
+              resourceRefs: [{ collectionId: 'make-col', kind: 'make-session', id: 's-make' }],
+            },
+          },
+        });
+      }
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('.nara-queue-item-menu')).toBeNull();
+    expect(container.querySelector('[data-queue-menu-trigger="q-steer"]')).toBeNull();
+    expect(onSteerQueuedInput).not.toHaveBeenCalled();
+    vi.useRealTimers();
   });
 });

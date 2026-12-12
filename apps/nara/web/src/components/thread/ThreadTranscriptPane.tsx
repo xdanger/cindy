@@ -1,9 +1,17 @@
-import { Fragment } from 'react';
+import { Fragment, type ComponentProps, type ReactNode } from 'react';
 import { AlertCircle, ArrowDown, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
+import {
+  GhostCardRegistryProvider,
+  collectWorkFoldGhostCardIds,
+  filterGhostCardToolMedia,
+  filterWorkFoldRowForGhostCards,
+  useGhostCardDisplayRecords,
+} from '../../ghostCards/ghostCardRegistry';
 import type { HistoryWorkReference } from '../../historyView';
 import { useI18n } from '../../i18n';
+import type { TurnChangeSetSummary } from '../../net/gitReview';
 import type { MessageSenderHome } from '../../orca';
 import type { PendingSend } from '../../pendingSends';
 import type { ThreadPrEntry } from '../../prStatus';
@@ -11,18 +19,21 @@ import { isRelayFoldOpen, relayElementKey, type RelayFoldRow } from '../../relay
 import { RichAnswerHostProvider } from '../../richAnswerHost';
 import type { StartedTask } from '../../startedTaskReceipt';
 import { buildMessageShareUrl } from '../../threadContextMenuModel';
-import type { TranscriptItem, TranscriptToolMedia } from '../../transcriptModel';
-import type { WorkFoldChild } from '../../turnFold';
+import type { GeneratedFileEntry, TranscriptItem, TranscriptToolMedia } from '../../transcriptModel';
+import type { WorkFoldChild, WorkFoldRow } from '../../turnFold';
 import type { RawMessage, ThreadInputProjection, UnifiedThread } from '../../types';
 import type { TimelineRow, UnsentTimelineRow } from '../../unsentInputs';
+import type { TurnChangeSetsController } from '../../useTurnChangeSets';
 import type { LightboxImageTarget } from '../ComposerAttachments';
 import { ToolMediaStrip } from '../DesktopMediaViews';
+import { GeneratedFilesCard } from '../GeneratedFilesCard';
 import { MarkdownResizedContext } from '../MarkdownProse';
 import { PrStatusPanel } from '../PrStatusPanel';
 import { RelayFold } from '../RelayFold';
 import { RouteDeviceNameContext } from '../RouteDivider';
 import { Spinner } from '../Spinner';
 import { StartedTaskLinks } from '../StartedTaskLinks';
+import { TurnChangesCard } from '../TurnChangesCard';
 import { TurnFold, type WorkReveal } from '../TurnFold';
 import { TranscriptItemRow } from './TranscriptItemRow';
 import type { useQueuedItemEditor } from './useQueuedItemEditor';
@@ -32,13 +43,16 @@ import type { useThreadTranscriptHelpers } from './useThreadTranscriptHelpers';
 
 export interface ThreadTranscriptPaneProps {
   activeThread: UnifiedThread;
+  accountScope?: string;
   buddyId: string | null;
   workScope: string;
   isChatTabActive: boolean;
+  chatSurfaceVisible?: boolean;
   surfaceCovered?: boolean;
   hasPendingInteraction?: boolean;
   inTurn: boolean;
   aborting: boolean;
+  inputBlocked?: boolean;
   loadingMessages: boolean;
   hasMoreOlder: boolean;
   loadingOlder: boolean;
@@ -47,6 +61,12 @@ export interface ThreadTranscriptPaneProps {
   displayRows: readonly (TimelineRow | RelayFoldRow)[];
   tailPendingSends: readonly PendingSend[];
   startedTasksByKey: ReadonlyMap<string, StartedTask[]>;
+  generatedFilesByKey?: ReadonlyMap<string, GeneratedFileEntry[]>;
+  turnChangeSetsByKey?: ReadonlyMap<string, readonly TurnChangeSetSummary[]>;
+  turnChanges?: TurnChangeSetsController;
+  canEnableOrcaTeam?: boolean;
+  orcaTeamActive?: boolean;
+  onEnableOrcaTeam?: () => void;
   inputProjection: ThreadInputProjection | null;
   expandedWorkKeys: ReadonlySet<string>;
   onToggleWorkFold: (key: string) => void;
@@ -59,6 +79,7 @@ export interface ThreadTranscriptPaneProps {
   hasMutateUnsentHandler: boolean;
   onPreviewImage: (target: LightboxImageTarget) => void;
   onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
+  onToast?: (message: string, kind?: 'info' | 'error') => void;
   resolveMessageSenderHome?: (
     thread: UnifiedThread,
     sender: MessageSender,
@@ -77,15 +98,103 @@ export interface ThreadTranscriptPaneProps {
   scroll: ReturnType<typeof useThreadScrollPagination>;
 }
 
+function FilteredWorkMediaStrip({
+  media,
+  mediaContext,
+  visible,
+  cacheScope,
+  onPreviewImage,
+  onPreviewFile,
+}: {
+  media: readonly TranscriptToolMedia[];
+  mediaContext: {
+    executorId: string;
+    executorOnline: boolean;
+    workingDir?: string | null;
+    projectDir?: string | null;
+    sessionId?: string | null;
+    remoteHostId?: string | null;
+  };
+  visible: boolean;
+  cacheScope: string;
+  onPreviewImage: (target: LightboxImageTarget) => void;
+  onPreviewFile?: ComponentProps<typeof ToolMediaStrip>['onPreviewFile'];
+}) {
+  const cardIds = media
+    .map((entry) => entry.ghostCardId)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
+  const records = useGhostCardDisplayRecords(cardIds);
+  const filtered = cardIds.length > 0 ? filterGhostCardToolMedia(media, records) : media;
+  if (filtered.length === 0) return null;
+  return (
+    <ToolMediaStrip
+      media={filtered}
+      mediaContext={mediaContext}
+      visible={visible}
+      cacheScope={cacheScope}
+      onPreviewImage={onPreviewImage}
+      onPreviewFile={onPreviewFile}
+    />
+  );
+}
+
+function FilteredTurnFold({
+  row,
+  expanded,
+  onToggle,
+  visible,
+  scope,
+  renderChild,
+  renderMedia,
+}: {
+  row: WorkFoldRow;
+  expanded: boolean;
+  onToggle: (key: string) => void;
+  visible: boolean;
+  scope: string;
+  renderChild: (child: WorkFoldChild, liveTail: boolean, reveal?: WorkReveal) => ReactNode;
+  renderMedia: (media: readonly TranscriptToolMedia[], cacheScope: string) => ReactNode;
+}) {
+  const cardIds = collectWorkFoldGhostCardIds(row);
+  const records = useGhostCardDisplayRecords(cardIds);
+  const filteredRow =
+    cardIds.length > 0 ? filterWorkFoldRowForGhostCards(row, records) : row;
+  if (!filteredRow) return null;
+  if (
+    cardIds.length > 0 &&
+    !filteredRow.children.some(
+      (child) =>
+        child.item.kind === 'activity' ||
+        (child.item.kind === 'assistant' && child.item.failedAttempt === true),
+    )
+  ) {
+    return <>{filteredRow.children.map((child) => renderChild(child, false))}</>;
+  }
+  return (
+    <TurnFold
+      row={filteredRow}
+      expanded={expanded}
+      onToggle={onToggle}
+      visible={visible}
+      scope={scope}
+      renderChild={renderChild}
+      renderMedia={renderMedia}
+    />
+  );
+}
+
 export function ThreadTranscriptPane({
   activeThread,
+  accountScope,
   buddyId,
   workScope,
   isChatTabActive,
+  chatSurfaceVisible,
   surfaceCovered = false,
   hasPendingInteraction = false,
   inTurn,
   aborting,
+  inputBlocked = false,
   loadingMessages,
   hasMoreOlder,
   loadingOlder,
@@ -94,6 +203,12 @@ export function ThreadTranscriptPane({
   displayRows,
   tailPendingSends,
   startedTasksByKey,
+  generatedFilesByKey,
+  turnChangeSetsByKey,
+  turnChanges,
+  canEnableOrcaTeam,
+  orcaTeamActive,
+  onEnableOrcaTeam,
   inputProjection,
   expandedWorkKeys,
   onToggleWorkFold,
@@ -106,6 +221,7 @@ export function ThreadTranscriptPane({
   hasMutateUnsentHandler,
   onPreviewImage,
   onOpenAutomationById,
+  onToast,
   resolveMessageSenderHome,
   onLoadWorkDetails,
   workDetailsInvalidationRev,
@@ -164,11 +280,13 @@ export function ThreadTranscriptPane({
         item={item}
         executorId={activeThread.executorId}
         executorOnline={activeThread.executorOnline}
+        accountScope={accountScope}
         workingDir={activeThread.workingDir}
         projectDir={activeThread.projectDir}
         sessionId={activeThread.sessionId}
         remoteHostId={activeThread.remoteHostId}
         visible={isChatTabActive}
+        interactiveVisible={chatSurfaceVisible ?? isChatTabActive}
         surfaceCovered={surfaceCovered}
         hasPendingInteraction={hasPendingInteraction}
         inFold={inFold}
@@ -190,6 +308,7 @@ export function ThreadTranscriptPane({
         onOpenSettingsLink={onOpenSettingsLink}
         onOpenAutomationById={onOpenAutomationById}
         onOpenSender={hasOpenSenderHandler ? onOpenSender : undefined}
+        onToast={onToast}
         senderHome={
           item.kind === 'user' && item.sender
             ? resolveMessageSenderHome?.(activeThread, item.sender)
@@ -198,15 +317,55 @@ export function ThreadTranscriptPane({
         startedTasks={
           !inFold && item.kind === 'assistant' ? startedTasksByKey.get(item.key) : undefined
         }
+        canEnableOrcaTeam={canEnableOrcaTeam}
+        orcaTeamActive={orcaTeamActive}
+        onEnableOrcaTeam={onEnableOrcaTeam}
         onLoadWorkDetails={onLoadWorkDetails}
         workDetailsInvalidationRev={workDetailsInvalidationRev}
       />
     );
   };
 
-  const renderTrailingStartedTasks = (key: string) => {
-    const tasks = startedTasksByKey.get(key);
-    return tasks ? <StartedTaskLinks tasks={tasks} executorId={activeThread.executorId} /> : null;
+  const threadMediaContext = {
+    executorId: activeThread.executorId,
+    executorOnline: activeThread.executorOnline,
+    workingDir: activeThread.workingDir,
+    projectDir: activeThread.projectDir,
+    sessionId: activeThread.sessionId,
+    remoteHostId: activeThread.remoteHostId,
+  };
+
+  const renderTrailingTurnCards = (key: string, includeStartedTasks: boolean) => {
+    const tasks = includeStartedTasks ? startedTasksByKey.get(key) : undefined;
+    const generatedFiles = generatedFilesByKey?.get(key);
+    const changeSets = turnChangeSetsByKey?.get(key);
+    if (!tasks && !generatedFiles?.length && !changeSets?.length) return null;
+    return (
+      <>
+        {tasks && <StartedTaskLinks tasks={tasks} executorId={activeThread.executorId} />}
+        {generatedFiles && generatedFiles.length > 0 && (
+          <GeneratedFilesCard
+            files={generatedFiles}
+            mediaContext={threadMediaContext}
+            onOpenFile={onOpenFile}
+          />
+        )}
+        {changeSets &&
+          turnChanges &&
+          changeSets.map((changeSet) => (
+            <TurnChangesCard
+              key={changeSet.id}
+              summary={changeSet}
+              detail={turnChanges.detailsById[changeSet.id]}
+              loadingDetail={Boolean(turnChanges.loadingDetailById[changeSet.id])}
+              detailError={turnChanges.detailErrorById[changeSet.id]}
+              mediaContext={threadMediaContext}
+              onLoadDetail={turnChanges.loadDetail}
+              onOpenFile={onOpenFile}
+            />
+          ))}
+      </>
+    );
   };
 
   const renderUnsentRow = (row: UnsentTimelineRow) => {
@@ -221,7 +380,8 @@ export function ThreadTranscriptPane({
       inputProjection?.queueInteractionLocks?.some((lock) => lock.startsWith('unsent-retry:')),
     );
     const disabled = !activeThread.executorOnline || pending !== null || hostSavingRetry;
-    const retryDisabled = disabled || aborting || switchingModel || switchingPermission;
+    const retryDisabled =
+      disabled || inputBlocked || aborting || switchingModel || switchingPermission;
     const mutate = (action: UnsentInputMutation['action']) =>
       void onMutateUnsent({ action, clientId, generation: entry.generation });
     return (
@@ -265,7 +425,7 @@ export function ThreadTranscriptPane({
     renderTranscriptItem(child.item, child.index, true, liveTail, reveal);
 
   const renderWorkMedia = (media: readonly TranscriptToolMedia[], cacheScope: string) => (
-    <ToolMediaStrip
+    <FilteredWorkMediaStrip
       key={cacheScope}
       media={media}
       mediaContext={{
@@ -288,7 +448,7 @@ export function ThreadTranscriptPane({
       renderUnsentRow(row)
     ) : row.kind === 'work' ? (
       <Fragment key={row.key}>
-        <TurnFold
+        <FilteredTurnFold
           row={row}
           expanded={expandedWorkKeys.has(row.key)}
           onToggle={onToggleWorkFold}
@@ -297,14 +457,17 @@ export function ThreadTranscriptPane({
           renderChild={renderWorkChild}
           renderMedia={renderWorkMedia}
         />
-        {renderTrailingStartedTasks(row.key)}
+        {renderTrailingTurnCards(row.key, true)}
       </Fragment>
     ) : row.item.kind === 'assistant' ? (
-      renderTranscriptItem(row.item, row.index, false)
+      <Fragment key={row.item.key}>
+        {renderTranscriptItem(row.item, row.index, false)}
+        {renderTrailingTurnCards(row.item.key, false)}
+      </Fragment>
     ) : (
       <Fragment key={row.item.key}>
         {renderTranscriptItem(row.item, row.index, false)}
-        {renderTrailingStartedTasks(row.item.key)}
+        {renderTrailingTurnCards(row.item.key, true)}
       </Fragment>
     );
 
@@ -325,9 +488,10 @@ export function ThreadTranscriptPane({
         onTouchEnd={onTouchEnd}
         onTouchCancel={onTouchEnd}
       >
-        <RichAnswerHostProvider value={answerHost}>
-          <MarkdownResizedContext.Provider value={onReplyResized}>
-            <RouteDeviceNameContext.Provider value={routeDeviceName}>
+        <GhostCardRegistryProvider scopeKey={`${activeThread.id}:${accountScope ?? ''}`}>
+          <RichAnswerHostProvider value={answerHost}>
+            <MarkdownResizedContext.Provider value={onReplyResized}>
+              <RouteDeviceNameContext.Provider value={routeDeviceName}>
               <div className="nara-thread-column">
                 {hasMoreOlder &&
                   !loadingOlder &&
@@ -404,9 +568,10 @@ export function ThreadTranscriptPane({
 
                 <PrStatusPanel threadId={activeThread.id} entries={prEntries} />
               </div>
-            </RouteDeviceNameContext.Provider>
-          </MarkdownResizedContext.Provider>
-        </RichAnswerHostProvider>
+              </RouteDeviceNameContext.Provider>
+            </MarkdownResizedContext.Provider>
+          </RichAnswerHostProvider>
+        </GhostCardRegistryProvider>
       </div>
 
       {showScrollToBottom && (

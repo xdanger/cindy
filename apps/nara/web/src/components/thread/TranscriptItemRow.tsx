@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowUpRight, Check, ChevronRight, CircleSlash, Clock, RefreshCw, X } from 'lucide-react';
 import { sameMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
@@ -10,6 +10,11 @@ import {
 } from '../../autoResume';
 import { localizeCodedError } from '../../codedError';
 import { resolveFilePreviewTarget, type FilePreviewTarget } from '../../filePreview';
+import {
+  filterGhostCardActivitySteps,
+  filterGhostCardToolMedia,
+  useGhostCardDisplayRecords,
+} from '../../ghostCards/ghostCardRegistry';
 import type { HistoryWorkReference } from '../../historyView';
 import { useI18n } from '../../i18n';
 import type { MessageSenderHome } from '../../orca';
@@ -18,7 +23,13 @@ import { sameRouteDivider } from '../../routeDivider';
 import type { StartedTask } from '../../startedTaskReceipt';
 import { startedTasksEqual } from '../../startedTasks';
 import { makeThreadKey } from '../../threadKey';
-import type { TranscriptItem, TranscriptUserImage } from '../../transcriptModel';
+import {
+  sameGhostDirective,
+  sameHookSource,
+  sameTranscriptSystemCard,
+  type TranscriptItem,
+  type TranscriptUserImage,
+} from '../../transcriptModel';
 import { workMemoryKey } from '../../turnFold';
 import type { RawMessage } from '../../types';
 import { ActivityGroup, type ActivityFileLinks } from '../ActivityGroup';
@@ -26,13 +37,21 @@ import { AgentMessage } from '../AgentMessage';
 import { AssistantBody, assistantPlainText } from '../AssistantBody';
 import { UserMessageAttachments, type LightboxImageTarget } from '../ComposerAttachments';
 import { ToolMediaStrip } from '../DesktopMediaViews';
-import { TranscriptAskUserCard, TranscriptPlanReviewCard } from '../InteractionCard';
-import { UserMessageMarkdown, linkifyBareUrls } from '../MarkdownProse';
+import { GhostSummonCard } from '../GhostSummonCard';
+import { HookTaskCard } from '../HookTaskCard';
+import {
+  TranscriptAskUserCard,
+  TranscriptInputHandoffRecordRow,
+  TranscriptPlanReviewCard,
+} from '../InteractionCard';
+import { MarkdownResizedContext, UserMessageMarkdown, linkifyBareUrls } from '../MarkdownProse';
+import { GhostToolCard } from '../ghostCards/GhostToolCard';
 import { McpAppCard } from '../McpAppCard';
 import { MessageActionBar } from '../MessageActionBar';
 import { FallbackRouteNotice, RouteDividerRow } from '../RouteDivider';
 import { Spinner } from '../Spinner';
 import { StartedTaskLinks } from '../StartedTaskLinks';
+import { SystemCardRow } from '../SystemCardRow';
 import type { WorkReveal } from '../TurnFold';
 import { TaskMoveDividerRow } from './TaskMoveDividerRow';
 
@@ -79,11 +98,13 @@ export interface TranscriptItemRowProps {
   item: TranscriptItem;
   executorId: string;
   executorOnline: boolean;
+  accountScope?: string;
   workingDir?: string | null;
   projectDir?: string | null;
   sessionId?: string | null;
   remoteHostId?: string | null;
   visible: boolean;
+  interactiveVisible?: boolean;
   surfaceCovered?: boolean;
   hasPendingInteraction?: boolean;
   inFold?: boolean;
@@ -105,8 +126,12 @@ export interface TranscriptItemRowProps {
   onOpenSettingsLink?: (target: SettingsNavigationTarget) => Promise<boolean | void>;
   onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
   onOpenSender?: (sender: MessageSender) => void;
+  onToast?: (message: string, kind?: 'info' | 'error') => void;
   senderHome?: MessageSenderHome;
   startedTasks?: readonly StartedTask[];
+  canEnableOrcaTeam?: boolean;
+  orcaTeamActive?: boolean;
+  onEnableOrcaTeam?: () => void;
   onLoadWorkDetails?: (
     ref: HistoryWorkReference & { revision?: string },
     opts?: { signal?: AbortSignal; after?: string },
@@ -121,11 +146,13 @@ function areTranscriptItemRowPropsEqual(
   if (
     prev.executorId !== next.executorId ||
     prev.executorOnline !== next.executorOnline ||
+    prev.accountScope !== next.accountScope ||
     prev.workingDir !== next.workingDir ||
     prev.projectDir !== next.projectDir ||
     prev.sessionId !== next.sessionId ||
     prev.remoteHostId !== next.remoteHostId ||
     prev.visible !== next.visible ||
+    prev.interactiveVisible !== next.interactiveVisible ||
     ((prev.item.kind === 'mcp_app' || next.item.kind === 'mcp_app') &&
       (prev.surfaceCovered !== next.surfaceCovered ||
         prev.hasPendingInteraction !== next.hasPendingInteraction)) ||
@@ -148,8 +175,14 @@ function areTranscriptItemRowPropsEqual(
     prev.onOpenSettingsLink !== next.onOpenSettingsLink ||
     prev.onOpenAutomationById !== next.onOpenAutomationById ||
     prev.onOpenSender !== next.onOpenSender ||
+    prev.onToast !== next.onToast ||
     !sameSenderHome(prev.senderHome, next.senderHome) ||
     !startedTasksEqual(prev.startedTasks, next.startedTasks) ||
+    (((prev.item.kind === 'system_card' && prev.item.card.cardType === 'orca-team-enable') ||
+      (next.item.kind === 'system_card' && next.item.card.cardType === 'orca-team-enable')) &&
+      (prev.canEnableOrcaTeam !== next.canEnableOrcaTeam ||
+        prev.orcaTeamActive !== next.orcaTeamActive ||
+        prev.onEnableOrcaTeam !== next.onEnableOrcaTeam)) ||
     prev.onLoadWorkDetails !== next.onLoadWorkDetails ||
     prev.workDetailsInvalidationRev !== next.workDetailsInvalidationRev
   ) {
@@ -193,6 +226,28 @@ function areTranscriptItemRowPropsEqual(
   if (a.kind === 'mcp_app' && b.kind === 'mcp_app') {
     return a.clientId === b.clientId && JSON.stringify(a.app) === JSON.stringify(b.app);
   }
+  if (a.kind === 'ghost_card' && b.kind === 'ghost_card') {
+    const sameRawInput =
+      a.rawInput === b.rawInput || JSON.stringify(a.rawInput) === JSON.stringify(b.rawInput);
+    const sameAnchoredMedia =
+      a.anchoredMedia === b.anchoredMedia ||
+      (a.anchoredMedia?.map((m) => `${m.kind}:${m.url}`).join('\0') ?? '') ===
+        (b.anchoredMedia?.map((m) => `${m.kind}:${m.url}`).join('\0') ?? '');
+    return (
+      a.callId === b.callId &&
+      a.placement === b.placement &&
+      a.anchorOnly === b.anchorOnly &&
+      a.toolUseId === b.toolUseId &&
+      a.toolName === b.toolName &&
+      a.pluginId === b.pluginId &&
+      a.pluginNamespace === b.pluginNamespace &&
+      a.pluginName === b.pluginName &&
+      sameRawInput &&
+      sameAnchoredMedia &&
+      a.assistantRenderedMediaUrls?.join('\0') === b.assistantRenderedMediaUrls?.join('\0') &&
+      a.anchoredCallIds?.join('\0') === b.anchoredCallIds?.join('\0')
+    );
+  }
   if (a.kind === 'route_divider' && b.kind === 'route_divider') {
     return (
       a.clientId === b.clientId &&
@@ -215,6 +270,25 @@ function areTranscriptItemRowPropsEqual(
       a.plan === b.plan &&
       a.planFilePath === b.planFilePath &&
       a.feedback === b.feedback
+    );
+  }
+  if (a.kind === 'input_handoff_record' && b.kind === 'input_handoff_record') {
+    return (
+      a.clientId === b.clientId &&
+      a.createdAtMs === b.createdAtMs &&
+      a.record.status === b.record.status &&
+      a.record.nothingToFill === b.record.nothingToFill &&
+      a.record.steps === b.record.steps &&
+      a.record.origin === b.record.origin &&
+      a.record.app === b.record.app &&
+      JSON.stringify(a.record.answeredOn ?? null) === JSON.stringify(b.record.answeredOn ?? null)
+    );
+  }
+  if (a.kind === 'system_card' && b.kind === 'system_card') {
+    return (
+      a.clientId === b.clientId &&
+      a.createdAtMs === b.createdAtMs &&
+      sameTranscriptSystemCard(a.card, b.card)
     );
   }
   if (a.kind === 'ask_user' && b.kind === 'ask_user') {
@@ -248,6 +322,8 @@ function areTranscriptItemRowPropsEqual(
       return false;
     }
     if (!sameMessageSender(a.sender, b.sender)) return false;
+    if (!sameHookSource(a.hookSource, b.hookSource)) return false;
+    if (!sameGhostDirective(a.ghostDirective, b.ghostDirective)) return false;
     if (JSON.stringify(a.fallbackRoute ?? null) !== JSON.stringify(b.fallbackRoute ?? null)) {
       return false;
     }
@@ -305,7 +381,8 @@ function areTranscriptItemRowPropsEqual(
         sa.running !== sb.running ||
         sa.inputText !== sb.inputText ||
         sa.outputText !== sb.outputText ||
-        sa.isError !== sb.isError
+        sa.isError !== sb.isError ||
+        sa.ghostCardIds?.join('\0') !== sb.ghostCardIds?.join('\0')
       ) {
         return false;
       }
@@ -316,7 +393,7 @@ function areTranscriptItemRowPropsEqual(
     for (let i = 0; i < mediaA.length; i += 1) {
       const ma = mediaA[i]!;
       const mb = mediaB[i]!;
-      if (ma.kind !== mb.kind || ma.url !== mb.url || ma.name !== mb.name) {
+      if (ma.kind !== mb.kind || ma.url !== mb.url || ma.name !== mb.name || ma.ghostCardId !== mb.ghostCardId) {
         return false;
       }
     }
@@ -567,11 +644,13 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
   item,
   executorId,
   executorOnline,
+  accountScope,
   workingDir,
   projectDir,
   sessionId,
   remoteHostId,
   visible,
+  interactiveVisible,
   surfaceCovered = false,
   hasPendingInteraction = false,
   inFold = false,
@@ -593,12 +672,53 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
   onOpenSettingsLink,
   onOpenAutomationById,
   onOpenSender,
+  onToast,
   senderHome,
   startedTasks,
+  canEnableOrcaTeam,
+  orcaTeamActive,
+  onEnableOrcaTeam,
   onLoadWorkDetails,
   workDetailsInvalidationRev,
 }: TranscriptItemRowProps) {
   const { locale, t } = useI18n();
+  const activityGhostCardIds = useMemo(() => {
+    if (item.kind !== 'activity') return [] as string[];
+    const ids = new Set<string>();
+    for (const step of item.steps) {
+      if (step.ghostCardIds) {
+        for (const id of step.ghostCardIds) ids.add(id);
+      }
+    }
+    if (item.media) {
+      for (const m of item.media) {
+        if (m.ghostCardId) ids.add(m.ghostCardId);
+      }
+    }
+    return [...ids];
+  }, [item]);
+  const ghostCardRecords = useGhostCardDisplayRecords(activityGhostCardIds);
+  const onReplyResized = useContext(MarkdownResizedContext);
+  const onReplyResizedRef = useRef(onReplyResized);
+  onReplyResizedRef.current = onReplyResized;
+  const activityWrapRef = useRef<HTMLDivElement | null>(null);
+  const activityHeightRef = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    if (item.kind !== 'activity' || activityGhostCardIds.length === 0) return;
+    const node = activityWrapRef.current;
+    if (!node) return;
+    const height = node.offsetHeight;
+    const prev = activityHeightRef.current;
+    activityHeightRef.current = height;
+    if (prev !== null && height !== prev) {
+      const anchor =
+        height > 0
+          ? node
+          : ((node.nextElementSibling ?? node.previousElementSibling) as HTMLElement | null);
+      if (anchor) onReplyResizedRef.current?.(anchor, height - prev);
+    }
+  });
   const fileLinks = useMemo<ActivityFileLinks | undefined>(
     () =>
       onOpenFile && executorId
@@ -644,8 +764,8 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
     ) : null;
     const actionBar = showActionBar ? (
       <MessageActionBar
-        align={sender || origin ? 'left' : 'right'}
-        copyText={item.text}
+        align={sender || origin || item.hookSource ? 'left' : 'right'}
+        copyText={item.hookSource?.userText || item.text}
         copyLinkText={copyLinkText}
         createdAtMs={item.createdAtMs}
         executorOnline={executorOnline}
@@ -653,7 +773,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
         forking={forking}
         onFork={
           canFork && clientId && onFork
-            ? () => onFork(clientId, sender ? undefined : item.text || undefined)
+            ? () => onFork(clientId, sender ? undefined : (item.hookSource?.userText || item.text) || undefined)
             : undefined
         }
         onDelete={canDelete && clientId && onDelete ? () => onDelete(clientId) : undefined}
@@ -727,6 +847,19 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
         />
       );
     }
+    if (item.hookSource) {
+      return (
+        <HookTaskCard
+          itemKey={item.key}
+          clientId={clientId}
+          source={item.hookSource}
+          text={item.text}
+          fallbackNotice={fallbackNotice}
+          attachments={attachments}
+          actionBar={actionBar}
+        />
+      );
+    }
     return (
       <div
         className="nara-msg-user-row"
@@ -734,19 +867,35 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
         data-message-client-id={clientId}
       >
         {fallbackNotice}
-        <div className={`nara-msg-user-bubble ${hasAttachments ? 'has-attachments' : ''}`}>
-          {attachments}
-          {item.text && (
-            <div className="nara-msg-user-text">
-              <UserMessageMarkdown text={item.text} />
-            </div>
-          )}
-        </div>
+        {item.ghostDirective && <GhostSummonCard directive={item.ghostDirective} />}
+        {(item.text || hasAttachments) && (
+          <div className={`nara-msg-user-bubble ${hasAttachments ? 'has-attachments' : ''}`}>
+            {attachments}
+            {item.text && (
+              <div className="nara-msg-user-text">
+                <UserMessageMarkdown text={item.text} />
+              </div>
+            )}
+          </div>
+        )}
         {actionBar}
       </div>
     );
   }
   if (item.kind === 'activity') {
+    const visibleSteps =
+      activityGhostCardIds.length > 0
+        ? filterGhostCardActivitySteps(item.steps, ghostCardRecords)
+        : item.steps;
+    const visibleMedia =
+      item.media && activityGhostCardIds.length > 0
+        ? filterGhostCardToolMedia(item.media, ghostCardRecords)
+        : item.media;
+    const hasVisibleActivity =
+      visibleSteps.length > 0 || Boolean(item.deferredWork) || Boolean(visibleMedia && visibleMedia.length > 0);
+    if (!hasVisibleActivity && activityGhostCardIds.length === 0) {
+      return null;
+    }
     const mediaContext = {
       executorId,
       executorOnline,
@@ -756,34 +905,40 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
       remoteHostId,
     };
     return (
-      <div data-transcript-key={item.key}>
-        <ActivityGroup
-          steps={item.steps}
-          running={item.running}
-          startedAtMs={item.startedAtMs}
-          durationMs={item.durationMs}
-          visible={visible}
-          deferredWork={item.deferredWork}
-          onLoadWorkDetails={onLoadWorkDetails}
-          detailsInvalidationRev={workDetailsInvalidationRev}
-          renderHydratedMedia={(hydratedMedia, cacheScope) => (
-            <ToolMediaStrip
-              media={hydratedMedia}
-              mediaContext={mediaContext}
-              visible={visible}
-              cacheScope={cacheScope}
-              onPreviewImage={onPreviewImage}
-              onPreviewFile={onOpenFile}
-            />
-          )}
-          headless={headless}
-          fileLinks={fileLinks}
-          rhythmKey={workMemoryKey(makeThreadKey(executorId, sessionId ?? ''), item.key)}
-          reveal={reveal}
-        />
-        {!inFold && item.media && item.media.length > 0 && (
+      <div
+        ref={activityGhostCardIds.length > 0 ? activityWrapRef : undefined}
+        className={activityGhostCardIds.length > 0 ? 'nara-activity-ghost-wrap' : undefined}
+        data-transcript-key={item.key}
+      >
+        {(visibleSteps.length > 0 || item.deferredWork) && (
+          <ActivityGroup
+            steps={visibleSteps}
+            running={item.running}
+            startedAtMs={item.startedAtMs}
+            durationMs={item.durationMs}
+            visible={visible}
+            deferredWork={item.deferredWork}
+            onLoadWorkDetails={onLoadWorkDetails}
+            detailsInvalidationRev={workDetailsInvalidationRev}
+            renderHydratedMedia={(hydratedMedia, cacheScope) => (
+              <ToolMediaStrip
+                media={hydratedMedia}
+                mediaContext={mediaContext}
+                visible={visible}
+                cacheScope={cacheScope}
+                onPreviewImage={onPreviewImage}
+                onPreviewFile={onOpenFile}
+              />
+            )}
+            headless={headless}
+            fileLinks={fileLinks}
+            rhythmKey={workMemoryKey(makeThreadKey(executorId, sessionId ?? ''), item.key)}
+            reveal={reveal}
+          />
+        )}
+        {!inFold && visibleMedia && visibleMedia.length > 0 && (
           <ToolMediaStrip
-            media={item.media}
+            media={visibleMedia}
             mediaContext={mediaContext}
             visible={visible}
             cacheScope={item.key}
@@ -879,6 +1034,53 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
       </div>
     );
   }
+  if (item.kind === 'input_handoff_record') {
+    return (
+      <div
+        className="nara-tcard-anchor"
+        data-transcript-key={item.key}
+        data-message-client-id={item.clientId}
+      >
+        <TranscriptInputHandoffRecordRow
+          record={item.record}
+          createdAtMs={item.createdAtMs}
+        />
+      </div>
+    );
+  }
+  if (item.kind === 'system_card') {
+    return (
+      <SystemCardRow
+        itemKey={item.key}
+        clientId={item.clientId}
+        card={item.card}
+        executorId={executorId}
+        executorOnline={executorOnline}
+        workingDir={workingDir}
+        projectDir={projectDir}
+        sessionId={sessionId}
+        remoteHostId={remoteHostId}
+        visible={visible}
+        canEnableOrcaTeam={canEnableOrcaTeam}
+        orcaTeamActive={orcaTeamActive}
+        onEnableOrcaTeam={onEnableOrcaTeam}
+        onOpenFile={onOpenFile}
+        mediaContext={{
+          executorId,
+          executorOnline,
+          workingDir,
+          projectDir,
+          sessionId,
+          remoteHostId,
+          visible,
+          cacheScope: item.key,
+          onPreviewImage,
+          onPreviewFile: onOpenFile,
+          onOpenSettingsLink,
+        }}
+      />
+    );
+  }
   if (item.kind === 'mcp_app') {
     return (
       <div
@@ -898,6 +1100,34 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
           onOpenSettingsLink={onOpenSettingsLink}
         />
       </div>
+    );
+  }
+  if (item.kind === 'ghost_card') {
+    return (
+      <GhostToolCard
+        item={item}
+        executorId={executorId}
+        executorOnline={executorOnline}
+        sessionId={sessionId}
+        accountScope={accountScope}
+        visible={visible}
+        interactiveVisible={interactiveVisible ?? visible}
+        mediaContext={{
+          executorId,
+          executorOnline,
+          workingDir,
+          projectDir,
+          sessionId,
+          remoteHostId,
+          visible,
+          cacheScope: item.key,
+          onPreviewImage,
+          onPreviewFile: onOpenFile,
+          onOpenSettingsLink,
+        }}
+        onPreviewImage={onPreviewImage}
+        onToast={onToast}
+      />
     );
   }
   const clientId = item.clientId;

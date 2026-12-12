@@ -11,8 +11,9 @@ import { formatNaraUrl } from './router';
 import type { BuddyProfile, UnifiedThread } from './types';
 
 const SESSION_LINK_PREFIXES = allDeepLinkSchemes().map((scheme) => `${scheme}://session/`);
+const SESSION_CARD_PREFIXES = allDeepLinkSchemes().map((scheme) => `${scheme}://session-card/`);
 const BARE_SESSION_LINK_RE = new RegExp(
-  `(?:${allDeepLinkSchemes().join('|')}):\\/\\/session\\/[A-Za-z0-9%~_-]+(?:\\.[A-Za-z0-9%~_-]+)*\\/?(?:\\?[A-Za-z0-9%&=~._!*-]*)?`,
+  `(?:${allDeepLinkSchemes().join('|')}):\\/\\/session(?:-card)?\\/[A-Za-z0-9%~_-]+(?:\\.[A-Za-z0-9%~_-]+)*\\/?(?:\\?[A-Za-z0-9%&=~._!*+-]*)?`,
   'g',
 );
 
@@ -36,7 +37,7 @@ function linkBareSessionUrls(node: MdastNode): void {
     let cursor = 0;
     for (const match of value.matchAll(BARE_SESSION_LINK_RE)) {
       const url = match[0].replace(/[.,;:!?]+$/, '');
-      if (!parseSessionDeepLink(url)) continue;
+      if (!parseSessionDeepLink(url) && !parseSessionCardDeepLink(url)) continue;
       if (match.index > cursor) next.push({ type: 'text', value: value.slice(cursor, match.index) });
       next.push({ type: 'link', url, children: [{ type: 'text', value: url }] });
       cursor = match.index + url.length;
@@ -55,6 +56,44 @@ export interface SessionDeepLink {
   sessionId: string;
   deviceId: string | null;
   messageClientId: string | null;
+}
+
+export interface SessionCardDeepLink {
+  sessionId: string;
+  deviceId: string | null;
+  title: string | null;
+  wake: 'created' | 'resumed' | 'already-active';
+  lastActive: string | null;
+}
+
+export function parseSessionCardDeepLink(url: string): SessionCardDeepLink | null {
+  const prefix = SESSION_CARD_PREFIXES.find((candidate) => url.startsWith(candidate));
+  if (!prefix) return null;
+  const rest = url.slice(prefix.length);
+  const hashIdx = rest.indexOf('#');
+  const noHash = hashIdx >= 0 ? rest.slice(0, hashIdx) : rest;
+  const queryIdx = noHash.indexOf('?');
+  const rawId = (queryIdx >= 0 ? noHash.slice(0, queryIdx) : noHash).replace(/\/+$/, '');
+  const sessionId = decodeComponent(rawId);
+  if (!sessionId) return null;
+  let deviceId: string | null = null;
+  let title: string | null = null;
+  let wake: SessionCardDeepLink['wake'] = 'already-active';
+  let lastActive: string | null = null;
+  if (queryIdx >= 0) {
+    const params = new URLSearchParams(noHash.slice(queryIdx + 1));
+    const rawWake = params.get('wake');
+    if (rawWake === 'created' || rawWake === 'resumed' || rawWake === 'already-active') {
+      wake = rawWake;
+    }
+    const rawTitle = params.get('title')?.trim();
+    if (rawTitle) title = rawTitle;
+    const rawDevice = params.get('device')?.trim();
+    if (rawDevice) deviceId = rawDevice;
+    const rawLastActive = params.get('last_active')?.trim() || params.get('lastActive')?.trim();
+    if (rawLastActive) lastActive = rawLastActive;
+  }
+  return { sessionId, deviceId, title, wake, lastActive };
 }
 
 export function parseSessionDeepLink(url: string): SessionDeepLink | null {
@@ -162,7 +201,11 @@ export function sessionDeepLinkHref(
 }
 
 export function isMessageDeepLink(url: string): boolean {
-  return parseSessionDeepLink(url) !== null || parseSettingsNavigationUrl(url) !== null;
+  return (
+    parseSessionDeepLink(url) !== null ||
+    parseSessionCardDeepLink(url) !== null ||
+    parseSettingsNavigationUrl(url) !== null
+  );
 }
 
 export type SettingsLinkOutcome = 'show-desktop' | 'opened' | 'unavailable';

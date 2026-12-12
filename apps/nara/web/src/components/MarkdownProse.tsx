@@ -37,9 +37,11 @@ import {
 import {
   ArchivedThreadLookupContext,
   BuddyLookupContext,
+  parseSessionCardDeepLink,
   parseSessionDeepLink,
   remarkSessionLinks,
   sessionDeepLinkHref,
+  type SessionCardDeepLink,
   type SessionDeepLink,
 } from '../messageLinks';
 import { categorizeAttachment } from '../attachments';
@@ -75,6 +77,7 @@ import {
 } from './DesktopMediaViews';
 import { InlineNaraLink, isBareInternalLinkLabel } from './InternalLinkChip';
 import { NaraLink } from './NaraLink';
+import { SessionHandoffCard } from './SessionHandoffCard';
 import { sourceTokenNodes, useSourceColors, type ColoredLine } from './SourceTokens';
 
 export interface MarkdownMediaContext extends DesktopMediaContext {
@@ -87,6 +90,37 @@ export interface MarkdownMediaContext extends DesktopMediaContext {
 
 const InsideMarkdownLinkContext = createContext(false);
 const MarkdownVisibleContext = createContext(true);
+const MarkdownExecutorIdContext = createContext('');
+
+function parseHandoffFence(raw: string): SessionCardDeepLink | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const direct = parseSessionCardDeepLink(trimmed);
+  if (direct) return direct;
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const sessionId = typeof parsed.sessionId === 'string' ? parsed.sessionId.trim() : '';
+    if (!sessionId) return null;
+    const rawWake = parsed.wake;
+    const wake: SessionCardDeepLink['wake'] =
+      rawWake === 'created' || rawWake === 'resumed' || rawWake === 'already-active'
+        ? rawWake
+        : 'already-active';
+    const title = typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : null;
+    const deviceId =
+      typeof parsed.deviceId === 'string' && parsed.deviceId.trim() ? parsed.deviceId.trim() : null;
+    const lastActive =
+      typeof parsed.lastActive === 'string' && parsed.lastActive.trim()
+        ? parsed.lastActive.trim()
+        : typeof parsed.last_active === 'string' && parsed.last_active.trim()
+          ? parsed.last_active.trim()
+          : null;
+    return { sessionId, deviceId, title, wake, lastActive };
+  } catch {
+    return null;
+  }
+}
 
 function hasEmbeddedImage(node: unknown): boolean {
   if (!node || typeof node !== 'object') return false;
@@ -511,6 +545,7 @@ function CodeBlock({ className, diagrams = true, svgOpen = false, children }: {
 }) {
   const svgPreview = useContext(SvgPreviewContext);
   const visible = useContext(MarkdownVisibleContext);
+  const executorId = useContext(MarkdownExecutorIdContext);
   const resized = useContext(MarkdownResizedContext);
   const insideCarousel = useContext(InsideCarouselContext);
   const renderCarouselSlide = useContext(MarkdownSlideRenderContext);
@@ -523,6 +558,12 @@ function CodeBlock({ className, diagrams = true, svgOpen = false, children }: {
         fallback={<SourceBlock className={className} lang={lang} source={children} />}
       />
     );
+  }
+  if (lang.toLowerCase() === 'cindy-handoff') {
+    const handoffCard = parseHandoffFence(children);
+    if (handoffCard) {
+      return <SessionHandoffCard card={handoffCard} deviceId={executorId} />;
+    }
   }
   if (diagrams && svgPreview && isSvgFence(lang)) {
     return (
@@ -702,6 +743,10 @@ function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): 
           ) : (
             <>{children}</>
           );
+        }
+        const sessionCard = rawHref ? parseSessionCardDeepLink(rawHref) : null;
+        if (rawHref && sessionCard) {
+          return <SessionHandoffCard card={sessionCard} deviceId={executorId} />;
         }
         const sessionLink = rawHref ? parseSessionDeepLink(rawHref) : null;
         if (rawHref && sessionLink) {
@@ -1084,18 +1129,20 @@ export function MarkdownProse({
   return (
     <div className="nara-prose">
       <MarkdownVisibleContext.Provider value={mediaContext?.visible ?? true}>
-        <MarkdownWritingContext.Provider value={streaming}>
-          <SvgPreviewContext.Provider value={svgPreview}>
-            <MarkdownSlideRenderContext.Provider value={renderCarouselSlide}>
-              {blocks.map((block, index) => (
-                <Fragment key={block.start}>
-                  {index > 0 ? '\n' : null}
-                  <MarkdownBlockView text={block.text} desktop={desktop} components={components} />
-                </Fragment>
-              ))}
-            </MarkdownSlideRenderContext.Provider>
-          </SvgPreviewContext.Provider>
-        </MarkdownWritingContext.Provider>
+        <MarkdownExecutorIdContext.Provider value={mediaContext?.executorId ?? ''}>
+          <MarkdownWritingContext.Provider value={streaming}>
+            <SvgPreviewContext.Provider value={svgPreview}>
+              <MarkdownSlideRenderContext.Provider value={renderCarouselSlide}>
+                {blocks.map((block, index) => (
+                  <Fragment key={block.start}>
+                    {index > 0 ? '\n' : null}
+                    <MarkdownBlockView text={block.text} desktop={desktop} components={components} />
+                  </Fragment>
+                ))}
+              </MarkdownSlideRenderContext.Provider>
+            </SvgPreviewContext.Provider>
+          </MarkdownWritingContext.Provider>
+        </MarkdownExecutorIdContext.Provider>
       </MarkdownVisibleContext.Provider>
     </div>
   );

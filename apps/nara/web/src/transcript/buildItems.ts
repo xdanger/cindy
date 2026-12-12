@@ -1,4 +1,5 @@
 import { answeredAsyncQuestionRequestId } from '@cindy/maker-shared/interaction';
+import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
 import { GENERATE_IMAGE_TOOL_NAME } from '@cindy/maker-shared/tool-process-media';
 import {
   cloneAutoResumeInfo,
@@ -9,7 +10,7 @@ import {
 } from '../autoResume';
 import { historyWorkLinesToActivitySteps, type HistoryWorkSummary } from '../historyView';
 import { parseMessageTimestamp } from '../messageOrder';
-import type { PluginNames } from '../pluginCalls';
+import { pluginNameKey, type PluginNames } from '../pluginCalls';
 import { asRecord } from '../record';
 import { isRepeatedIdleGap } from '../routeDivider';
 import { startedTaskFromTool } from '../startedTaskReceipt';
@@ -22,6 +23,7 @@ import {
   placeAnsweredQuestionsAtReplies,
 } from './flatten';
 import {
+  clearPersistedTurnSignaturesSinceUser,
   clearPersistedTurnSinceUser,
   createPersistedTurnIndex,
   indexPersistedAssistant,
@@ -30,7 +32,12 @@ import {
   mergeStreamingIntoFlat,
   type PersistedTurnIndex,
 } from './liveTimeline';
-import { extractRenderedMarkdownMediaUrls, extractToolResultMedia, isCodingOrShellTool } from './media';
+import {
+  extractAssistantRenderedMediaUrls,
+  extractToolResultMedia,
+  isCodingOrShellTool,
+} from './media';
+import { extractToolResultGhostCards, resolveGhostCardPluginMeta } from './ghostCards';
 import { aggregateRoundTurnUsage, extractTurnUsage, isUserTurnBoundaryMessage } from './turnUsage';
 import type {
   ActivityStep,
@@ -87,6 +94,10 @@ interface ActivityGroupBuilderState {
   inTurn: boolean;
   pluginNames: PluginNames;
   pluginNamesByWork: Map<string, PluginNames>;
+  cardById: Map<string, Extract<TranscriptItem, { kind: 'ghost_card' }>>;
+  turnGhostCards: Extract<TranscriptItem, { kind: 'ghost_card' }>[];
+  pendingTurnEndCards: Extract<TranscriptItem, { kind: 'ghost_card' }>[];
+  unsettledInlineGroups: PendingActivityGroup[];
 }
 
 interface FlushGroupOptions {
@@ -98,6 +109,7 @@ interface FlushGroupOptions {
 function flattenPersistedMessages(
   messages: readonly RawMessage[],
   pendingInteractionIds?: ReadonlySet<string>,
+  sessionId?: string,
 ): { flat: FlatEvent[]; index: PersistedTurnIndex } {
   const flat: FlatEvent[] = [];
   const index = createPersistedTurnIndex();
@@ -125,13 +137,13 @@ function flattenPersistedMessages(
     const pairedReplyRequestId = pairedReplies.has(msg) ? answeredAsyncQuestionRequestId(msg.clientId) : null;
     let events: FlatEvent[];
     if (pairedReplyRequestId) {
-      const replyText = flattenMessage(msg, idx).find((ev) => ev.kind === 'user')?.text;
+      const replyText = flattenMessage(msg, idx, undefined, sessionId).find((ev) => ev.kind === 'user')?.text;
       if (replyText && !replyTextByRequestId.has(pairedReplyRequestId)) {
         replyTextByRequestId.set(pairedReplyRequestId, replyText);
       }
       events = [{ kind: 'answer_reply', key: msg.id || msg.clientId || `msg-${idx}` }];
     } else {
-      events = flattenMessage(msg, idx, pendingInteractionIds);
+      events = flattenMessage(msg, idx, pendingInteractionIds, sessionId);
     }
 
     let lastAssistantEvent: Extract<FlatEvent, { kind: 'assistant' }> | null = null;
@@ -155,13 +167,28 @@ function flattenPersistedMessages(
           if (msgClientId) ev.clientId = msgClientId;
           const delivery = readString(meta?.delivery) ?? undefined;
           if (delivery) ev.delivery = delivery;
+          const batchHead = readString(meta?.queuedBatchHeadClientId) ?? undefined;
+          if (batchHead) ev.queuedBatchHeadClientId = batchHead;
         }
         clearPersistedTurnSinceUser(index);
       } else if (ev.kind === 'auto_resume') {
         if (msgClientId) ev.clientId = msgClientId;
         if (!ev.pending) clearPersistedTurnSinceUser(index);
-      } else if (ev.kind === 'mcp_app' || ev.kind === 'route_divider') {
+      } else if (ev.kind === 'input_handoff_record') {
         if (msgClientId) ev.clientId = msgClientId;
+        clearPersistedTurnSignaturesSinceUser(index);
+      } else if (ev.kind === 'mcp_app' || ev.kind === 'route_divider' || ev.kind === 'system_card') {
+        if (msgClientId) ev.clientId = msgClientId;
+        if (ev.kind === 'system_card' && msg.role === 'user') {
+          const delivery = readString(meta?.delivery) ?? undefined;
+          if (delivery) ev.delivery = delivery;
+          const batchHead = readString(meta?.queuedBatchHeadClientId) ?? undefined;
+          if (batchHead) ev.queuedBatchHeadClientId = batchHead;
+          if (delivery !== 'steer') {
+            ev.isUserTurnBoundary = true;
+          }
+          clearPersistedTurnSinceUser(index);
+        }
       } else if (ev.kind === 'assistant') {
         if (msgClientId) ev.clientId = msgClientId;
         if (failedAttempt) ev.failedAttempt = true;
@@ -431,11 +458,11 @@ function appendOrphanToolResult(
   state: ActivityGroupBuilderState,
   ev: Extract<FlatEvent, { kind: 'tool_result' }>,
   media: readonly TranscriptToolMedia[],
-): void {
+): TrackedToolStep {
   const group = ensureGroup(state, ev.key, false);
   recordGroupTimestamp(group, ev.timestampMs, ev.clock ?? 'host');
   const failed = ev.isError || resultSaysFailed(ev);
-  group.steps.push({
+  const step: ActivityStep = {
     id: ev.key,
     category: 'other',
     verb: failed ? 'Error' : 'Result',
@@ -444,8 +471,155 @@ function appendOrphanToolResult(
     monoTarget: true,
     outputText: ev.outputText,
     isError: failed,
-  });
+  };
+  group.steps.push(step);
   appendGroupMedia(group, media);
+  return {
+    step,
+    group,
+    turnIndex: state.turnIndex,
+  };
+}
+
+function flushPendingTurnEndCards(state: ActivityGroupBuilderState): void {
+  settleUnsettledInlineGroups(state, false);
+  if (state.pendingTurnEndCards.length > 0) {
+    for (const card of state.pendingTurnEndCards) {
+      state.items.push(card);
+    }
+    state.pendingTurnEndCards = [];
+  }
+  state.turnGhostCards = [];
+}
+
+function settleUnsettledInlineGroups(
+  state: ActivityGroupBuilderState,
+  keepUnresolvedRunning: boolean,
+): void {
+  if (state.unsettledInlineGroups.length === 0) return;
+  for (const group of state.unsettledInlineGroups) {
+    const item = group.emittedItem;
+    if (!item) continue;
+    const hasUnresolved = group.steps.some(
+      (step) => step.outputText === undefined && step.category !== 'thinking',
+    );
+    if (keepUnresolvedRunning && hasUnresolved) {
+      markTrailingGroupRunning(group);
+      item.running = true;
+      delete item.durationMs;
+      const startedAtMs = group.local.start ?? group.host.start;
+      if (startedAtMs !== undefined) item.startedAtMs = startedAtMs;
+    } else {
+      settleGroup(group);
+      item.running = false;
+      const durationMs = resolveGroupDurationMs(group);
+      if (durationMs !== undefined) item.durationMs = durationMs;
+      else delete item.durationMs;
+    }
+  }
+  state.unsettledInlineGroups = [];
+}
+
+function sameGhostPluginOwner(
+  existing: Extract<TranscriptItem, { kind: 'ghost_card' }>,
+  incoming: { pluginId?: string; pluginNamespace?: string | null },
+): boolean {
+  if (!existing.pluginId || !incoming.pluginId) return false;
+  return (
+    pluginNameKey({ id: existing.pluginId, namespace: existing.pluginNamespace }) ===
+    pluginNameKey({ id: incoming.pluginId, namespace: incoming.pluginNamespace })
+  );
+}
+
+function appendUniqueCardMedia(
+  existing: readonly TranscriptToolMedia[] | undefined,
+  incoming: readonly TranscriptToolMedia[],
+): TranscriptToolMedia[] {
+  const seen = new Set((existing ?? []).map((entry) => `${entry.kind}:${entry.url}`));
+  const merged = existing ? [...existing] : [];
+  for (const entry of incoming) {
+    const key = `${entry.kind}:${entry.url}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(entry);
+  }
+  return merged;
+}
+
+function registerGhostCardsFromToolResult(
+  state: ActivityGroupBuilderState,
+  ev: Extract<FlatEvent, { kind: 'tool_result' }>,
+  media: readonly TranscriptToolMedia[],
+  targetEntry?: TrackedToolStep,
+): void {
+  const extracted = extractToolResultGhostCards(ev);
+  if (extracted.length === 0) return;
+  const toolName = targetEntry?.mcpToolName ?? targetEntry?.rawToolName;
+  const pluginMeta = resolveGhostCardPluginMeta(
+    targetEntry?.rawToolName,
+    targetEntry?.mcpToolName,
+    targetEntry?.rawInput,
+    state.pluginNames,
+  );
+  const inlineCards: Extract<TranscriptItem, { kind: 'ghost_card' }>[] = [];
+  const nextRefs: typeof extracted = [];
+  for (const ref of extracted) {
+    const existing = state.cardById.get(ref.callId);
+    if (existing) {
+      if (media.length > 0 && sameGhostPluginOwner(existing, pluginMeta)) {
+        existing.anchoredMedia = appendUniqueCardMedia(existing.anchoredMedia, media);
+      }
+      continue;
+    }
+    nextRefs.push(ref);
+  }
+  if (nextRefs.length === 0) return;
+  const attachedIds = nextRefs.map((ref) => ref.callId);
+  if (targetEntry) {
+    targetEntry.step.ghostCardIds = targetEntry.step.ghostCardIds
+      ? [...new Set([...targetEntry.step.ghostCardIds, ...attachedIds])]
+      : attachedIds;
+  }
+  for (const ref of nextRefs) {
+    const placement = ref.turnEnd ? 'turn-end' : 'inline';
+    const item: Extract<TranscriptItem, { kind: 'ghost_card' }> = {
+      kind: 'ghost_card',
+      key: `ghost-card:${placement}:${ref.callId}:${ev.key}`,
+      callId: ref.callId,
+      placement,
+      ...(ref.anchorOnly ? { anchorOnly: true } : {}),
+      ...(ev.toolUseId ? { toolUseId: ev.toolUseId } : targetEntry?.step.toolUseId ? { toolUseId: targetEntry.step.toolUseId } : {}),
+      ...(toolName ? { toolName } : {}),
+      ...(targetEntry?.rawInput !== undefined ? { rawInput: targetEntry.rawInput } : {}),
+      ...(pluginMeta.pluginId ? { pluginId: pluginMeta.pluginId } : {}),
+      ...(pluginMeta.pluginNamespace !== undefined ? { pluginNamespace: pluginMeta.pluginNamespace } : {}),
+      ...(pluginMeta.pluginName ? { pluginName: pluginMeta.pluginName } : {}),
+      ...(targetEntry ? { step: { ...targetEntry.step } } : {}),
+      ...(media.length > 0 ? { fallbackMedia: media } : {}),
+    };
+    state.cardById.set(ref.callId, item);
+    state.turnGhostCards.push(item);
+    if (ref.turnEnd) {
+      state.pendingTurnEndCards.push(item);
+    } else {
+      inlineCards.push(item);
+    }
+  }
+  if (inlineCards.length > 0) {
+    const groupBeforeFlush = state.currentGroup;
+    flushGroup(state, { settle: false });
+    if (
+      groupBeforeFlush?.emittedItem &&
+      groupBeforeFlush.steps.some(
+        (step) => step.outputText === undefined && step.category !== 'thinking',
+      )
+    ) {
+      state.unsettledInlineGroups.push(groupBeforeFlush);
+    }
+    for (const card of inlineCards) {
+      state.items.push(card);
+    }
+  }
 }
 
 function flushPendingToolResults(state: ActivityGroupBuilderState): void {
@@ -453,13 +627,24 @@ function flushPendingToolResults(state: ActivityGroupBuilderState): void {
   const queued = [...state.pendingResultsByToolUseId.values()].flat();
   state.pendingResultsByToolUseId.clear();
   for (const ev of queued) {
-    const media = extractToolResultMedia(ev.rawResult, { allowLegacyTextFiles: true });
-    appendOrphanToolResult(state, ev, media);
+    const cards = extractToolResultGhostCards(ev);
+    const primaryCardId = cards[0]?.callId;
+    const rawMedia = extractToolResultMedia(ev.rawResult, { allowLegacyTextFiles: true });
+    const media = primaryCardId
+      ? rawMedia.map((entry) => ({ ...entry, ghostCardId: primaryCardId }))
+      : rawMedia;
+    const orphanEntry = appendOrphanToolResult(state, ev, media);
+    registerGhostCardsFromToolResult(state, ev, media, orphanEntry);
   }
 }
 
 function isToolCallTurnBoundary(ev: FlatEvent): boolean {
-  return (ev.kind === 'user' && ev.delivery !== 'steer') || ev.kind === 'answer_reply' || ev.kind === 'auto_resume';
+  return (
+    (ev.kind === 'user' && ev.delivery !== 'steer') ||
+    (ev.kind === 'system_card' && ev.isUserTurnBoundary === true) ||
+    ev.kind === 'answer_reply' ||
+    ev.kind === 'auto_resume'
+  );
 }
 
 function handleToolResultEvent(
@@ -483,20 +668,44 @@ function handleToolResultEvent(
   const mismatchedToolUseId = Boolean(
     !pairedById && ev.toolUseId && targetEntry?.step.toolUseId && ev.toolUseId !== targetEntry.step.toolUseId,
   );
-  const mediaToolName = mismatchedToolUseId
-    ? undefined
-    : (targetEntry?.mcpToolName ?? targetEntry?.rawToolName);
-  const codingOrShell = isCodingOrShellTool(targetEntry?.step, targetEntry?.rawToolName);
-  const media =
+  const cardTargetEntry = mismatchedToolUseId ? undefined : targetEntry;
+  const mediaToolName = cardTargetEntry?.mcpToolName ?? cardTargetEntry?.rawToolName;
+  const hasCanonicalMcpTool = Boolean(cardTargetEntry?.mcpToolName);
+  const codingOrShell =
+    !hasCanonicalMcpTool && isCodingOrShellTool(cardTargetEntry?.step, cardTargetEntry?.rawToolName);
+  const rawMedia =
     codingOrShell && mediaToolName !== GENERATE_IMAGE_TOOL_NAME
       ? []
       : extractToolResultMedia(ev.rawResult, {
           allowLegacyTextFiles: !codingOrShell,
           toolName: mediaToolName,
         });
+  const extractedCards = codingOrShell ? [] : extractToolResultGhostCards(ev);
+  const primaryCardId = extractedCards[0]?.callId;
+  const targetPluginMeta =
+    primaryCardId && cardTargetEntry
+      ? resolveGhostCardPluginMeta(
+          cardTargetEntry.rawToolName,
+          cardTargetEntry.mcpToolName,
+          cardTargetEntry.rawInput,
+          state.pluginNames,
+        )
+      : {};
+  const existingPrimaryCard = primaryCardId ? state.cardById.get(primaryCardId) : undefined;
+  const tagMediaCardId =
+    primaryCardId &&
+    (!existingPrimaryCard || sameGhostPluginOwner(existingPrimaryCard, targetPluginMeta))
+      ? primaryCardId
+      : undefined;
+  const media = tagMediaCardId
+    ? rawMedia.map((entry) => ({ ...entry, ghostCardId: tagMediaCardId }))
+    : rawMedia;
   if (targetEntry) {
-    if (state.currentGroup && targetEntry.group === state.currentGroup) {
-      recordGroupTimestamp(state.currentGroup, ev.timestampMs, ev.clock ?? 'host', true);
+    if (
+      (state.currentGroup && targetEntry.group === state.currentGroup) ||
+      targetEntry.group.emittedItem
+    ) {
+      recordGroupTimestamp(targetEntry.group, ev.timestampMs, ev.clock ?? 'host', true);
     }
     targetEntry.step.outputText = ev.outputText;
     targetEntry.step.isError = ev.isError || resultSaysFailed(ev, targetEntry);
@@ -511,9 +720,15 @@ function handleToolResultEvent(
     if (startedTask) targetEntry.step.startedTask = startedTask;
     else delete targetEntry.step.startedTask;
     appendGroupMedia(targetEntry.group, media);
+    if (!codingOrShell) {
+      registerGhostCardsFromToolResult(state, ev, media, cardTargetEntry);
+    }
     return;
   }
-  appendOrphanToolResult(state, ev, media);
+  const orphanEntry = appendOrphanToolResult(state, ev, media);
+  if (!codingOrShell) {
+    registerGhostCardsFromToolResult(state, ev, media, orphanEntry);
+  }
 }
 
 function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
@@ -524,9 +739,12 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
     case 'user':
       if (ev.delivery !== 'steer') {
         flushPendingToolResults(state);
+        flushGroup(state, { settle: true });
+        flushPendingTurnEndCards(state);
         state.turnIndex += 1;
+      } else {
+        flushGroup(state, { settle: true });
       }
-      flushGroup(state, { settle: true });
       state.lastToolStep = null;
       state.items.push({
         kind: 'user',
@@ -534,12 +752,15 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
         ...(ev.clientId ? { clientId: ev.clientId } : {}),
         ...(ev.timestampMs !== undefined ? { createdAtMs: ev.timestampMs } : {}),
         ...(ev.delivery ? { delivery: ev.delivery } : {}),
+        ...(ev.queuedBatchHeadClientId ? { queuedBatchHeadClientId: ev.queuedBatchHeadClientId } : {}),
         text: ev.text,
         ...(ev.images ? { images: ev.images } : {}),
         ...(ev.files ? { files: ev.files } : {}),
         ...(ev.automationOrigin ? { automationOrigin: ev.automationOrigin } : {}),
         ...(ev.sender ? { sender: ev.sender } : {}),
         ...(ev.fallbackRoute ? { fallbackRoute: ev.fallbackRoute } : {}),
+        ...(ev.hookSource ? { hookSource: ev.hookSource } : {}),
+        ...(ev.ghostDirective ? { ghostDirective: ev.ghostDirective } : {}),
       });
       break;
     case 'assistant':
@@ -568,6 +789,7 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
         closingTimestampMs: ev.closingTimestampMs,
         closingClock: ev.closingClock,
       });
+      flushPendingTurnEndCards(state);
       state.turnIndex += 1;
       state.lastToolStep = null;
       state.items.push({
@@ -592,8 +814,9 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
       break;
     case 'answer_reply':
       flushPendingToolResults(state);
-      state.turnIndex += 1;
       flushGroup(state, { settle: true });
+      flushPendingTurnEndCards(state);
+      state.turnIndex += 1;
       state.lastToolStep = null;
       break;
     case 'ask_user':
@@ -618,6 +841,36 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
         plan: ev.plan,
         ...(ev.planFilePath ? { planFilePath: ev.planFilePath } : {}),
         ...(ev.feedback ? { feedback: ev.feedback } : {}),
+      });
+      break;
+    case 'input_handoff_record':
+      closeGroupAtEvent(state, ev);
+      state.items.push({
+        kind: 'input_handoff_record',
+        key: ev.key,
+        ...(ev.clientId ? { clientId: ev.clientId } : {}),
+        ...(ev.timestampMs !== undefined ? { createdAtMs: ev.timestampMs } : {}),
+        record: ev.record,
+      });
+      break;
+    case 'system_card':
+      if (ev.isUserTurnBoundary) {
+        flushPendingToolResults(state);
+        state.turnIndex += 1;
+        flushGroup(state, { settle: true });
+        state.lastToolStep = null;
+      } else {
+        closeGroupAtEvent(state, ev);
+      }
+      state.items.push({
+        kind: 'system_card',
+        key: ev.key,
+        ...(ev.clientId ? { clientId: ev.clientId } : {}),
+        ...(ev.timestampMs !== undefined ? { createdAtMs: ev.timestampMs } : {}),
+        ...(ev.delivery ? { delivery: ev.delivery } : {}),
+        ...(ev.queuedBatchHeadClientId ? { queuedBatchHeadClientId: ev.queuedBatchHeadClientId } : {}),
+        ...(ev.isUserTurnBoundary ? { isUserTurnBoundary: true } : {}),
+        card: ev.card,
       });
       break;
     case 'thinking':
@@ -647,20 +900,133 @@ function markTrailingGroupRunning(group: PendingActivityGroup): void {
   }
 }
 
+function appendAssistantRenderedMediaUrls(
+  card: Extract<TranscriptItem, { kind: 'ghost_card' }>,
+  urls: Iterable<string>,
+): void {
+  const merged = new Set(card.assistantRenderedMediaUrls ?? []);
+  let changed = false;
+  for (const url of urls) {
+    if (!merged.has(url)) {
+      merged.add(url);
+      changed = true;
+    }
+  }
+  if (changed) {
+    card.assistantRenderedMediaUrls = [...merged].sort();
+  }
+}
+
+function mayContainManagedMediaUrl(text: string): boolean {
+  return (
+    text.includes('cindy-media://') ||
+    text.includes('xdt-image://') ||
+    text.includes('xdt-video://') ||
+    text.includes('xdt-audio://') ||
+    text.includes('xdt-file://')
+  );
+}
+
 function deduplicateRenderedAssistantMedia(items: TranscriptItem[]): void {
-  for (let i = 0; i < items.length - 1; i += 1) {
-    const cur = items[i]!;
-    const next = items[i + 1]!;
-    if (cur.kind !== 'activity' || !cur.media?.length || next.kind !== 'assistant' || next.failedAttempt) continue;
-    const renderedUrls = extractRenderedMarkdownMediaUrls(next.text);
+  for (let i = 1; i < items.length; i += 1) {
+    const next = items[i]!;
+    if (next.kind !== 'assistant' || next.failedAttempt) continue;
+    let hasCandidateCard = false;
+    let hasMatchingPrecedingMedia = false;
+    for (let j = i - 1; j >= 0; j -= 1) {
+      const prev = items[j]!;
+      if (prev.kind === 'ghost_card') {
+        hasCandidateCard = true;
+        if (prev.anchoredMedia?.some((entry) => next.text.includes(entry.url))) {
+          hasMatchingPrecedingMedia = true;
+        }
+        continue;
+      }
+      if (prev.kind !== 'activity') break;
+      if (!hasCandidateCard && prev.steps.some((step) => Boolean(step.ghostCardIds?.length))) {
+        hasCandidateCard = true;
+      }
+      if (!hasMatchingPrecedingMedia && prev.media?.some((entry) => next.text.includes(entry.url))) {
+        hasMatchingPrecedingMedia = true;
+      }
+    }
+    if (!hasMatchingPrecedingMedia && !(hasCandidateCard && mayContainManagedMediaUrl(next.text))) {
+      continue;
+    }
+    const renderedUrls = extractAssistantRenderedMediaUrls(next.text, {
+      streamKey: next.key,
+      streaming: Boolean(next.isLive),
+    });
     if (renderedUrls.size === 0) continue;
-    const filtered = cur.media.filter((entry) => !renderedUrls.has(entry.url));
-    if (filtered.length === cur.media.length) continue;
-    next.carriesToolMedia = true;
-    if (filtered.length > 0) {
-      cur.media = filtered;
-    } else {
-      delete cur.media;
+    const affectedCardIds = new Set<string>();
+    for (let j = i - 1; j >= 0; j -= 1) {
+      const prev = items[j]!;
+      if (prev.kind === 'ghost_card') {
+        affectedCardIds.add(prev.callId);
+        if (prev.anchoredMedia?.length) {
+          const filteredAnchored = prev.anchoredMedia.filter(
+            (entry) => !renderedUrls.has(entry.url),
+          );
+          if (filteredAnchored.length !== prev.anchoredMedia.length) {
+            next.carriesToolMedia = true;
+            if (filteredAnchored.length > 0) {
+              prev.anchoredMedia = filteredAnchored;
+            } else {
+              delete prev.anchoredMedia;
+            }
+          }
+        }
+        continue;
+      }
+      if (prev.kind !== 'activity') break;
+      for (const step of prev.steps) {
+        if (step.ghostCardIds) {
+          for (const id of step.ghostCardIds) affectedCardIds.add(id);
+        }
+      }
+      if (!prev.media?.length) continue;
+      const filtered: TranscriptToolMedia[] = [];
+      for (const entry of prev.media) {
+        if (renderedUrls.has(entry.url)) {
+          if (entry.ghostCardId) affectedCardIds.add(entry.ghostCardId);
+        } else {
+          filtered.push(entry);
+        }
+      }
+      if (filtered.length === prev.media.length) continue;
+      next.carriesToolMedia = true;
+      if (filtered.length > 0) {
+        prev.media = filtered;
+      } else {
+        delete prev.media;
+      }
+    }
+    const managedRenderedUrls = [...renderedUrls].filter(
+      (url) =>
+        Boolean(managedToolMediaKind(url)) ||
+        url.startsWith('cindy-media://') ||
+        url.startsWith('xdt-file://'),
+    );
+    if (affectedCardIds.size > 0 && managedRenderedUrls.length > 0) {
+      let matchedCard = false;
+      for (const item of items) {
+        if (item.kind !== 'ghost_card' || !affectedCardIds.has(item.callId)) continue;
+        matchedCard = true;
+        appendAssistantRenderedMediaUrls(item, managedRenderedUrls);
+        if (item.anchoredMedia?.length) {
+          const filteredAnchored = item.anchoredMedia.filter(
+            (entry) => !renderedUrls.has(entry.url),
+          );
+          if (filteredAnchored.length > 0) {
+            item.anchoredMedia = filteredAnchored;
+          } else {
+            delete item.anchoredMedia;
+          }
+        }
+      }
+      if (matchedCard) {
+        next.carriesToolMedia = true;
+      }
     }
   }
 }
@@ -673,9 +1039,11 @@ interface PersistedTranscriptCache {
   pendingInteractionIds: ReadonlySet<string> | undefined;
   pluginNames: PluginNames | undefined;
   autoResumePending: AutoResumeCardInfo | null | undefined;
+  sessionId: string | undefined;
   assistantIds: ReadonlySet<string>;
   openGroup: boolean;
   trailingActivityHasMedia: boolean;
+  trailingTurnEndCard: boolean;
   items: readonly TranscriptItem[];
 }
 
@@ -710,7 +1078,7 @@ function buildItemsFromFlat(
   flat: readonly FlatEvent[],
   inTurn: boolean,
   knownPluginNames?: PluginNames,
-): { items: TranscriptItem[]; openGroup: boolean; trailingActivityHasMedia: boolean } {
+): { items: TranscriptItem[]; openGroup: boolean; trailingActivityHasMedia: boolean; trailingTurnEndCard: boolean } {
   const pluginNames = collectPluginNames(flat, knownPluginNames);
   const pluginNamesByWork = applyPluginNames(flat, pluginNames, knownPluginNames);
 
@@ -735,6 +1103,10 @@ function buildItemsFromFlat(
     inTurn,
     pluginNames,
     pluginNamesByWork,
+    cardById: new Map(),
+    turnGhostCards: [],
+    pendingTurnEndCards: [],
+    unsettledInlineGroups: [],
   };
   for (const ev of foldedFlat) {
     applyFlatEvent(state, ev);
@@ -745,10 +1117,35 @@ function buildItemsFromFlat(
     markTrailingGroupRunning(state.currentGroup);
   }
   flushGroup(state);
+  settleUnsettledInlineGroups(state, inTurn);
+  flushPendingTurnEndCards(state);
+  if (state.cardById.size > 1) {
+    const allExplicitCardIds = [...state.cardById.keys()];
+    for (const card of state.cardById.values()) {
+      const prefix = `${card.callId}::sp`;
+      const anchoredChildren = allExplicitCardIds.filter((id) => id.startsWith(prefix));
+      if (anchoredChildren.length > 0) {
+        card.anchoredCallIds = anchoredChildren;
+      }
+    }
+  }
   deduplicateRenderedAssistantMedia(state.items);
   const lastItem = state.items[state.items.length - 1];
-  const trailingActivityHasMedia = lastItem?.kind === 'activity' && Boolean(lastItem.media?.length);
-  return { items: state.items, openGroup, trailingActivityHasMedia };
+  let trailingActivityHasMedia = false;
+  for (let j = state.items.length - 1; j >= 0; j -= 1) {
+    const item = state.items[j]!;
+    if (item.kind === 'ghost_card') {
+      trailingActivityHasMedia = true;
+      break;
+    }
+    if (item.kind !== 'activity') break;
+    if (item.media?.length) {
+      trailingActivityHasMedia = true;
+      break;
+    }
+  }
+  const trailingTurnEndCard = lastItem?.kind === 'ghost_card' && lastItem.placement === 'turn-end';
+  return { items: state.items, openGroup, trailingActivityHasMedia, trailingTurnEndCard };
 }
 
 function getPersistedTranscript(
@@ -757,6 +1154,7 @@ function getPersistedTranscript(
   pendingInteractionIds: ReadonlySet<string> | undefined,
   pluginNames: PluginNames | undefined,
   autoResumePending: AutoResumeCardInfo | null | undefined,
+  sessionId: string | undefined,
 ): PersistedTranscriptCache {
   const cached = persistedTranscriptCache.get(messages);
   if (
@@ -767,11 +1165,12 @@ function getPersistedTranscript(
     cached.inTurn === inTurn &&
     cached.pendingInteractionIds === pendingInteractionIds &&
     cached.pluginNames === pluginNames &&
+    cached.sessionId === sessionId &&
     sameOptionalAutoResumeInfo(cached.autoResumePending, autoResumePending)
   ) {
     return cached;
   }
-  const { flat, index } = flattenPersistedMessages(messages, pendingInteractionIds);
+  const { flat, index } = flattenPersistedMessages(messages, pendingInteractionIds, sessionId);
   appendPendingAutoResume(flat, autoResumePending);
   const built = buildItemsFromFlat(flat, inTurn, pluginNames);
   const entry: PersistedTranscriptCache = {
@@ -782,9 +1181,11 @@ function getPersistedTranscript(
     pendingInteractionIds,
     pluginNames,
     autoResumePending: autoResumePending ? cloneAutoResumeInfo(autoResumePending) : autoResumePending,
+    sessionId,
     assistantIds: new Set(index.assistantById.keys()),
     openGroup: built.openGroup,
     trailingActivityHasMedia: built.trailingActivityHasMedia,
+    trailingTurnEndCard: built.trailingTurnEndCard,
     items: built.items,
   };
   persistedTranscriptCache.set(messages, entry);
@@ -850,6 +1251,7 @@ export function buildTranscriptItems(
       options?.pendingInteractionIds,
       options?.pluginNames,
       options?.autoResumePending,
+      options?.sessionId,
     ).items.slice();
   }
   const tail = resolveSingleTailLiveAssistant(streaming);
@@ -860,13 +1262,22 @@ export function buildTranscriptItems(
       options?.pendingInteractionIds,
       options?.pluginNames,
       options?.autoResumePending,
+      options?.sessionId,
     );
-    if (!persisted.openGroup && (!tail.persistId || !persisted.assistantIds.has(tail.persistId))) {
+    if (
+      !persisted.openGroup &&
+      !persisted.trailingTurnEndCard &&
+      (!tail.persistId || !persisted.assistantIds.has(tail.persistId))
+    ) {
       if (!tail.item) return persisted.items.slice();
       if (!persisted.trailingActivityHasMedia) return [...persisted.items, tail.item];
     }
   }
-  const { flat, index } = flattenPersistedMessages(messages, options?.pendingInteractionIds);
+  const { flat, index } = flattenPersistedMessages(
+    messages,
+    options?.pendingInteractionIds,
+    options?.sessionId,
+  );
   mergeStreamingIntoFlat(flat, index, streaming, inTurn);
   appendPendingAutoResume(flat, options?.autoResumePending);
   return buildItemsFromFlat(flat, inTurn, options?.pluginNames).items;

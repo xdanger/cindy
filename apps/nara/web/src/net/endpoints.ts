@@ -1,14 +1,18 @@
 import type { ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import {
   ORCA_EXECUTION_DEVICES_CHANNEL,
+  PLUGIN_OAUTH_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS,
   REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
+  REMOTE_RESOURCE_LIST_CHANNEL,
   REMOTE_RESOURCE_MANIFEST_CHANNEL,
   type DesktopVideoIceConfig,
   type RemoteActionInvokeRequest,
   type RemoteActionInvokeResponse,
+  type RemoteCollectionListRequest,
+  type RemoteCollectionListResponse,
   type RemoteDesktopRequest,
   type RemoteResource,
   type RemoteResourceGetRequest,
@@ -815,11 +819,25 @@ export const HOST_ENDPOINTS = {
     invokeOptions: (_deviceId, request) =>
       request.op === 'heartbeat' ? { maxTimeoutMs: REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } : undefined,
   }),
+  pluginOauthRequest: deviceEndpoint<[deviceId: string, request: unknown], unknown>({
+    channel: PLUGIN_OAUTH_CHANNEL,
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
+  }),
   remoteResourceManifest: deviceEndpoint<
     [deviceId: string, request: RemoteResourceManifestRequest],
     RemoteResourceManifestResponse | null
   >({
     channel: REMOTE_RESOURCE_MANIFEST_CHANNEL,
+    retryOnFailover: true,
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
+  }),
+  remoteResourceList: deviceEndpoint<
+    [deviceId: string, request: RemoteCollectionListRequest],
+    RemoteCollectionListResponse | null
+  >({
+    channel: REMOTE_RESOURCE_LIST_CHANNEL,
     retryOnFailover: true,
     timeout: 'runnerInvoke',
     invokeTimeout: 'runnerInvoke',
@@ -838,6 +856,15 @@ export const HOST_ENDPOINTS = {
     RemoteActionInvokeResponse | null
   >({
     channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
+  }),
+  gitReviewRemoteOp: deviceEndpoint<
+    [deviceId: string, args: { op: string; payload: Record<string, unknown> }],
+    unknown
+  >({
+    channel: 'git-review:remote-op',
+    retryOnFailover: true,
     timeout: 'runnerInvoke',
     invokeTimeout: 'runnerInvoke',
   }),
