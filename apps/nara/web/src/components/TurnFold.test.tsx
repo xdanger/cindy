@@ -513,4 +513,88 @@ describe('TurnFold', () => {
     );
     expect(states).toEqual(['running', 'running', 'running', 'running']);
   });
+
+  it('counts pre-dedup split-action preview lines for truncation so an earlier running tool stays running alongside a 3-action tool', async () => {
+    const onLoad = vi.fn(async () => ({
+      messages: [
+        {
+          id: 'bg-early-use',
+          clientId: 'bg-early',
+          toolUseId: 'bg-early',
+          role: 'tool_use',
+          content: { toolName: 'Bash', input: { command: 'pnpm dev' } },
+          createdAt: T0 + 1_000,
+        },
+        {
+          id: 'bg-exec-use',
+          clientId: 'bg-exec',
+          toolUseId: 'bg-exec',
+          role: 'tool_use',
+          content: { toolName: 'Bash', input: { command: 'rg foo && rg bar && pnpm test' } },
+          createdAt: T0 + 2_000,
+        },
+      ] as RawMessage[],
+      complete: true,
+    }));
+    const summary = {
+      key: 'h-split-action',
+      firstMessageId: 'bg-early-use',
+      lastMessageId: 'bg-exec-use',
+      startedAtMs: T0,
+      endedAtMs: T0 + 4_000,
+      isStreaming: false,
+      hasRunningTools: true,
+      lines: [
+        {
+          kind: 'tool' as const,
+          key: 'bg-exec:action:0',
+          toolName: 'Bash',
+          status: 'done' as const,
+          descriptor: { kind: 'command' as const, toolName: 'Bash', command: 'rg foo' },
+        },
+        {
+          kind: 'tool' as const,
+          key: 'bg-exec:action:1',
+          toolName: 'Bash',
+          status: 'running' as const,
+          descriptor: { kind: 'command' as const, toolName: 'Bash', command: 'rg bar' },
+        },
+        {
+          kind: 'tool' as const,
+          key: 'bg-exec:action:2',
+          toolName: 'Bash',
+          status: 'running' as const,
+          descriptor: { kind: 'command' as const, toolName: 'Bash', command: 'pnpm test' },
+        },
+      ],
+      messageCount: 2,
+      toolCount: 2,
+      revision: 'r-split',
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ActivityGroup
+            steps={[]}
+            running={false}
+            hasRunningTools
+            deferredWork={{ key: 'h-split-action', summary }}
+            onLoadWorkDetails={onLoad}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const headerBtn = container.querySelector<HTMLButtonElement>('.nara-activity-header')!;
+    act(() => headerBtn.click());
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const states = [...container.querySelectorAll<HTMLElement>('.nara-activity-item')].map((el) =>
+      el.getAttribute('data-step-state'),
+    );
+    expect(states).toEqual(['running', 'running']);
+  });
 });

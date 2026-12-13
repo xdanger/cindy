@@ -477,11 +477,14 @@ function extractHostRunningLineKeys(summary: HistoryWorkSummary | undefined): {
     if (line.status === 'running') runningKeys.add(source);
     else settledKeys.add(source);
   }
+  for (const key of runningKeys) {
+    settledKeys.delete(key);
+  }
   return {
     authoritative: true,
     runningKeys,
     settledKeys,
-    possiblyTruncated: runningKeys.size >= MAX_LIVE_ACTIVITY_STEPS,
+    possiblyTruncated: lines.length >= MAX_LIVE_ACTIVITY_STEPS,
   };
 }
 
@@ -499,26 +502,28 @@ function reconcileHydratedSteps(
   const { authoritative, runningKeys, settledKeys, possiblyTruncated } =
     extractHostRunningLineKeys(opts.summary);
   if (!authoritative) return hydratedSteps as ActivityStep[];
-  let earliestRunningIdx = -1;
+  let earliestReportedIdx = -1;
   if (!opts.running && possiblyTruncated) {
-    earliestRunningIdx = hydratedSteps.findIndex((step) => stepMatchesKeySet(step, runningKeys));
+    earliestReportedIdx = hydratedSteps.findIndex(
+      (step) => stepMatchesKeySet(step, runningKeys) || stepMatchesKeySet(step, settledKeys),
+    );
   }
   let changed = false;
   const reconciled = hydratedSteps.map((step, index) => {
     if (!step.running) return step;
     if (!opts.running) {
+      if (stepMatchesKeySet(step, runningKeys)) return step;
       if (stepMatchesKeySet(step, settledKeys)) {
         changed = true;
         return settleSingleHydratedStep(step);
       }
-      if (stepMatchesKeySet(step, runningKeys)) return step;
-      if (possiblyTruncated && (earliestRunningIdx < 0 || index < earliestRunningIdx)) {
+      if (possiblyTruncated && (earliestReportedIdx < 0 || index < earliestReportedIdx)) {
         return step;
       }
       changed = true;
       return settleSingleHydratedStep(step);
     }
-    if (!stepMatchesKeySet(step, settledKeys)) return step;
+    if (stepMatchesKeySet(step, runningKeys) || !stepMatchesKeySet(step, settledKeys)) return step;
     changed = true;
     return settleSingleHydratedStep(step);
   });
