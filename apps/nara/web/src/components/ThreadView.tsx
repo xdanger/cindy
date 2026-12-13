@@ -23,6 +23,7 @@ import {
   resolveSelectedModel,
   type ModelPickerSources,
 } from '../modelPicker';
+import { formatBackgroundToolWaitStatus } from '../backgroundToolWait';
 import { formatModelRetryProgress } from '../modelRetry';
 import { isPendingSendSettled } from '../pendingSends';
 import { DEFAULT_PERMISSION_MODE } from '../permissionMode';
@@ -231,6 +232,7 @@ export function ThreadView({
   pendingCreation = null,
   inTurn,
   modelRetry = null,
+  backgroundToolWait = null,
   liveGeneration = null,
   telemetrySource = null,
   sessionUsage = null,
@@ -831,6 +833,8 @@ export function ThreadView({
     trailingTranscriptItem?.kind === 'activity' && trailingTranscriptItem.running;
   const recoveryProgress = inputProjection?.autoResumeRecovery ?? (inTurn ? modelRetry : null);
   const recoveryLabel = recoveryProgress ? formatModelRetryProgress(recoveryProgress, t) : null;
+  const waitingLabel =
+    inTurn && backgroundToolWait ? formatBackgroundToolWaitStatus(backgroundToolWait, t) : null;
   const autoContinueWait = useAutoContinueWait(inputProjection);
   const inputErrorText = inputProjection?.error
     ? localizeCodedError(inputProjection.error, t, {
@@ -1217,13 +1221,15 @@ export function ThreadView({
       handleCompactThread,
     ],
   );
-  const trailingTurnRow = autoResumePending
+  const trailingTurnRow: 'retrying' | 'waiting' | 'pulse' | null = autoResumePending
     ? null
     : recoveryLabel
       ? 'retrying'
-      : inTurn && !hasTrailingRunningActivity
-        ? 'pulse'
-        : null;
+      : waitingLabel
+        ? 'waiting'
+        : inTurn && !hasTrailingRunningActivity
+          ? 'pulse'
+          : null;
 
   useScrollFollowTail({
     scroll,
@@ -1803,6 +1809,7 @@ export function ThreadView({
           workDetailsInvalidationRev={workDetailsInvalidationRev}
           trailingTurnRow={trailingTurnRow}
           recoveryLabel={recoveryLabel}
+          waitingLabel={waitingLabel}
           modelQueue={modelQueue}
           queueEditor={queueEditor}
           helpers={helpers}

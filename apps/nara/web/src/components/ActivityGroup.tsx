@@ -9,6 +9,7 @@ import { pluginNamesSignature, type PluginNames } from '../pluginCalls';
 import type { RawMessage } from '../types';
 import { useElapsedMs } from '../useElapsedMs';
 import {
+  MAX_LIVE_ACTIVITY_STEPS,
   buildActivityHeaderLabel,
   buildActivityStepsFromWorkMessages,
   formatActivityDuration,
@@ -429,9 +430,106 @@ function mergeDetailMessages(
   return merged;
 }
 
+function settleSingleHydratedStep(step: ActivityStep): ActivityStep {
+  return {
+    ...step,
+    running: false,
+    ...(step.category === 'thinking' && step.verbKey === 'thinking'
+      ? { verb: 'Thought', verbKey: 'thought' as const }
+      : {}),
+  };
+}
+
+function settleHydratedSteps(steps: readonly ActivityStep[]): ActivityStep[] {
+  if (!steps.some((step) => step.running)) return steps as ActivityStep[];
+  return steps.map((step) => (step.running ? settleSingleHydratedStep(step) : step));
+}
+
+function stepMatchesKeySet(step: ActivityStep, keys: ReadonlySet<string>): boolean {
+  return Boolean(
+    (step.sourceKey && keys.has(step.sourceKey)) ||
+      keys.has(step.id) ||
+      (step.toolUseId && keys.has(step.toolUseId)),
+  );
+}
+
+function extractHostRunningLineKeys(summary: HistoryWorkSummary | undefined): {
+  authoritative: boolean;
+  runningKeys: Set<string>;
+  settledKeys: Set<string>;
+  possiblyTruncated: boolean;
+} {
+  const lines =
+    summary?.lines && summary.lines.length > 0
+      ? summary.lines
+      : summary?.preview?.lines && summary.preview.lines.length > 0
+        ? summary.preview.lines
+        : null;
+  const runningKeys = new Set<string>();
+  const settledKeys = new Set<string>();
+  if (!lines) {
+    return { authoritative: false, runningKeys, settledKeys, possiblyTruncated: false };
+  }
+  for (const line of lines) {
+    if (!line || line.kind !== 'tool' || typeof line.key !== 'string' || !line.key) continue;
+    const source = line.key.replace(/:action:\d+$/, '');
+    if (!source) continue;
+    if (line.status === 'running') runningKeys.add(source);
+    else settledKeys.add(source);
+  }
+  return {
+    authoritative: true,
+    runningKeys,
+    settledKeys,
+    possiblyTruncated: runningKeys.size >= MAX_LIVE_ACTIVITY_STEPS,
+  };
+}
+
+function reconcileHydratedSteps(
+  hydratedSteps: readonly ActivityStep[],
+  opts: {
+    running: boolean;
+    hasRunningTools: boolean;
+    summary: HistoryWorkSummary | undefined;
+  },
+): ActivityStep[] {
+  if (!opts.running && !opts.hasRunningTools) {
+    return settleHydratedSteps(hydratedSteps);
+  }
+  const { authoritative, runningKeys, settledKeys, possiblyTruncated } =
+    extractHostRunningLineKeys(opts.summary);
+  if (!authoritative) return hydratedSteps as ActivityStep[];
+  let earliestRunningIdx = -1;
+  if (!opts.running && possiblyTruncated) {
+    earliestRunningIdx = hydratedSteps.findIndex((step) => stepMatchesKeySet(step, runningKeys));
+  }
+  let changed = false;
+  const reconciled = hydratedSteps.map((step, index) => {
+    if (!step.running) return step;
+    if (!opts.running) {
+      if (stepMatchesKeySet(step, settledKeys)) {
+        changed = true;
+        return settleSingleHydratedStep(step);
+      }
+      if (stepMatchesKeySet(step, runningKeys)) return step;
+      if (possiblyTruncated && (earliestRunningIdx < 0 || index < earliestRunningIdx)) {
+        return step;
+      }
+      changed = true;
+      return settleSingleHydratedStep(step);
+    }
+    if (!stepMatchesKeySet(step, settledKeys)) return step;
+    changed = true;
+    return settleSingleHydratedStep(step);
+  });
+  return changed ? reconciled : (hydratedSteps as ActivityStep[]);
+}
+
 export function ActivityGroup({
   steps,
   running,
+  hasRunningTools = false,
+  runningToolsOnly = false,
   startedAtMs,
   durationMs,
   visible = true,
@@ -443,9 +541,12 @@ export function ActivityGroup({
   fileLinks,
   rhythmKey,
   reveal,
+  onWorkExpandedChange,
 }: {
   steps: readonly ActivityStep[];
   running: boolean;
+  hasRunningTools?: boolean;
+  runningToolsOnly?: boolean;
   startedAtMs?: number;
   durationMs?: number;
   visible?: boolean;
@@ -458,24 +559,13 @@ export function ActivityGroup({
     ref: HistoryWorkReference & { revision?: string },
     opts?: { signal?: AbortSignal; after?: string },
   ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
-  /** Incremented on thread message deletion so mounted work groups discard stale hydrated details. */
   detailsInvalidationRev?: number;
-  /** Renders any media discovered when hydrating deferred work details. */
   renderHydratedMedia?: (media: readonly TranscriptToolMedia[], cacheScope: string) => ReactNode;
-  /**
-   * While running, show the live steps without a header of their own: the work fold above
-   * already says the turn is working and for how long.
-   */
   headless?: boolean;
-  /** When given, a step's file becomes a link that opens it. */
   fileLinks?: ActivityFileLinks;
-  /** Names the group to the work fold's rhythm strip, which draws the steps read here. */
   rhythmKey?: string;
-  /**
-   * A new `nonce` opens the group and scrolls to its failed step, or to its start; `done` is
-   * called once it has. A reveal that is withdrawn first never scrolls.
-   */
   reveal?: { nonce: number; done?: () => void };
+  onWorkExpandedChange?: (expanded: boolean) => void;
 }) {
   const { t, locale } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -489,6 +579,12 @@ export function ActivityGroup({
   const revealNonce = reveal && reveal.nonce !== doneReveal ? reveal.nonce : undefined;
   const pluginNamesRef = useRef(deferredWork?.pluginNames);
   pluginNamesRef.current = deferredWork?.pluginNames;
+  const effectiveHasRunningTools = Boolean(
+    hasRunningTools || steps.some((step) => step.running === true && step.category !== 'thinking'),
+  );
+  const keepUnsettledRunning = running || effectiveHasRunningTools;
+  const keepUnsettledRunningRef = useRef(keepUnsettledRunning);
+  keepUnsettledRunningRef.current = keepUnsettledRunning;
   const revealDoneRef = useRef(reveal?.done);
   revealDoneRef.current = reveal?.done;
   const [expandedStepIds, setExpandedStepIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -524,7 +620,12 @@ export function ActivityGroup({
   useEffect(() => {
     setLoadedDetails((current) =>
       current
-        ? { ...current, steps: buildActivityStepsFromWorkMessages(current.messages, pluginNamesRef.current).steps }
+        ? {
+            ...current,
+            steps: buildActivityStepsFromWorkMessages(current.messages, pluginNamesRef.current, {
+              keepUnsettledRunning: keepUnsettledRunningRef.current,
+            }).steps,
+          }
         : current,
     );
     setLoadedPreview((current) => {
@@ -532,6 +633,7 @@ export function ActivityGroup({
       const rebuilt = buildActivityStepsFromWorkMessages(
         filterOrphanPreviewToolResults(current.messages),
         pluginNamesRef.current,
+        { keepUnsettledRunning: keepUnsettledRunningRef.current },
       ).steps;
       const nextCached = new Map(current.cachedSteps);
       for (const s of rebuilt) {
@@ -575,9 +677,13 @@ export function ActivityGroup({
 
   const deferredKey = deferredWork?.key ?? null;
   const deferredRevision = deferredWork?.summary.revision ?? null;
-  const effectiveExpandedFlag = expanded && !(headless && running);
+  const effectiveExpandedFlag = !runningToolsOnly && expanded && !(headless && running);
+  const showRunningToolsPreview =
+    !running && effectiveHasRunningTools && (runningToolsOnly || !effectiveExpandedFlag);
   const previewSummary =
-    running && !effectiveExpandedFlag && deferredWork?.summary.preview
+    (running || effectiveHasRunningTools) &&
+    (runningToolsOnly || !effectiveExpandedFlag) &&
+    deferredWork?.summary.preview
       ? deferredWork.summary.preview
       : null;
   const currentErrorScope =
@@ -603,17 +709,37 @@ export function ActivityGroup({
       loadedPreview.complete,
   );
   const canLoadDeferred = Boolean(deferredWork && onLoadWorkDetails);
-  const hydratedPreviewSteps =
-    loadedPreview && loadedPreview.key === deferredKey ? loadedPreview.steps : undefined;
+  const hydratedPreviewSteps = useMemo(
+    () =>
+      loadedPreview && loadedPreview.key === deferredKey
+        ? reconcileHydratedSteps(loadedPreview.steps, {
+            running,
+            hasRunningTools: effectiveHasRunningTools,
+            summary: deferredWork?.summary,
+          })
+        : undefined,
+    [deferredKey, deferredWork?.summary, effectiveHasRunningTools, loadedPreview, running],
+  );
   const cachedPreviewBySource =
     loadedPreview && loadedPreview.key === deferredKey ? loadedPreview.cachedSteps : undefined;
-  const hydratedFullSteps =
-    loadedDetails && loadedDetails.key === deferredKey ? loadedDetails.steps : undefined;
+  const hydratedFullSteps = useMemo(
+    () =>
+      loadedDetails && loadedDetails.key === deferredKey
+        ? reconcileHydratedSteps(loadedDetails.steps, {
+            running,
+            hasRunningTools: effectiveHasRunningTools,
+            summary: deferredWork?.summary,
+          })
+        : undefined,
+    [deferredKey, deferredWork?.summary, effectiveHasRunningTools, loadedDetails, running],
+  );
 
-  const hasHostWorkLines = Array.isArray(deferredWork?.summary.lines);
+  const hasAuthoritativeHostWorkLines = running
+    ? Array.isArray(deferredWork?.summary.lines)
+    : Array.isArray(deferredWork?.summary.lines) && deferredWork.summary.lines.length > 0;
   const { effectiveSteps, currentMatchedWorkLineIds } = useMemo(() => {
     const currentMatched = new Set<string>();
-    if (!effectiveExpandedFlag && running) {
+    if ((!effectiveExpandedFlag && running) || showRunningToolsPreview) {
       if (steps.length > 0) {
         if (!hydratedPreviewSteps && !hydratedFullSteps && !cachedPreviewBySource) {
           return { effectiveSteps: steps, currentMatchedWorkLineIds: currentMatched };
@@ -646,8 +772,13 @@ export function ActivityGroup({
         });
         return { effectiveSteps: enriched, currentMatchedWorkLineIds: currentMatched };
       }
-      if (!hasHostWorkLines && hydratedPreviewSteps && hydratedPreviewSteps.length > 0) {
-        return { effectiveSteps: hydratedPreviewSteps, currentMatchedWorkLineIds: currentMatched };
+      if (!hasAuthoritativeHostWorkLines) {
+        if (hydratedPreviewSteps && hydratedPreviewSteps.length > 0) {
+          return { effectiveSteps: hydratedPreviewSteps, currentMatchedWorkLineIds: currentMatched };
+        }
+        if (showRunningToolsPreview && hydratedFullSteps && hydratedFullSteps.length > 0) {
+          return { effectiveSteps: hydratedFullSteps, currentMatchedWorkLineIds: currentMatched };
+        }
       }
     }
     if (!hydratedFullSteps) {
@@ -702,11 +833,12 @@ export function ActivityGroup({
   }, [
     cachedPreviewBySource,
     effectiveExpandedFlag,
+    hasAuthoritativeHostWorkLines,
     hasCurrentLoadedDetails,
     hasCurrentLoadedPreview,
-    hasHostWorkLines,
     hydratedFullSteps,
     hydratedPreviewSteps,
+    showRunningToolsPreview,
     steps,
     running,
   ]);
@@ -717,18 +849,37 @@ export function ActivityGroup({
     expanded: effectiveExpandedFlag,
     hasDeferredWork: Boolean(deferredWork),
   });
+  const isWorkExpanded = view.effectiveExpanded || view.isLivePreview;
+  useEffect(() => {
+    onWorkExpandedChange?.(isWorkExpanded);
+  }, [isWorkExpanded, onWorkExpandedChange]);
+  const runningToolSteps = useMemo(
+    () =>
+      showRunningToolsPreview
+        ? effectiveSteps
+            .filter((step) => step.running === true && step.category !== 'thinking')
+            .slice(-MAX_LIVE_ACTIVITY_STEPS)
+        : [],
+    [effectiveSteps, showRunningToolsPreview],
+  );
+  const activePreviewSteps = view.isLivePreview
+    ? view.visibleSteps
+    : showRunningToolsPreview
+      ? runningToolSteps
+      : [];
 
-  const expandedDeferredPreviewSteps = view.isLivePreview
-    ? view.visibleSteps.filter(
-        (step) => isStepExpanded(step, expandedStepIds) && isDeferredWorkLineStep(step),
-      )
-    : [];
+  const expandedDeferredPreviewSteps =
+    activePreviewSteps.length > 0
+      ? activePreviewSteps.filter(
+          (step) => isStepExpanded(step, expandedStepIds) && isDeferredWorkLineStep(step),
+        )
+      : [];
   const hasExpandedDeferredPreviewStep = expandedDeferredPreviewSteps.length > 0;
   const hasMissingExpandedSourceKey = expandedDeferredPreviewSteps.some(
     (step) => !currentMatchedWorkLineIds.has(step.id),
   );
   const legacyPreviewWanted = Boolean(
-    previewSummary && !Array.isArray(deferredWork?.summary.lines),
+    previewSummary && !hasAuthoritativeHostWorkLines,
   );
   const previewWanted = Boolean(
     canLoadDeferred &&
@@ -748,11 +899,19 @@ export function ActivityGroup({
         (hasCurrentLoadedPreview || loadedPreview!.requestedSourceKeys.has(step.sourceKey!)) &&
         !findHydratedStepMatch(step.sourceKey!, hydratedPreviewSteps),
     );
-  const needsFullFallback = Boolean(
+  const needsRunningPreviewFullFallback = Boolean(
     canLoadDeferred &&
-      hasExpandedDeferredPreviewStep &&
-      hasMissingExpandedSourceKey &&
-      (!previewSummary || hasPreviewMissForExpanded || loadingDetails),
+      showRunningToolsPreview &&
+      steps.length === 0 &&
+      !hasAuthoritativeHostWorkLines &&
+      !previewSummary,
+  );
+  const needsFullFallback = Boolean(
+    needsRunningPreviewFullFallback ||
+      (canLoadDeferred &&
+        hasExpandedDeferredPreviewStep &&
+        hasMissingExpandedSourceKey &&
+        (!previewSummary || hasPreviewMissForExpanded || loadingDetails)),
   );
   const fullDetailsWanted = view.effectiveExpanded || needsFullFallback;
 
@@ -794,7 +953,9 @@ export function ActivityGroup({
           ? mergeDetailMessages(resumeFrom.messages, result.messages)
           : result.messages;
         const { steps: hydratedSteps, media: hydratedMedia } =
-          buildActivityStepsFromWorkMessages(combinedMessages, pluginNamesRef.current);
+          buildActivityStepsFromWorkMessages(combinedMessages, pluginNamesRef.current, {
+            keepUnsettledRunning: keepUnsettledRunningRef.current,
+          });
         setLoadedDetails({
           key: targetKey,
           revision: targetRevision,
@@ -868,6 +1029,7 @@ export function ActivityGroup({
         const { steps: previewSteps } = buildActivityStepsFromWorkMessages(
           filterOrphanPreviewToolResults(combinedMessages),
           pluginNamesRef.current,
+          { keepUnsettledRunning: keepUnsettledRunningRef.current },
         );
         const activeSourceKeys = new Set<string>();
         for (const s of stepsRef.current) {
@@ -1190,7 +1352,9 @@ export function ActivityGroup({
   const resolveStepDetailLoadState = (
     step: ActivityStep,
   ): { state: StepDetailLoadState; onRetry?: () => void } | undefined => {
-    if (!view.isLivePreview || !canLoadDeferred || !isDeferredWorkLineStep(step)) return undefined;
+    if ((!view.isLivePreview && !showRunningToolsPreview) || !canLoadDeferred || !isDeferredWorkLineStep(step)) {
+      return undefined;
+    }
     const hasDetail = Boolean(step.inputText || step.outputText);
     if (currentMatchedWorkLineIds.has(step.id) || hasCurrentLoadedDetails) {
       return hasDetail ? undefined : { state: 'empty' };
@@ -1215,11 +1379,46 @@ export function ActivityGroup({
     return hasDetail ? undefined : { state: 'loading' };
   };
 
+  if (runningToolsOnly) {
+    if (runningToolSteps.length === 0) return null;
+    return (
+      <div
+        ref={rootRef}
+        className="nara-activity-group is-running-tools-preview"
+        data-activity-running="false"
+        data-activity-headless="true"
+        data-running-tools-preview="true"
+      >
+        <div className="nara-activity-body" data-open="true" data-live-preview="true">
+          <div className="nara-activity-list">
+            {runningToolSteps.map((step) => {
+              const detailLoad = resolveStepDetailLoadState(step);
+              return (
+                <ActivityStepRow
+                  key={step.id}
+                  step={step}
+                  live
+                  expanded={isStepExpanded(step, expandedStepIds)}
+                  onToggle={() => toggleStep(step)}
+                  animateEnter={false}
+                  fileLinks={fileLinks}
+                  detailLoadState={detailLoad?.state}
+                  onRetryDetails={detailLoad?.onRetry}
+                />
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       ref={rootRef}
       className="nara-activity-group"
       data-activity-running={running ? 'true' : 'false'}
+      data-activity-expanded={view.effectiveExpanded ? 'true' : undefined}
       data-activity-headless={headless && running ? 'true' : undefined}
       data-activity-settled={justSettled ? 'true' : undefined}
     >
@@ -1235,6 +1434,34 @@ export function ActivityGroup({
       ) : (
         <div className={`nara-activity-header is-static ${running ? 'is-running' : ''}`}>
           {headerContent}
+        </div>
+      )}
+
+      {!bodyMounted && showRunningToolsPreview && runningToolSteps.length > 0 && (
+        <div
+          className="nara-activity-body nara-activity-running-preview"
+          data-open="true"
+          data-live-preview="true"
+          data-running-tools-preview="true"
+        >
+          <div className="nara-activity-list">
+            {runningToolSteps.map((step) => {
+              const detailLoad = resolveStepDetailLoadState(step);
+              return (
+                <ActivityStepRow
+                  key={step.id}
+                  step={step}
+                  live
+                  expanded={isStepExpanded(step, expandedStepIds)}
+                  onToggle={() => toggleStep(step)}
+                  animateEnter={false}
+                  fileLinks={fileLinks}
+                  detailLoadState={detailLoad?.state}
+                  onRetryDetails={detailLoad?.onRetry}
+                />
+              );
+            })}
+          </div>
         </div>
       )}
 

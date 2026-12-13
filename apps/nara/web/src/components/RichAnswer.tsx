@@ -468,6 +468,67 @@ function splitPlacement(style: CSSProperties): { placement: CSSProperties; appea
   return { placement: placement as CSSProperties, appearance: appearance as CSSProperties };
 }
 
+function narrowWrappedMinHeight(node: RichNode, visibleCount: number): number | undefined {
+  if (node.kind !== 'row' && node.kind !== 'grid') return undefined;
+  if (richString(node, 'layout') === 'aside') return undefined;
+  const visual = richVisualStyle(node, palette);
+  if (
+    visual.flexDirection === 'column' ||
+    visual.flexDirection === 'column-reverse' ||
+    visual.flexWrap === 'nowrap'
+  ) {
+    return undefined;
+  }
+  const height = visual.height;
+  const minHeight = visual.minHeight ?? 0;
+  const maxHeight = visual.maxHeight ?? Infinity;
+  if (
+    typeof height !== 'number' ||
+    height <= 0 ||
+    typeof minHeight !== 'number' ||
+    typeof maxHeight !== 'number' ||
+    Math.max(height, minHeight) > maxHeight
+  ) {
+    return undefined;
+  }
+  const weights = Array.isArray(node.props.weights)
+    ? node.props.weights.filter((v): v is number => typeof v === 'number' && v > 0)
+    : [];
+  const isGrid = node.kind === 'grid' || weights.length > 0;
+  const wideColumns = isGrid
+    ? Math.max(1, Math.round(weights.length || richNumber(node, 'columns', 2)))
+    : Math.max(1, visibleCount);
+  const narrowColumns = isGrid
+    ? Math.max(1, Math.round(richNumber(node, 'mobileColumns', 1)))
+    : 1;
+  const addsRows = Math.ceil(visibleCount / narrowColumns) > Math.ceil(visibleCount / wideColumns);
+  return addsRows ? Math.max(height, minHeight) : undefined;
+}
+
+function resolveRenderedVisualStyle(
+  node: RichNode,
+  content: ReactNode,
+  values: RichValues,
+): CSSProperties {
+  const base = visualStyle(node);
+  const width = typeof values.$width === 'number' ? values.$width : undefined;
+  if (width === undefined || width <= 0 || width > 600 || !isValidElement(content)) {
+    return base;
+  }
+  const props = content.props as {
+    'data-narrow-auto-height'?: string;
+    style?: Record<string, unknown>;
+  };
+  if (props['data-narrow-auto-height'] === undefined) return base;
+  const rawMin = props.style?.['--rich-narrow-min-height'];
+  if (typeof rawMin !== 'string' || !rawMin) return base;
+  return {
+    ...base,
+    height: 'auto',
+    minHeight: rawMin,
+  };
+}
+
 function withStyle(result: ReactNode, style: CSSProperties): ReactNode {
   if (!isValidElement(result) || !Object.keys(style).length) return result;
   const element = result as ReactElement<{ style?: CSSProperties }>;
@@ -559,27 +620,25 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
   const apply = (node: RichNode, values: RichValues) => richAnswerMemory.set(stateKey, richAction(node, values));
   const ready = complete && !doc.issues;
   const markdown = (text: string) => <MarkdownProse text={text} mediaContext={mediaContext} svgPreview={false} />;
-  // `values` carries a repeat item's scope; `path` keeps per-item click receipts apart.
   const render = (id: string, values: RichValues = rootValues, path = ''): ReactNode => {
     const node = nodeAt(id, values);
     if (!node || richHidden(node)) return null;
     const content = renderContent(id, values, path);
     if (node.kind === 'diagram') return content;
+    const style = resolveRenderedVisualStyle(node, content, values);
     if (node.props.expand !== true || !isValidElement(content)) {
-      return withStyle(content, visualStyle(node));
+      return withStyle(content, style);
     }
-    // The wrapper that carries the full-view button is what the parent layout sees, so how the
-    // part sits in its parent goes on the wrapper and the rest stays on the part itself.
-    const { placement, appearance } = splitPlacement(visualStyle(node));
+    const { placement, appearance } = splitPlacement(style);
     return (
       <RichExpandable
         label={richString(node, 'label')}
         style={placement}
         body={(width) => {
-          // The copy is laid out for the dialog: its own style is worked out at that width too.
           const wide = richWithWidth(values, width);
           const widened = nodeAt(id, wide) ?? node;
-          return withStyle(renderContent(id, wide, path), visualStyle(widened));
+          const widenedContent = renderContent(id, wide, path);
+          return withStyle(widenedContent, resolveRenderedVisualStyle(widened, widenedContent, wide));
         }}
       >
         {withStyle(content, appearance)}
@@ -712,18 +771,21 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
       case 'row':
       case 'grid':
       case 'group': {
-        const drawn = (node.kind === 'row' || node.kind === 'grid') && node.children.length > 1
-          ? node.children.flatMap((child) => {
-              const item = nodeAt(child, values);
-              return item && !richReadsAwaited(item, awaited) ? [item] : [];
-            })
-          : [];
-        const choices = drawn.length > 1 && drawn.every((item) =>
+        const visibleChildren =
+          node.kind === 'row' || node.kind === 'grid'
+            ? node.children.flatMap((child) => {
+                const item = nodeAt(child, values);
+                return item && !richReadsAwaited(item, awaited) ? [item] : [];
+              })
+            : [];
+        const choices = visibleChildren.length > 1 && visibleChildren.every((item) =>
           item.kind === 'button' && 'send' in item.props && !('open' in item.props || 'call' in item.props));
+        const wrappedMinHeight = narrowWrappedMinHeight(node, visibleChildren.length);
         return (
           <div
             data-rich-node={id}
             data-choice-layout={choices ? (node.props.weights || node.props.layout === 'aside' ? 'fixed' : 'flow') : undefined}
+            data-narrow-auto-height={wrappedMinHeight !== undefined ? '' : undefined}
             className={`rich-answer-layout rich-answer-${node.kind}${Array.isArray(node.props.weights) ? ' rich-answer-grid' : ''}${richString(node, 'layout') === 'aside' ? ' rich-answer-aside' : ''}`}
             style={
               {
@@ -735,6 +797,9 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
                       .join(' ')
                   : undefined,
                 '--rich-columns': Math.round(Math.max(1, richNumber(node, 'columns', 2))),
+                ...(wrappedMinHeight !== undefined
+                  ? { '--rich-narrow-min-height': `${wrappedMinHeight}px` }
+                  : {}),
               } as CSSProperties
             }
           >

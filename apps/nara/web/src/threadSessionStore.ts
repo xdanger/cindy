@@ -15,6 +15,10 @@ import {
   parseMessageTimestamp,
   removeDeletedMessages,
 } from './messageOrder';
+import {
+  sameBackgroundToolWaitStatus,
+  type BackgroundToolWaitStatus,
+} from './backgroundToolWait';
 import { settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
 import {
   normalizeThreadModelSwitchIntent,
@@ -59,6 +63,11 @@ export interface ThreadSessionModelRetry {
   progress: ModelRetryProgress;
 }
 
+export interface ThreadSessionBackgroundToolWait {
+  threadId: string;
+  status: BackgroundToolWaitStatus;
+}
+
 export interface ThreadSessionLiveGeneration {
   threadId: string;
   generation: LiveGeneration;
@@ -84,6 +93,7 @@ export interface ThreadSessionSnapshot {
   modelSwitchIntent: ThreadModelSwitchIntent | null;
   inTurn: boolean;
   modelRetry: ThreadSessionModelRetry | null;
+  backgroundToolWait: ThreadSessionBackgroundToolWait | null;
   sessionUsage: ThreadSessionUsage | null;
   awaitingTurnStart: boolean;
   loadingMessages: boolean;
@@ -263,6 +273,7 @@ export function createEmptyThreadSessionSnapshot(
     modelSwitchIntent: null,
     inTurn: false,
     modelRetry: null,
+    backgroundToolWait: null,
     sessionUsage: null,
     awaitingTurnStart: false,
     loadingMessages: false,
@@ -325,6 +336,19 @@ function sameModelRetry(
     prev.progress.recoveryAction === next.recoveryAction &&
     prev.progress.attempt === next.attempt &&
     prev.progress.maxAttempts === next.maxAttempts
+  );
+}
+
+function sameSessionBackgroundToolWait(
+  prev: ThreadSessionBackgroundToolWait | null,
+  nextThreadId: string,
+  next: BackgroundToolWaitStatus | null | undefined,
+): boolean {
+  if (!next) return prev === null;
+  return (
+    prev !== null &&
+    prev.threadId === nextThreadId &&
+    sameBackgroundToolWaitStatus(prev.status, next)
   );
 }
 
@@ -796,6 +820,15 @@ export class ThreadSessionStore {
         : snap.modelRetry
           ? { threadId: snap.threadId, progress: snap.modelRetry }
           : null;
+      const nextBackgroundToolWait = sameSessionBackgroundToolWait(
+        current.backgroundToolWait,
+        snap.threadId,
+        snap.backgroundToolWait,
+      )
+        ? current.backgroundToolWait
+        : snap.backgroundToolWait
+          ? { threadId: snap.threadId, status: snap.backgroundToolWait }
+          : null;
       const nextLiveGeneration = !snap.generation
         ? null
         : currentTelemetry?.threadId === snap.threadId &&
@@ -820,6 +853,7 @@ export class ThreadSessionStore {
         streaming: nextStreaming,
         inTurn: snap.inTurn,
         modelRetry: nextModelRetry,
+        backgroundToolWait: nextBackgroundToolWait,
         liveGeneration: nextLiveGeneration,
         sessionUsage: nextSessionUsage,
         pendingInteractions: nextPendingInteractions,
@@ -924,7 +958,10 @@ export class ThreadSessionStore {
         const running = classified === 'running';
         this.batch(() => {
           callbacks.onClearAwaitingTurnStart();
-          this.patch({ inTurn: running });
+          this.patch({
+            inTurn: running,
+            ...(!running ? { backgroundToolWait: null } : {}),
+          });
           if (!running && callbacks.markIdleOnTurnStop) {
             this.markInputProjectionTurnIdle(activeId);
           }
@@ -948,7 +985,10 @@ export class ThreadSessionStore {
             );
             const stillRunning = !push.textEvent.isFinal;
             callbacks.onClearAwaitingTurnStart();
-            this.patch({ inTurn: stillRunning });
+            this.patch({
+              inTurn: stillRunning,
+              ...(!stillRunning ? { backgroundToolWait: null } : {}),
+            });
             if (!stillRunning && callbacks.markIdleOnTurnStop) {
               this.markInputProjectionTurnIdle(activeId);
             }
@@ -976,7 +1016,7 @@ export class ThreadSessionStore {
           if (push.projection && this.applyInputProjection(activeId, push.projection)) {
             if (push.projection.turnInProgress === false) {
               callbacks.onClearAwaitingTurnStart();
-              this.patch({ inTurn: false });
+              this.patch({ inTurn: false, backgroundToolWait: null });
             }
           }
         });

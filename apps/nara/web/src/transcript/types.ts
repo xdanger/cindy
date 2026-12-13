@@ -67,6 +67,7 @@ export type TranscriptItem =
       files?: TranscriptUserFile[];
       automationOrigin?: MessageAutomationOriginInfo;
       sender?: MessageSender;
+      followUpEvent?: true;
       fallbackRoute?: FallbackDispatchRoute;
       hookSource?: TranscriptHookSource;
       ghostDirective?: TranscriptGhostDirective;
@@ -166,6 +167,7 @@ export type TranscriptItem =
       steps: ActivityStep[];
       media?: TranscriptToolMedia[];
       running: boolean;
+      hasRunningTools?: boolean;
       startedAtMs?: number;
       durationMs?: number;
       deferredWork?: {
@@ -251,6 +253,7 @@ export type FlatEvent =
       files?: TranscriptUserFile[];
       automationOrigin?: MessageAutomationOriginInfo;
       sender?: MessageSender;
+      followUpEvent?: true;
       fallbackRoute?: FallbackDispatchRoute;
       hookSource?: TranscriptHookSource;
       ghostDirective?: TranscriptGhostDirective;
@@ -368,6 +371,7 @@ export type FlatEvent =
       rawToolName?: string;
       mcpToolName?: string;
       rawInput?: unknown;
+      ephemeralLive?: true;
       timestampMs?: number;
       clock?: TimestampClock;
       localAtMs?: number;

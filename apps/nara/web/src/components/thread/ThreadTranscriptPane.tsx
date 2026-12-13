@@ -87,8 +87,9 @@ export interface ThreadTranscriptPaneProps {
     opts?: { signal?: AbortSignal; after?: string },
   ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
   workDetailsInvalidationRev?: number;
-  trailingTurnRow: 'retrying' | 'pulse' | null;
+  trailingTurnRow: 'retrying' | 'waiting' | 'pulse' | null;
   recoveryLabel: string | null;
+  waitingLabel?: string | null;
   modelQueue: ReturnType<typeof useThreadModelSwitchQueue>;
   queueEditor: ReturnType<typeof useQueuedItemEditor>;
   helpers: ReturnType<typeof useThreadTranscriptHelpers>;
@@ -142,6 +143,7 @@ function FilteredTurnFold({
   visible,
   scope,
   renderChild,
+  renderRunningChild,
   renderMedia,
 }: {
   row: WorkFoldRow;
@@ -150,6 +152,7 @@ function FilteredTurnFold({
   visible: boolean;
   scope: string;
   renderChild: (child: WorkFoldChild, liveTail: boolean, reveal?: WorkReveal) => ReactNode;
+  renderRunningChild?: (child: WorkFoldChild) => ReactNode;
   renderMedia: (media: readonly TranscriptToolMedia[], cacheScope: string) => ReactNode;
 }) {
   const cardIds = collectWorkFoldGhostCardIds(row);
@@ -175,6 +178,7 @@ function FilteredTurnFold({
       visible={visible}
       scope={scope}
       renderChild={renderChild}
+      renderRunningChild={renderRunningChild}
       renderMedia={renderMedia}
     />
   );
@@ -224,6 +228,7 @@ export function ThreadTranscriptPane({
   workDetailsInvalidationRev,
   trailingTurnRow,
   recoveryLabel,
+  waitingLabel = null,
   modelQueue,
   queueEditor,
   helpers,
@@ -264,6 +269,7 @@ export function ThreadTranscriptPane({
     inFold: boolean,
     headless = false,
     reveal?: WorkReveal,
+    runningToolsOnly = false,
   ) => {
     const clientId = item.kind === 'user' || item.kind === 'assistant' ? item.clientId : undefined;
     const copyLinkText =
@@ -287,6 +293,7 @@ export function ThreadTranscriptPane({
         hasPendingInteraction={hasPendingInteraction}
         inFold={inFold}
         headless={headless}
+        runningToolsOnly={runningToolsOnly}
         reveal={reveal}
         streaming={idx === transcriptActionMeta.growingAssistantIndex}
         showActionBar={transcriptActionMeta.showBar[idx]}
@@ -420,6 +427,9 @@ export function ThreadTranscriptPane({
   const renderWorkChild = (child: WorkFoldChild, liveTail: boolean, reveal?: WorkReveal) =>
     renderTranscriptItem(child.item, child.index, true, liveTail, reveal);
 
+  const renderRunningWorkChild = (child: WorkFoldChild) =>
+    renderTranscriptItem(child.item, child.index, true, false, undefined, true);
+
   const renderWorkMedia = (media: readonly TranscriptToolMedia[], cacheScope: string) => (
     <FilteredWorkMediaStrip
       key={cacheScope}
@@ -451,6 +461,7 @@ export function ThreadTranscriptPane({
           visible={isChatTabActive}
           scope={workScope}
           renderChild={renderWorkChild}
+          renderRunningChild={renderRunningWorkChild}
           renderMedia={renderWorkMedia}
         />
         {renderTrailingTurnCards(row.key, true)}
@@ -553,6 +564,15 @@ export function ThreadTranscriptPane({
                   >
                     <RefreshCw size={11} className="nara-turn-pulse-icon" aria-hidden="true" />
                     <span className="nara-turn-pulse-label">{recoveryLabel}</span>
+                  </div>
+                ) : trailingTurnRow === 'waiting' && waitingLabel ? (
+                  <div
+                    className="nara-turn-pulse is-waiting"
+                    role="status"
+                    title={waitingLabel}
+                  >
+                    <span className="nara-turn-pulse-dot" aria-hidden="true" />
+                    <span className="nara-turn-pulse-label">{waitingLabel}</span>
                   </div>
                 ) : (
                   trailingTurnRow === 'pulse' && (

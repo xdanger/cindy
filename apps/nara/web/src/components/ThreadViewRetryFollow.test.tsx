@@ -19,7 +19,8 @@ vi.hoisted(() => {
 });
 
 import { api } from '../api';
-import { I18nProvider } from '../i18n';
+import type { BackgroundToolWaitStatus } from '../backgroundToolWait';
+import { I18nProvider, LOCALE_STORAGE_KEY, loadLocaleCatalog } from '../i18n';
 import type { ModelRetryProgress } from '../modelRetry';
 import { EMPTY_STREAMING } from '../streamingReconcile';
 import type { UnifiedThread } from '../types';
@@ -136,10 +137,19 @@ describe('ThreadView retry row follow', () => {
   const thread = makeThread();
   const retrying: ModelRetryProgress = { recoveryAction: 'retry', attempt: 2, maxAttempts: 5 };
 
-  function renderView(modelRetry: ModelRetryProgress | null) {
+  function renderView(
+    modelRetry: ModelRetryProgress | null,
+    opts?: {
+      backgroundToolWait?: BackgroundToolWaitStatus | null;
+      inTurn?: boolean;
+      locale?: 'en' | 'zh-CN';
+    },
+  ) {
+    const locale = opts?.locale ?? 'en';
+    localStorage.setItem(LOCALE_STORAGE_KEY, locale);
     act(() => {
       root.render(
-        <I18nProvider initialLocale="en">
+        <I18nProvider key={locale}>
           <ThreadView
             accountScope="user-1"
             featureTabs={[]}
@@ -149,8 +159,9 @@ describe('ThreadView retry row follow', () => {
             streaming={streaming}
             pendingInteractions={NO_INTERACTIONS}
             inputProjection={null}
-            inTurn
+            inTurn={opts?.inTurn ?? true}
             modelRetry={modelRetry}
+            backgroundToolWait={opts?.backgroundToolWait ?? null}
             loadingMessages={false}
             shortcuts={SHORTCUTS}
             onSelectTab={noop}
@@ -197,5 +208,30 @@ describe('ThreadView retry row follow', () => {
     renderView(retrying);
     expect(container.querySelector('.nara-turn-pulse.is-retrying')).not.toBeNull();
     expect(el.scrollTop).toBe(120);
+  });
+
+  it('renders localized waiting status when waiting for background tools during an active turn', async () => {
+    renderView(null, { backgroundToolWait: { count: 1, tool: 'Bash' } });
+    const enSingle = container.querySelector('.nara-turn-pulse.is-waiting');
+    expect(enSingle?.textContent).toBe('Waiting for background tool: Bash');
+
+    renderView(null, { backgroundToolWait: { count: 2, tool: 'Bash' } });
+    expect(container.querySelector('.nara-turn-pulse.is-waiting')?.textContent).toBe(
+      'Waiting for 2 background tools: Bash',
+    );
+
+    renderView(null, { backgroundToolWait: { count: 1, tool: null } });
+    expect(container.querySelector('.nara-turn-pulse.is-waiting')?.textContent).toBe(
+      'Waiting for background tool…',
+    );
+
+    await loadLocaleCatalog('zh-CN');
+    renderView(null, { backgroundToolWait: { count: 1, tool: 'Bash' }, locale: 'zh-CN' });
+    expect(container.querySelector('.nara-turn-pulse.is-waiting')?.textContent).toBe(
+      '等待后台工具：Bash',
+    );
+
+    renderView(null, { backgroundToolWait: { count: 1, tool: 'Bash' }, inTurn: false });
+    expect(container.querySelector('.nara-turn-pulse.is-waiting')).toBeNull();
   });
 });

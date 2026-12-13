@@ -9,6 +9,9 @@ function block(nodes: readonly DemoNode[]): string {
 }
 
 const overview: DemoNode[] = [
+  { id: 'budget-header', kind: 'row', props: { style: { height: 56 } } },
+  { id: 'budget-title', kind: 'text', parent: 'budget-header', props: { text: '汴水夜战渲染专项 · 季度性能与美术资源预算核对' } },
+  { id: 'budget-amount', kind: 'text', parent: 'budget-header', props: { text: '$12,480.00' } },
   { id: 'stats', kind: 'row' },
   { id: 'fps', kind: 'stat', parent: 'stats', props: { label: '单帧耗时', value: 3.99, suffix: ' ms' } },
   { id: 'calls', kind: 'stat', parent: 'stats', props: { label: 'Draw Calls', value: 172 } },

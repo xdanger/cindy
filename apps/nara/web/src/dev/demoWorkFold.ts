@@ -126,6 +126,18 @@ function phaseMessages(
 export function buildDemoWorkFoldMessages(now: number): RawMessage[] {
   const startedAt = now - 34 * 60 * 1000;
   const { messages, endedAtMs } = phaseMessages(FINISHED_PHASES, 'm-wf', startedAt, startedAt + 28.5 * 60 * 1000);
+  const autoStart = Math.round(endedAtMs) + 45_000;
+  const autoPhases: Phase[] = [
+    {
+      say: '拉取 PR #129 最新状态与 CI 结果。',
+      tools: [bash('gh pr checks 129', 'nara-ci pass'), read('apps/nara/web/src/components/MessageActionBar.tsx')],
+    },
+    {
+      say: '核对视频结算状态展示与窄屏布局。',
+      tools: [bash('pnpm --filter @cindy/nara typecheck', 'ok')],
+    },
+  ];
+  const autoWork = phaseMessages(autoPhases, 'm-wf-auto', autoStart, autoStart + 42_000);
   return [
     {
       id: 'm-wf-user',
@@ -149,12 +161,55 @@ export function buildDemoWorkFoldMessages(now: number): RawMessage[] {
           cacheReadTokens: 326_000,
           cacheCreateTokens: 55_400,
           totalTokens: 412_000,
+          videoSettlements: [
+            {
+              model: 'veo-3.1',
+              currency: 'USD',
+              state: 'complete',
+              chargedAmount: '0.42',
+            },
+          ],
         },
         turnCost: {
           amount: 1.84,
           currency: 'USD',
           kind: 'value-estimate',
           approximate: true,
+        },
+      },
+    },
+    {
+      id: 'm-wf-auto-trigger',
+      clientId: 'm-wf-auto-trigger',
+      role: 'user',
+      content: '巡检 PR #129 的检查状态与结算展示，若全部通过则汇报摘要。',
+      createdAt: autoStart,
+      agentMeta: {
+        origin: {
+          kind: 'scheduler',
+          scheduleId: 'sch-morning-pr',
+          scheduleName: 'Morning PR & UI audit',
+          runId: 'run-wf-1',
+        },
+      },
+    },
+    ...autoWork.messages,
+    {
+      id: 'm-wf-auto-answer',
+      clientId: 'm-wf-auto-answer',
+      role: 'assistant',
+      content: 'PR #129 各项检查均已通过，可直接合入。',
+      createdAt: Math.round(autoWork.endedAtMs) + 3_000,
+      agentMeta: {
+        turnCompleted: true,
+        turnUsageDetails: {
+          videoSettlements: [
+            {
+              model: 'kling-2.1',
+              currency: 'USD',
+              state: 'pending',
+            },
+          ],
         },
       },
     },

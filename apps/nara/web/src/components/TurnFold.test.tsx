@@ -313,4 +313,204 @@ describe('TurnFold', () => {
     renderGroup(false);
     expect(container.querySelector('.nara-activity-header')).not.toBeNull();
   });
+
+  it('marks TurnFold with data-work-row and surfaces unsettled running background tools outside a collapsed fold', () => {
+    const fold = foldOf(
+      [request, say('a', 5), ...tool('t1', 10, true), say('b', 20), ...tool('t2', 25), say('reply', 30)],
+      true,
+    );
+    expect(fold.openTail).toBe(0);
+    expect(fold.hasRunningTools).toBe(true);
+
+    render(fold, false);
+    expect(container.querySelector('.nara-fold')?.hasAttribute('data-work-row')).toBe(true);
+    expect(container.querySelector('.nara-fold')?.getAttribute('data-work-expanded')).toBeNull();
+    const preview = container.querySelector('.nara-fold-running-tools [data-running-tools-preview="true"]');
+    expect(preview).not.toBeNull();
+    expect(preview?.textContent).toContain('run t1');
+    expect(shownChildren()).toEqual([]);
+
+    render(fold, true);
+    expect(container.querySelector('.nara-fold')?.getAttribute('data-work-expanded')).toBe('true');
+    expect(container.querySelector('.nara-fold-running-tools')).toBeNull();
+    expect(shownChildren()).toEqual(['a', 'act-t1-use', 'b', 'act-t2-use']);
+  });
+
+  it('hydrates deferred running-tools preview when hasRunningTools is set without inline lines and clears stale running state on settle', async () => {
+    const onLoad = vi.fn(async () => ({ messages: tool('bg1', 10, true), complete: false }));
+    const summaryRunning = {
+      key: 'h-bg',
+      firstMessageId: 'bg1-use',
+      lastMessageId: 'bg1-use',
+      startedAtMs: T0,
+      endedAtMs: T0 + 1000,
+      isStreaming: false,
+      hasRunningTools: true,
+      lines: [],
+      messageCount: 1,
+      toolCount: 1,
+      revision: 'r1',
+    };
+    const renderActivity = (running: boolean, hasRunningTools: boolean, summary: typeof summaryRunning) =>
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <ActivityGroup
+              steps={[]}
+              running={running}
+              hasRunningTools={hasRunningTools}
+              deferredWork={{ key: 'h-bg', summary }}
+              onLoadWorkDetails={onLoad}
+            />
+          </I18nProvider>,
+        );
+      });
+
+    renderActivity(false, true, summaryRunning);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(onLoad).toHaveBeenCalledTimes(1);
+    const preview = container.querySelector('[data-running-tools-preview="true"]');
+    expect(preview).not.toBeNull();
+    expect(preview?.querySelector('[data-step-state="running"]')).not.toBeNull();
+    expect(preview?.textContent).toContain('run bg1');
+
+    renderActivity(false, false, { ...summaryRunning, hasRunningTools: false, revision: 'r2' });
+    expect(container.querySelector('[data-running-tools-preview="true"]')).toBeNull();
+
+    const headerBtn = container.querySelector<HTMLButtonElement>('.nara-activity-header')!;
+    act(() => headerBtn.click());
+    expect(container.querySelectorAll('[data-step-state="running"]')).toHaveLength(0);
+  });
+
+  it('reconciles expanded folded work details against authoritative running lines so tools settled outside the detail range stay done', async () => {
+    const onLoad = vi.fn(async () => ({
+      messages: [
+        {
+          id: 'bg-a-use',
+          clientId: 'bg-a',
+          toolUseId: 'bg-a',
+          role: 'tool_use',
+          content: { toolName: 'Bash', input: { command: 'run completed-later' } },
+          createdAt: T0 + 1_000,
+        },
+        {
+          id: 'bg-b-use',
+          clientId: 'bg-b',
+          toolUseId: 'bg-b',
+          role: 'tool_use',
+          content: { toolName: 'Bash', input: { command: 'run still-active' } },
+          createdAt: T0 + 2_000,
+        },
+      ] as RawMessage[],
+      complete: true,
+    }));
+    const summary = {
+      key: 'h-reconcile',
+      firstMessageId: 'bg-a-use',
+      lastMessageId: 'bg-b-use',
+      startedAtMs: T0,
+      endedAtMs: T0 + 3_000,
+      isStreaming: false,
+      hasRunningTools: true,
+      lines: [
+        {
+          kind: 'tool' as const,
+          key: 'bg-b',
+          toolName: 'Bash',
+          status: 'running' as const,
+          descriptor: { kind: 'command' as const, toolName: 'Bash', command: 'run still-active' },
+        },
+      ],
+      messageCount: 2,
+      toolCount: 2,
+      revision: 'r1',
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ActivityGroup
+            steps={[]}
+            running={false}
+            hasRunningTools
+            deferredWork={{ key: 'h-reconcile', summary }}
+            onLoadWorkDetails={onLoad}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const headerBtn = container.querySelector<HTMLButtonElement>('.nara-activity-header')!;
+    act(() => headerBtn.click());
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const items = [...container.querySelectorAll<HTMLElement>('.nara-activity-item')];
+    expect(items).toHaveLength(2);
+    expect(items[0]?.getAttribute('data-step-state')).toBe('pending');
+    expect(items[1]?.getAttribute('data-step-state')).toBe('running');
+  });
+
+  it('keeps earlier concurrent unresolved tools running when folded host running lines hit the preview limit', async () => {
+    const mkTool = (id: string, sec: number): RawMessage => ({
+      id: `${id}-use`,
+      clientId: id,
+      toolUseId: id,
+      role: 'tool_use',
+      content: { toolName: 'Bash', input: { command: `run ${id}` } },
+      createdAt: T0 + sec * 1_000,
+    });
+    const mkLine = (key: string) => ({
+      kind: 'tool' as const,
+      key,
+      toolName: 'Bash',
+      status: 'running' as const,
+      descriptor: { kind: 'command' as const, toolName: 'Bash', command: `run ${key}` },
+    });
+    const onLoad = vi.fn(async () => ({
+      messages: [mkTool('bg-1', 1), mkTool('bg-2', 2), mkTool('bg-3', 3), mkTool('bg-4', 4)],
+      complete: true,
+    }));
+    const summary = {
+      key: 'h-trunc',
+      firstMessageId: 'bg-1-use',
+      lastMessageId: 'bg-4-use',
+      startedAtMs: T0,
+      endedAtMs: T0 + 5_000,
+      isStreaming: false,
+      hasRunningTools: true,
+      lines: [mkLine('bg-2'), mkLine('bg-3'), mkLine('bg-4')],
+      messageCount: 4,
+      toolCount: 4,
+      revision: 'r-trunc',
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ActivityGroup
+            steps={[]}
+            running={false}
+            hasRunningTools
+            deferredWork={{ key: 'h-trunc', summary }}
+            onLoadWorkDetails={onLoad}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const headerBtn = container.querySelector<HTMLButtonElement>('.nara-activity-header')!;
+    act(() => headerBtn.click());
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const states = [...container.querySelectorAll<HTMLElement>('.nara-activity-item')].map((el) =>
+      el.getAttribute('data-step-state'),
+    );
+    expect(states).toEqual(['running', 'running', 'running', 'running']);
+  });
 });

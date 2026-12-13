@@ -44,6 +44,11 @@ import {
   type ModelRetryProgress,
 } from '../modelRetry';
 import { applyLiveGenerationStatus, type LiveGeneration } from '../liveGeneration';
+import {
+  parseBackgroundToolWaitStatus,
+  sameBackgroundToolWaitStatus,
+  type BackgroundToolWaitStatus,
+} from '../backgroundToolWait';
 import type {
   PendingInteractionEntry,
   ThreadInputProjection,
@@ -82,6 +87,7 @@ export interface ThreadLiveSnapshot {
   pendingInteractions: PendingInteractionEntry[];
   inputProjection: ThreadInputProjection | null;
   modelRetry?: ModelRetryProgress | null;
+  backgroundToolWait?: BackgroundToolWaitStatus | null;
   generation?: LiveGeneration | null;
   sessionUsage?: ThreadSessionUsageSnapshot;
   turnSettled?: boolean;
@@ -533,6 +539,7 @@ function cloneSnapshotWithStreaming(
     pendingInteractions: entry.pendingInteractions.map((p) => ({ ...p })),
     inputProjection: entry.inputProjection ? cloneProjection(entry.inputProjection) : null,
     modelRetry: entry.modelRetry ? { ...entry.modelRetry } : null,
+    backgroundToolWait: entry.backgroundToolWait ? { ...entry.backgroundToolWait } : null,
     ...(entry.generation ? { generation: entry.generation } : {}),
     ...(entry.sessionUsage ? { sessionUsage: cloneSessionUsage(entry.sessionUsage) } : {}),
     ...(entry.turnSettled ? { turnSettled: true } : {}),
@@ -697,6 +704,7 @@ export class ThreadLiveStateStore {
     entry.inTurn = false;
     entry.streaming = EMPTY_STREAMING;
     entry.modelRetry = null;
+    entry.backgroundToolWait = null;
     entry.generation = null;
     entry.turnSettled = true;
     if (entry.sessionUsage?.compacting) {
@@ -763,6 +771,9 @@ export class ThreadLiveStateStore {
       cloned.streaming = existing.streaming;
       cloned.generation = existing.generation ?? null;
       cloned.modelRetry = existing.modelRetry ? { ...existing.modelRetry } : null;
+      cloned.backgroundToolWait = existing.backgroundToolWait
+        ? { ...existing.backgroundToolWait }
+        : null;
       cloned.turnSettled = false;
       return;
     }
@@ -813,7 +824,8 @@ export class ThreadLiveStateStore {
   }
 
   private resetForNewHostTurn(entry: ThreadLiveSnapshot, hostTurn: HostTurnObservation): boolean {
-    const hadState = Boolean(entry.generation) || Boolean(entry.modelRetry);
+    const hadState =
+      Boolean(entry.generation) || Boolean(entry.modelRetry) || Boolean(entry.backgroundToolWait);
     if (hostTurn === 'next' && entry.generation?.startedAt !== undefined) {
       this.preservedStartTimes.set(entry.threadId, entry.generation.startedAt);
     } else if (hostTurn === 'replaced') {
@@ -824,6 +836,7 @@ export class ThreadLiveStateStore {
     }
     entry.generation = null;
     entry.modelRetry = null;
+    entry.backgroundToolWait = null;
     entry.turnSettled = false;
     return hadState;
   }
@@ -845,6 +858,7 @@ export class ThreadLiveStateStore {
         pendingInteractions: [],
         inputProjection: null,
         modelRetry: null,
+        backgroundToolWait: null,
         ...(hostTurn ? { hostTurn } : {}),
         updatedAt: Date.now(),
       };
@@ -1127,6 +1141,7 @@ export class ThreadLiveStateStore {
     entry.inTurn = nextInTurn;
     if (!nextInTurn) {
       entry.modelRetry = null;
+      entry.backgroundToolWait = null;
       entry.generation = null;
       this.preservedStartTimes.delete(threadId);
     } else if (!hasNewerLiveEvents) {
@@ -1197,6 +1212,7 @@ export class ThreadLiveStateStore {
     } else if (projection.turnInProgress === false) {
       entry.inTurn = false;
       entry.modelRetry = null;
+      entry.backgroundToolWait = null;
       entry.generation = null;
       entry.turnSettled = true;
       this.clearTurnTrackingGuards(threadId);
@@ -1368,6 +1384,7 @@ export class ThreadLiveStateStore {
           );
           if (!isBackgroundMakerEvent(ev)) {
             entry.inTurn = true;
+            entry.backgroundToolWait = null;
             this.bumpTurnVersion(threadId);
           }
         } else if (
@@ -1385,6 +1402,7 @@ export class ThreadLiveStateStore {
           );
           if (!isBackgroundMakerEvent(ev)) {
             entry.inTurn = true;
+            entry.backgroundToolWait = null;
             this.bumpTurnVersion(threadId);
           }
         } else if (ev.type === 'tool_use') {
@@ -1413,10 +1431,13 @@ export class ThreadLiveStateStore {
           );
           if (!isBackgroundMakerEvent(ev)) {
             entry.inTurn = true;
+            entry.backgroundToolWait = null;
             this.bumpTurnVersion(threadId);
           }
         } else if (ev.type === 'status') {
           let usageUpdated = false;
+          let waitStatusUpdated = false;
+          const rawStatusText = typeof ev.data?.status === 'string' ? ev.data.status : null;
           if (!isBackgroundMakerEvent(ev)) {
             const rawCtxTokens = readNonNegativeInt(ev.data?.contextTokens);
             const ctxWindow = readPositiveInt(ev.data?.contextWindow);
@@ -1474,6 +1495,9 @@ export class ThreadLiveStateStore {
                 preservedStartedAt !== undefined && !entry.generation
                   ? { ...nextGeneration, startedAt: preservedStartedAt }
                   : nextGeneration;
+              if (rawStatusText !== null) {
+                entry.backgroundToolWait = parseBackgroundToolWaitStatus(rawStatusText);
+              }
               entry.inTurn = true;
               this.bumpTurnVersion(threadId);
             } else if (settlesMakerTurn(ev)) {
@@ -1483,10 +1507,19 @@ export class ThreadLiveStateStore {
               entry.updatedAt = Date.now();
               return cloneSnapshot(entry);
             }
-          } else if (!retryRecovered && !hostTurnReset) {
-            if (!usageUpdated) return null;
-            entry.updatedAt = Date.now();
-            return cloneSnapshot(entry);
+          } else {
+            if (!isBackgroundMakerEvent(ev) && entry.inTurn && rawStatusText !== null) {
+              const nextWait = parseBackgroundToolWaitStatus(rawStatusText);
+              if (!sameBackgroundToolWaitStatus(entry.backgroundToolWait, nextWait)) {
+                entry.backgroundToolWait = nextWait;
+                waitStatusUpdated = true;
+              }
+            }
+            if (!retryRecovered && !hostTurnReset && !waitStatusUpdated) {
+              if (!usageUpdated) return null;
+              entry.updatedAt = Date.now();
+              return cloneSnapshot(entry);
+            }
           }
         } else if (ev.type === 'compact_boundary') {
           const postTokens = readNonNegativeInt(ev.data?.postTokens);
@@ -1561,7 +1594,10 @@ export class ThreadLiveStateStore {
               entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
             }
           }
-          if (!stillRunning || showsNewOutput) entry.modelRetry = null;
+          if (!stillRunning || showsNewOutput) {
+            entry.modelRetry = null;
+            entry.backgroundToolWait = null;
+          }
         } else if (push.resyncRequired) {
           entry.streaming = EMPTY_STREAMING;
         } else {
@@ -1618,6 +1654,7 @@ export class ThreadLiveStateStore {
         this.bumpTurnVersion(push.threadId);
         if (!push.running) {
           entry.modelRetry = null;
+          entry.backgroundToolWait = null;
           entry.generation = null;
           entry.turnSettled = true;
           if (entry.sessionUsage?.compacting) {

@@ -698,6 +698,13 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
         createdAt: now - 100_000,
       },
       {
+        id: 'm-stream-plan-result',
+        toolUseId: 'demo-call-plan',
+        role: 'tool_result',
+        content: 'Plan updated.',
+        createdAt: now - 99_500,
+      },
+      {
         id: 'm-stream-4',
         toolUseId: 'demo-call-1',
         role: 'tool_use',

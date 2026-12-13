@@ -582,4 +582,46 @@ describe('work phases', () => {
     expect(buildWorkBeats(later.children, 40).map(drawn)).toEqual(['0', '022e424']);
     expect(summarizeWorkPhases(later.children)[1]).toMatchObject({ failed: 1, running: true, files: ['l3.ts', 'l5.ts'] });
   });
+
+  it('flags hasRunningTools on a collapsed work fold when an unsettled background tool precedes trailing prose during an active turn', () => {
+    const activeRows = rowsOf(
+      [
+        user('u1', 0),
+        say('a', 5),
+        ...tool('t1', 10, { open: true }),
+        say('b', 20),
+        ...tool('t2', 25),
+        say('reply', 30),
+      ],
+      true,
+    );
+    expect(shape(activeRows)).toEqual(['user:u1', 'work[a act-t1-use b act-t2-use] tail=0 *', 'assistant:reply']);
+    expect(folds(activeRows)[0]?.hasRunningTools).toBe(true);
+
+    const settledRows = rowsOf(
+      [
+        user('u1', 0),
+        say('a', 5),
+        ...tool('t1', 10, { open: true }),
+        say('b', 20),
+        ...tool('t2', 25),
+        say('reply', 30),
+      ],
+      false,
+    );
+    expect(folds(settledRows)[0]?.hasRunningTools).toBeUndefined();
+
+    const completedRows = rowsOf(
+      [
+        user('u1', 0),
+        say('a', 5),
+        ...tool('t1', 10),
+        say('b', 20),
+        ...tool('t2', 25),
+        say('reply', 30),
+      ],
+      true,
+    );
+    expect(folds(completedRows)[0]?.hasRunningTools).toBeUndefined();
+  });
 });

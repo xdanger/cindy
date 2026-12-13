@@ -318,6 +318,23 @@
   background: var(--nara-fg);
 }
 
+.nara-activity-item[data-step-state='running'] .nara-activity-node {
+  background: var(--activity-beam);
+  animation: nara-activity-node-breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes nara-activity-node-breathe {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
 .nara-activity-item[data-step-state='error'] .nara-activity-node {
   background: var(--nara-red);
 }
@@ -1037,6 +1054,15 @@ button.nara-activity-file:disabled .nara-activity-file-name {
 
 .nara-fold > .nara-tool-media {
   margin-top: var(--fold-gap);
+}
+
+.nara-fold-running-tools {
+  margin-top: 2px;
+  min-width: 0;
+}
+
+.nara-activity-running-preview {
+  margin-top: 2px;
 }
 
 @media (forced-colors: active) {

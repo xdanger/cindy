@@ -1402,6 +1402,42 @@ describe('InteractionCard and transcript history cards', () => {
     expect(container.textContent).toContain('Step two?');
   });
 
+  it('renders image-only answered TranscriptAskUserCard as Answered without an Unanswered badge', () => {
+    const singleClassification = classifyAskUserCard({
+      status: 'answered',
+      questions: [{ id: 'q1', question: 'Share a screenshot?' }],
+      answers: {},
+    });
+    renderNode(
+      <TranscriptAskUserCard
+        classification={singleClassification}
+        attachments={<div className="mock-image-attachment">shot.png</div>}
+      />,
+    );
+    expect(container.querySelector('.nara-tcard-status')?.textContent).toBe('Answered');
+    expect(container.querySelector('.nara-tcard-status')?.classList.contains('is-positive')).toBe(true);
+    expect(container.textContent).not.toContain('Unanswered');
+    expect(container.querySelector('.mock-image-attachment')?.textContent).toBe('shot.png');
+
+    const multiClassification = classifyAskUserCard({
+      status: 'answered',
+      questions: [
+        { id: 'q1', question: 'Mode?' },
+        { id: 'q2', question: 'Reference image?' },
+      ],
+      answers: { q1: 'Dark' },
+    });
+    renderNode(
+      <TranscriptAskUserCard
+        classification={multiClassification}
+        attachments={<div className="mock-image-attachment">ref.png</div>}
+      />,
+    );
+    expect(container.querySelector('.nara-tcard-status')?.textContent).toBe('Answered');
+    expect(container.textContent).toContain('Dark');
+    expect(container.textContent).not.toContain('Unanswered');
+  });
+
   it('updates same-requestId plugin_setup revisions in ThreadLiveStateStore instead of keeping revision 1', () => {
     const store = new ThreadLiveStateStore();
     store.applyRemotePush('dev-1', 'maker:interaction-request', {

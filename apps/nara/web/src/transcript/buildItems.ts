@@ -38,7 +38,13 @@ import {
   isCodingOrShellTool,
 } from './media';
 import { extractToolResultGhostCards, resolveGhostCardPluginMeta } from './ghostCards';
-import { aggregateRoundTurnUsage, extractTurnUsage, isUserTurnBoundaryMessage } from './turnUsage';
+import {
+  aggregateRoundTurnUsage,
+  extractFallbackVideoSettlementUsage,
+  extractTurnUsage,
+  isUserTurnBoundaryMessage,
+  normalizeVideoSettlementDisplays,
+} from './turnUsage';
 import type {
   ActivityStep,
   BuildTranscriptOptions,
@@ -64,6 +70,7 @@ interface PendingActivityGroup {
   mediaKeys: Set<string>;
   emittedItem?: Extract<TranscriptItem, { kind: 'activity' }>;
   running: boolean;
+  hasRunningTools?: boolean;
   host: ClockRange;
   local: ClockRange;
   fallbackDurationMs?: number;
@@ -98,10 +105,13 @@ interface ActivityGroupBuilderState {
   turnGhostCards: Extract<TranscriptItem, { kind: 'ghost_card' }>[];
   pendingTurnEndCards: Extract<TranscriptItem, { kind: 'ghost_card' }>[];
   unsettledInlineGroups: PendingActivityGroup[];
+  unsettledProseGroups: PendingActivityGroup[];
+  ephemeralSteps: WeakSet<ActivityStep>;
 }
 
 interface FlushGroupOptions {
   settle?: boolean;
+  keepUnresolvedTools?: boolean;
   closingTimestampMs?: number;
   closingClock?: TimestampClock;
 }
@@ -132,7 +142,23 @@ function flattenPersistedMessages(
       roundUsageSegments.push(rawMsgUsage);
       if (hasUserTurnBoundary && roundUsageSegments.length > 1) {
         effectiveMsgUsage = aggregateRoundTurnUsage(roundUsageSegments, rawMsgUsage);
+      } else if (
+        roundUsageSegments.length > 1 &&
+        !normalizeVideoSettlementDisplays(rawMsgUsage.rawDetails?.videoSettlements)
+      ) {
+        const fallback = extractFallbackVideoSettlementUsage(roundUsageSegments);
+        if (fallback?.rawDetails?.videoSettlements) {
+          effectiveMsgUsage = {
+            ...rawMsgUsage,
+            rawDetails: {
+              ...(rawMsgUsage.rawDetails ?? {}),
+              videoSettlements: fallback.rawDetails.videoSettlements,
+            },
+          };
+        }
       }
+    } else if (msg.role === 'assistant' && roundUsageSegments.length > 0) {
+      effectiveMsgUsage = extractFallbackVideoSettlementUsage(roundUsageSegments);
     }
     const pairedReplyRequestId = pairedReplies.has(msg) ? answeredAsyncQuestionRequestId(msg.clientId) : null;
     let events: FlatEvent[];
@@ -234,17 +260,63 @@ function recordGroupTimestamp(
   recordClockTimestamp(clock === 'local' ? group.local : group.host, ts, isEnd);
 }
 
-function settleGroup(group: PendingActivityGroup, closingTimestampMs?: number, closingClock?: TimestampClock): void {
+function groupHasUnresolvedTool(
+  group: PendingActivityGroup,
+  ephemeralSteps: WeakSet<ActivityStep>,
+): boolean {
+  if (
+    group.steps.some(
+      (step) =>
+        step.category !== 'thinking' &&
+        !ephemeralSteps.has(step) &&
+        (step.running === true || step.outputText === undefined),
+    )
+  ) {
+    return true;
+  }
+  return Boolean(group.deferredWork?.summary.hasRunningTools && group.steps.length === 0);
+}
+
+function settleGroup(
+  group: PendingActivityGroup,
+  closingTimestampMs?: number,
+  closingClock?: TimestampClock,
+  keepUnresolvedTools = false,
+  ephemeralSteps?: WeakSet<ActivityStep>,
+): void {
   group.running = false;
+  let hasRunningTools = false;
   for (const step of group.steps) {
-    if (step.running) {
-      step.running = false;
-      if (step.category === 'thinking' && step.verbKey === 'thinking') {
-        step.verb = 'Thought';
-        step.verbKey = 'thought';
+    if (step.category === 'thinking') {
+      if (step.running) {
+        step.running = false;
+        if (step.verbKey === 'thinking') {
+          step.verb = 'Thought';
+          step.verbKey = 'thought';
+        }
       }
+      continue;
+    }
+    if (
+      keepUnresolvedTools &&
+      !ephemeralSteps?.has(step) &&
+      (step.running === true || step.outputText === undefined)
+    ) {
+      step.running = true;
+      hasRunningTools = true;
+    } else if (step.running) {
+      step.running = false;
     }
   }
+  if (
+    !hasRunningTools &&
+    keepUnresolvedTools &&
+    group.deferredWork?.summary.hasRunningTools &&
+    group.steps.length === 0
+  ) {
+    hasRunningTools = true;
+  }
+  group.hasRunningTools = hasRunningTools;
   if (closingTimestampMs !== undefined) {
     const closingRange = closingClock === 'local' ? group.local : group.host;
     if (closingRange.start !== undefined && closingTimestampMs >= closingRange.start) {
@@ -275,7 +347,13 @@ function flushGroup(state: ActivityGroupBuilderState, opts?: FlushGroupOptions):
   const group = state.currentGroup;
   if (group && (group.steps.length > 0 || group.deferredWork)) {
     if (opts?.settle) {
-      settleGroup(group, opts.closingTimestampMs, opts.closingClock);
+      settleGroup(
+        group,
+        opts.closingTimestampMs,
+        opts.closingClock,
+        Boolean(opts.keepUnresolvedTools),
+        state.ephemeralSteps,
+      );
     }
     const durationMs = resolveGroupDurationMs(group);
     const startedAtMs = group.running ? group.local.start : (group.host.start ?? group.local.start);
@@ -285,12 +363,16 @@ function flushGroup(state: ActivityGroupBuilderState, opts?: FlushGroupOptions):
       steps: group.steps,
       ...(group.media.length > 0 ? { media: group.media } : {}),
       running: group.running,
+      ...(group.hasRunningTools ? { hasRunningTools: true } : {}),
       ...(startedAtMs !== undefined ? { startedAtMs } : {}),
       ...(durationMs !== undefined ? { durationMs } : {}),
       ...(group.deferredWork ? { deferredWork: group.deferredWork } : {}),
     };
     group.emittedItem = activityItem;
     state.items.push(activityItem);
+    if (group.hasRunningTools && !group.running) {
+      state.unsettledProseGroups.push(group);
+    }
   }
   state.currentGroup = null;
 }
@@ -298,8 +380,14 @@ function flushGroup(state: ActivityGroupBuilderState, opts?: FlushGroupOptions):
 function closeGroupAtEvent(
   state: ActivityGroupBuilderState,
   ev: { timestampMs?: number; clock?: TimestampClock },
+  keepUnresolvedTools = false,
 ): void {
-  flushGroup(state, { settle: true, closingTimestampMs: ev.timestampMs, closingClock: ev.clock });
+  flushGroup(state, {
+    settle: true,
+    keepUnresolvedTools,
+    closingTimestampMs: ev.timestampMs,
+    closingClock: ev.clock,
+  });
   state.lastToolStep = null;
 }
 
@@ -338,11 +426,15 @@ function handleHistoryWorkEvent(
   ev: Extract<FlatEvent, { kind: 'history_work' }>,
 ): void {
   if (state.currentGroup && (state.currentGroup.deferredWork || state.currentGroup.steps.length > 0)) {
-    flushGroup(state, { settle: true });
+    flushGroup(state, { settle: true, keepUnresolvedTools: state.inTurn });
     state.lastToolStep = null;
   }
   const isRunningWork = Boolean(ev.summary.isStreaming && state.inTurn);
+  const isFoldedRunningWork = Boolean(!isRunningWork && ev.summary.hasRunningTools && state.inTurn);
   const group = ensureGroup(state, ev.workKey, isRunningWork);
+  if (isFoldedRunningWork) {
+    group.hasRunningTools = true;
+  }
   const workPluginNames = state.pluginNamesByWork.get(ev.workKey) ?? state.pluginNames;
   group.deferredWork = {
     key: ev.workKey,
@@ -362,6 +454,22 @@ function handleHistoryWorkEvent(
     group.steps.push(
       ...historyWorkLinesToActivitySteps(ev.summary.lines, ev.workKey, workPluginNames, ev.summary.pluginCalls),
     );
+  } else if (isFoldedRunningWork) {
+    const runningLines =
+      ev.summary.lines && ev.summary.lines.length > 0
+        ? ev.summary.lines
+        : ev.summary.preview?.lines;
+    if (runningLines && runningLines.length > 0) {
+      const converted = historyWorkLinesToActivitySteps(
+        runningLines,
+        ev.workKey,
+        workPluginNames,
+        ev.summary.pluginCalls,
+      ).filter((step) => step.running === true && step.category !== 'thinking');
+      if (converted.length > 0) {
+        group.steps.push(...converted);
+      }
+    }
   }
 }
 
@@ -369,7 +477,8 @@ function handleRouteDividerEvent(
   state: ActivityGroupBuilderState,
   ev: Extract<FlatEvent, { kind: 'route_divider' }>,
 ): void {
-  closeGroupAtEvent(state, ev);
+  closeGroupAtEvent(state, ev, state.inTurn);
+  demoteUnsettledInlineGroupsForProse(state, state.inTurn);
   const previous = state.items[state.items.length - 1];
   const collapsedClientIds: string[] = [];
   if (previous?.kind === 'route_divider' && isRepeatedIdleGap(previous.divider, ev.divider)) {
@@ -430,6 +539,9 @@ function handleToolUseEvent(
   if (ev.localAtMs !== undefined) {
     recordGroupTimestamp(group, ev.localAtMs, 'local');
   }
+  if (ev.ephemeralLive) {
+    state.ephemeralSteps.add(ev.step);
+  }
   group.steps.push(ev.step);
   const entry: TrackedToolStep = {
     step: ev.step,
@@ -483,6 +595,7 @@ function appendOrphanToolResult(
 
 function flushPendingTurnEndCards(state: ActivityGroupBuilderState): void {
   settleUnsettledInlineGroups(state, false);
+  settleUnsettledProseGroups(state, false);
   if (state.pendingTurnEndCards.length > 0) {
     for (const card of state.pendingTurnEndCards) {
       state.items.push(card);
@@ -490,6 +603,66 @@ function flushPendingTurnEndCards(state: ActivityGroupBuilderState): void {
     state.pendingTurnEndCards = [];
   }
   state.turnGhostCards = [];
+}
+
+function settleUnsettledProseGroups(
+  state: ActivityGroupBuilderState,
+  keepRunning: boolean,
+): void {
+  if (state.unsettledProseGroups.length === 0) return;
+  for (const group of state.unsettledProseGroups) {
+    const item = group.emittedItem;
+    if (!item) continue;
+    const stillRunning = keepRunning && groupHasUnresolvedTool(group, state.ephemeralSteps);
+    if (stillRunning) {
+      for (const step of group.steps) {
+        if (step.category !== 'thinking' && !state.ephemeralSteps.has(step) && step.outputText === undefined) {
+          step.running = true;
+        }
+      }
+      group.hasRunningTools = true;
+      item.hasRunningTools = true;
+    } else {
+      settleGroup(group);
+      delete item.hasRunningTools;
+      if (group.deferredWork && !group.deferredWork.summary.isStreaming) {
+        const nonLineSteps = group.steps.filter((step) => !step.id.includes(':line:'));
+        group.steps = nonLineSteps;
+        item.steps = nonLineSteps;
+      }
+      const durationMs = resolveGroupDurationMs(group);
+      if (durationMs !== undefined) item.durationMs = durationMs;
+      else delete item.durationMs;
+    }
+  }
+  state.unsettledProseGroups = [];
+}
+
+function demoteUnsettledInlineGroupsForProse(
+  state: ActivityGroupBuilderState,
+  keepUnresolvedTools: boolean,
+): void {
+  if (state.unsettledInlineGroups.length === 0) return;
+  if (!keepUnresolvedTools) {
+    settleUnsettledInlineGroups(state, false);
+    return;
+  }
+  for (const group of state.unsettledInlineGroups) {
+    const item = group.emittedItem;
+    if (!item) continue;
+    settleGroup(group, undefined, undefined, true, state.ephemeralSteps);
+    item.running = false;
+    if (group.hasRunningTools) {
+      item.hasRunningTools = true;
+      state.unsettledProseGroups.push(group);
+    } else {
+      delete item.hasRunningTools;
+    }
+    const durationMs = resolveGroupDurationMs(group);
+    if (durationMs !== undefined) item.durationMs = durationMs;
+    else delete item.durationMs;
+  }
+  state.unsettledInlineGroups = [];
 }
 
 function settleUnsettledInlineGroups(
@@ -743,7 +916,7 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
         flushPendingTurnEndCards(state);
         state.turnIndex += 1;
       } else {
-        flushGroup(state, { settle: true });
+        flushGroup(state, { settle: true, keepUnresolvedTools: state.inTurn });
       }
       state.lastToolStep = null;
       state.items.push({
@@ -758,13 +931,19 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
         ...(ev.files ? { files: ev.files } : {}),
         ...(ev.automationOrigin ? { automationOrigin: ev.automationOrigin } : {}),
         ...(ev.sender ? { sender: ev.sender } : {}),
+        ...(ev.followUpEvent ? { followUpEvent: true } : {}),
         ...(ev.fallbackRoute ? { fallbackRoute: ev.fallbackRoute } : {}),
         ...(ev.hookSource ? { hookSource: ev.hookSource } : {}),
         ...(ev.ghostDirective ? { ghostDirective: ev.ghostDirective } : {}),
       });
       break;
-    case 'assistant':
-      closeGroupAtEvent(state, ev);
+    case 'assistant': {
+      const keepUnresolvedTools = state.inTurn && ev.turnCompleted !== true;
+      closeGroupAtEvent(state, ev, keepUnresolvedTools);
+      demoteUnsettledInlineGroupsForProse(state, keepUnresolvedTools);
+      if (ev.turnCompleted === true) {
+        settleUnsettledProseGroups(state, false);
+      }
       state.items.push({
         kind: 'assistant',
         key: ev.key,
@@ -778,8 +957,10 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
         ...(ev.failedAttempt ? { failedAttempt: true } : {}),
       });
       break;
+    }
     case 'mcp_app':
-      closeGroupAtEvent(state, ev);
+      closeGroupAtEvent(state, ev, state.inTurn);
+      demoteUnsettledInlineGroupsForProse(state, state.inTurn);
       state.items.push({ kind: 'mcp_app', key: ev.key, ...(ev.clientId ? { clientId: ev.clientId } : {}), app: ev.app });
       break;
     case 'auto_resume':
@@ -806,7 +987,8 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
       state.items.push({ kind: 'error', key: ev.key, text: ev.text, ...(ev.reason ? { reason: ev.reason } : {}) });
       break;
     case 'task_move':
-      closeGroupAtEvent(state, ev);
+      closeGroupAtEvent(state, ev, state.inTurn);
+      demoteUnsettledInlineGroupsForProse(state, state.inTurn);
       state.items.push({ kind: 'task_move', key: ev.key, divider: ev.divider });
       break;
     case 'route_divider':
@@ -820,7 +1002,8 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
       state.lastToolStep = null;
       break;
     case 'ask_user':
-      closeGroupAtEvent(state, ev);
+      closeGroupAtEvent(state, ev, state.inTurn);
+      demoteUnsettledInlineGroupsForProse(state, state.inTurn);
       state.items.push({
         kind: 'ask_user',
         key: ev.key,
@@ -832,7 +1015,8 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
       });
       break;
     case 'plan_review':
-      closeGroupAtEvent(state, ev);
+      closeGroupAtEvent(state, ev, state.inTurn);
+      demoteUnsettledInlineGroupsForProse(state, state.inTurn);
       state.items.push({
         kind: 'plan_review',
         key: ev.key,
@@ -844,7 +1028,8 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
       });
       break;
     case 'input_handoff_record':
-      closeGroupAtEvent(state, ev);
+      closeGroupAtEvent(state, ev, state.inTurn);
+      demoteUnsettledInlineGroupsForProse(state, state.inTurn);
       state.items.push({
         kind: 'input_handoff_record',
         key: ev.key,
@@ -861,7 +1046,8 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
         state.turnIndex += 1;
         state.lastToolStep = null;
       } else {
-        closeGroupAtEvent(state, ev);
+        closeGroupAtEvent(state, ev, state.inTurn);
+        demoteUnsettledInlineGroupsForProse(state, state.inTurn);
       }
       state.items.push({
         kind: 'system_card',
@@ -1108,6 +1294,8 @@ function buildItemsFromFlat(
     turnGhostCards: [],
     pendingTurnEndCards: [],
     unsettledInlineGroups: [],
+    unsettledProseGroups: [],
+    ephemeralSteps: new WeakSet(),
   };
   for (const ev of foldedFlat) {
     applyFlatEvent(state, ev);
@@ -1115,10 +1303,19 @@ function buildItemsFromFlat(
   flushPendingToolResults(state);
   const openGroup = state.currentGroup !== null;
   if (state.currentGroup && inTurn) {
-    markTrailingGroupRunning(state.currentGroup);
+    if (
+      !state.currentGroup.running &&
+      state.currentGroup.deferredWork?.summary.hasRunningTools &&
+      !state.currentGroup.deferredWork.summary.isStreaming
+    ) {
+      state.currentGroup.hasRunningTools = true;
+    } else {
+      markTrailingGroupRunning(state.currentGroup);
+    }
   }
   flushGroup(state);
   settleUnsettledInlineGroups(state, inTurn);
+  settleUnsettledProseGroups(state, inTurn);
   flushPendingTurnEndCards(state);
   if (state.cardById.size > 1) {
     const allExplicitCardIds = [...state.cardById.keys()];
@@ -1287,9 +1484,15 @@ export function buildTranscriptItems(
 export function buildActivityStepsFromWorkMessages(
   messages: readonly RawMessage[],
   pluginNames?: PluginNames,
+  opts?: { keepUnsettledRunning?: boolean },
 ): { steps: ActivityStep[]; media: TranscriptToolMedia[] } {
   if (messages.length === 0) return { steps: [], media: [] };
-  const built = buildTranscriptItems(messages, null, false, pluginNames ? { pluginNames } : undefined);
+  const built = buildTranscriptItems(
+    messages,
+    null,
+    Boolean(opts?.keepUnsettledRunning),
+    pluginNames ? { pluginNames } : undefined,
+  );
   const steps: ActivityStep[] = [];
   const media: TranscriptToolMedia[] = [];
   const mediaKeys = new Set<string>();

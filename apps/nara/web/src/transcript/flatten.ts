@@ -3,9 +3,11 @@ import {
   answeredAsyncQuestionRequestId,
   classifyAskUserCard,
   codexImportUserContentForDisplay,
+  formatAsyncQuestionReplyDisplay,
   normalizeAskQuestionResponder,
   normalizeAskQuestions,
   normalizeAskSkippedKeys,
+  parseAsyncQuestionReplyWireText,
   placeAnsweredAsyncQuestionsAtReplies,
   type AsyncQuestionPlacementRole,
 } from '@cindy/maker-shared/interaction';
@@ -66,6 +68,7 @@ import type {
 interface UserOriginFields {
   automationOrigin?: MessageAutomationOriginInfo;
   sender?: MessageSender;
+  followUpEvent?: true;
   fallbackRoute?: FallbackDispatchRoute;
   hookSource?: TranscriptHookSource;
   ghostDirective?: TranscriptGhostDirective;
@@ -248,6 +251,9 @@ function flattenUserMessage(
   }
   const automationOrigin = extractMessageAutomationOrigin(msg.agentMeta);
   const sender = readMessageSender(parsed, msg.agentMeta);
+  const metaOrigin = asRecord(asRecord(msg.agentMeta)?.origin);
+  const followUpEvent =
+    metaOrigin?.kind === 'orca' && metaOrigin.followUpEvent === true ? true : undefined;
   const fallbackRoute = readFallbackDispatchRoute(msg.agentMeta);
   const rawTextForHook =
     typeof parsed === 'string'
@@ -265,6 +271,7 @@ function flattenUserMessage(
   const originField: UserOriginFields = {
     ...(automationOrigin ? { automationOrigin } : {}),
     ...(sender ? { sender } : {}),
+    ...(followUpEvent ? { followUpEvent: true } : {}),
     ...(fallbackRoute ? { fallbackRoute } : {}),
     ...(hookSource ? { hookSource } : {}),
   };
@@ -401,7 +408,15 @@ function flattenAskUserMessage(
   const withdrawalReason = rawStatus === 'cancelled' ? (readString(obj.withdrawalReason) ?? undefined) : undefined;
   const legacyQuestion = readString(obj.question) ?? undefined;
   const legacyReply = readString(obj.reply);
-  const effectiveStatus = rawStatus === 'answered' ? 'answered' : 'expired';
+  const images = rawStatus === 'answered' ? parseTranscriptUserImages(obj.images) : [];
+  const hasLegacyReply = typeof legacyReply === 'string' && legacyReply.trim().length > 0;
+  const hasAnswerOrSkip = Boolean(
+    (answers && Object.keys(answers).length > 0) ||
+      (skippedKeys && skippedKeys.length > 0) ||
+      images.length > 0 ||
+      hasLegacyReply,
+  );
+  const effectiveStatus = rawStatus === 'answered' && hasAnswerOrSkip ? 'answered' : 'expired';
   const classification = classifyAskUserCard({
     status: effectiveStatus,
     questions,
@@ -413,14 +428,13 @@ function flattenAskUserMessage(
     answeredBy,
   });
   if (classification.items.length === 0) return [];
-  const images =
-    rawStatus === 'answered' && classification.unansweredCount === 0 ? parseTranscriptUserImages(obj.images) : [];
+  const retainedImages = effectiveStatus === 'answered' ? images : [];
   return [
     {
       kind: 'ask_user',
       key,
       ...(requestId ? { requestId } : {}),
-      ...(images.length > 0 ? { images } : {}),
+      ...(retainedImages.length > 0 ? { images: retainedImages } : {}),
       classification,
     },
   ];
@@ -713,12 +727,67 @@ export function flattenMessage(
   return cloneFlatEvents(events);
 }
 
+function isAskUserCardFullyShown(
+  card: Extract<FlatEvent, { kind: 'ask_user' }>,
+  content: Record<string, unknown>,
+): boolean {
+  if (card.classification.unansweredCount === 0) return true;
+  const rawAnswers = readStringRecord(content.answers);
+  const rawAnswerCount = rawAnswers
+    ? Object.values(rawAnswers).filter((value) => value.trim().length > 0).length
+    : 0;
+  const legacyReply = readString(content.reply);
+  const totalRawTextAnswers = rawAnswerCount + (legacyReply ? 1 : 0);
+  if (totalRawTextAnswers > card.classification.answeredCount) return false;
+  const last = card.classification.items[card.classification.items.length - 1];
+  return Boolean(
+    card.images?.length &&
+      card.classification.unansweredCount === 1 &&
+      last?.status === 'unanswered',
+  );
+}
+
+function expectedImageOnlyReplyDisplay(content: Record<string, unknown>): string {
+  const questions = normalizeAskQuestions(content.questions);
+  if (questions.length > 0) {
+    return formatAsyncQuestionReplyDisplay(questions, {}, { hasAttachments: true }).trim();
+  }
+  const legacyQuestion = readString(content.question);
+  if (!legacyQuestion) return '';
+  return formatAsyncQuestionReplyDisplay(
+    [{ question: legacyQuestion }],
+    {},
+    { hasAttachments: true },
+  ).trim();
+}
+
+function isImageOnlyReplyWithoutAuthoredText(
+  replyMsg: RawMessage,
+  expectedQuotedDisplay: string,
+): boolean {
+  const rawText = flattenMessage(replyMsg, 0)
+    .filter((ev): ev is Extract<FlatEvent, { kind: 'user' }> => ev.kind === 'user')
+    .map((ev) => ev.text.trim())
+    .filter(Boolean)
+    .join('\n\n')
+    .trim();
+  if (!rawText) return true;
+  if (expectedQuotedDisplay && rawText === expectedQuotedDisplay) return true;
+  const parsedWire = parseAsyncQuestionReplyWireText(rawText);
+  if (!parsedWire) return false;
+  if (parsedWire.isNativeFormat) return !parsedWire.hasAuthoredAnswer;
+  return Boolean(expectedQuotedDisplay && parsedWire.displayText.trim() === expectedQuotedDisplay);
+}
+
 export function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[]): {
   ordered: readonly RawMessage[];
   pairedReplies: ReadonlySet<RawMessage>;
   replyClientIdByRequestId: ReadonlyMap<string, string>;
 } {
-  const fullyShownRequestIds = new Set<string>();
+  const fullyShownByRequestId = new Map<
+    string,
+    { imageOnly: boolean; expectedQuotedDisplay: string }
+  >();
   const replies: Array<{ msg: RawMessage; requestId: string }> = [];
   const roles = new Map<RawMessage, AsyncQuestionPlacementRole>();
   for (const msg of messages) {
@@ -729,8 +798,13 @@ export function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[])
       if (content?.status === 'answered' && requestId) {
         role = { kind: 'answered-ask', requestId };
         const card = flattenMessage(msg, 0).find((ev) => ev.kind === 'ask_user');
-        if (card?.kind === 'ask_user' && card.classification.unansweredCount === 0) {
-          fullyShownRequestIds.add(requestId);
+        if (card?.kind === 'ask_user' && isAskUserCardFullyShown(card, content)) {
+          const imageOnly =
+            card.classification.unansweredCount > 0 && card.classification.answeredCount === 0;
+          fullyShownByRequestId.set(requestId, {
+            imageOnly,
+            expectedQuotedDisplay: imageOnly ? expectedImageOnlyReplyDisplay(content) : '',
+          });
         }
       }
     } else if (msg.role === 'user') {
@@ -745,7 +819,14 @@ export function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[])
   const pairedReplies = new Set<RawMessage>();
   const replyClientIdByRequestId = new Map<string, string>();
   for (const { msg, requestId } of replies) {
-    if (!fullyShownRequestIds.has(requestId)) continue;
+    const shown = fullyShownByRequestId.get(requestId);
+    if (!shown) continue;
+    if (
+      shown.imageOnly &&
+      !isImageOnlyReplyWithoutAuthoredText(msg, shown.expectedQuotedDisplay)
+    ) {
+      continue;
+    }
     pairedReplies.add(msg);
     if (typeof msg.clientId === 'string' && !replyClientIdByRequestId.has(requestId)) {
       replyClientIdByRequestId.set(requestId, msg.clientId);
