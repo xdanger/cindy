@@ -8,9 +8,12 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
+  BringToFront,
   Cloud,
   Eye,
   EyeOff,
+  Focus,
   Hand,
   Images,
   Keyboard,
@@ -60,6 +63,7 @@ const privacyScreenStorageKey = (deviceId: string) => `nara:rd-privacy-screen:${
 const PASTE_PACE_MS = 120;
 const UNLOAD_CANCELLED_MS = 3000;
 const PASTE_DENIED_MS = 2500;
+const MOVE_FAILED_MS = 3500;
 const FORWARDED_KEYS: ReadonlySet<string> = new Set(DESKTOP_KEY_CODES);
 const MODIFIER_KEY = /^(Shift|Control|Alt|Meta)(Left|Right)$/;
 
@@ -131,13 +135,16 @@ export function RemoteDesktopPane({
   handoffRef.current = handoff;
   const [pageShows, setPageShows] = useState(0);
   const resumeRef = useRef<KeptResume | null>(null);
+  const followWindowRef = useRef<{ deviceId: string; handoff?: string; followWindow: boolean } | null>(null);
   const [coarse, setCoarse] = useState(hasCoarsePointer);
   const [extraKeys, setExtraKeys] = useState(() => readFlag(EXTRA_KEYS_STORAGE_KEY) ?? hasCoarsePointer());
   const [trackpad, setTrackpad] = useState(() => readFlag(TRACKPAD_STORAGE_KEY) ?? true);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [sticky, setSticky] = useState<readonly string[]>([]);
   const [pasteDenied, setPasteDenied] = useState(false);
+  const [moveFailed, setMoveFailed] = useState(false);
   const pasteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const moveFailedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pasteBusy = useRef(false);
   const physicalModifiers = useRef(new Set<string>());
   const trackpadRef = useRef(trackpad);
@@ -146,6 +153,12 @@ export function RemoteDesktopPane({
   trackpadRef.current = trackpad;
   keyboardOpenRef.current = keyboardOpen;
   stickyRef.current = sticky;
+
+  const clearMoveFailed = useCallback(() => {
+    if (moveFailedTimer.current !== null) clearTimeout(moveFailedTimer.current);
+    moveFailedTimer.current = null;
+    setMoveFailed(false);
+  }, []);
 
   const tapKey = useCallback((code: string, modifiers: readonly string[]) => {
     viewerRef.current?.inject(keyTap(code, [...stickyRef.current, ...modifiers], physicalModifiers.current));
@@ -176,22 +189,32 @@ export function RemoteDesktopPane({
     if (resumeRef.current?.deviceId !== deviceId || resumeRef.current?.handoff !== handoff) {
       leaveKept(resumeRef);
     }
+    if (followWindowRef.current?.deviceId !== deviceId || followWindowRef.current?.handoff !== handoff) {
+      followWindowRef.current = null;
+    }
     const root = rootRef.current;
     if (!root || !online) return;
     const resume = resumeRef.current?.resume;
     resumeRef.current = null;
+    const savedFollowWindow = followWindowRef.current?.followWindow;
+    followWindowRef.current =
+      savedFollowWindow !== undefined ? { deviceId, handoff, followWindow: savedFollowWindow } : null;
     const viewer = new NaraDesktopViewer(
       {
         request: (request) => api.remoteDesktopRequest(deviceId, request),
         ice: () => api.remoteDesktopIce(deviceId),
       },
       root,
-      setState,
+      (next) => {
+        followWindowRef.current = { deviceId, handoff, followWindow: next.followWindow };
+        setState(next);
+      },
       {
         macKeyboard: isApplePlatform(),
         linkDirect: linkDirectRef.current,
         privacyScreen: readFlag(privacyScreenStorageKey(deviceId)) ?? true,
         resume,
+        ...(savedFollowWindow !== undefined ? { followWindow: savedFollowWindow } : {}),
         ...(handoff ? { handoff } : {}),
       },
     );
@@ -276,10 +299,15 @@ export function RemoteDesktopPane({
       surfaceRef.current = null;
       surface.dispose();
       viewerRef.current = null;
-      const kept = viewer.dispose(
-        onlineRef.current || deviceIdRef.current !== deviceId || handoffRef.current !== handoff,
-      );
+      const leaving =
+        onlineRef.current || deviceIdRef.current !== deviceId || handoffRef.current !== handoff;
+      const kept = viewer.dispose(leaving);
       resumeRef.current = kept ? { deviceId, handoff, resume: kept } : null;
+      if (leaving) {
+        followWindowRef.current = null;
+      } else if (kept?.followWindow !== undefined) {
+        followWindowRef.current = { deviceId, handoff, followWindow: kept.followWindow };
+      }
       setState(null);
       setKeyboardOpen(false);
       setSticky([]);
@@ -295,6 +323,7 @@ export function RemoteDesktopPane({
     const unloading = () => {
       viewerRef.current?.dispose();
       leaveKept(resumeRef);
+      followWindowRef.current = null;
       settle();
       stayed = setTimeout(() => {
         stayed = null;
@@ -305,6 +334,7 @@ export function RemoteDesktopPane({
       settle();
       viewerRef.current?.dispose();
       leaveKept(resumeRef);
+      followWindowRef.current = null;
     };
     const show = (event: PageTransitionEvent) => {
       if (event.persisted) setPageShows((count) => count + 1);
@@ -315,6 +345,7 @@ export function RemoteDesktopPane({
     return () => {
       settle();
       leaveKept(resumeRef);
+      followWindowRef.current = null;
       window.removeEventListener('beforeunload', unloading, true);
       window.removeEventListener('pagehide', hide, true);
       window.removeEventListener('pageshow', show);
@@ -362,12 +393,28 @@ export function RemoteDesktopPane({
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
+  useEffect(() => {
+    clearMoveFailed();
+    return clearMoveFailed;
+  }, [clearMoveFailed, deviceId, handoff, online, state?.displayId, state?.windowTarget]);
+
   const toggleFullscreen = () => {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     else void paneRef.current?.requestFullscreen?.().catch(() => {});
   };
 
   const displays = handoff ? [] : (state?.caps?.displays ?? []);
+  const canFollowWindow = displays.length > 1 && state?.caps?.windowDisplay === true;
+  const followWindow = state?.followWindow !== false;
+  const displayBusy = state?.controlPending === true || state?.waitingForDisplay === true;
+  const targetDisplayIndex =
+    canFollowWindow && state?.windowTarget
+      ? displays.findIndex((display) => display.id === state.windowTarget)
+      : -1;
+  const targetDisplay = targetDisplayIndex >= 0 ? displays[targetDisplayIndex] : null;
+  const targetDisplayName = targetDisplay
+    ? targetDisplay.name || t('remoteDesktop.display', { index: targetDisplayIndex + 1 })
+    : '';
   const waiting = online && (!state || !state.ready || state.status === 'reconnecting');
   const notice = !online
     ? t('remoteDesktop.offline')
@@ -376,6 +423,24 @@ export function RemoteDesktopPane({
       : waiting
         ? t(state?.status === 'reconnecting' ? 'remoteDesktop.reconnecting' : 'remoteDesktop.connecting')
         : null;
+  const showWindowBanner =
+    !notice &&
+    canFollowWindow &&
+    state?.controlling === true &&
+    (targetDisplay !== null || moveFailed);
+  const moveWindowHere = () => {
+    const viewer = viewerRef.current;
+    if (!viewer || state?.moveWindowPending) return;
+    clearMoveFailed();
+    void viewer.moveWindowHere().then((result) => {
+      if (viewerRef.current !== viewer || result !== 'failed') return;
+      setMoveFailed(true);
+      moveFailedTimer.current = setTimeout(() => {
+        moveFailedTimer.current = null;
+        setMoveFailed(false);
+      }, MOVE_FAILED_MS);
+    });
+  };
   const canTakeOver =
     state?.error === 'connectionBusy' &&
     !handoff &&
@@ -479,11 +544,32 @@ export function RemoteDesktopPane({
               aria-pressed={display.id === state?.displayId}
               title={display.name || t('remoteDesktop.display', { index: index + 1 })}
               aria-label={t('remoteDesktop.display', { index: index + 1 })}
-              onClick={() => viewerRef.current?.selectDisplay(display.id)}
+              onClick={() => {
+                clearMoveFailed();
+                viewerRef.current?.selectDisplay(display.id);
+              }}
             >
               {index + 1}
             </button>
           ))}
+        {canFollowWindow && (
+          <button
+            type="button"
+            className={`nara-icon-btn nara-rd-display nara-rd-follow${followWindow ? ' on' : ''}${
+              displayBusy ? ' is-busy' : ''
+            }`}
+            aria-pressed={followWindow}
+            aria-busy={displayBusy}
+            title={t('remoteDesktop.followWindow')}
+            aria-label={t('remoteDesktop.followWindow')}
+            onClick={() => {
+              clearMoveFailed();
+              viewerRef.current?.setFollowWindow(!followWindow);
+            }}
+          >
+            <Focus size={14} />
+          </button>
+        )}
         {state?.caps?.privacyScreen === true && (
           <button
             type="button"
@@ -592,6 +678,78 @@ export function RemoteDesktopPane({
               >
                 <RotateCw size={14} />
               </button>
+            )}
+          </div>
+        )}
+        <div className="nara-sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {!showWindowBanner
+            ? ''
+            : moveFailed
+              ? t('remoteDesktop.moveWindowFailed')
+              : targetDisplay
+                ? t('remoteDesktop.windowOnDisplay', { display: targetDisplayName })
+                : ''}
+        </div>
+        {showWindowBanner && (
+          <div className={`nara-rd-window-banner${moveFailed ? ' is-warn' : ''}`}>
+            {moveFailed ? (
+              <>
+                <span className="nara-rd-window-status">
+                  <AlertTriangle size={13} aria-hidden="true" />
+                  <span className="nara-rd-window-label">{t('remoteDesktop.moveWindowFailed')}</span>
+                </span>
+                {targetDisplay && (
+                  <>
+                    <span className="nara-rd-window-sep" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="nara-rd-window-btn nara-rd-window-jump"
+                      disabled={displayBusy}
+                      title={t('remoteDesktop.switchToDisplay', { display: targetDisplayName })}
+                      aria-label={t('remoteDesktop.switchToDisplay', { display: targetDisplayName })}
+                      onClick={() => {
+                        clearMoveFailed();
+                        viewerRef.current?.selectDisplay(targetDisplay.id);
+                      }}
+                    >
+                      <span className="nara-rd-window-label">{targetDisplayName}</span>
+                      <ArrowRight size={13} aria-hidden="true" />
+                    </button>
+                  </>
+                )}
+              </>
+            ) : (
+              targetDisplay && (
+                <>
+                  <button
+                    type="button"
+                    className="nara-rd-window-btn nara-rd-window-jump"
+                    disabled={displayBusy || state?.moveWindowPending === true}
+                    title={t('remoteDesktop.switchToDisplay', { display: targetDisplayName })}
+                    onClick={() => viewerRef.current?.selectDisplay(targetDisplay.id)}
+                  >
+                    <span className="nara-rd-window-label">
+                      {t('remoteDesktop.windowOnDisplay', { display: targetDisplayName })}
+                    </span>
+                    <ArrowRight size={13} aria-hidden="true" />
+                  </button>
+                  <span className="nara-rd-window-sep" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className={`nara-rd-window-btn nara-rd-window-move${
+                      state?.moveWindowPending ? ' is-busy' : ''
+                    }`}
+                    disabled={displayBusy || state?.moveWindowPending === true}
+                    aria-busy={state?.moveWindowPending === true}
+                    title={t('remoteDesktop.moveWindowHere')}
+                    aria-label={t('remoteDesktop.moveWindowHere')}
+                    onClick={moveWindowHere}
+                  >
+                    <BringToFront size={13} aria-hidden="true" />
+                    <span>{t('remoteDesktop.moveWindowHereShort')}</span>
+                  </button>
+                </>
+              )
             )}
           </div>
         )}

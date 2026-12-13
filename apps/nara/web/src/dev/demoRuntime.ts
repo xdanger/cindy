@@ -152,6 +152,7 @@ export type { DemoScenario };
 export type DemoNaraRuntime = NaraRuntime & {
   dispose(): void;
   emit(event: NaraRuntimeEvent): void;
+  focusDemoWindowDisplay(displayId: string): { id: string; serial: number } | null;
 };
 
 interface DemoDeviceProjects {
@@ -583,7 +584,11 @@ function demoPluginEnginesForHost(scenario: DemoScenario, deviceId: string): unk
   ];
 }
 
-function renderDemoFrame(display: { name: string; width: number; height: number }, inputs: number): string | undefined {
+function renderDemoFrame(
+  display: { name: string; width: number; height: number },
+  inputs: number,
+  activeWindowDisplayName?: string,
+): string | undefined {
   const canvas = document.createElement('canvas');
   canvas.width = display.width / 2;
   canvas.height = display.height / 2;
@@ -597,6 +602,11 @@ function renderDemoFrame(display: { name: string; width: number; height: number 
   ctx.fillStyle = '#ffffffd0';
   ctx.font = '20px system-ui';
   ctx.fillText(`${display.name} · ${inputs} input events`, 32, 48);
+  if (activeWindowDisplayName) {
+    ctx.fillStyle = '#ffffffa8';
+    ctx.font = '15px system-ui';
+    ctx.fillText(`Active window: ${activeWindowDisplayName}`, 32, 78);
+  }
   return canvas.toDataURL('image/jpeg', 0.7).split(',')[1];
 }
 
@@ -610,6 +620,7 @@ function createDemoController(
   isEmitting(event: unknown): boolean;
   projectsOf(deviceId: string): DemoDeviceProjects;
   buddiesForSnapshot(now: number): BuddyProfile[];
+  focusDemoWindowDisplay(displayId: string): { id: string; serial: number } | null;
   dispose(): void;
 } {
   const { runners, records, orcaWorkersByLead, logs } = seed;
@@ -660,7 +671,14 @@ function createDemoController(
       ],
     ],
   ]);
-  let desktop: { lease: string; display: (typeof DEMO_DISPLAYS)[number]; inputs: number } | null = null;
+  let desktop: {
+    lease: string;
+    display: (typeof DEMO_DISPLAYS)[number];
+    activeWindowDisplayId: string;
+    windowSerial: number;
+    pendingWindowHint: { id: string; serial: number; expiresAt: number } | null;
+    inputs: number;
+  } | null = null;
   let nextSeq = 1;
 
   const projectsOf = (deviceId: string): DemoDeviceProjects => {
@@ -1254,6 +1272,28 @@ function createDemoController(
     return { directory, baseRepo: exists ? directory : null, exists };
   };
 
+  const activeWindowHint = (): { id: string; serial: number } | null => {
+    const hint = desktop?.pendingWindowHint;
+    if (!desktop || !hint) return null;
+    if (Date.now() >= hint.expiresAt || hint.id === desktop.display.id) {
+      desktop.pendingWindowHint = null;
+      return null;
+    }
+    return { id: hint.id, serial: hint.serial };
+  };
+
+  const focusDemoWindowDisplay = (displayId: string): { id: string; serial: number } | null => {
+    if (!desktop || !DEMO_DISPLAYS.some((d) => d.id === displayId)) return null;
+    desktop.activeWindowDisplayId = displayId;
+    const serial = ++desktop.windowSerial;
+    if (desktop.display.id === displayId) {
+      desktop.pendingWindowHint = null;
+      return { id: displayId, serial };
+    }
+    desktop.pendingWindowHint = { id: displayId, serial, expiresAt: Date.now() + 5000 };
+    return { id: displayId, serial };
+  };
+
   const handleRemoteDesktop = async (request: RemoteDesktopRequest): Promise<unknown> => {
     if (request.op === 'privacyScreen') await new Promise((resolve) => setTimeout(resolve, 1200));
     switch (request.op) {
@@ -1269,12 +1309,20 @@ function createDemoController(
           idleLock: true,
           privacyScreen: true,
           handoffWindow: true,
+          windowDisplay: true,
           platform: 'darwin',
           displays: DEMO_DISPLAYS,
         };
       case 'start': {
         const display = DEMO_DISPLAYS.find((d) => d.id === request.displayId) ?? DEMO_DISPLAYS[0]!;
-        desktop = { lease: `demo-${Date.now()}`, display, inputs: 0 };
+        desktop = {
+          lease: `demo-${Date.now()}`,
+          display,
+          activeWindowDisplayId: display.id,
+          windowSerial: 0,
+          pendingWindowHint: null,
+          inputs: 0,
+        };
         return {
           lease: desktop.lease,
           display,
@@ -1282,14 +1330,67 @@ function createDemoController(
           ...(request.handoff ? { window: { app: 'Chrome' } } : {}),
         };
       }
-      case 'heartbeat':
+      case 'switchDisplay': {
+        if (!desktop || desktop.lease !== request.lease) {
+          throw demoError('[IPC_ERROR] DESKTOP_LEASE_EXPIRED', { code: 'IPC_ERROR' });
+        }
+        const nextDisplay = DEMO_DISPLAYS.find((d) => d.id === request.displayId);
+        if (!nextDisplay) {
+          throw demoError('[IPC_ERROR] DESKTOP_DISPLAY_BUSY', { code: 'IPC_ERROR' });
+        }
+        const hint = activeWindowHint();
+        if (
+          request.serial !== undefined &&
+          (hint?.serial !== request.serial || hint.id !== request.displayId)
+        ) {
+          return null;
+        }
+        desktop.display = nextDisplay;
+        if (request.serial !== undefined) {
+          desktop.activeWindowDisplayId = nextDisplay.id;
+        }
+        desktop.pendingWindowHint = null;
+        return {
+          lease: desktop.lease,
+          display: nextDisplay,
+          controlling: true,
+          videoKept: false,
+        };
+      }
+      case 'moveWindowHere': {
+        if (!desktop || desktop.lease !== request.lease) {
+          throw demoError('[IPC_ERROR] DESKTOP_LEASE_EXPIRED', { code: 'IPC_ERROR' });
+        }
+        desktop.activeWindowDisplayId = desktop.display.id;
+        desktop.pendingWindowHint = null;
+        return { moved: true };
+      }
+      case 'heartbeat': {
+        if (!desktop || desktop.lease !== request.lease) {
+          throw demoError('[IPC_ERROR] DESKTOP_LEASE_EXPIRED', { code: 'IPC_ERROR' });
+        }
+        const hint = activeWindowHint();
+        return {
+          controlling: true,
+          ...(hint ? { windowDisplay: hint } : {}),
+        };
+      }
       case 'control':
         return { controlling: true };
       case 'input':
-        if (desktop) desktop.inputs += request.events.length;
+        if (desktop) {
+          desktop.inputs += request.events.length;
+          if (request.events.some((event) => event.kind !== 'move' && event.kind !== 'release')) {
+            desktop.pendingWindowHint = null;
+          }
+        }
         return { ok: true };
-      case 'frame':
-        return { jpeg: desktop ? renderDemoFrame(desktop.display, desktop.inputs) : null };
+      case 'frame': {
+        const activeWindowDisplay = desktop
+          ? DEMO_DISPLAYS.find((d) => d.id === desktop!.activeWindowDisplayId)?.name
+          : undefined;
+        return { jpeg: desktop ? renderDemoFrame(desktop.display, desktop.inputs, activeWindowDisplay) : null };
+      }
       case 'stop':
         desktop = null;
         return { ok: true };
@@ -2936,6 +3037,7 @@ function createDemoController(
       throw new Error('Demo remote media unavailable');
     },
     loadRemoteDesktopIce: async () => ({ kind: 'stun' }),
+    focusDemoWindowDisplay,
   };
 }
 
@@ -3047,6 +3149,7 @@ export function createDemoRuntime(scenario: DemoScenario): DemoNaraRuntime {
     controller.dispose();
     baseDispose();
   };
+  demo.focusDemoWindowDisplay = (displayId: string) => controller.focusDemoWindowDisplay(displayId);
   if (scenario === 'offline') {
     const schedulesCache = runtime.state.schedulesCacheByDevice;
     demo.bootstrap = async () => {
