@@ -3239,6 +3239,81 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       }
     });
 
+    it('preserves unrepresented reply text on multi-question partial text + image cards while pairing covered replies', () => {
+      const shot = {
+        url: 'xdt-file:///Users/demo/screen.png',
+        name: 'screen.png',
+        mimeType: 'image/png',
+      };
+      const partialCard: RawMessage = {
+        id: 'ask-partial-img',
+        role: 'ask_user',
+        createdAt: 1_000,
+        content: {
+          requestId: 'async-question:partial:0',
+          status: 'answered',
+          questions: [
+            { id: 'q1', question: 'Mode?' },
+            { id: 'q2', question: 'Share screenshot?' },
+          ],
+          answers: { q1: 'Fast' },
+          images: [shot],
+        },
+      };
+
+      const withExplanation = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Help debug', createdAt: 500 },
+        partialCard,
+        { id: 'a1', role: 'assistant', content: 'Need details.', createdAt: 1_500 },
+        {
+          id: 'reply-partial-explained',
+          clientId: 'question-reply:answered:async-question:partial:0:e1',
+          role: 'user',
+          createdAt: 2_000,
+          content: {
+            text: '> Mode?\n\nFast\n\n> Share screenshot?\n\nLook at the red banner on top right.',
+            images: [shot],
+          },
+        },
+      ]);
+      expect(withExplanation.map((item) => item.key)).toEqual([
+        'u1',
+        'a1',
+        'reply-partial-explained',
+        'ask-partial-img',
+      ]);
+      expect(withExplanation[2]).toMatchObject({
+        kind: 'user',
+        text: '> Mode?\n\nFast\n\n> Share screenshot?\n\nLook at the red banner on top right.',
+        images: [{ url: shot.url, name: 'screen.png', mimeType: 'image/png' }],
+      });
+      expect(withExplanation[3]).toMatchObject({ kind: 'ask_user' });
+      expect(withExplanation[3]).not.toHaveProperty('answerClientId');
+      expect(withExplanation[3]).not.toHaveProperty('images');
+
+      const withCoveredReply = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Help debug', createdAt: 500 },
+        partialCard,
+        { id: 'a1', role: 'assistant', content: 'Need details.', createdAt: 1_500 },
+        {
+          id: 'reply-partial-covered',
+          clientId: 'question-reply:answered:async-question:partial:0:e2',
+          role: 'user',
+          createdAt: 2_000,
+          content: {
+            text: '> Mode?\n\nFast',
+            images: [shot],
+          },
+        },
+      ]);
+      expect(withCoveredReply.map((item) => item.key)).toEqual(['u1', 'a1', 'ask-partial-img']);
+      expect(withCoveredReply[2]).toMatchObject({
+        kind: 'ask_user',
+        answerClientId: 'question-reply:answered:async-question:partial:0:e2',
+        images: [{ url: shot.url, name: 'screen.png', mimeType: 'image/png' }],
+      });
+    });
+
     it('preserves deferred history_work hasRunningTools alongside unreconciled live thinking steps', () => {
       const foldedWorkNoLines: RawMessage = {
         id: 'w-no-lines',

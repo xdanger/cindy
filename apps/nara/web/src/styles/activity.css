@@ -320,7 +320,12 @@
 
 .nara-activity-item[data-step-state='running'] .nara-activity-node {
   background: var(--activity-beam);
-  animation: nara-activity-node-breathe 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .nara-activity-item[data-step-state='running'] .nara-activity-node {
+    animation: nara-activity-node-breathe 1.8s ease-in-out infinite;
+  }
 }
 
 @keyframes nara-activity-node-breathe {
@@ -993,6 +998,12 @@ button.nara-activity-file:disabled .nara-activity-file-name {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .nara-activity-item[data-step-state='running'] .nara-activity-node {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+
   .nara-fold-card[data-gliding] {
     transition: none;
   }

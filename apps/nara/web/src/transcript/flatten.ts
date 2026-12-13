@@ -800,23 +800,39 @@ function isAskUserCardFullyShown(
   );
 }
 
-function expectedImageOnlyReplyDisplay(content: Record<string, unknown>): string {
-  const questions = normalizeAskQuestions(content.questions);
-  if (questions.length > 0) {
-    return formatAsyncQuestionReplyDisplay(questions, {}, { hasAttachments: true }).trim();
-  }
+function expectedAttachmentReplyDisplays(content: Record<string, unknown>): string[] {
+  const rawQuestions = normalizeAskQuestions(content.questions);
   const legacyQuestion = readString(content.question);
-  if (!legacyQuestion) return '';
-  return formatAsyncQuestionReplyDisplay(
-    [{ question: legacyQuestion }],
-    {},
-    { hasAttachments: true },
-  ).trim();
+  const questions: AskQuestion[] =
+    rawQuestions.length > 0
+      ? rawQuestions
+      : legacyQuestion
+        ? [{ question: legacyQuestion }]
+        : [];
+  if (questions.length === 0) return [];
+  const answers = readStringRecord(content.answers) ?? {};
+  const displays = new Set<string>();
+  const primary = formatAsyncQuestionReplyDisplay(questions, answers, {
+    hasAttachments: true,
+  }).trim();
+  if (primary) displays.add(primary);
+  const last = questions[questions.length - 1];
+  if (last && primary) {
+    const quotedLast = last.question
+      .split('\n')
+      .map((line) => `> ${line}`)
+      .join('\n');
+    if (!primary.includes(quotedLast)) {
+      displays.add(`${primary}\n\n${quotedLast}`.trim());
+    }
+  }
+  return [...displays];
 }
 
-function isImageOnlyReplyWithoutAuthoredText(
+function isAttachmentReplyCoveredByCard(
   replyMsg: RawMessage,
-  expectedQuotedDisplay: string,
+  expectedDisplays: readonly string[],
+  hasTextAnswers: boolean,
 ): boolean {
   const rawText = flattenMessage(replyMsg, 0)
     .filter((ev): ev is Extract<FlatEvent, { kind: 'user' }> => ev.kind === 'user')
@@ -825,11 +841,13 @@ function isImageOnlyReplyWithoutAuthoredText(
     .join('\n\n')
     .trim();
   if (!rawText) return true;
-  if (expectedQuotedDisplay && rawText === expectedQuotedDisplay) return true;
+  if (expectedDisplays.includes(rawText)) return true;
   const parsedWire = parseAsyncQuestionReplyWireText(rawText);
   if (!parsedWire) return false;
-  if (parsedWire.isNativeFormat) return !parsedWire.hasAuthoredAnswer;
-  return Boolean(expectedQuotedDisplay && parsedWire.displayText.trim() === expectedQuotedDisplay);
+  if (!hasTextAnswers && parsedWire.isNativeFormat) {
+    return !parsedWire.hasAuthoredAnswer;
+  }
+  return expectedDisplays.includes(parsedWire.displayText.trim());
 }
 
 export function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[]): {
@@ -840,7 +858,11 @@ export function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[])
 } {
   const fullyShownByRequestId = new Map<
     string,
-    { imageOnly: boolean; expectedQuotedDisplay: string }
+    {
+      usesAttachmentCompletion: boolean;
+      hasTextAnswers: boolean;
+      expectedDisplays: readonly string[];
+    }
   >();
   const replies: Array<{ msg: RawMessage; requestId: string }> = [];
   const roles = new Map<RawMessage, AsyncQuestionPlacementRole>();
@@ -853,11 +875,14 @@ export function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[])
         role = { kind: 'answered-ask', requestId };
         const card = flattenMessage(msg, 0).find((ev) => ev.kind === 'ask_user');
         if (card?.kind === 'ask_user' && isAskUserCardFullyShown(card, content)) {
-          const imageOnly =
-            card.classification.unansweredCount > 0 && card.classification.answeredCount === 0;
+          const usesAttachmentCompletion = card.classification.unansweredCount > 0;
+          const hasTextAnswers = card.classification.answeredCount > 0;
           fullyShownByRequestId.set(requestId, {
-            imageOnly,
-            expectedQuotedDisplay: imageOnly ? expectedImageOnlyReplyDisplay(content) : '',
+            usesAttachmentCompletion,
+            hasTextAnswers,
+            expectedDisplays: usesAttachmentCompletion
+              ? expectedAttachmentReplyDisplays(content)
+              : [],
           });
         }
       }
@@ -877,7 +902,8 @@ export function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[])
     const shown = fullyShownByRequestId.get(requestId);
     const paired = Boolean(
       shown &&
-        (!shown.imageOnly || isImageOnlyReplyWithoutAuthoredText(msg, shown.expectedQuotedDisplay)),
+        (!shown.usesAttachmentCompletion ||
+          isAttachmentReplyCoveredByCard(msg, shown.expectedDisplays, shown.hasTextAnswers)),
     );
     if (!paired) {
       for (const ev of flattenMessage(msg, 0)) {
