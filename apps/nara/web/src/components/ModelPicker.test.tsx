@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, loadLocaleCatalog, LOCALE_STORAGE_KEY } from '../i18n';
 import {
   buildModelPickerCatalog,
   selectionForItem,
@@ -381,5 +381,99 @@ describe('ModelPicker effort display order and unverified Pi context window hint
     renderPicker(catalog, { itemId: verified.id, harness: 'pi', effort: '', speed: false });
     expect(container.querySelector('.nara-model-detail-chip-muted')).toBeNull();
     expect(container.querySelector('.nara-model-option-sub')).toBeNull();
+  });
+
+  it('renders localized persistent effort labels in effort submenu and pill without raw fallback', async () => {
+    await loadLocaleCatalog('zh-CN');
+    const catalog = buildModelPickerCatalog({
+      deviceId: 'studio',
+      workdirs: [],
+      agents: [{ id: 'codex', name: 'Codex' }],
+      providers: [
+        {
+          id: 'openai',
+          name: 'OpenAI',
+          connected: true,
+          agents: ['codex'],
+          routing: { codex: { wireProtocol: 'openai-responses' } },
+          models: {
+            codex: [
+              {
+                id: 'gpt-6.2-astra',
+                name: 'GPT-6.2 Astra',
+                efforts: ['persistent', 'low', 'medium', 'high', 'xhigh', 'ultra'],
+                defaultEffort: 'high',
+                contextWindow: 272_000,
+              },
+            ],
+          },
+        },
+      ],
+      favorites: [],
+      pluginEngines: [],
+    });
+    const item = catalog.allItems.find((entry) => entry.modelId === 'gpt-6.2-astra')!;
+    const selection: ModelSelectionState = {
+      itemId: item.id,
+      harness: 'codex',
+      effort: 'persistent',
+      speed: false,
+    };
+
+    const prevDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    const store = new Map<string, string>([[LOCALE_STORAGE_KEY, 'zh-CN']]);
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => void store.set(k, String(v)),
+        removeItem: (k: string) => void store.delete(k),
+        clear: () => store.clear(),
+        key: (i: number) => [...store.keys()][i] ?? null,
+        get length() {
+          return store.size;
+        },
+      },
+    });
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <ModelPicker
+              catalog={catalog}
+              selection={selection}
+              loading={false}
+              disabled={false}
+              open
+              onOpenChange={() => {}}
+              onSelect={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+
+      expect(container.querySelector('.nara-model-pill')?.textContent).toContain('持久');
+      expect(container.querySelector('.nara-model-pill')?.textContent).not.toMatch(/persistent/i);
+
+      const effortTrigger = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.nara-model-option-row'),
+      ).find((el) => el.textContent?.includes('持久'));
+      expect(effortTrigger).toBeTruthy();
+
+      act(() => {
+        effortTrigger!.click();
+      });
+
+      const labels = Array.from(
+        container.querySelectorAll('.nara-model-detail-submenu .nara-model-subrow span'),
+      ).map((el) => el.textContent);
+      expect(labels).toEqual(['低', '中', '高', '超高', '极致', '持久']);
+    } finally {
+      if (prevDescriptor) {
+        Object.defineProperty(globalThis, 'localStorage', prevDescriptor);
+      } else {
+        delete (globalThis as { localStorage?: unknown }).localStorage;
+      }
+    }
   });
 });
