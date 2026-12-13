@@ -265,6 +265,7 @@ export class NaraDesktopViewer {
   private lastWindowSerial = -1;
   private pendingSwitch: { displayId: string; serial?: number; fromWindowHint: boolean } | null = null;
   private switchingDisplay: { displayId: string; fromWindowHint: boolean } | null = null;
+  private resumeDisplayTarget: string | null = null;
   private moveWindowSeq = 0;
   private localInputEpoch = 0;
   private keptVideoWait: { attemptId: string | undefined; cancel: () => void } | null = null;
@@ -527,8 +528,12 @@ export class NaraDesktopViewer {
         if (this.keptLease === kept) this.keptLease = null;
         if (epoch !== this.epoch) return;
       }
+      const connectDisplayId =
+        !this.resuming && this.resumeDisplayTarget
+          ? this.resumeDisplayTarget
+          : this.state.displayId || undefined;
       const { caps, lease } = await this.session.connect({
-        displayId: this.state.displayId || undefined,
+        displayId: connectDisplayId,
         resume: this.resuming,
         takeover,
         control: true,
@@ -541,6 +546,9 @@ export class NaraDesktopViewer {
       });
       if (epoch !== this.epoch) return;
       this.keptLease = null;
+      if (this.resumeDisplayTarget === lease.display.id) {
+        this.resumeDisplayTarget = null;
+      }
       this.verifiedDisplay = null;
       this.lastWindowSerial = -1;
       this.knownWindowHint = null;
@@ -569,8 +577,11 @@ export class NaraDesktopViewer {
       this.runtime.receive({ type: 'mode', mode: 'pointer' });
       this.runtime.receive({ type: 'deviceTouch', enabled: false });
       if (!caps.canControl) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
-      if (lease.controlling) this.syncControl();
-      else await this.acquireControl(lease);
+      if (lease.controlling) {
+        if (!this.applyResumeDisplayTarget(lease)) this.syncControl();
+      } else {
+        await this.acquireControl(lease);
+      }
     } catch (error) {
       if (epoch !== this.epoch) return;
       if (this.resuming && error instanceof Error && RESUME_ENDED.test(error.message)) this.keptLease = null;
@@ -580,8 +591,43 @@ export class NaraDesktopViewer {
     }
   }
 
+  private applyResumeDisplayTarget(lease: RemoteDesktopLease): boolean {
+    const target = this.resumeDisplayTarget;
+    if (target === null) return false;
+    this.resumeDisplayTarget = null;
+    if (
+      target === lease.display.id ||
+      this.options.handoff ||
+      !this.state.caps?.displays.some((display) => display.id === target)
+    ) {
+      return false;
+    }
+    if (this.state.caps.windowDisplay) {
+      void this.switchDisplay(target, undefined, false);
+    } else {
+      this.reconnectDisplay(target);
+    }
+    return true;
+  }
+
   private fail(error: unknown): void {
     const code = error instanceof Error ? error.message : '';
+    const manualTarget =
+      this.pendingSwitch && !this.pendingSwitch.fromWindowHint
+        ? this.pendingSwitch.displayId
+        : this.switchingDisplay && !this.switchingDisplay.fromWindowHint
+          ? this.switchingDisplay.displayId
+          : null;
+    if (
+      code === 'LINK_NOT_OPEN' ||
+      code === 'DEVICE_OFFLINE' ||
+      code === 'DESKTOP_LEASE_EXPIRED' ||
+      CONNECTION_LOST.test(code)
+    ) {
+      if (manualTarget !== null) this.resumeDisplayTarget = manualTarget;
+    } else {
+      this.resumeDisplayTarget = null;
+    }
     const blocked = failureOf(code);
     const keep = (blocked === null || CONNECTION_LOST.test(code)) && this.keepsLease();
     const owned = this.session.lease !== null;
@@ -642,7 +688,13 @@ export class NaraDesktopViewer {
         this.pendingSwitch = null;
         if (queued && queued.displayId !== this.state.displayId && lease.controlling) {
           this.state = { ...this.state, controlPending: false };
-          void this.switchDisplay(queued.displayId, undefined, queued.fromWindowHint);
+          void this.switchDisplay(queued.displayId, queued.serial, queued.fromWindowHint);
+        } else if (lease.controlling && this.resumeDisplayTarget !== null) {
+          this.state = { ...this.state, controlPending: false };
+          if (!this.applyResumeDisplayTarget(lease)) {
+            this.publish({ controlPending: false });
+            this.syncControl();
+          }
         } else {
           this.publish({ controlPending: false });
           this.syncControl();
@@ -746,6 +798,7 @@ export class NaraDesktopViewer {
       !this.state.caps?.displays.some((display) => display.id === displayId)
     )
       return;
+    this.resumeDisplayTarget = null;
     const isSameInFlightAuto =
       this.switchingDisplay !== null &&
       this.switchingDisplay.displayId === displayId &&
@@ -810,6 +863,8 @@ export class NaraDesktopViewer {
     if (!enabled) {
       this.restoreKeyboardOnControl = false;
       if (this.state.followWindow) this.pendingSwitch = null;
+    } else {
+      this.resumeDisplayTarget = null;
     }
     this.knownWindowHint = null;
     this.showWindowHint(null);
@@ -1160,26 +1215,6 @@ export class NaraDesktopViewer {
             this.showWindowHint(displayId);
           }
         }
-      } else if (
-        code === 'LINK_NOT_OPEN' ||
-        code === 'DEVICE_OFFLINE' ||
-        code === 'DESKTOP_LEASE_EXPIRED' ||
-        CONNECTION_LOST.test(code)
-      ) {
-        const targetDisplay = queued
-          ? !queued.fromWindowHint
-            ? queued.displayId
-            : null
-          : serial === undefined
-            ? displayId
-            : null;
-        this.fail(error);
-        if (targetDisplay !== null) {
-          if (this.keptLease) {
-            this.keptLease = { ...this.keptLease, displayId: targetDisplay };
-          }
-          this.publish({ displayId: targetDisplay });
-        }
       } else {
         this.fail(error);
       }
@@ -1217,6 +1252,7 @@ export class NaraDesktopViewer {
   }
 
   private reconnectDisplay(displayId: string): void {
+    this.resumeDisplayTarget = null;
     const activeLease = this.session.lease;
     if (activeLease !== null) {
       this.keptLease = { lease: activeLease.lease, displayId: activeLease.display.id };
@@ -1530,6 +1566,7 @@ export class NaraDesktopViewer {
 
   dispose(leaving = true): ViewerResume | null {
     if (this.disposed) return null;
+    if (leaving) this.resumeDisplayTarget = null;
     const keep = !leaving && this.keepsLease();
     const owned = this.session.lease;
     const canLock = this.canLockOnExit();

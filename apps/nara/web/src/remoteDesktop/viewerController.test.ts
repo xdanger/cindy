@@ -2424,7 +2424,7 @@ describe('NaraDesktopViewer', () => {
       viewer.selectDisplay('d2');
       await vi.advanceTimersByTimeAsync(0);
       expect(states.at(-1)).toMatchObject({
-        displayId: 'd2',
+        displayId: 'd1',
         status: 'reconnecting',
         error: null,
       });
@@ -2434,8 +2434,18 @@ describe('NaraDesktopViewer', () => {
         'switchDisplay',
         'capabilities',
         'start',
+        'switchDisplay',
       ]);
-      expect(sent.at(-1)).toMatchObject({ op: 'start', displayId: 'd2', resume: true });
+      expect(sent.find((r) => r.op === 'start')).toMatchObject({
+        op: 'start',
+        displayId: 'd1',
+        resume: true,
+      });
+      expect(sent.filter((r) => r.op === 'switchDisplay').at(-1)).toEqual({
+        op: 'switchDisplay',
+        lease: 'lease-2',
+        displayId: 'd2',
+      });
       expect(hostReceived.some((r) => r.op === 'stop' && r.lease === 'lease-1')).toBe(false);
       expect(ctx.ensureLink).toHaveBeenCalled();
       expect(activeHostLease).toBe('lease-2');
@@ -2858,13 +2868,16 @@ describe('NaraDesktopViewer', () => {
       h.viewer.dispose();
     });
 
-    it('resumes onto a queued manual display pick when an in-flight auto-follow switch hits LINK_NOT_OPEN', async () => {
+    it('resumes on the original display then switches to the queued manual display when an in-flight auto-follow switch hits LINK_NOT_OPEN', async () => {
       let rejectSwitch: ((reason?: unknown) => void) | null = null;
       const h = createWindowViewer((req) => {
         if (req.op === 'switchDisplay' && req.displayId === 'd2') {
           return new Promise((_resolve, reject) => {
             rejectSwitch = reject;
           });
+        }
+        if (req.op === 'start' && req.resume === true && req.displayId !== 'd1') {
+          throw deviceError('DESKTOP_BUSY');
         }
         return undefined;
       });
@@ -2878,7 +2891,7 @@ describe('NaraDesktopViewer', () => {
       rejectSwitch!(deviceError('LINK_NOT_OPEN'));
       await vi.advanceTimersByTimeAsync(0);
       expect(h.last()).toMatchObject({
-        displayId: 'd3',
+        displayId: 'd1',
         status: 'reconnecting',
         followWindow: false,
         error: null,
@@ -2888,8 +2901,13 @@ describe('NaraDesktopViewer', () => {
       await vi.advanceTimersByTimeAsync(3_000);
       expect(h.sent.filter((r) => r.op === 'start').at(-1)).toMatchObject({
         op: 'start',
-        displayId: 'd3',
+        displayId: 'd1',
         resume: true,
+      });
+      expect(h.sent.filter((r) => r.op === 'switchDisplay').at(-1)).toEqual({
+        op: 'switchDisplay',
+        lease: 'lease-2',
+        displayId: 'd3',
       });
       expect(h.last()).toMatchObject({
         displayId: 'd3',
@@ -3025,7 +3043,7 @@ describe('NaraDesktopViewer', () => {
       await vi.advanceTimersByTimeAsync(0);
 
       expect(h.last()).toMatchObject({
-        displayId: 'd3',
+        displayId: 'd1',
         followWindow: false,
         error: 'disconnected',
       });
@@ -3051,7 +3069,7 @@ describe('NaraDesktopViewer', () => {
       h.viewer.dispose();
     });
 
-    it('stops without auto-reconnecting on DESKTOP_STOPPED or DESKTOP_IDLE_TIMEOUT and resumes with resume:true on DEVICE_OFFLINE', async () => {
+    it('stops without auto-reconnecting on DESKTOP_STOPPED or DESKTOP_IDLE_TIMEOUT and resumes original display before switching on DEVICE_OFFLINE', async () => {
       const stopped = createWindowViewer((req) => {
         if (req.op === 'switchDisplay') throw deviceError('DESKTOP_STOPPED');
         return undefined;
@@ -3063,6 +3081,12 @@ describe('NaraDesktopViewer', () => {
       expect(stopped.last()).toMatchObject({ displayId: 'd1', error: 'disconnected' });
       await vi.advanceTimersByTimeAsync(10_000);
       expect(stopped.sent.filter((r) => r.op === 'start')).toHaveLength(1);
+      stopped.viewer.retry();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stopped.sent.filter((r) => r.op === 'start').at(-1)).toMatchObject({
+        op: 'start',
+        displayId: 'd1',
+      });
       stopped.viewer.dispose();
       document.body.innerHTML = '';
 
@@ -3077,11 +3101,53 @@ describe('NaraDesktopViewer', () => {
       expect(idle.last()).toMatchObject({ displayId: 'd1', error: 'idleDisconnected' });
       await vi.advanceTimersByTimeAsync(10_000);
       expect(idle.sent.filter((r) => r.op === 'start')).toHaveLength(1);
+      idle.viewer.retry();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(idle.sent.filter((r) => r.op === 'start').at(-1)).toMatchObject({
+        op: 'start',
+        displayId: 'd1',
+      });
       idle.viewer.dispose();
       document.body.innerHTML = '';
 
+      let failFirstSwitch = true;
+      const offlineRecover = createWindowViewer((req) => {
+        if (req.op === 'switchDisplay' && failFirstSwitch) {
+          failFirstSwitch = false;
+          throw deviceError('DEVICE_OFFLINE');
+        }
+        if (req.op === 'start' && req.resume === true && req.displayId !== 'd1') {
+          throw deviceError('DESKTOP_BUSY');
+        }
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      offlineRecover.presentVideo();
+      offlineRecover.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(offlineRecover.last()).toMatchObject({
+        displayId: 'd1',
+        status: 'reconnecting',
+        error: null,
+      });
+
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(offlineRecover.sent.filter((r) => r.op === 'start').at(-1)).toMatchObject({
+        op: 'start',
+        displayId: 'd1',
+        resume: true,
+      });
+      expect(offlineRecover.sent.filter((r) => r.op === 'switchDisplay').at(-1)).toEqual({
+        op: 'switchDisplay',
+        lease: 'lease-2',
+        displayId: 'd2',
+      });
+      expect(offlineRecover.last()).toMatchObject({ displayId: 'd2', error: null });
+      offlineRecover.viewer.dispose();
+      document.body.innerHTML = '';
+
       let hostStoppedWhileOffline = false;
-      const offline = createWindowViewer((req) => {
+      const offlineStopped = createWindowViewer((req) => {
         if (req.op === 'switchDisplay') throw deviceError('DEVICE_OFFLINE');
         if (req.op === 'start' && req.resume === true && hostStoppedWhileOffline) {
           throw deviceError('DESKTOP_STOPPED');
@@ -3089,24 +3155,73 @@ describe('NaraDesktopViewer', () => {
         return undefined;
       });
       await vi.advanceTimersByTimeAsync(0);
-      offline.presentVideo();
-      offline.viewer.selectDisplay('d2');
+      offlineStopped.presentVideo();
+      offlineStopped.viewer.selectDisplay('d2');
       await vi.advanceTimersByTimeAsync(0);
-      expect(offline.last()).toMatchObject({
-        displayId: 'd2',
+
+      hostStoppedWhileOffline = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(offlineStopped.sent.filter((r) => r.op === 'start').at(-1)).toMatchObject({
+        op: 'start',
+        displayId: 'd1',
+        resume: true,
+      });
+      expect(offlineStopped.last()).toMatchObject({ displayId: 'd1', error: 'disconnected' });
+      offlineStopped.viewer.dispose();
+    });
+
+    it('preserves the latest queued manual display when heartbeat fails with LINK_NOT_OPEN before switchDisplay rejects', async () => {
+      let rejectSwitch: ((reason?: unknown) => void) | null = null;
+      let failHeartbeat = false;
+      const h = createWindowViewer((req) => {
+        if (req.op === 'switchDisplay' && req.lease === 'lease-1') {
+          return new Promise((_resolve, reject) => {
+            rejectSwitch = reject;
+          });
+        }
+        if (req.op === 'heartbeat' && failHeartbeat) {
+          failHeartbeat = false;
+          throw deviceError('LINK_NOT_OPEN');
+        }
+        if (req.op === 'start' && req.resume === true && req.displayId !== 'd1') {
+          throw deviceError('DESKTOP_BUSY');
+        }
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+
+      h.viewer.selectDisplay('d2');
+      h.viewer.selectDisplay('d3');
+      failHeartbeat = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(h.last()).toMatchObject({
+        displayId: 'd1',
         status: 'reconnecting',
         error: null,
       });
 
-      hostStoppedWhileOffline = true;
+      rejectSwitch!(deviceError('LINK_NOT_OPEN'));
+      await vi.advanceTimersByTimeAsync(0);
+
       await vi.advanceTimersByTimeAsync(3_000);
-      expect(offline.sent.filter((r) => r.op === 'start').at(-1)).toMatchObject({
+      expect(h.sent.filter((r) => r.op === 'start').at(-1)).toMatchObject({
         op: 'start',
-        displayId: 'd2',
+        displayId: 'd1',
         resume: true,
       });
-      expect(offline.last()).toMatchObject({ displayId: 'd2', error: 'disconnected' });
-      offline.viewer.dispose();
+      expect(h.sent.filter((r) => r.op === 'switchDisplay').at(-1)).toEqual({
+        op: 'switchDisplay',
+        lease: 'lease-2',
+        displayId: 'd3',
+      });
+      expect(h.last()).toMatchObject({
+        displayId: 'd3',
+        followWindow: false,
+        error: null,
+      });
+
+      h.viewer.dispose();
     });
 
     it('preserves paused followWindow state across dispose(false) resume so hints do not auto-switch after reconnect', async () => {
