@@ -15,6 +15,7 @@ import {
   GOOGLE_GEMINI_MARK_PATH,
 } from '@cindy/maker-shared/branding';
 import { orderEffortsForDisplay } from '@cindy/model-providers/effort-resolution';
+import { formatEffortLabel } from '../effortLabel';
 import { useI18n, type MessageKey } from '../i18n';
 import {
   filterModelItems,
@@ -184,27 +185,6 @@ function ModelSpeedIcon({
   return <Zap size={size} className={className} aria-hidden="true" />;
 }
 
-function effortLabel(effort: string, t: (key: MessageKey) => string): string {
-  switch (effort) {
-    case 'minimal':
-      return t('newThread.effort.minimal');
-    case 'low':
-      return t('newThread.effort.low');
-    case 'medium':
-      return t('newThread.effort.medium');
-    case 'high':
-      return t('newThread.effort.high');
-    case 'xhigh':
-      return t('newThread.effort.xhigh');
-    case 'max':
-      return t('newThread.effort.max');
-    case 'ultra':
-      return t('newThread.effort.ultra');
-    default:
-      return effort ? effort[0]!.toUpperCase() + effort.slice(1) : '';
-  }
-}
-
 function speedLabel(speed: ModelSpeed, t: (key: MessageKey) => string): string {
   if (speed === 'ultrafast') return t('newThread.speed.ultrafast');
   if (speed === true) return t('newThread.speed.fast');
@@ -222,7 +202,7 @@ function formatLocalizedDisambiguation(
     parts.push(harness.label);
   }
   if (item.defaultEffort) {
-    parts.push(effortLabel(item.defaultEffort, t));
+    parts.push(formatEffortLabel(item.defaultEffort, t));
   }
   if (item.defaultSpeed !== false) {
     parts.push(speedLabel(item.defaultSpeed, t));
@@ -694,7 +674,7 @@ export function ModelPicker({
             className={`nara-model-subrow${selected ? ' is-selected' : ''}`}
             onClick={() => handleSelectEffort(level)}
           >
-            <span>{effortLabel(level, t)}</span>
+            <span>{formatEffortLabel(level, t)}</span>
             {selected && <Check size={14} className="nara-popover-check" aria-hidden="true" />}
           </button>
         );
@@ -765,7 +745,7 @@ export function ModelPicker({
         <div className="nara-model-detail-chips">
           {activeHarness && <span className="nara-model-detail-chip">{activeHarness.label}</span>}
           {activeEffort && (
-            <span className="nara-model-detail-chip">{effortLabel(activeEffort, t)}</span>
+            <span className="nara-model-detail-chip">{formatEffortLabel(activeEffort, t)}</span>
           )}
           {activeSpeed !== false && (
             <span className="nara-model-detail-chip">
@@ -803,7 +783,7 @@ export function ModelPicker({
     ? resolved.speed
     : (fallbackDisplay?.speed ?? false);
   const hasDisplayModel = Boolean(resolved || fallbackDisplay);
-  const displayEffortText = displayEffort ? effortLabel(displayEffort, t) : '';
+  const displayEffortText = displayEffort ? formatEffortLabel(displayEffort, t) : '';
   const cueEffort = Boolean(hasDisplayModel && playingCue?.effort && displayEffortText);
   const cueSpeed = Boolean(hasDisplayModel && playingCue?.speed && displaySpeed !== false);
   // If only a badge that disappeared changed (e.g. Fast -> Standard), fall back to spotlighting
@@ -836,7 +816,7 @@ export function ModelPicker({
     speed: ModelSpeed,
   ): string => {
     const parts = [name];
-    if (effort) parts.push(effortLabel(effort, t));
+    if (effort) parts.push(formatEffortLabel(effort, t));
     if (speed !== false) parts.push(speedLabel(speed, t));
     return parts.join(' · ');
   };
@@ -1203,7 +1183,7 @@ export function ModelPicker({
                                 {t('newThread.optionEffort')}
                               </span>
                               <span className="nara-model-option-value">
-                                <span>{effortLabel(resolved.effort, t)}</span>
+                                <span>{formatEffortLabel(resolved.effort, t)}</span>
                                 <ChevronRight size={13} aria-hidden="true" />
                               </span>
                             </button>

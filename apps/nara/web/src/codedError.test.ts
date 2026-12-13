@@ -1,19 +1,23 @@
 import {
+  ACP_MODEL_NOT_OFFERED_MESSAGE,
   formatSubscriptionResetTime,
+  formatUnavailableModelGroup,
   pluginPoolUnavailableMessage,
   PROVIDER_SAFETY_REFUSAL_REASON,
   REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  isAcpModelNotOfferedError,
   isCompanionModelRefusal,
   isMaintenanceRetryError,
   isSafetyRefusalError,
+  isTurnPermissionPolicyUnsupportedReason,
   localizeCodedError,
   MAINTENANCE_RETRY_WIRE_MESSAGE,
   toMaintenanceRetryWireMessage,
 } from './codedError';
-import { translate, type MessageKey } from './i18n/core';
+import { loadAllLocaleCatalogs, SUPPORTED_LOCALES, translate, type MessageKey } from './i18n/core';
 import { en } from './i18n/en';
 import { normalizeInputProjection } from './inputProjection';
 import type { BrowserRuntimeContext } from './net/runtime/context';
@@ -268,6 +272,116 @@ describe('localizeCodedError', () => {
     expect(
       toMaintenanceRetryWireMessage(Object.assign(new Error('busy'), { code: MAINTENANCE_RETRY_ERROR_CODE })),
     ).toBe(MAINTENANCE_RETRY_WIRE_MESSAGE);
+  });
+
+  it('detects and localizes ACP model-not-offered startup errors across transport wrappers', async () => {
+    await loadAllLocaleCatalogs();
+    const tZh = (key: MessageKey, params?: Record<string, string | number>) =>
+      translate('zh-CN', key, params);
+    const matching = [
+      `LAZY_CREATE_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE}`,
+      `REHYDRATE_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE}`,
+      'LAZY_CREATE_FAILED: The agent does not offer model "gpt-premium"',
+      'REHYDRATE_FAILED: The agent does not offer model "gpt-premium"',
+      `[IPC_ERROR] LAZY_CREATE_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE}`,
+      `Error invoking remote method 'maker:input:enqueue': Error: REHYDRATE_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE}`,
+    ];
+    for (const raw of matching) {
+      expect(isAcpModelNotOfferedError(raw)).toBe(true);
+      expect(localizeCodedError(raw, tEn)).toBe(en['thread.error.acpModelNotOffered']);
+      expect(localizeCodedError(raw, tZh)).toBe(translate('zh-CN', 'thread.error.acpModelNotOffered'));
+    }
+
+    const nonMatching = [
+      '',
+      null,
+      undefined,
+      'SEND_FAILED: The agent does not offer model "gpt-premium"',
+      'LAZY_CREATE_FAILED: The agent did not select model "gpt-premium"',
+      `SEND_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE}`,
+    ];
+    for (const raw of nonMatching) {
+      expect(isAcpModelNotOfferedError(raw)).toBe(false);
+    }
+    expect(
+      localizeCodedError('SEND_FAILED: The agent does not offer model "gpt-premium"', tEn),
+    ).toBe('SEND_FAILED: The agent does not offer model "gpt-premium"');
+  });
+
+  it('localizes MODEL_SELECTION_UNAVAILABLE route-unavailable and reserve-floor payloads across all 12 locales', async () => {
+    await loadAllLocaleCatalogs();
+    const namedReserve = `[MODEL_SELECTION_UNAVAILABLE] ${formatUnavailableModelGroup('Daily', ['belowReserve'])}`;
+    const namedMulti = `[IPC_ERROR] [MODEL_SELECTION_UNAVAILABLE] ${formatUnavailableModelGroup('Daily', ['belowReserve', 'limited', 'unknownReason'])}`;
+    const unnamedReserve = `LAZY_CREATE_FAILED: [MODEL_SELECTION_UNAVAILABLE] ${formatUnavailableModelGroup('', ['belowReserve'])}`;
+    const allReasons = `[MODEL_SELECTION_UNAVAILABLE] ${formatUnavailableModelGroup('Work', ['off', 'unavailable', 'limited', 'belowReserve', 'tight', 'noVision'])}`;
+
+    expect(localizeCodedError(namedReserve, tEn)).toBe(
+      `${tEn('thread.error.routeSwitchUnavailable', { name: 'Daily' })} ${en['thread.error.routeWhyBelowReserve']}`,
+    );
+    expect(localizeCodedError(namedReserve, tEn)).not.toContain('Route unavailable:');
+    expect(localizeCodedError(namedReserve, tEn)).not.toContain('belowReserve');
+    expect(localizeCodedError(namedMulti, tEn)).toBe(
+      `${tEn('thread.error.routeSwitchUnavailable', { name: 'Daily' })} ${en['thread.error.routeWhyBelowReserve']} ${en['thread.error.routeWhyLimited']}`,
+    );
+    expect(localizeCodedError(unnamedReserve, tEn)).toBe(
+      `${en['thread.error.routeSelectedUnavailable']} ${en['thread.error.routeWhyBelowReserve']}`,
+    );
+    expect(localizeCodedError(allReasons, tEn)).toBe(
+      [
+        tEn('thread.error.routeSwitchUnavailable', { name: 'Work' }),
+        en['thread.error.routeWhyOff'],
+        en['thread.error.routeWhyUnavailable'],
+        en['thread.error.routeWhyLimited'],
+        en['thread.error.routeWhyBelowReserve'],
+        en['thread.error.routeWhyTight'],
+        en['thread.error.routeWhyNoVision'],
+      ].join(' '),
+    );
+
+    for (const locale of SUPPORTED_LOCALES) {
+      const tLoc = (key: MessageKey, params?: Record<string, string | number>) =>
+        translate(locale, key, params);
+      const rendered = localizeCodedError(namedReserve, tLoc, { locale });
+      expect(rendered).toContain('Daily');
+      expect(rendered).not.toContain('{name}');
+      expect(rendered).not.toContain('belowReserve');
+      expect(rendered).not.toContain('Route unavailable');
+    }
+
+    const malformed = '[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {not-json';
+    expect(localizeCodedError(malformed, tEn)).toBe(malformed);
+  });
+
+  it('detects and localizes TURN_PERMISSION_POLICY_UNSUPPORTED:agent:* reasons without matching mode reasons', async () => {
+    await loadAllLocaleCatalogs();
+    const tZh = (key: MessageKey, params?: Record<string, string | number>) =>
+      translate('zh-CN', key, params);
+
+    expect(isTurnPermissionPolicyUnsupportedReason('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask')).toBe(true);
+    expect(
+      isTurnPermissionPolicyUnsupportedReason(' TURN_PERMISSION_POLICY_UNSUPPORTED:agent:bypassPermissions '),
+    ).toBe(true);
+    expect(
+      isTurnPermissionPolicyUnsupportedReason('TURN_PERMISSION_POLICY_UNSUPPORTED:mode:bypassPermissions'),
+    ).toBe(false);
+    expect(isTurnPermissionPolicyUnsupportedReason('TURN_PERMISSION_POLICY_UNSUPPORTED:ask')).toBe(false);
+    expect(isTurnPermissionPolicyUnsupportedReason(null)).toBe(false);
+
+    expect(
+      localizeCodedError('Raw unsupported engine message', tEn, {
+        reason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask',
+      }),
+    ).toBe(en['thread.error.turnPolicyUnsupported']);
+    expect(
+      localizeCodedError('', tZh, {
+        reason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:auto',
+      }),
+    ).toBe(translate('zh-CN', 'thread.error.turnPolicyUnsupported'));
+    expect(
+      localizeCodedError('Mode policy refused', tEn, {
+        reason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:mode:bypassPermissions',
+      }),
+    ).toBe('Mode policy refused');
   });
 });
 
