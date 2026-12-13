@@ -9,6 +9,7 @@ import {
   normalizeAskSkippedKeys,
   parseAsyncQuestionReplyWireText,
   placeAnsweredAsyncQuestionsAtReplies,
+  type AskQuestion,
   type AsyncQuestionPlacementRole,
 } from '@cindy/maker-shared/interaction';
 import { parseMcpAppHistory } from '@cindy/maker-shared/mcp-apps';
@@ -325,11 +326,24 @@ function flattenThinkingMessage(key: string, parsed: unknown, clientId?: string)
   ];
 }
 
+function isSnapshotOnlyToolUse(
+  toolName: string,
+  obj: Record<string, unknown> | null,
+  agentMeta?: unknown,
+): boolean {
+  return (
+    toolName === 'update_plan' ||
+    readString(obj?.runtimeActivity) === 'snapshot' ||
+    readString(asRecord(agentMeta)?.runtimeActivity) === 'snapshot'
+  );
+}
+
 function flattenToolUseMessage(
   key: string,
   parsed: unknown,
   msgToolUseId: string | undefined,
   clientId?: string,
+  agentMeta?: unknown,
 ): FlatEvent[] {
   const obj = asRecord(parsed);
   const toolUseId = msgToolUseId ?? readString(obj?.toolUseId) ?? readString(obj?.id) ?? undefined;
@@ -341,6 +355,7 @@ function flattenToolUseMessage(
   const acpKind = readString(obj?.acpKind) ?? undefined;
   const mcpToolName = readString(obj?.mcpToolName) ?? undefined;
   const input = obj ? (obj.input ?? obj.arguments ?? obj.args ?? null) : null;
+  const snapshotOnly = isSnapshotOnlyToolUse(toolName, obj, agentMeta);
   return [
     {
       kind: 'tool_use',
@@ -352,6 +367,7 @@ function flattenToolUseMessage(
       rawToolName: toolName,
       rawInput: input,
       ...(mcpToolName ? { mcpToolName } : {}),
+      ...(snapshotOnly ? { snapshotOnly: true as const } : {}),
     },
   ];
 }
@@ -389,6 +405,30 @@ function shouldSuppressPendingInteraction(
   );
 }
 
+function stripEmptyAttachmentAnswerKeys(
+  answers: Record<string, string> | undefined,
+  questions: readonly AskQuestion[],
+  legacyQuestion: string | undefined,
+  skippedKeys: readonly string[] | undefined,
+): Record<string, string> | undefined {
+  if (!answers || skippedKeys !== undefined) return answers;
+  const lastQuestion =
+    questions.length > 0
+      ? questions[questions.length - 1]
+      : legacyQuestion?.trim()
+        ? { question: legacyQuestion.trim() }
+        : undefined;
+  if (!lastQuestion) return answers;
+  let stripped: Record<string, string> | undefined;
+  for (const candidateKey of [lastQuestion.id, lastQuestion.question]) {
+    if (!candidateKey || !Object.prototype.hasOwnProperty.call(answers, candidateKey)) continue;
+    if (answers[candidateKey]?.trim()) continue;
+    if (!stripped) stripped = { ...answers };
+    delete stripped[candidateKey];
+  }
+  return stripped ?? answers;
+}
+
 function flattenAskUserMessage(
   key: string,
   parsed: unknown,
@@ -417,12 +457,16 @@ function flattenAskUserMessage(
       hasLegacyReply,
   );
   const effectiveStatus = rawStatus === 'answered' && hasAnswerOrSkip ? 'answered' : 'expired';
+  const classificationAnswers =
+    effectiveStatus === 'answered' && images.length > 0
+      ? stripEmptyAttachmentAnswerKeys(answers, questions, legacyQuestion, skippedKeys)
+      : answers;
   const classification = classifyAskUserCard({
     status: effectiveStatus,
     questions,
     legacyQuestion,
     legacyReply,
-    answers,
+    answers: classificationAnswers,
     skippedKeys,
     withdrawalReason,
     answeredBy,
@@ -493,7 +537,11 @@ function flattenErrorMessage(key: string, parsed: unknown): FlatEvent[] {
   ];
 }
 
-function flattenAssistantArray(key: string, items: readonly unknown[]): FlatEvent[] {
+function flattenAssistantArray(
+  key: string,
+  items: readonly unknown[],
+  agentMeta?: unknown,
+): FlatEvent[] {
   const events: FlatEvent[] = [];
   const unrecognizedItems: Array<{ key: string; item: unknown }> = [];
   items.forEach((item, bIdx) => {
@@ -524,6 +572,7 @@ function flattenAssistantArray(key: string, items: readonly unknown[]): FlatEven
       const toolName = readString(obj.name) ?? readString(obj.toolName) ?? 'Tool';
       const acpKind = readString(obj.acpKind) ?? undefined;
       const mcpToolName = readString(obj.mcpToolName) ?? undefined;
+      const snapshotOnly = isSnapshotOnlyToolUse(toolName, obj, agentMeta);
       events.push({
         kind: 'tool_use',
         key: bKey,
@@ -531,6 +580,7 @@ function flattenAssistantArray(key: string, items: readonly unknown[]): FlatEven
         rawToolName: toolName,
         rawInput: obj.input ?? null,
         ...(mcpToolName ? { mcpToolName } : {}),
+        ...(snapshotOnly ? { snapshotOnly: true as const } : {}),
       });
     } else if (obj.type === 'tool_result') {
       const toolUseId = readString(obj.tool_use_id) ?? readString(obj.toolUseId) ?? undefined;
@@ -568,12 +618,14 @@ function flattenAssistantObject(
   key: string,
   obj: Record<string, unknown>,
   msgToolUseId: string | undefined,
+  agentMeta?: unknown,
 ): FlatEvent[] {
   if (obj.toolName || (obj.name && obj.input !== undefined)) {
     const toolUseId = msgToolUseId ?? readString(obj.toolUseId) ?? readString(obj.id) ?? undefined;
     const toolName = readString(obj.toolName) ?? readString(obj.name) ?? 'Tool';
     const acpKind = readString(obj.acpKind) ?? undefined;
     const mcpToolName = readString(obj.mcpToolName) ?? undefined;
+    const snapshotOnly = isSnapshotOnlyToolUse(toolName, obj, agentMeta);
     return [
       {
         kind: 'tool_use',
@@ -582,6 +634,7 @@ function flattenAssistantObject(
         rawToolName: toolName,
         rawInput: obj.input ?? null,
         ...(mcpToolName ? { mcpToolName } : {}),
+        ...(snapshotOnly ? { snapshotOnly: true as const } : {}),
       },
     ];
   }
@@ -656,7 +709,7 @@ function flattenMessageUncached(
     case 'thinking':
       return flattenThinkingMessage(key, parsed, msg.clientId);
     case 'tool_use':
-      return flattenToolUseMessage(key, parsed, msgToolUseId, msg.clientId);
+      return flattenToolUseMessage(key, parsed, msgToolUseId, msg.clientId, msg.agentMeta);
     case 'tool_result':
       return flattenToolResultMessage(key, parsed, msgToolUseId, msg.content);
     case 'ask_user':
@@ -681,10 +734,10 @@ function flattenMessageUncached(
     return parsed.trim() ? [{ kind: 'assistant', key, text: parsed }] : [];
   }
   if (Array.isArray(parsed)) {
-    return flattenAssistantArray(key, parsed);
+    return flattenAssistantArray(key, parsed, msg.agentMeta);
   }
   const obj = asRecord(parsed);
-  return obj ? flattenAssistantObject(key, obj, msgToolUseId) : [];
+  return obj ? flattenAssistantObject(key, obj, msgToolUseId, msg.agentMeta) : [];
 }
 
 export function flattenMessage(

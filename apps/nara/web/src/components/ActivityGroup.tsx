@@ -488,6 +488,38 @@ function extractHostRunningLineKeys(summary: HistoryWorkSummary | undefined): {
   };
 }
 
+const RUNNING_PREVIEW_TOOL_CAP = 5;
+
+function parseRevisionRunningCount(revision: string | undefined): number | null {
+  if (!revision) return null;
+  const match = /:running:(\d+(?:,\d+)*)$/.exec(revision);
+  if (!match) return null;
+  return match[1]!.split(',').length;
+}
+
+function findRunningPreviewLowerBound(
+  hydratedSteps: readonly ActivityStep[],
+  summary: HistoryWorkSummary | undefined,
+  summaryRunningCount: number | null,
+): number {
+  const preview = summary?.preview;
+  if (!preview || preview.isStreaming || !preview.hasRunningTools) return 0;
+  const previewRunningCount = parseRevisionRunningCount(preview.revision);
+  if (summaryRunningCount !== null && previewRunningCount !== null) {
+    if (previewRunningCount < summaryRunningCount) return 0;
+  } else if (previewRunningCount !== null) {
+    if (previewRunningCount >= RUNNING_PREVIEW_TOOL_CAP) return 0;
+  } else if (preview.toolCount >= RUNNING_PREVIEW_TOOL_CAP) {
+    return 0;
+  }
+  const startKeys = new Set<string>();
+  if (preview.firstMessageId) startKeys.add(preview.firstMessageId);
+  if (preview.anchorClientId) startKeys.add(preview.anchorClientId);
+  if (startKeys.size === 0) return 0;
+  const idx = hydratedSteps.findIndex((step) => stepMatchesKeySet(step, startKeys));
+  return idx > 0 ? idx : 0;
+}
+
 function reconcileHydratedSteps(
   hydratedSteps: readonly ActivityStep[],
   opts: {
@@ -499,11 +531,33 @@ function reconcileHydratedSteps(
   if (!opts.running && !opts.hasRunningTools) {
     return settleHydratedSteps(hydratedSteps);
   }
+  const summaryRunningCount = !opts.running
+    ? parseRevisionRunningCount(opts.summary?.revision)
+    : null;
+  const minTruncatedIdx = !opts.running
+    ? findRunningPreviewLowerBound(hydratedSteps, opts.summary, summaryRunningCount)
+    : 0;
   const { authoritative, runningKeys, settledKeys, possiblyTruncated } =
     extractHostRunningLineKeys(opts.summary);
-  if (!authoritative) return hydratedSteps as ActivityStep[];
+  if (!authoritative) {
+    if (opts.running || minTruncatedIdx <= 0) return hydratedSteps as ActivityStep[];
+    let changed = false;
+    const bounded = hydratedSteps.map((step, index) => {
+      if (!step.running || index >= minTruncatedIdx) return step;
+      changed = true;
+      return settleSingleHydratedStep(step);
+    });
+    return changed ? bounded : (hydratedSteps as ActivityStep[]);
+  }
+  const allRunningAccountedFor =
+    !opts.running &&
+    summaryRunningCount !== null &&
+    runningKeys.size >= summaryRunningCount &&
+    hydratedSteps.filter((step) => stepMatchesKeySet(step, runningKeys)).length >=
+      summaryRunningCount;
+  const effectiveTruncated = possiblyTruncated && !allRunningAccountedFor;
   let earliestReportedIdx = -1;
-  if (!opts.running && possiblyTruncated) {
+  if (!opts.running && effectiveTruncated) {
     earliestReportedIdx = hydratedSteps.findIndex(
       (step) => stepMatchesKeySet(step, runningKeys) || stepMatchesKeySet(step, settledKeys),
     );
@@ -517,7 +571,11 @@ function reconcileHydratedSteps(
         changed = true;
         return settleSingleHydratedStep(step);
       }
-      if (possiblyTruncated && (earliestReportedIdx < 0 || index < earliestReportedIdx)) {
+      if (
+        effectiveTruncated &&
+        index >= minTruncatedIdx &&
+        (earliestReportedIdx < 0 || index < earliestReportedIdx)
+      ) {
         return step;
       }
       changed = true;
@@ -584,9 +642,10 @@ export function ActivityGroup({
   const revealNonce = reveal && reveal.nonce !== doneReveal ? reveal.nonce : undefined;
   const pluginNamesRef = useRef(deferredWork?.pluginNames);
   pluginNamesRef.current = deferredWork?.pluginNames;
-  const effectiveHasRunningTools = Boolean(
-    hasRunningTools || steps.some((step) => step.running === true && step.category !== 'thinking'),
+  const hasRunningPropToolStep = steps.some(
+    (step) => step.running === true && step.category !== 'thinking',
   );
+  const effectiveHasRunningTools = Boolean(hasRunningTools || hasRunningPropToolStep);
   const keepUnsettledRunning = running || effectiveHasRunningTools;
   const keepUnsettledRunningRef = useRef(keepUnsettledRunning);
   keepUnsettledRunningRef.current = keepUnsettledRunning;
@@ -745,7 +804,7 @@ export function ActivityGroup({
   const { effectiveSteps, currentMatchedWorkLineIds } = useMemo(() => {
     const currentMatched = new Set<string>();
     if ((!effectiveExpandedFlag && running) || showRunningToolsPreview) {
-      if (steps.length > 0) {
+      if (steps.length > 0 && (!showRunningToolsPreview || hasRunningPropToolStep)) {
         if (!hydratedPreviewSteps && !hydratedFullSteps && !cachedPreviewBySource) {
           return { effectiveSteps: steps, currentMatchedWorkLineIds: currentMatched };
         }
@@ -841,6 +900,7 @@ export function ActivityGroup({
     hasAuthoritativeHostWorkLines,
     hasCurrentLoadedDetails,
     hasCurrentLoadedPreview,
+    hasRunningPropToolStep,
     hydratedFullSteps,
     hydratedPreviewSteps,
     showRunningToolsPreview,
@@ -907,7 +967,7 @@ export function ActivityGroup({
   const needsRunningPreviewFullFallback = Boolean(
     canLoadDeferred &&
       showRunningToolsPreview &&
-      steps.length === 0 &&
+      !hasRunningPropToolStep &&
       !hasAuthoritativeHostWorkLines &&
       !previewSummary,
   );

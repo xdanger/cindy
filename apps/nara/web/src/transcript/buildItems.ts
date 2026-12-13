@@ -107,6 +107,7 @@ interface ActivityGroupBuilderState {
   unsettledInlineGroups: PendingActivityGroup[];
   unsettledProseGroups: PendingActivityGroup[];
   ephemeralSteps: WeakSet<ActivityStep>;
+  snapshotSteps: WeakSet<ActivityStep>;
 }
 
 interface FlushGroupOptions {
@@ -263,18 +264,20 @@ function recordGroupTimestamp(
 function groupHasUnresolvedTool(
   group: PendingActivityGroup,
   ephemeralSteps: WeakSet<ActivityStep>,
+  snapshotSteps: WeakSet<ActivityStep>,
 ): boolean {
   if (
     group.steps.some(
       (step) =>
         step.category !== 'thinking' &&
         !ephemeralSteps.has(step) &&
+        !snapshotSteps.has(step) &&
         (step.running === true || step.outputText === undefined),
     )
   ) {
     return true;
   }
-  return Boolean(group.deferredWork?.summary.hasRunningTools && group.steps.length === 0);
+  return Boolean(group.deferredWork?.summary.hasRunningTools);
 }
 
 function settleGroup(
@@ -283,6 +286,7 @@ function settleGroup(
   closingClock?: TimestampClock,
   keepUnresolvedTools = false,
   ephemeralSteps?: WeakSet<ActivityStep>,
+  snapshotSteps?: WeakSet<ActivityStep>,
 ): void {
   group.running = false;
   let hasRunningTools = false;
@@ -300,6 +304,7 @@ function settleGroup(
     if (
       keepUnresolvedTools &&
       !ephemeralSteps?.has(step) &&
+      !snapshotSteps?.has(step) &&
       (step.running === true || step.outputText === undefined)
     ) {
       step.running = true;
@@ -308,12 +313,7 @@ function settleGroup(
       step.running = false;
     }
   }
-  if (
-    !hasRunningTools &&
-    keepUnresolvedTools &&
-    group.deferredWork?.summary.hasRunningTools &&
-    group.steps.length === 0
-  ) {
+  if (!hasRunningTools && keepUnresolvedTools && group.deferredWork?.summary.hasRunningTools) {
     hasRunningTools = true;
   }
   group.hasRunningTools = hasRunningTools;
@@ -353,6 +353,7 @@ function flushGroup(state: ActivityGroupBuilderState, opts?: FlushGroupOptions):
         opts.closingClock,
         Boolean(opts.keepUnresolvedTools),
         state.ephemeralSteps,
+        state.snapshotSteps,
       );
     }
     const durationMs = resolveGroupDurationMs(group);
@@ -542,6 +543,9 @@ function handleToolUseEvent(
   if (ev.ephemeralLive) {
     state.ephemeralSteps.add(ev.step);
   }
+  if (ev.snapshotOnly) {
+    state.snapshotSteps.add(ev.step);
+  }
   group.steps.push(ev.step);
   const entry: TrackedToolStep = {
     step: ev.step,
@@ -613,10 +617,16 @@ function settleUnsettledProseGroups(
   for (const group of state.unsettledProseGroups) {
     const item = group.emittedItem;
     if (!item) continue;
-    const stillRunning = keepRunning && groupHasUnresolvedTool(group, state.ephemeralSteps);
+    const stillRunning =
+      keepRunning && groupHasUnresolvedTool(group, state.ephemeralSteps, state.snapshotSteps);
     if (stillRunning) {
       for (const step of group.steps) {
-        if (step.category !== 'thinking' && !state.ephemeralSteps.has(step) && step.outputText === undefined) {
+        if (
+          step.category !== 'thinking' &&
+          !state.ephemeralSteps.has(step) &&
+          !state.snapshotSteps.has(step) &&
+          step.outputText === undefined
+        ) {
           step.running = true;
         }
       }
@@ -650,7 +660,7 @@ function demoteUnsettledInlineGroupsForProse(
   for (const group of state.unsettledInlineGroups) {
     const item = group.emittedItem;
     if (!item) continue;
-    settleGroup(group, undefined, undefined, true, state.ephemeralSteps);
+    settleGroup(group, undefined, undefined, true, state.ephemeralSteps, state.snapshotSteps);
     item.running = false;
     if (group.hasRunningTools) {
       item.hasRunningTools = true;
@@ -674,10 +684,13 @@ function settleUnsettledInlineGroups(
     const item = group.emittedItem;
     if (!item) continue;
     const hasUnresolved = group.steps.some(
-      (step) => step.outputText === undefined && step.category !== 'thinking',
+      (step) =>
+        step.outputText === undefined &&
+        step.category !== 'thinking' &&
+        !state.snapshotSteps.has(step),
     );
     if (keepUnresolvedRunning && hasUnresolved) {
-      markTrailingGroupRunning(group);
+      markTrailingGroupRunning(group, state.snapshotSteps);
       item.running = true;
       delete item.durationMs;
       const startedAtMs = group.local.start ?? group.host.start;
@@ -784,7 +797,10 @@ function registerGhostCardsFromToolResult(
     if (
       groupBeforeFlush?.emittedItem &&
       groupBeforeFlush.steps.some(
-        (step) => step.outputText === undefined && step.category !== 'thinking',
+        (step) =>
+          step.outputText === undefined &&
+          step.category !== 'thinking' &&
+          !state.snapshotSteps.has(step),
       )
     ) {
       state.unsettledInlineGroups.push(groupBeforeFlush);
@@ -1072,7 +1088,10 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
   }
 }
 
-function markTrailingGroupRunning(group: PendingActivityGroup): void {
+function markTrailingGroupRunning(
+  group: PendingActivityGroup,
+  snapshotSteps?: WeakSet<ActivityStep>,
+): void {
   group.running = true;
   const last = group.steps[group.steps.length - 1];
   if (last && last.category === 'thinking') {
@@ -1081,7 +1100,7 @@ function markTrailingGroupRunning(group: PendingActivityGroup): void {
     last.verbKey = 'thinking';
   }
   for (const step of group.steps) {
-    if (step.category !== 'thinking' && step.outputText === undefined) {
+    if (step.category !== 'thinking' && !snapshotSteps?.has(step) && step.outputText === undefined) {
       step.running = true;
     }
   }
@@ -1296,6 +1315,7 @@ function buildItemsFromFlat(
     unsettledInlineGroups: [],
     unsettledProseGroups: [],
     ephemeralSteps: new WeakSet(),
+    snapshotSteps: new WeakSet(),
   };
   for (const ev of foldedFlat) {
     applyFlatEvent(state, ev);
@@ -1310,7 +1330,7 @@ function buildItemsFromFlat(
     ) {
       state.currentGroup.hasRunningTools = true;
     } else {
-      markTrailingGroupRunning(state.currentGroup);
+      markTrailingGroupRunning(state.currentGroup, state.snapshotSteps);
     }
   }
   flushGroup(state);

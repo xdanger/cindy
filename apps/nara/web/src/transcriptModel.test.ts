@@ -3116,5 +3116,181 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
         expect(items[1].steps[0]?.running).toBe(true);
       }
     });
+
+    it('does not treat persisted update_plan or runtimeActivity snapshot tools as unresolved running background tools', () => {
+      const items = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Plan and answer', createdAt: 1_000 },
+          {
+            id: 't-plan',
+            toolUseId: 'plan:t1',
+            role: 'tool_use',
+            content: {
+              toolName: 'update_plan',
+              runtimeActivity: 'snapshot',
+              input: { plan: [{ step: 'Investigate', status: 'in_progress' }] },
+            },
+            createdAt: 2_000,
+          },
+          {
+            id: 't-snap',
+            toolUseId: 'snap:t1',
+            role: 'tool_use',
+            content: {
+              toolName: 'status_snapshot',
+              runtimeActivity: 'snapshot',
+              input: { phase: 'check' },
+            },
+            createdAt: 2_500,
+          },
+          { id: 'a1', role: 'assistant', content: 'Here is the plan.', createdAt: 3_000 },
+        ],
+        null,
+        true,
+      );
+      expect(items[1]?.kind).toBe('activity');
+      if (items[1]?.kind === 'activity') {
+        expect(items[1].running).toBe(false);
+        expect(items[1].hasRunningTools).toBeUndefined();
+        expect(items[1].steps.map((step) => Boolean(step.running))).toEqual([false, false]);
+      }
+
+      const trailingPlan = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Plan', createdAt: 1_000 },
+          {
+            id: 't-plan-tail',
+            toolUseId: 'plan:t2',
+            role: 'tool_use',
+            content: {
+              toolName: 'update_plan',
+              input: { plan: [{ step: 'Run tests', status: 'in_progress' }] },
+            },
+            createdAt: 2_000,
+          },
+        ],
+        null,
+        true,
+      );
+      expect(trailingPlan[1]?.kind).toBe('activity');
+      if (trailingPlan[1]?.kind === 'activity') {
+        expect(trailingPlan[1].steps[0]?.running).toBeFalsy();
+      }
+    });
+
+    it('classifies desktop empty-string image-only ask_user submissions as image-answered without marking skipped while preserving explicit skippedKeys', () => {
+      const desktopImageOnly = buildTranscriptItems([
+        {
+          id: 'ask-img-empty',
+          role: 'ask_user',
+          createdAt: 1_000,
+          content: {
+            requestId: 'req-img-empty',
+            status: 'answered',
+            questions: [{ id: 'q1', question: 'Share a screenshot' }],
+            answers: { q1: '' },
+            images: [{ url: 'https://example.com/shot.png', name: 'shot.png' }],
+          },
+        },
+        {
+          id: 'reply-img-empty',
+          clientId: 'question-reply:answered:req-img-empty:deadbeef',
+          role: 'user',
+          createdAt: 2_000,
+          content: {
+            text: '',
+            images: [{ url: 'https://example.com/shot.png', name: 'shot.png' }],
+          },
+        },
+      ]);
+      expect(desktopImageOnly).toHaveLength(1);
+      expect(desktopImageOnly[0]?.kind).toBe('ask_user');
+      if (desktopImageOnly[0]?.kind === 'ask_user') {
+        expect(desktopImageOnly[0].images).toHaveLength(1);
+        expect(desktopImageOnly[0].classification.skippedCount).toBe(0);
+        expect(desktopImageOnly[0].classification.unansweredCount).toBe(1);
+        expect(desktopImageOnly[0].classification.items[0]?.status).toBe('unanswered');
+      }
+
+      const explicitlySkipped = buildTranscriptItems([
+        {
+          id: 'ask-explicit-skip',
+          role: 'ask_user',
+          createdAt: 1_000,
+          content: {
+            requestId: 'req-explicit-skip',
+            status: 'answered',
+            questions: [{ id: 'q1', question: 'Share a screenshot' }],
+            answers: { q1: '' },
+            skippedKeys: ['q1'],
+            images: [{ url: 'https://example.com/shot.png', name: 'shot.png' }],
+          },
+        },
+      ]);
+      expect(explicitlySkipped[0]?.kind).toBe('ask_user');
+      if (explicitlySkipped[0]?.kind === 'ask_user') {
+        expect(explicitlySkipped[0].classification.skippedCount).toBe(1);
+        expect(explicitlySkipped[0].classification.items[0]?.status).toBe('skipped');
+      }
+    });
+
+    it('preserves deferred history_work hasRunningTools alongside unreconciled live thinking steps', () => {
+      const foldedWorkNoLines: RawMessage = {
+        id: 'w-no-lines',
+        role: 'nara_history_work',
+        createdAt: 2_000,
+        content: {
+          kind: 'history_work',
+          key: 'work-bg-nolines',
+          summary: {
+            key: 'work-bg-nolines',
+            firstMessageId: 'm1',
+            lastMessageId: 'm3',
+            startedAtMs: 2_000,
+            endedAtMs: 4_000,
+            isStreaming: false,
+            hasRunningTools: true,
+            messageCount: 3,
+            toolCount: 2,
+            revision: 'm3:3:abc:running:2',
+            preview: {
+              key: 'running-preview-work-bg-nolines',
+              firstMessageId: 'm3',
+              lastMessageId: 'm3',
+              startedAtMs: 3_000,
+              endedAtMs: 4_000,
+              isStreaming: false,
+              hasRunningTools: true,
+              messageCount: 1,
+              toolCount: 1,
+              revision: 'm3:1:def:running:0',
+            },
+          },
+        },
+      };
+      const items = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Deploy', createdAt: 1_000 },
+          foldedWorkNoLines,
+        ],
+        {
+          thinking: '',
+          text: '',
+          tools: [],
+          timeline: [
+            { kind: 'thinking', key: 'live-th-1', text: 'Checking output...', atMs: 5_000 },
+            { kind: 'text', key: 'live-txt-1', text: 'Still deploying in background.', atMs: 5_500 },
+          ],
+        },
+        true,
+      );
+      expect(items[1]?.kind).toBe('activity');
+      if (items[1]?.kind === 'activity') {
+        expect(items[1].running).toBe(false);
+        expect(items[1].hasRunningTools).toBe(true);
+        expect(items[1].deferredWork?.key).toBe('work-bg-nolines');
+        expect(items[1].steps.some((step) => step.category === 'thinking')).toBe(true);
+      }
+    });
   });
 });

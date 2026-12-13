@@ -33,6 +33,7 @@ import {
   splitOptionLabelLead,
 } from '../interactionQuestionModel';
 import { ThreadLiveStateStore } from '../net/threadLiveState';
+import { buildTranscriptItems } from '../transcriptModel';
 import type { PendingInteractionEntry } from '../types';
 import type { MarkdownMediaContext } from './MarkdownProse';
 import {
@@ -1436,6 +1437,65 @@ describe('InteractionCard and transcript history cards', () => {
     expect(container.querySelector('.nara-tcard-status')?.textContent).toBe('Answered');
     expect(container.textContent).toContain('Dark');
     expect(container.textContent).not.toContain('Unanswered');
+
+    const desktopItems = buildTranscriptItems([
+      {
+        id: 'ask-desktop-img',
+        role: 'ask_user',
+        createdAt: 1_000,
+        content: {
+          requestId: 'req-desktop-img',
+          status: 'answered',
+          questions: [{ id: 'q1', question: 'Upload screenshot' }],
+          answers: { q1: '' },
+          images: [{ url: 'https://example.com/screen.png', name: 'screen.png' }],
+        },
+      },
+    ]);
+    const desktopAsk = desktopItems[0];
+    expect(desktopAsk?.kind).toBe('ask_user');
+    if (desktopAsk?.kind === 'ask_user') {
+      renderNode(
+        <TranscriptAskUserCard
+          classification={desktopAsk.classification}
+          attachments={<div className="mock-image-attachment">screen.png</div>}
+        />,
+      );
+      expect(container.querySelector('.nara-tcard-status')?.textContent).toBe('Answered');
+      expect(container.textContent).not.toContain('Skipped');
+      expect(container.textContent).not.toContain('Unanswered');
+    }
+
+    const mixedSkipItems = buildTranscriptItems([
+      {
+        id: 'ask-mixed-skip',
+        role: 'ask_user',
+        createdAt: 1_000,
+        content: {
+          requestId: 'req-mixed-skip',
+          status: 'answered',
+          questions: [
+            { id: 'q1', question: 'Optional notes' },
+            { id: 'q2', question: 'Attach screenshot' },
+          ],
+          answers: { q1: '', q2: '' },
+          images: [{ url: 'https://example.com/screen.png', name: 'screen.png' }],
+        },
+      },
+    ]);
+    const mixedAsk = mixedSkipItems[0];
+    expect(mixedAsk?.kind).toBe('ask_user');
+    if (mixedAsk?.kind === 'ask_user') {
+      renderNode(
+        <TranscriptAskUserCard
+          classification={mixedAsk.classification}
+          attachments={<div className="mock-image-attachment">screen.png</div>}
+        />,
+      );
+      expect(container.querySelector('.nara-tcard-status')?.textContent).toBe('Answered');
+      expect(container.textContent?.match(/Skipped/g)).toHaveLength(1);
+      expect(container.textContent).not.toContain('Unanswered');
+    }
   });
 
   it('updates same-requestId plugin_setup revisions in ThreadLiveStateStore instead of keeping revision 1', () => {

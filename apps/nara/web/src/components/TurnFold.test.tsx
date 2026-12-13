@@ -597,4 +597,299 @@ describe('TurnFold', () => {
     );
     expect(states).toEqual(['running', 'running']);
   });
+
+  it('hydrates deferred running tool preview alongside non-running thinking steps with or without summary.preview', async () => {
+    const thinkingStep: ActivityStep = {
+      id: 'live-th-1',
+      category: 'thinking',
+      verb: 'Thought',
+      verbKey: 'thought',
+      target: 'Waiting for background command',
+      monoTarget: false,
+      outputText: 'Waiting for background command',
+      running: false,
+    };
+    const runningMsg: RawMessage = {
+      id: 'bg-only-use',
+      clientId: 'bg-only',
+      toolUseId: 'bg-only',
+      role: 'tool_use',
+      content: { toolName: 'Bash', input: { command: 'pnpm deploy', run_in_background: true } },
+      createdAt: T0 + 1_000,
+    };
+    const onLoadPreview = vi.fn(async () => ({ messages: [runningMsg], complete: true }));
+    const summaryWithPreview = {
+      key: 'h-live-mix-preview',
+      firstMessageId: 'bg-only-use',
+      lastMessageId: 'bg-only-use',
+      startedAtMs: T0,
+      endedAtMs: T0 + 2_000,
+      isStreaming: false,
+      hasRunningTools: true,
+      messageCount: 1,
+      toolCount: 1,
+      revision: 'bg-only-use:1:abc:running:0',
+      preview: {
+        key: 'running-preview-h-live-mix-preview',
+        firstMessageId: 'bg-only-use',
+        lastMessageId: 'bg-only-use',
+        startedAtMs: T0,
+        endedAtMs: T0 + 2_000,
+        isStreaming: false,
+        hasRunningTools: true,
+        messageCount: 1,
+        toolCount: 1,
+        revision: 'bg-only-use:1:def:running:0',
+      },
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ActivityGroup
+            steps={[thinkingStep]}
+            running={false}
+            hasRunningTools
+            runningToolsOnly
+            deferredWork={{ key: 'h-live-mix-preview', summary: summaryWithPreview }}
+            onLoadWorkDetails={onLoadPreview}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(onLoadPreview).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('pnpm deploy');
+
+    const onLoadFull = vi.fn(async () => ({ messages: [runningMsg], complete: true }));
+    const summaryWithoutPreview = {
+      key: 'h-live-mix-full',
+      firstMessageId: 'bg-only-use',
+      lastMessageId: 'bg-only-use',
+      startedAtMs: T0,
+      endedAtMs: T0 + 2_000,
+      isStreaming: false,
+      hasRunningTools: true,
+      messageCount: 1,
+      toolCount: 1,
+      revision: 'bg-only-use:1:abc:running:0',
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ActivityGroup
+            steps={[thinkingStep]}
+            running={false}
+            hasRunningTools
+            runningToolsOnly
+            deferredWork={{ key: 'h-live-mix-full', summary: summaryWithoutPreview }}
+            onLoadWorkDetails={onLoadFull}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(onLoadFull).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('pnpm deploy');
+  });
+
+  it('settles tools strictly before an uncapped running preview boundary even when lines fill the 3-line display cap', async () => {
+    const mkTool = (key: string, idx: number): RawMessage => ({
+      id: `${key}-use`,
+      clientId: key,
+      toolUseId: key,
+      role: 'tool_use',
+      content: { toolName: 'Bash', input: { command: `run ${key}` } },
+      createdAt: T0 + idx * 1_000,
+    });
+    const mkLine = (key: string) => ({
+      kind: 'tool' as const,
+      key,
+      toolName: 'Bash',
+      status: 'running' as const,
+      descriptor: { kind: 'command' as const, toolName: 'Bash', command: `run ${key}` },
+    });
+
+    const onLoadFour = vi.fn(async () => ({
+      messages: [mkTool('bg-a', 1), mkTool('bg-b', 2), mkTool('bg-c', 3), mkTool('bg-d', 4)],
+      complete: true,
+    }));
+    const summaryFour = {
+      key: 'h-settled-before-full-preview',
+      firstMessageId: 'bg-a-use',
+      lastMessageId: 'bg-d-use',
+      startedAtMs: T0,
+      endedAtMs: T0 + 5_000,
+      isStreaming: false,
+      hasRunningTools: true,
+      lines: [mkLine('bg-b'), mkLine('bg-c'), mkLine('bg-d')],
+      messageCount: 4,
+      toolCount: 4,
+      revision: 'bg-d-use:4:h1:running:1,2,3',
+      preview: {
+        key: 'running-preview-h-settled-before-full-preview',
+        anchorClientId: 'bg-b',
+        firstMessageId: 'bg-b-use',
+        lastMessageId: 'bg-d-use',
+        startedAtMs: T0 + 2_000,
+        endedAtMs: T0 + 5_000,
+        isStreaming: false,
+        hasRunningTools: true,
+        messageCount: 3,
+        toolCount: 3,
+        revision: 'bg-d-use:3:h2:running:0,1,2',
+      },
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ActivityGroup
+            steps={[]}
+            running={false}
+            hasRunningTools
+            deferredWork={{ key: 'h-settled-before-full-preview', summary: summaryFour }}
+            onLoadWorkDetails={onLoadFour}
+          />
+        </I18nProvider>,
+      );
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('.nara-activity-header')!.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const statesFour = [...container.querySelectorAll<HTMLElement>('.nara-activity-item')].map(
+      (el) => el.getAttribute('data-step-state'),
+    );
+    expect(statesFour).toEqual(['pending', 'running', 'running', 'running']);
+
+    const onLoadFive = vi.fn(async () => ({
+      messages: [
+        mkTool('bg-a', 1),
+        mkTool('bg-b', 2),
+        mkTool('bg-c', 3),
+        mkTool('bg-d', 4),
+        mkTool('bg-e', 5),
+      ],
+      complete: true,
+    }));
+    const summaryFive = {
+      key: 'h-four-running-after-settled',
+      firstMessageId: 'bg-a-use',
+      lastMessageId: 'bg-e-use',
+      startedAtMs: T0,
+      endedAtMs: T0 + 6_000,
+      isStreaming: false,
+      hasRunningTools: true,
+      lines: [mkLine('bg-c'), mkLine('bg-d'), mkLine('bg-e')],
+      messageCount: 5,
+      toolCount: 5,
+      revision: 'bg-e-use:5:h3:running:1,2,3,4',
+      preview: {
+        key: 'running-preview-h-four-running-after-settled',
+        anchorClientId: 'bg-b',
+        firstMessageId: 'bg-b-use',
+        lastMessageId: 'bg-e-use',
+        startedAtMs: T0 + 2_000,
+        endedAtMs: T0 + 6_000,
+        isStreaming: false,
+        hasRunningTools: true,
+        messageCount: 4,
+        toolCount: 4,
+        revision: 'bg-e-use:4:h4:running:0,1,2,3',
+      },
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ActivityGroup
+            steps={[]}
+            running={false}
+            hasRunningTools
+            deferredWork={{ key: 'h-four-running-after-settled', summary: summaryFive }}
+            onLoadWorkDetails={onLoadFive}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const statesFive = [...container.querySelectorAll<HTMLElement>('.nara-activity-item')].map(
+      (el) => el.getAttribute('data-step-state'),
+    );
+    expect(statesFive).toEqual(['pending', 'running', 'running', 'running', 'running']);
+
+    const onLoadCapped = vi.fn(async () => ({
+      messages: [
+        mkTool('bg-a', 1),
+        mkTool('bg-b', 2),
+        mkTool('bg-c', 3),
+        mkTool('bg-d', 4),
+        mkTool('bg-e', 5),
+        mkTool('bg-f', 6),
+      ],
+      complete: true,
+    }));
+    const summaryCapped = {
+      key: 'h-six-running-capped-preview',
+      firstMessageId: 'bg-a-use',
+      lastMessageId: 'bg-f-use',
+      startedAtMs: T0,
+      endedAtMs: T0 + 7_000,
+      isStreaming: false,
+      hasRunningTools: true,
+      lines: [mkLine('bg-d'), mkLine('bg-e'), mkLine('bg-f')],
+      messageCount: 6,
+      toolCount: 6,
+      revision: 'bg-f-use:6:h5:running:0,1,2,3,4,5',
+      preview: {
+        key: 'running-preview-h-six-running-capped-preview',
+        anchorClientId: 'bg-b',
+        firstMessageId: 'bg-b-use',
+        lastMessageId: 'bg-f-use',
+        startedAtMs: T0 + 2_000,
+        endedAtMs: T0 + 7_000,
+        isStreaming: false,
+        hasRunningTools: true,
+        messageCount: 5,
+        toolCount: 5,
+        revision: 'bg-f-use:5:h6:running:0,1,2,3,4',
+      },
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ActivityGroup
+            steps={[]}
+            running={false}
+            hasRunningTools
+            deferredWork={{ key: 'h-six-running-capped-preview', summary: summaryCapped }}
+            onLoadWorkDetails={onLoadCapped}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const statesCapped = [...container.querySelectorAll<HTMLElement>('.nara-activity-item')].map(
+      (el) => el.getAttribute('data-step-state'),
+    );
+    expect(statesCapped).toEqual(['running', 'running', 'running', 'running', 'running', 'running']);
+  });
 });

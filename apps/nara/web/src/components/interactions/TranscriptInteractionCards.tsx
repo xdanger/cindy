@@ -66,7 +66,7 @@ export function TranscriptAskUserCard({
     lastIndex >= 0 &&
     classification.items[lastIndex]?.status === 'unanswered';
   const effectiveKind: AskUserCardClassification['kind'] = lastAnsweredByAttachments
-    ? classification.unansweredCount <= 1
+    ? classification.unansweredCount <= 1 && classification.skippedCount === 0
       ? 'answered'
       : 'partial'
     : classification.kind;

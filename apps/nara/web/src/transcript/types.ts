@@ -372,6 +372,7 @@ export type FlatEvent =
       mcpToolName?: string;
       rawInput?: unknown;
       ephemeralLive?: true;
+      snapshotOnly?: true;
       timestampMs?: number;
       clock?: TimestampClock;
       localAtMs?: number;
