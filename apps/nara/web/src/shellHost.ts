@@ -105,6 +105,16 @@ export interface RichAnswerStoreSingleton {
 
 export interface SlashCommandCacheSingleton {
   cache: Map<string, ListSlashCommandsResult>;
+  fetchedAt?: Map<string, number>;
+  deviceGenerations?: Map<string, number>;
+  listeners?: Set<
+    (event: {
+      kind: 'global' | 'device';
+      deviceId?: string;
+      generationBumped: boolean;
+      shouldRefetch: boolean;
+    }) => void
+  >;
   generation: number;
 }
 
@@ -119,6 +129,7 @@ export interface NaraShellSingletons {
   remoteVideoCache?: RemoteMediaCacheSingleton;
   richAnswerStore?: RichAnswerStoreSingleton;
   slashCommandCache?: SlashCommandCacheSingleton;
+  threadUsageCache?: object;
   versionManifestLookup?: Promise<unknown> | null;
 }
 

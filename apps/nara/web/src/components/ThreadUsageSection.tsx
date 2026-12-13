@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -25,7 +26,6 @@ import { formatTokenRate, type LiveGeneration } from '../liveGeneration';
 import { meterLevels } from '../liveMeter';
 import type { ModelQuota } from '../modelQuota';
 import type {
-  ClaudeSessionRoute,
   CompactThreadChannel,
   CompactThreadResult,
   ModelContextLimitResult,
@@ -47,6 +47,18 @@ import {
   type VisibleThreadTokenStats,
 } from '../threadSidebarUsage';
 import { parseThreadKey } from '../threadKey';
+import {
+  buildClaudeSessionRouteCacheKey,
+  buildModelContextLimitCacheKey,
+  ensureClaudeSessionRouteLoaded,
+  ensureModelContextLimitLoaded,
+  evictClaudeSessionRouteForThread,
+  peekCachedClaudeSessionRoute,
+  peekCachedModelContextLimit,
+  resolveExecutorIdForThread,
+  subscribeClaudeSessionRouteKey,
+  subscribeModelContextLimitKey,
+} from '../threadUsageCache';
 import type { ThreadLiveTelemetrySource } from '../threadSessionStore';
 import { formatContextTokens } from '../transcriptModel';
 import { useLiveTokenRate } from '../useLiveTokenRate';
@@ -72,10 +84,12 @@ export interface ThreadSidebarUsageModelTarget {
 }
 
 export interface ThreadSidebarUsageInput {
+  accountScope?: string | null;
   threadId: string;
   executorId: string;
   executorOnline: boolean;
   controllerOnline: boolean;
+  creationPending?: boolean;
   sessionUsage: ThreadSessionUsageSnapshot | null;
   catalogContextWindow: number | null;
   modelContextLimit?: ModelContextLimitResult | null;
@@ -99,9 +113,8 @@ export function useThreadModelContextLimit(
   modelTarget: ThreadSidebarUsageModelTarget | null,
   enabled: boolean,
   refreshKey?: string | number,
+  accountScope?: string | null,
 ): ModelContextLimitResult | null {
-  const [limit, setLimit] = useState<ModelContextLimitResult | null>(null);
-  const lastTargetKeyRef = useRef<string | null>(null);
   const harness = modelTarget?.harness ?? null;
   const providerId = modelTarget?.providerId?.trim() || (harness === 'codex' ? 'codex' : '');
   const modelId = modelTarget?.modelId?.trim() || '';
@@ -112,39 +125,65 @@ export function useThreadModelContextLimit(
       providerId &&
       modelId,
   );
-  const targetKey = `${threadId}|${executorId}|${providerId}|${harness ?? ''}|${modelId}|${sessionId}`;
+  const cacheKey = canQuery
+    ? buildModelContextLimitCacheKey({
+        accountScope,
+        executorId,
+        threadId,
+        providerId,
+        harness,
+        modelId,
+        sessionId,
+      })
+    : '';
+  const normalizedRefreshKey = String(refreshKey ?? 0);
+  const [refetchTick, setRefetchTick] = useState(0);
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      if (!cacheKey) return () => undefined;
+      return subscribeModelContextLimitKey(cacheKey, (reason) => {
+        onStoreChange();
+        if (reason === 'refetch') {
+          setRefetchTick((tick) => tick + 1);
+        }
+      });
+    },
+    [cacheKey],
+  );
+  const getSnapshot = useCallback(
+    () => (cacheKey ? peekCachedModelContextLimit(cacheKey) : null),
+    [cacheKey],
+  );
+  const limit = useSyncExternalStore(subscribe, getSnapshot, () => null);
 
   useEffect(() => {
-    if (!canQuery) {
-      lastTargetKeyRef.current = null;
-      setLimit(null);
-      return;
-    }
-    const targetChanged = lastTargetKeyRef.current !== targetKey;
-    lastTargetKeyRef.current = targetKey;
-    if (targetChanged) {
-      setLimit(null);
-    }
-    let cancelled = false;
-    void api
-      .getModelContextLimit(executorId, {
-        providerId,
-        agent: harness as 'claude-code' | 'codex' | 'pi',
-        modelId,
-        ...(sessionId ? { sessionId } : {}),
-      })
-      .then((res) => {
-        if (!cancelled && (res !== null || targetChanged)) setLimit(res);
-      })
-      .catch(() => {
-        if (!cancelled && targetChanged) setLimit(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [canQuery, targetKey, executorId, providerId, harness, modelId, sessionId, refreshKey]);
+    if (!canQuery || !cacheKey) return;
+    ensureModelContextLimitLoaded({
+      key: cacheKey,
+      executorId,
+      refreshKey: normalizedRefreshKey,
+      fetch: () =>
+        api.getModelContextLimit(executorId, {
+          providerId,
+          agent: harness as 'claude-code' | 'codex' | 'pi',
+          modelId,
+          ...(sessionId ? { sessionId } : {}),
+        }),
+    });
+  }, [
+    canQuery,
+    cacheKey,
+    executorId,
+    providerId,
+    harness,
+    modelId,
+    sessionId,
+    normalizedRefreshKey,
+    refetchTick,
+  ]);
 
-  return limit;
+  return canQuery ? limit : null;
 }
 
 const RATE_SLOT = '\u0000';
@@ -698,11 +737,7 @@ function ThreadUsageBody({
   onRequestCompact: () => void;
 }) {
   const { t, locale } = useI18n();
-  const [fetchedClaudeRouteState, setFetchedClaudeRouteState] = useState<{
-    threadId: string;
-    seq: number;
-    route: ClaudeSessionRoute;
-  } | null>(null);
+  const [routeRefetchTick, setRouteRefetchTick] = useState(0);
   const [ctxBreakdownOpen, setCtxBreakdownOpen] = useState(false);
   const [ctxBreakdownLoading, setCtxBreakdownLoading] = useState(false);
   const [ctxBreakdownResult, setCtxBreakdownResult] = useState<ThreadContextUsageResult | null>(
@@ -716,12 +751,12 @@ function ThreadUsageBody({
 
   const online = usage.executorOnline && usage.controllerOnline;
   const harness = usage.modelTarget?.harness ?? null;
+  const providerId = usage.modelTarget?.providerId?.trim() ?? '';
   const limitModelId = usage.modelTarget?.modelId?.trim() || '';
   const liveRouteSeqRef = useRef(usage.sessionUsage?.claudeRouteSeq ?? 0);
   liveRouteSeqRef.current = usage.sessionUsage?.claudeRouteSeq ?? 0;
 
   useEffect(() => {
-    setFetchedClaudeRouteState(null);
     setCtxBreakdownOpen(false);
     setCtxBreakdownResult(null);
     setCtxBreakdownError(false);
@@ -734,32 +769,66 @@ function ThreadUsageBody({
     providerId: usage.modelTarget?.providerId ?? null,
     modelId: limitModelId,
   });
+  const routeExecutorId = resolveExecutorIdForThread(usage.threadId, usage.executorId);
+  const routeCacheKey =
+    routeEligible && routeExecutorId && usage.threadId
+      ? buildClaudeSessionRouteCacheKey({
+          accountScope: usage.accountScope,
+          executorId: routeExecutorId,
+          threadId: usage.threadId,
+          modelSignature: `${harness ?? ''}|${providerId}|${limitModelId}`,
+        })
+      : '';
 
-  useEffect(() => {
-    if (!routeEligible) {
-      setFetchedClaudeRouteState(null);
-    }
-  }, [routeEligible, usage.threadId, harness, usage.modelTarget?.providerId, limitModelId]);
-
-  const shouldProbeRoute = online && routeEligible;
-
-  useEffect(() => {
-    if (!shouldProbeRoute) return;
-    let cancelled = false;
-    const probeThreadId = usage.threadId;
-    const probeStartSeq = liveRouteSeqRef.current;
-    void api
-      .getClaudeSessionRoute(probeThreadId)
-      .then((route) => {
-        if (!cancelled) {
-          setFetchedClaudeRouteState({ threadId: probeThreadId, seq: probeStartSeq, route });
+  const subscribeRoute = useCallback(
+    (onStoreChange: () => void) => {
+      if (!routeCacheKey) return () => undefined;
+      return subscribeClaudeSessionRouteKey(routeCacheKey, (reason) => {
+        onStoreChange();
+        if (reason === 'refetch') {
+          setRouteRefetchTick((tick) => tick + 1);
         }
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [shouldProbeRoute, usage.threadId, usage.turnsSettled]);
+      });
+    },
+    [routeCacheKey],
+  );
+  const getRouteSnapshot = useCallback(
+    () => (routeCacheKey ? peekCachedClaudeSessionRoute(routeCacheKey) : null),
+    [routeCacheKey],
+  );
+  const cachedClaudeRoute = useSyncExternalStore(subscribeRoute, getRouteSnapshot, () => null);
+
+  useEffect(() => {
+    if (!routeExecutorId || !usage.threadId) return;
+    evictClaudeSessionRouteForThread(
+      usage.accountScope,
+      routeExecutorId,
+      usage.threadId,
+      routeCacheKey || undefined,
+    );
+  }, [usage.accountScope, routeExecutorId, usage.threadId, routeCacheKey]);
+
+  const shouldProbeRoute =
+    online && !usage.creationPending && routeEligible && Boolean(routeCacheKey);
+
+  useEffect(() => {
+    if (!shouldProbeRoute || !routeCacheKey || !routeExecutorId) return;
+    ensureClaudeSessionRouteLoaded({
+      key: routeCacheKey,
+      executorId: routeExecutorId,
+      threadId: usage.threadId,
+      turnsSettled: usage.turnsSettled,
+      liveRouteSeq: liveRouteSeqRef.current,
+      fetch: () => api.getClaudeSessionRoute(usage.threadId),
+    });
+  }, [
+    shouldProbeRoute,
+    routeCacheKey,
+    routeExecutorId,
+    usage.threadId,
+    usage.turnsSettled,
+    routeRefetchTick,
+  ]);
 
   const contextTokens = usage.sessionUsage?.contextTokens ?? 0;
   const contextWindow = resolveEffectiveContextWindow({
@@ -783,7 +852,10 @@ function ThreadUsageBody({
   );
   const hasContextBlock = contextTokens > 0 || contextWindow > 0 || showLiveRate || compacting;
   const canInspectContext =
-    (harness === 'claude-code' || harness === 'pi') && contextTokens > 0 && online;
+    (harness === 'claude-code' || harness === 'pi') &&
+    contextTokens > 0 &&
+    online &&
+    !usage.creationPending;
 
   useEffect(() => {
     setCtxBreakdownOpen(false);
@@ -864,10 +936,8 @@ function ThreadUsageBody({
   );
   const liveRouteSeq = usage.sessionUsage?.claudeRouteSeq ?? 0;
   const freshProbedRoute =
-    fetchedClaudeRouteState &&
-    fetchedClaudeRouteState.threadId === usage.threadId &&
-    fetchedClaudeRouteState.seq >= liveRouteSeq
-      ? fetchedClaudeRouteState.route
+    cachedClaudeRoute && cachedClaudeRoute.liveRouteSeq >= liveRouteSeq
+      ? cachedClaudeRoute.route
       : undefined;
   const claudeRoute = !routeEligible
     ? null
@@ -1235,6 +1305,7 @@ export const ThreadUsageSection = memo(function ThreadUsageSection({
     usage.modelTarget,
     usage.modelContextLimit === undefined && online && (!collapsed || harness === 'codex'),
     codexRefreshKey,
+    usage.accountScope,
   );
   const modelContextLimit =
     usage.modelContextLimit !== undefined ? usage.modelContextLimit : ownModelContextLimit;

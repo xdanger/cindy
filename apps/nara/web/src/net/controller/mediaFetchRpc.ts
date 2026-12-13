@@ -144,7 +144,7 @@ export function createCoalescedMediaFetchInvoker(
     params.assertCurrent(signal);
     const coalesceKey =
       params.cacheKey !== null
-        ? `${params.cacheKey}\0p=${reqPayload.prepareOnly ? 1 : 0}\0t=${reqPayload.thumbnail ? 1 : 0}\0s=${reqPayload.skipCache ? 1 : 0}`
+        ? `${params.cacheKey}\0p=${reqPayload.prepareOnly ? 1 : 0}\0t=${reqPayload.thumbnail ? 1 : 0}\0s=${reqPayload.skipCache ? 1 : 0}\0vc=${typeof reqPayload.videoCompat === 'string' ? reqPayload.videoCompat : ''}`
         : null;
     const maybeCleanupAbandoned = (entry: {
       waiters: number;

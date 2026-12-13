@@ -13,12 +13,17 @@ import {
   peekCachedRemoteVideo,
 } from '../../desktopMedia';
 import { useI18n } from '../../i18n';
+import { isCompatibleCachedMediaMime, resolveBrowserVideoCompat } from '../../videoCompat';
 import { Spinner } from '../Spinner';
 import {
   VIDEO_AUTO_PREVIEW_MAX_BYTES,
   isManagedVideoUrl,
   type DownloadStatus,
 } from './helpers';
+import {
+  isPermanentRemoteMediaError,
+  useRemoteMediaAutoRetry,
+} from './useRemoteMediaAutoRetry';
 import {
   acquireCachedVideoEntry,
   downloadVideoEntry,
@@ -57,7 +62,9 @@ export function DesktopVideoPreview({
   const downloadDoneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const shouldAutoPreview = autoPreview ?? isManagedVideoUrl(fetchUrl);
-  const cacheKey = buildRemoteVideoCacheKey(executorId, fetchUrl, cacheVersion);
+  const videoCompat = resolveBrowserVideoCompat(fetchUrl, fileName, executorId);
+  const cacheKey = buildRemoteVideoCacheKey(executorId, fetchUrl, cacheVersion, videoCompat);
+  const originalCacheKey = buildRemoteVideoCacheKey(executorId, fetchUrl, cacheVersion);
   const displayLabel = label?.trim() || fileName;
 
   const releaseLease = useCallback(() => {
@@ -67,8 +74,8 @@ export function DesktopVideoPreview({
   }, []);
 
   const acquireCached = useCallback(
-    () => acquireCachedVideoEntry(fetchUrl, cacheKey),
-    [fetchUrl, cacheKey],
+    () => acquireCachedVideoEntry(fetchUrl, cacheKey, videoCompat),
+    [fetchUrl, cacheKey, videoCompat],
   );
 
   const [inView, setInView] = useState(() => typeof IntersectionObserver === 'undefined');
@@ -82,7 +89,10 @@ export function DesktopVideoPreview({
   const resolvedForKeyRef = useRef<string | null>(null);
   const manualForKeyRef = useRef<string | null>(null);
   const savedPlaybackTimeRef = useRef<{ key: string; time: number } | null>(null);
+  const retryModeRef = useRef<'auto' | 'explicit'>(shouldAutoPreview ? 'auto' : 'explicit');
+  const wasOfflineRef = useRef(!executorOnline);
   const [phase, setPhase] = useState<VideoPreviewPhase>('idle');
+  const [retryableError, setRetryableError] = useState(false);
   const [knownSize, setKnownSize] = useState<number | undefined>(undefined);
   const [autoPlay, setAutoPlay] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -125,8 +135,10 @@ export function DesktopVideoPreview({
       setPhase('idle');
       setKnownSize(undefined);
     }
+    retryModeRef.current = shouldAutoPreview ? 'auto' : 'explicit';
+    setRetryableError(false);
     setAutoPlay(false);
-  }, [acquireCached, cacheKey, releaseLease]);
+  }, [acquireCached, cacheKey, releaseLease, shouldAutoPreview]);
 
   useEffect(() => {
     if (!visible) {
@@ -208,12 +220,15 @@ export function DesktopVideoPreview({
       return;
     }
     if (!isFetchableDesktopMediaUrl(fetchUrl)) {
+      setRetryableError(false);
       setPhase('error');
       return;
     }
 
     let active = true;
     const controller = new AbortController();
+    retryModeRef.current = 'auto';
+    setRetryableError(false);
     setPhase('loading');
     const boundedUrl = applyBrowserDownloadSizeCap(fetchUrl, VIDEO_AUTO_PREVIEW_MAX_BYTES);
 
@@ -224,6 +239,7 @@ export function DesktopVideoPreview({
           thumbnail: false,
           maxBytes: VIDEO_AUTO_PREVIEW_MAX_BYTES,
           requireBoundedPreflight: true,
+          ...(videoCompat ? { videoCompat } : {}),
           signal: sharedSignal,
         }),
       controller.signal,
@@ -238,6 +254,7 @@ export function DesktopVideoPreview({
         resolvedForKeyRef.current = cacheKey;
         setResolved(toResolvedVideoEntry(acquired.entry));
         setKnownSize(acquired.entry.size);
+        setRetryableError(false);
         setPhase('ready');
       })
       .catch((error) => {
@@ -246,15 +263,18 @@ export function DesktopVideoPreview({
         if (oversize) {
           manualForKeyRef.current = cacheKey;
           setKnownSize(oversize.size);
+          setRetryableError(false);
           setPhase('oversize');
           return;
         }
         if (isMediaPreflightUnsupportedError(error)) {
           manualForKeyRef.current = cacheKey;
           setKnownSize(undefined);
+          setRetryableError(false);
           setPhase('oversize');
           return;
         }
+        setRetryableError(!isPermanentRemoteMediaError(error));
         setPhase('error');
       });
 
@@ -270,6 +290,7 @@ export function DesktopVideoPreview({
     executorOnline,
     fetchUrl,
     cacheKey,
+    videoCompat,
     executorId,
     acquireCached,
     releaseLease,
@@ -286,6 +307,7 @@ export function DesktopVideoPreview({
       setResolved(hit.entry);
       setKnownSize(hit.entry.size);
       setAutoPlay(true);
+      setRetryableError(false);
       setPhase('ready');
       return;
     }
@@ -294,6 +316,8 @@ export function DesktopVideoPreview({
     explicitAbortRef.current?.abort();
     const controller = new AbortController();
     explicitAbortRef.current = controller;
+    retryModeRef.current = 'explicit';
+    setRetryableError(false);
     setPhase('loading');
     setAutoPlay(true);
     const boundedUrl = applyBrowserDownloadSizeCap(fetchUrl);
@@ -302,6 +326,7 @@ export function DesktopVideoPreview({
       (sharedSignal) =>
         api.fetchRemoteMedia(executorId, boundedUrl, {
           thumbnail: false,
+          ...(videoCompat ? { videoCompat } : {}),
           signal: sharedSignal,
         }),
       controller.signal,
@@ -321,9 +346,10 @@ export function DesktopVideoPreview({
         manualForKeyRef.current = null;
         setResolved(toResolvedVideoEntry(acquired.entry));
         setKnownSize(acquired.entry.size);
+        setRetryableError(false);
         setPhase('ready');
       })
-      .catch(() => {
+      .catch((error) => {
         if (
           controller.signal.aborted ||
           !mountedRef.current ||
@@ -332,6 +358,7 @@ export function DesktopVideoPreview({
           return;
         }
         setAutoPlay(false);
+        setRetryableError(!isPermanentRemoteMediaError(error));
         setPhase('error');
       })
       .finally(() => {
@@ -339,9 +366,9 @@ export function DesktopVideoPreview({
           explicitAbortRef.current = null;
         }
       });
-  }, [phase, executorOnline, acquireCached, releaseLease, fetchUrl, cacheKey, executorId]);
+  }, [phase, executorOnline, acquireCached, releaseLease, fetchUrl, cacheKey, videoCompat, executorId]);
 
-  const handleRetry = useCallback(() => {
+  const triggerRetry = useCallback(() => {
     releaseLease();
     evictCachedRemoteVideo(cacheKey);
     resolvedForKeyRef.current = null;
@@ -349,7 +376,8 @@ export function DesktopVideoPreview({
     savedPlaybackTimeRef.current = null;
     setResolved(null);
     setAutoPlay(false);
-    if (shouldAutoPreview) {
+    setRetryableError(false);
+    if (retryModeRef.current === 'auto' && shouldAutoPreview) {
       setPhase('idle');
       setRetryNonce((n) => n + 1);
     } else {
@@ -357,9 +385,66 @@ export function DesktopVideoPreview({
     }
   }, [cacheKey, shouldAutoPreview, handleExplicitPlay, releaseLease]);
 
+  const { resetRetryCount } = useRemoteMediaAutoRetry({
+    targetKey: cacheKey,
+    canRetry: Boolean(
+      fetchUrl &&
+        isFetchableDesktopMediaUrl(fetchUrl) &&
+        executorOnline &&
+        effectivelyVisible &&
+        inView,
+    ),
+    errored: phase === 'error',
+    retryableError,
+    onRetry: triggerRetry,
+  });
+
+  useEffect(() => {
+    const wasOffline = wasOfflineRef.current;
+    wasOfflineRef.current = !executorOnline;
+    if (!wasOffline || !executorOnline) return;
+    resetRetryCount();
+    const handledByAutoPreviewEffect =
+      shouldAutoPreview &&
+      retryModeRef.current === 'auto' &&
+      resolvedForKeyRef.current !== cacheKey &&
+      manualForKeyRef.current !== cacheKey;
+    if (
+      !handledByAutoPreviewEffect &&
+      phase === 'error' &&
+      retryableError &&
+      effectivelyVisible &&
+      inView
+    ) {
+      triggerRetry();
+    }
+  }, [
+    executorOnline,
+    shouldAutoPreview,
+    cacheKey,
+    phase,
+    retryableError,
+    effectivelyVisible,
+    inView,
+    resetRetryCount,
+    triggerRetry,
+  ]);
+
+  const handleRetry = useCallback(() => {
+    resetRetryCount();
+    triggerRetry();
+  }, [resetRetryCount, triggerRetry]);
+
+  const reusableDownloadEntry = videoCompat ? null : resolved;
+  const hasCachedOriginal = Boolean(
+    reusableDownloadEntry ||
+      lookupSentMediaPreview(fetchUrl) ||
+      peekCachedRemoteVideo(originalCacheKey),
+  );
+
   const handleDownload = useCallback(() => {
     if (downloadStatus === 'downloading') return;
-    if (!resolved && !executorOnline && !lookupSentMediaPreview(fetchUrl)) return;
+    if (!hasCachedOriginal && !executorOnline) return;
 
     downloadAbortRef.current?.abort();
     if (downloadDoneTimerRef.current !== null) {
@@ -375,9 +460,10 @@ export function DesktopVideoPreview({
       executorId,
       fetchUrl,
       fileName,
-      cacheKey,
-      resolved,
-      phase,
+      cacheKey: originalCacheKey,
+      resolved: reusableDownloadEntry,
+      phase: videoCompat ? 'idle' : phase,
+      isCompatTranscoded: Boolean(videoCompat),
       signal: controller.signal,
     })
       .then(() => {
@@ -394,24 +480,25 @@ export function DesktopVideoPreview({
       });
   }, [
     downloadStatus,
-    resolved,
+    hasCachedOriginal,
+    reusableDownloadEntry,
+    videoCompat,
     phase,
     executorOnline,
     fetchUrl,
     fileName,
     executorId,
-    cacheKey,
+    originalCacheKey,
   ]);
 
   const downloadDisabled =
-    downloadStatus === 'downloading' ||
-    (!resolved && !executorOnline && !lookupSentMediaPreview(fetchUrl));
+    downloadStatus === 'downloading' || (!hasCachedOriginal && !executorOnline);
   const downloadTooltip =
     downloadStatus === 'downloading'
       ? t('composer.attachDownloading')
       : downloadStatus === 'error'
         ? t('composer.attachDownloadFailed')
-        : !resolved && !executorOnline
+        : !hasCachedOriginal && !executorOnline
           ? `${fileName} — ${t('composer.attachOffline')}`
           : t('composer.attachDownload', { name: fileName });
 
@@ -449,11 +536,19 @@ export function DesktopVideoPreview({
               savedPlaybackTimeRef.current = null;
             }
           }}
+          onLoadedData={() => {
+            resetRetryCount();
+          }}
+          onCanPlay={() => {
+            resetRetryCount();
+          }}
           onError={() => {
+            const wasHttpUrl = /^https?:\/\//i.test(resolved.url);
             releaseLease();
             evictCachedRemoteVideo(cacheKey);
             resolvedForKeyRef.current = null;
             setResolved(null);
+            setRetryableError(wasHttpUrl);
             setPhase('error');
           }}
         />
@@ -473,8 +568,12 @@ export function DesktopVideoPreview({
 
   const isLoading = phase === 'loading';
   const isError = phase === 'error';
+  const sentPreview = lookupSentMediaPreview(fetchUrl);
+  const hasCompatibleSentPreview = Boolean(
+    sentPreview && isCompatibleCachedMediaMime(sentPreview.mimeType, videoCompat),
+  );
   const canPlay =
-    executorOnline || Boolean(lookupSentMediaPreview(fetchUrl) || peekCachedRemoteVideo(cacheKey));
+    executorOnline || Boolean(hasCompatibleSentPreview || peekCachedRemoteVideo(cacheKey));
 
   return (
     <div

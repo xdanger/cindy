@@ -1,10 +1,14 @@
 import { raceWithAbort } from '../../browserUtils';
 import {
   FILE_PEER_CHANNEL,
+  FILE_PEER_PROGRESS_SAMPLE_MS,
   FILE_PEER_WRITE_BATCH_BYTES,
+  createFileTransferWatchdog,
   resolveRemoteInvokeTimeoutMs,
   type FilePeerPreview,
+  type FilePeerVideoCompat,
 } from '@cindy/device-link';
+import { resolvePeerVideoCompat } from '../../videoCompat';
 import {
   MAX_BROWSER_IN_MEMORY_MEDIA_BYTES,
   createMediaExceedsMaxBytesError,
@@ -16,6 +20,11 @@ import type { ControllerContext, FilePeerCapsResult } from './types';
 
 const STREAM_READS_IN_FLIGHT_DIRECT = 4;
 const STREAM_READS_IN_FLIGHT_RELAY = 2;
+
+function createFilePeerWatchdogError(reason: 'stalled' | 'slow'): Error & { code: string } {
+  const code = reason === 'slow' ? 'FILE_PEER_SLOW' : 'FILE_PEER_STALLED';
+  return Object.assign(new Error(code), { code });
+}
 
 export function enqueueFilePeerTransfer<T>(
   ctx: ControllerContext,
@@ -106,6 +115,7 @@ export function fetchMediaViaFilePeer(
   startGen: number,
   signal?: AbortSignal,
   preview?: FilePeerPreview,
+  videoCompat?: FilePeerVideoCompat,
 ): Promise<{ url: string; mimeType: string; size: number; revoke: () => void }> {
   const assertCurrent = () => {
     signal?.throwIfAborted();
@@ -160,6 +170,21 @@ export function fetchMediaViaFilePeer(
     };
 
     let connection: string | null = null;
+    let closeSent = false;
+    const closePinnedConnection = (targetConnection: string | null) => {
+      if (
+        !targetConnection ||
+        closeSent ||
+        !isSameSession() ||
+        ctx.isPeerOutboundExplicitlyClosed?.(deviceId)
+      ) {
+        return;
+      }
+      closeSent = true;
+      void invokeOnPinnedSession([{ action: 'close', connection: targetConnection }]).catch(
+        () => undefined,
+      );
+    };
     const openStreamConn = async (): Promise<string> => {
       const openPromise = invokeOnPinnedSession<{ connection?: unknown }>([
         { action: 'stream-open' },
@@ -174,7 +199,8 @@ export function fetchMediaViaFilePeer(
             if (
               typeof lateOpened?.connection === 'string' &&
               lateOpened.connection &&
-              isSameSession()
+              isSameSession() &&
+              !ctx.isPeerOutboundExplicitlyClosed?.(deviceId)
             ) {
               void invokeOnPinnedSession([
                 { action: 'close', connection: lateOpened.connection },
@@ -204,12 +230,21 @@ export function fetchMediaViaFilePeer(
         connection = await openStreamConn();
       }
 
+      const effectiveVideoCompat = resolvePeerVideoCompat(deviceId, videoCompat);
       const openedFile = await raceWithAbort(
         invokeOnPinnedSession<{
           ticket?: unknown;
           size?: unknown;
           mimeType?: unknown;
-        }>([{ action: 'open', connection, url, ...(preview ? { preview } : {}) }]),
+        }>([
+          {
+            action: 'open',
+            connection,
+            url,
+            ...(preview ? { preview } : {}),
+            ...(effectiveVideoCompat ? { videoCompat: effectiveVideoCompat } : {}),
+          },
+        ]),
         signal,
       );
       assertCurrent();
@@ -237,11 +272,40 @@ export function fetchMediaViaFilePeer(
           : STREAM_READS_IN_FLIGHT_RELAY;
       const queue: Array<{ offset: number; bytes: number; data: Promise<unknown> }> = [];
       let next = 0;
+      let written = 0;
       let queuedEnd = false;
+      const transferAbort = new AbortController();
+      const onCallerAbort = () => {
+        transferAbort.abort(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+      };
+      if (signal) {
+        if (signal.aborted) {
+          onCallerAbort();
+        } else {
+          signal.addEventListener('abort', onCallerAbort, { once: true });
+        }
+      }
+      const watch = createFileTransferWatchdog(Date.now, { totalBytes: size });
+      let watchdogError: Error | null = null;
+      const checkWatchdog = () => {
+        if (watchdogError || signal?.aborted || ctx.startGeneration !== startGen) return;
+        const reason = watch(written);
+        if (reason) {
+          watchdogError = createFilePeerWatchdogError(reason);
+          transferAbort.abort(watchdogError);
+        }
+      };
+      const watchdogTimer = setInterval(checkWatchdog, FILE_PEER_PROGRESS_SAMPLE_MS);
 
       const fill = () => {
         const limit = maxInFlight();
-        while (queue.length < limit && !queuedEnd && !signal?.aborted && isSameSession()) {
+        while (
+          queue.length < limit &&
+          !queuedEnd &&
+          !signal?.aborted &&
+          !transferAbort.signal.aborted &&
+          isSameSession()
+        ) {
           const bytes = Math.min(FILE_PEER_WRITE_BATCH_BYTES, size - next);
           const data = invokeOnPinnedSession<unknown>([
             {
@@ -259,25 +323,41 @@ export function fetchMediaViaFilePeer(
         }
       };
 
-      fill();
-      while (queue.length > 0) {
-        assertCurrent();
-        const block = queue.shift()!;
-        const base64 = await raceWithAbort(block.data, signal);
-        assertCurrent();
-        if (typeof base64 !== 'string') {
-          throw new Error('FILE_PEER_BLOCK');
-        }
-        if (block.bytes === 0) {
-          if (base64 !== '') {
+      try {
+        fill();
+        while (queue.length > 0) {
+          assertCurrent();
+          if (watchdogError) {
+            throw watchdogError;
+          }
+          const block = queue.shift()!;
+          const base64 = await raceWithAbort(block.data, transferAbort.signal);
+          assertCurrent();
+          if (watchdogError) {
+            throw watchdogError;
+          }
+          if (typeof base64 !== 'string') {
             throw new Error('FILE_PEER_BLOCK');
           }
-          break;
+          if (block.bytes === 0) {
+            if (base64 !== '') {
+              throw new Error('FILE_PEER_BLOCK');
+            }
+            break;
+          }
+          if (!decodeBase64SliceInto(base64, out, block.offset, block.bytes)) {
+            throw new Error('FILE_PEER_BLOCK');
+          }
+          written += block.bytes;
+          checkWatchdog();
+          if (watchdogError) {
+            throw watchdogError;
+          }
+          fill();
         }
-        if (!decodeBase64SliceInto(base64, out, block.offset, block.bytes)) {
-          throw new Error('FILE_PEER_BLOCK');
-        }
-        fill();
+      } finally {
+        clearInterval(watchdogTimer);
+        signal?.removeEventListener('abort', onCallerAbort);
       }
       if (!queuedEnd) {
         throw new Error('FILE_PEER_UNAVAILABLE');
@@ -293,9 +373,7 @@ export function fetchMediaViaFilePeer(
         revoke: () => URL.revokeObjectURL(objectUrl),
       };
     } finally {
-      if (connection && isSameSession()) {
-        void invokeOnPinnedSession([{ action: 'close', connection }]).catch(() => undefined);
-      }
+      closePinnedConnection(connection);
     }
   });
 }

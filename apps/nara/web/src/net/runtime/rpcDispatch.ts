@@ -12,6 +12,7 @@ import {
   type NaraRpcSchema,
 } from '../rpcContract';
 import { isAccountScopeTarget, type FullSyncStatePayload } from '../runtimeContract';
+import { markClaudeSessionRouteStaleForThread } from '../../threadUsageCache';
 import { parseThreadKey } from '../../threadKey';
 import { parseSettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { ThreadsResponse } from '../../types';
@@ -212,6 +213,7 @@ export function createHubRpcDispatcher(runtime: BrowserRuntimeContext): (
         !runtime.tabHub.isThreadSubscribed(threadId)
       ) {
         runtime.confirmedThreadSubscriptions.delete(threadId);
+        markClaudeSessionRouteStaleForThread(threadId);
         runtime.validatedOlderAnchors.delete(threadId);
         runtime.pendingOfflineRevalidations.delete(threadId);
         runtime.dropLiveGeneration(threadId);

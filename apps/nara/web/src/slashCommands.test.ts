@@ -13,17 +13,20 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import { stringifyPersistedUserContent } from './attachments';
 import {
+  SLASH_COMMAND_CACHE_TTL_MS,
   buildSlashCommandCacheKey,
   evictSlashCommandCacheForDevice,
   filterSlashCommands,
   firstAvailableSlashCommandIndex,
   getSlashCommandCacheGeneration,
+  getSlashCommandDeviceGeneration,
   hasUnavailableProjectSkillPreview,
   isCindyOfficialSlashCommand,
   isSlashCommandUnavailable,
   mergeSlashCommands,
   nextAvailableSlashCommandIndex,
   readSlashCommandCache,
+  readSlashCommandCacheEntry,
   reconcileSlashCommandsRefresh,
   resetSlashCommandCache,
   resolveSlashMessageForSend,
@@ -282,5 +285,54 @@ describe('slashCommands', () => {
       skillOk: false,
     });
     expect(fullFail).toBe(previous);
+  });
+
+  it('tracks 30s freshness TTL, keeps incomplete writes stale, and fences in-flight writes across device eviction', () => {
+    const keyBorrowed = buildSlashCommandCacheKey({
+      accountScope: 'cn:user-1',
+      executorId: 'dev-exec',
+      agentKind: 'acp',
+      workingDir: '/repo',
+      pluginEngineActive: true,
+      agentDeviceId: 'dev-agent',
+    });
+    const gen = getSlashCommandCacheGeneration();
+    const execGen = getSlashCommandDeviceGeneration('dev-exec');
+    const agentGen = getSlashCommandDeviceGeneration('dev-agent');
+
+    expect(
+      writeSlashCommandCache(keyBorrowed, { commands: [learnOfficial] }, gen, {
+        now: 10_000,
+        expectedDeviceGenerations: [
+          ['dev-exec', execGen],
+          ['dev-agent', agentGen],
+        ],
+      }),
+    ).toBe(true);
+    expect(readSlashCommandCacheEntry(keyBorrowed, 10_000 + SLASH_COMMAND_CACHE_TTL_MS - 1)?.fresh).toBe(true);
+    expect(readSlashCommandCacheEntry(keyBorrowed, 10_000 + SLASH_COMMAND_CACHE_TTL_MS)?.fresh).toBe(false);
+
+    expect(
+      writeSlashCommandCache(keyBorrowed, { commands: [userSkill], skillOk: false }, gen, {
+        now: 10_000,
+        fresh: false,
+      }),
+    ).toBe(true);
+    const staleEntry = readSlashCommandCacheEntry(keyBorrowed, 10_000);
+    expect(staleEntry?.result.commands).toEqual([userSkill]);
+    expect(staleEntry?.fresh).toBe(false);
+
+    evictSlashCommandCacheForDevice('dev-agent');
+    expect(readSlashCommandCache(keyBorrowed)).toBeNull();
+    expect(
+      writeSlashCommandCache(keyBorrowed, { commands: [learnOfficial] }, gen, {
+        now: 12_000,
+        expectedDeviceGenerations: [
+          ['dev-exec', execGen],
+          ['dev-agent', agentGen],
+        ],
+      }),
+    ).toBe(false);
+    expect(readSlashCommandCache(keyBorrowed)).toBeNull();
   });
 });

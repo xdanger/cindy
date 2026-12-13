@@ -24,7 +24,13 @@ vi.hoisted(() => {
 
 import { api } from './api';
 import { ImageLightbox, UserMessageAttachments } from './components/ComposerAttachments';
-import { DesktopMarkdownImage, ToolMediaStrip, VIDEO_AUTO_PREVIEW_MAX_BYTES } from './components/DesktopMediaViews';
+import {
+  DesktopMarkdownImage,
+  DesktopVideoPreview,
+  ToolMediaStrip,
+  VIDEO_AUTO_PREVIEW_MAX_BYTES,
+} from './components/DesktopMediaViews';
+import { RichDeviceMedia } from './components/RichAnswerParts';
 import { MarkdownProse } from './components/MarkdownProse';
 import {
   AUTO_PREVIEW_MAX_BYTES,
@@ -1434,6 +1440,689 @@ describe('Desktop media preview & attachment download UI', () => {
         configurable: true,
         writable: true,
       });
+      remoteMediaCache.clear();
+    }
+  });
+
+  it('requests mp4 compat for WebM playback on Safari/WebKit while downloading original WebM bytes', async () => {
+    remoteVideoCache.clear();
+    const canPlaySpy = vi
+      .spyOn(HTMLMediaElement.prototype, 'canPlayType')
+      .mockImplementation((type: string) => (type.startsWith('video/mp4') ? 'maybe' : ''));
+    const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (_dev, url, opts) => {
+      if (url === 'cindy-media://blobs/demo.webm' && opts?.videoCompat === 'mp4') {
+        return { url: 'blob:transcoded-mp4', mimeType: 'video/mp4', size: 2048 };
+      }
+      if (url === 'cindy-media://blobs/demo.webm' && opts?.videoCompat === undefined) {
+        return { url: 'blob:original-webm', mimeType: 'video/webm', size: 1024 };
+      }
+      if (url.startsWith('xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fclip.webm')) {
+        return {
+          url: opts?.videoCompat === 'mp4' ? 'blob:rich-mp4' : 'blob:rich-webm',
+          mimeType: opts?.videoCompat === 'mp4' ? 'video/mp4' : 'video/webm',
+          size: 512,
+        };
+      }
+      throw new Error(`unexpected ${url}`);
+    });
+    const clickedAnchors: Array<{ href: string; download: string }> = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clickedAnchors.push({ href: this.href, download: this.download });
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <>
+            <DesktopVideoPreview
+              executorId="dev-mac"
+              executorOnline={true}
+              fetchUrl="cindy-media://blobs/demo.webm"
+              fileName="demo.webm"
+              visible={true}
+            />
+            <RichDeviceMedia
+              kind="video"
+              executorId="dev-mac"
+              executorOnline={true}
+              fetchUrl="xdt-file://open?path=%2FUsers%2Falice%2Fprojects%2Fdemo%2Fclip.webm"
+              fileName="clip.webm"
+              label="Clip"
+              visible={true}
+            />
+          </>
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    const videoEl = host.querySelector<HTMLVideoElement>('video.nara-video-el');
+    expect(videoEl?.getAttribute('src')).toBe('blob:transcoded-mp4');
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'dev-mac',
+      'cindy-media://blobs/demo.webm',
+      expect.objectContaining({ thumbnail: false, videoCompat: 'mp4' }),
+    );
+
+    const dlBtn = host.querySelector<HTMLButtonElement>('button.nara-video-action-btn')!;
+    await act(async () => {
+      dlBtn.click();
+    });
+    await flushMicrotasks();
+
+    const downloadCall = fetchSpy.mock.calls.find(
+      ([, url, opts]) => url === 'cindy-media://blobs/demo.webm' && opts?.videoCompat === undefined,
+    );
+    expect(downloadCall).toBeDefined();
+    expect(clickedAnchors).toContainEqual({ href: 'blob:original-webm', download: 'demo.webm' });
+
+    const richPlayBtn = host.querySelector<HTMLButtonElement>('button.rich-answer-device-media')!;
+    await act(async () => {
+      richPlayBtn.click();
+    });
+    await flushMicrotasks();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'dev-mac',
+      expect.stringContaining('clip.webm'),
+      expect.objectContaining({ thumbnail: false, videoCompat: 'mp4' }),
+    );
+    const richVideo = host.querySelector<HTMLVideoElement>('video[aria-label="Clip"]');
+    expect(richVideo?.getAttribute('src')).toBe('blob:rich-mp4');
+
+    canPlaySpy.mockRestore();
+    remoteVideoCache.clear();
+  });
+
+  it('auto-retries DesktopMarkdownImage with bounded backoff and focus/online recovery while skipping permanent errors and cleaning up on unmount', async () => {
+    vi.useFakeTimers();
+    remoteMediaCache.clear();
+    const fetchSpy = vi
+      .spyOn(api, 'fetchRemoteMedia')
+      .mockRejectedValueOnce(new Error('INVOKE_TIMEOUT'))
+      .mockRejectedValueOnce(new Error('INVOKE_TIMEOUT'))
+      .mockRejectedValueOnce(new Error('INVOKE_TIMEOUT'))
+      .mockRejectedValueOnce(new Error('INVOKE_TIMEOUT'))
+      .mockResolvedValueOnce({
+        url: 'blob:recovered-img',
+        mimeType: 'image/png',
+        size: 512,
+        revoke: vi.fn(),
+      });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <DesktopMarkdownImage
+            fetchUrl="cindy-media://blobs/retry-img.png"
+            alt="retry"
+            fileName="retry-img.png"
+            executorId="dev-mac"
+            executorOnline={true}
+            visible={true}
+            onPreviewImage={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_000);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8_000);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(5);
+    expect(host.querySelector('img')?.getAttribute('src')).toBe('blob:recovered-img');
+
+    fetchSpy.mockReset();
+    fetchSpy.mockRejectedValue(
+      Object.assign(new Error('[MEDIA_SOURCE_MISSING] missing'), { code: 'MEDIA_SOURCE_MISSING' }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <DesktopMarkdownImage
+            fetchUrl="cindy-media://blobs/missing-img.png"
+            alt="missing"
+            fileName="missing-img.png"
+            executorId="dev-mac"
+            executorOnline={true}
+            visible={true}
+            onPreviewImage={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    fetchSpy.mockReset();
+    fetchSpy.mockRejectedValue(new Error('network blip'));
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <DesktopMarkdownImage
+            fetchUrl="cindy-media://blobs/unmount-img.png"
+            alt="unmount"
+            fileName="unmount-img.png"
+            executorId="dev-mac"
+            executorOnline={true}
+            visible={true}
+            onPreviewImage={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root.unmount();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    root = createRoot(host);
+    vi.useRealTimers();
+    remoteMediaCache.clear();
+  });
+
+  it('auto-retries DesktopVideoPreview with bounded backoff and online/focus recovery without retrying permanent errors', async () => {
+    vi.useFakeTimers();
+    remoteVideoCache.clear();
+    const fetchSpy = vi
+      .spyOn(api, 'fetchRemoteMedia')
+      .mockRejectedValueOnce(new Error('FILE_PEER_SLOW'))
+      .mockRejectedValueOnce(new Error('FILE_PEER_SLOW'))
+      .mockRejectedValueOnce(new Error('FILE_PEER_SLOW'))
+      .mockRejectedValueOnce(new Error('FILE_PEER_SLOW'))
+      .mockResolvedValueOnce({
+        url: 'blob:recovered-video',
+        mimeType: 'video/mp4',
+        size: 1024,
+        revoke: vi.fn(),
+      });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <DesktopVideoPreview
+            executorId="dev-mac"
+            executorOnline={true}
+            fetchUrl="cindy-media://blobs/retry-clip.mp4"
+            fileName="retry-clip.mp4"
+            visible={true}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('.nara-video-placeholder.is-error')).not.toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_000);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8_000);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(5);
+    expect(host.querySelector('video.nara-video-el')?.getAttribute('src')).toBe('blob:recovered-video');
+
+    fetchSpy.mockReset();
+    fetchSpy.mockRejectedValue(
+      Object.assign(new Error('[CHANNEL_NOT_ALLOWED] unsupported'), { code: 'CHANNEL_NOT_ALLOWED' }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <DesktopVideoPreview
+            executorId="dev-mac"
+            executorOnline={true}
+            fetchUrl="cindy-media://blobs/perm-clip.mp4"
+            fileName="perm-clip.mp4"
+            visible={true}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    vi.useRealTimers();
+    remoteVideoCache.clear();
+  });
+
+  it('bounds retries for broken presigned video and image URLs until media actually decodes or loads', async () => {
+    vi.useFakeTimers();
+    remoteVideoCache.clear();
+    remoteMediaCache.clear();
+
+    const videoFetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async () => ({
+      url: `https://cdn.example.com/broken-video-${Math.random()}.mp4`,
+      mimeType: 'video/mp4',
+      size: 2048,
+    }));
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <DesktopVideoPreview
+            executorId="dev-mac"
+            executorOnline={true}
+            fetchUrl="cindy-media://blobs/broken-presigned.mp4"
+            fileName="broken-presigned.mp4"
+            visible={true}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(videoFetchSpy).toHaveBeenCalledTimes(1);
+
+    for (const [expectedCount, delayMs] of [
+      [2, 2_000],
+      [3, 4_000],
+      [4, 8_000],
+    ] as const) {
+      const videoEl = host.querySelector<HTMLVideoElement>('video.nara-video-el');
+      expect(videoEl).not.toBeNull();
+      await act(async () => {
+        videoEl!.dispatchEvent(new Event('loadedmetadata'));
+        videoEl!.dispatchEvent(new Event('error'));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(delayMs);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(videoFetchSpy).toHaveBeenCalledTimes(expectedCount);
+    }
+
+    const fourthVideoEl = host.querySelector<HTMLVideoElement>('video.nara-video-el');
+    expect(fourthVideoEl).not.toBeNull();
+    await act(async () => {
+      fourthVideoEl!.dispatchEvent(new Event('loadedmetadata'));
+      fourthVideoEl!.dispatchEvent(new Event('error'));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await Promise.resolve();
+    });
+    expect(videoFetchSpy).toHaveBeenCalledTimes(4);
+
+    const retryBtn = host.querySelector<HTMLButtonElement>('.nara-video-play-btn');
+    expect(retryBtn).not.toBeNull();
+    await act(async () => {
+      retryBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(videoFetchSpy).toHaveBeenCalledTimes(5);
+    const decodedVideoEl = host.querySelector<HTMLVideoElement>('video.nara-video-el');
+    expect(decodedVideoEl).not.toBeNull();
+    await act(async () => {
+      decodedVideoEl!.dispatchEvent(new Event('loadeddata'));
+    });
+    await act(async () => {
+      decodedVideoEl!.dispatchEvent(new Event('error'));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+      await Promise.resolve();
+    });
+    expect(videoFetchSpy).toHaveBeenCalledTimes(6);
+
+    videoFetchSpy.mockReset();
+    let imgAttempt = 0;
+    videoFetchSpy.mockImplementation(async () => {
+      imgAttempt += 1;
+      return {
+        url: `https://cdn.example.com/broken-img-${imgAttempt}.png`,
+        mimeType: 'image/png',
+        size: 1024,
+      };
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <DesktopMarkdownImage
+            fetchUrl="cindy-media://blobs/broken-presigned-img.png"
+            alt="broken-presigned-img"
+            executorId="dev-mac"
+            executorOnline={true}
+            visible={true}
+            insideLink={true}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(videoFetchSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      host.querySelector<HTMLImageElement>('img')!.dispatchEvent(new Event('error'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(videoFetchSpy).toHaveBeenCalledTimes(2);
+
+    for (const [expectedCount, delayMs] of [
+      [3, 2_000],
+      [4, 4_000],
+      [5, 8_000],
+    ] as const) {
+      const imgEl = host.querySelector<HTMLImageElement>('img');
+      expect(imgEl).not.toBeNull();
+      await act(async () => {
+        imgEl!.dispatchEvent(new Event('error'));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(delayMs);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(videoFetchSpy).toHaveBeenCalledTimes(expectedCount);
+    }
+
+    const lastImg = host.querySelector<HTMLImageElement>('img');
+    expect(lastImg).not.toBeNull();
+    await act(async () => {
+      lastImg!.dispatchEvent(new Event('error'));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await Promise.resolve();
+    });
+    expect(videoFetchSpy).toHaveBeenCalledTimes(5);
+
+    vi.useRealTimers();
+    remoteVideoCache.clear();
+    remoteMediaCache.clear();
+  });
+
+  it('starts only one video fetch when an errored auto-preview reconnects and still recovers explicit playback on reconnect', async () => {
+    remoteVideoCache.clear();
+    const signals: AbortSignal[] = [];
+    const fetchSpy = vi
+      .spyOn(api, 'fetchRemoteMedia')
+      .mockRejectedValueOnce(new Error('FILE_PEER_SLOW'))
+      .mockImplementationOnce(async (_dev, _url, opts) => {
+        if (opts?.signal) signals.push(opts.signal);
+        return {
+          url: 'blob:auto-reconnected',
+          mimeType: 'video/mp4',
+          size: 1024,
+          revoke: vi.fn(),
+        };
+      });
+
+    const renderAuto = (online: boolean) =>
+      act(async () => {
+        root.render(
+          <I18nProvider>
+            <DesktopVideoPreview
+              executorId="dev-mac"
+              executorOnline={online}
+              fetchUrl="cindy-media://blobs/auto-reconnect.mp4"
+              fileName="auto-reconnect.mp4"
+              visible={true}
+            />
+          </I18nProvider>,
+        );
+      });
+
+    await renderAuto(true);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('.nara-video-placeholder.is-error')).not.toBeNull();
+
+    await renderAuto(false);
+    await renderAuto(true);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(signals[0]?.aborted).toBe(false);
+    expect(host.querySelector('video.nara-video-el')?.getAttribute('src')).toBe(
+      'blob:auto-reconnected',
+    );
+
+    fetchSpy.mockReset();
+    fetchSpy
+      .mockRejectedValueOnce(new Error('FILE_PEER_SLOW'))
+      .mockResolvedValueOnce({
+        url: 'blob:explicit-reconnected',
+        mimeType: 'video/mp4',
+        size: 1024,
+        revoke: vi.fn(),
+      });
+
+    const renderExplicit = (online: boolean) =>
+      act(async () => {
+        root.render(
+          <I18nProvider>
+            <DesktopVideoPreview
+              executorId="dev-mac"
+              executorOnline={online}
+              fetchUrl="cindy-media://blobs/explicit-reconnect.mp4"
+              fileName="explicit-reconnect.mp4"
+              autoPreview={false}
+              visible={true}
+            />
+          </I18nProvider>,
+        );
+      });
+
+    await renderExplicit(true);
+    expect(fetchSpy).toHaveBeenCalledTimes(0);
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('.nara-video-play-btn')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('.nara-video-placeholder.is-error')).not.toBeNull();
+
+    await renderExplicit(false);
+    await renderExplicit(true);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('video.nara-video-el')?.getAttribute('src')).toBe(
+      'blob:explicit-reconnected',
+    );
+    remoteVideoCache.clear();
+  });
+
+  it('skips backoff retries without spending budget while document is hidden and recovers on visibilitychange or focus', async () => {
+    vi.useFakeTimers();
+    remoteMediaCache.clear();
+    const originalHidden = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+    let hidden = true;
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    });
+
+    try {
+      const fetchSpy = vi
+        .spyOn(api, 'fetchRemoteMedia')
+        .mockRejectedValueOnce(new Error('transient-1'))
+        .mockRejectedValueOnce(new Error('transient-2'))
+        .mockRejectedValueOnce(new Error('transient-3'))
+        .mockRejectedValueOnce(new Error('transient-4'))
+        .mockRejectedValueOnce(new Error('transient-5'))
+        .mockResolvedValueOnce({
+          url: 'blob:recovered-after-visible',
+          mimeType: 'image/png',
+          size: 512,
+          revoke: vi.fn(),
+        });
+
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <DesktopMarkdownImage
+              fetchUrl="cindy-media://blobs/hidden-tab-retry.png"
+              alt="hidden-tab-retry"
+              executorId="dev-mac"
+              executorOnline={true}
+              visible={true}
+              insideLink={true}
+            />
+          </I18nProvider>,
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+        window.dispatchEvent(new Event('focus'));
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      hidden = false;
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4_000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(4);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8_000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(5);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(5);
+
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(6);
+      expect(host.querySelector('img')?.getAttribute('src')).toBe('blob:recovered-after-visible');
+    } finally {
+      if (originalHidden) {
+        Object.defineProperty(document, 'hidden', originalHidden);
+      } else {
+        delete (document as { hidden?: boolean }).hidden;
+      }
+      vi.useRealTimers();
       remoteMediaCache.clear();
     }
   });

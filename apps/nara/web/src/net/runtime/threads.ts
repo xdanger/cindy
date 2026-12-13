@@ -27,6 +27,7 @@ import {
 import type { ThreadLiveSnapshot } from '../threadLiveState';
 import type { BrowserThreadAggregator } from '../threads';
 import { makeThreadKey, parseThreadKey } from '../../threadKey';
+import { markClaudeSessionRouteStaleForThread } from '../../threadUsageCache';
 import { removeDeletedMessages, unwrapMessages } from '../../messageOrder';
 import type {
   CreateThreadPayload,
@@ -722,6 +723,7 @@ async function createThreadLocal(runtime: BrowserRuntimeContext, payload: Create
 
 export async function unsubscribeThread(runtime: BrowserRuntimeContext, threadId: string): Promise<void> {
   runtime.tabHub.removeLocalThreadSubscription(threadId);
+  markClaudeSessionRouteStaleForThread(threadId);
   if (runtime.isFollowerProxy()) {
     void runtime.tabHub.callRpc('unsubscribeOrphanThread', [threadId]).catch(() => undefined);
     return;
@@ -742,6 +744,7 @@ export async function unsubscribeThread(runtime: BrowserRuntimeContext, threadId
 export async function subscribeThread(runtime: BrowserRuntimeContext, threadId: string, previousThreadId?: string | null): Promise<void> {
   const parsed = runtime.requireThreadKey(threadId);
   if (previousThreadId && previousThreadId !== threadId) {
+    markClaudeSessionRouteStaleForThread(previousThreadId);
     void runtime.localCache.flushPendingWrites(runtime.activeScope ?? undefined);
   }
   runtime.creationOnlySubscriptions.delete(threadId);
@@ -900,6 +903,7 @@ export async function subscribeThread(runtime: BrowserRuntimeContext, threadId: 
     }
   };
   for (const removedId of removed) {
+    markClaudeSessionRouteStaleForThread(removedId);
     runtime.confirmedThreadSubscriptions.delete(removedId);
     runtime.validatedOlderAnchors.delete(removedId);
     runtime.pendingOfflineRevalidations.delete(removedId);

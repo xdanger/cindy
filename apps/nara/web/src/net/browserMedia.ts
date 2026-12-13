@@ -12,6 +12,7 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { getOrCreateShellSingleton } from '../shellHost';
 import type { AuthRegion } from '@cindy/auth-client';
+import type { FilePeerVideoCompat } from '@cindy/device-link';
 import {
   MAX_MEDIA_BINARY_CHUNK_BYTES,
   MAX_MEDIA_OBJECT_BYTES,
@@ -1347,26 +1348,33 @@ export function buildRemoteThumbCacheKey(
   url: string,
   cacheVersion?: string,
   sha256?: string,
+  videoCompat?: FilePeerVideoCompat,
 ): string {
   const isMutablePath = url.startsWith('xdt-file://') || url.startsWith('xdt-audio://');
   const trimmedSha = typeof sha256 === 'string' ? sha256.trim() : '';
-  return JSON.stringify([
+  const parts = [
     deviceId,
     'thumb',
     isMutablePath && cacheVersion ? cacheVersion : '',
     trimmedSha,
     url,
-  ]);
+  ];
+  if (videoCompat) {
+    parts.push(`compat=${videoCompat}`);
+  }
+  return JSON.stringify(parts);
 }
 
 export function buildRemoteVideoCacheKey(
   deviceId: string,
   url: string,
   cacheVersion?: string,
+  videoCompat?: FilePeerVideoCompat,
 ): string {
   const isMutablePath = url.startsWith('xdt-file://') || url.startsWith('xdt-audio://');
+  const compatPart = videoCompat ? `::compat=${videoCompat}` : '';
   if (isMutablePath && cacheVersion) {
-    return `${deviceId}::video::v=${cacheVersion}::${url}`;
+    return `${deviceId}::video::v=${cacheVersion}${compatPart}::${url}`;
   }
-  return `${deviceId}::video::${url}`;
+  return `${deviceId}::video${compatPart}::${url}`;
 }

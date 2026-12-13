@@ -35,6 +35,16 @@ import {
 } from '../../threadPrStatusCache';
 import { clearDevicePrRefsPrewarm, invalidateSessionPrRefsPrewarm } from './projects';
 import { draftCloudSocket } from '../../draftCloudSocket';
+import {
+  evictSlashCommandCacheForDevice,
+  notifySlashCommandReconnect,
+  resetSlashCommandCache,
+} from '../../slashCommands';
+import {
+  markClaudeSessionRouteStaleForThread,
+  observeThreadUsageRuntimeEvent,
+  resetThreadUsageCache,
+} from '../../threadUsageCache';
 
 export function createRuntimeTabHub(
   runtime: BrowserRuntimeContext,
@@ -91,6 +101,7 @@ export function createRuntimeTabHub(
         void runtime.subscribeThreadRemoteDeduped(threadId).catch(() => undefined);
       }
       for (const threadId of removed) {
+        markClaudeSessionRouteStaleForThread(threadId);
         runtime.confirmedThreadSubscriptions.delete(threadId);
         runtime.validatedOlderAnchors.delete(threadId);
         runtime.pendingOfflineRevalidations.delete(threadId);
@@ -266,6 +277,8 @@ export function bindTabLeadershipEvents(runtime: BrowserRuntimeContext): void {
       runtime.inFlightPrRefsPrewarm.clear();
       cancelInFlightUsageReads(runtime);
       resetRunnerModelAutoRefresh(runtime);
+      resetSlashCommandCache();
+      resetThreadUsageCache();
       runtime.aggregator.cancelInFlightSyncs();
       runtime.aggregator.suspendErrorAttentionExpiry();
       draftCloudSocket.setSession(null);
@@ -295,6 +308,10 @@ export function bindAuthEvents(runtime: BrowserRuntimeContext): void {
     if (state.authenticated) {
       setPrPushAuthScope(nextScope);
       if (nextScope && (nextScope !== runtime.activeScope || nextScope !== runtime.activeMediaScope)) {
+        if (runtime.activeScope && runtime.activeScope !== nextScope) {
+          resetSlashCommandCache();
+          resetThreadUsageCache();
+        }
         if (
           runtime.activeScope &&
           runtime.activeScope !== nextScope &&
@@ -336,6 +353,8 @@ export function bindAuthEvents(runtime: BrowserRuntimeContext): void {
       runtime.inFlightPrRefsPrewarm.clear();
       cancelInFlightUsageReads(runtime);
       resetRunnerModelAutoRefresh(runtime);
+      resetSlashCommandCache();
+      resetThreadUsageCache();
       if (definitiveLogout) {
         runtime.scopeGeneration += 1;
         runtime.activeScope = null;
@@ -522,6 +541,10 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): () => void
         if (!connectable || becameConnectable) {
           runtime.invalidateUsageProviderList(snap.deviceId);
           invalidateRunnerModelAutoRefreshForDevice(runtime, snap.deviceId);
+          evictSlashCommandCacheForDevice(snap.deviceId, {
+            bumpGeneration: !connectable,
+            shouldRefetch: becameConnectable,
+          });
         }
         if (!connectable) {
           runtime.clearValidatedAnchorsForDevice(snap.deviceId);
@@ -555,6 +578,10 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): () => void
         runtime.deviceConfigs.handleLinkClosed(closedDeviceId);
         runtime.invalidateUsageProviderList(closedDeviceId);
         invalidateRunnerModelAutoRefreshForDevice(runtime, closedDeviceId);
+        evictSlashCommandCacheForDevice(closedDeviceId, {
+          bumpGeneration: true,
+          shouldRefetch: false,
+        });
         runtime.clearValidatedAnchorsForDevice(closedDeviceId);
         runtime.dropLiveGenerations(closedDeviceId);
         runtime.cachedRunners = runtime.cachedRunners.map((r) =>
@@ -566,12 +593,17 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): () => void
       if (typeof acceptedDeviceId === 'string' && acceptedDeviceId) {
         runtime.deviceConfigs.handleLinkAccepted(acceptedDeviceId);
         clearUnsupportedModelAutoRefreshForDevice(runtime, acceptedDeviceId);
+        evictSlashCommandCacheForDevice(acceptedDeviceId, {
+          bumpGeneration: false,
+          shouldRefetch: true,
+        });
       }
     } else if (ev.type === 'status' && ev.data && typeof ev.data === 'object') {
       const nextStatus = (ev.data as { status?: string }).status;
       if (nextStatus !== 'online') {
         runtime.confirmedThreadSubscriptions.clear();
         invalidateAllUnsupportedModelAutoRefresh(runtime);
+        resetSlashCommandCache();
         runtime.aggregator.invalidateRunningProgressBaseline?.();
         runtime.dropLiveGenerations();
         if (runtime.cachedRunners.some((r) => r.rttMs !== null)) {
@@ -579,11 +611,15 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): () => void
             r.rttMs !== null ? { ...r, rttMs: null } : r,
           );
         }
-      } else if (runtime.tabLeader.getState() === 'leader') {
-        runtime.resubscribeAllHubPeers();
+      } else {
+        notifySlashCommandReconnect();
+        if (runtime.tabLeader.getState() === 'leader') {
+          runtime.resubscribeAllHubPeers();
+        }
       }
     }
     if (ev.type === 'link-accept' || ev.type === 'link-closed' || ev.type === 'presence') {
+      observeThreadUsageRuntimeEvent(ev);
       const deviceId = (ev.data as { deviceId?: unknown } | null)?.deviceId;
       if (observePrReadRuntimeEvent(ev) && typeof deviceId === 'string' && deviceId) {
         clearDevicePrRefsPrewarm(runtime, deviceId);
@@ -592,9 +628,13 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): () => void
       return;
     }
     if (ev.type === 'status') {
+      observeThreadUsageRuntimeEvent(ev);
       observePrReadRuntimeEvent(ev);
       runWhileSuppressingPrReadEvent(ev, () => runtime.emit(outboundEvent));
       return;
+    }
+    if (ev.type === 'remote-push') {
+      observeThreadUsageRuntimeEvent(ev);
     }
     runtime.emit(outboundEvent);
   });

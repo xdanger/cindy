@@ -11,6 +11,7 @@ import {
 import { api } from '../../api';
 import { ghostCardStore } from '../../ghostCards/useGhostCard';
 import { I18nProvider } from '../../i18n';
+import { GhostCardForm } from './GhostCardForm';
 import { GhostToolCard } from './GhostToolCard';
 import { MailHtmlPreview } from './MailHtmlPreview';
 import { PluginCardActions } from './PluginCardActions';
@@ -2140,6 +2141,107 @@ describe('MailCardView & PluginCardActions mail states', () => {
     });
     expect(modal().querySelector<HTMLInputElement>('input[aria-label="Subject"]')?.value).toBe(
       'Draft C',
+    );
+  });
+
+  it('recovers broken presigned attachment thumbnails in GhostCardForm with bounded retries and focus/online recovery', async () => {
+    vi.useFakeTimers();
+    const previewUrl = `cindy-media://blobs/${'e'.repeat(64)}.png`;
+    let attempt = 0;
+    const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async () => {
+      attempt += 1;
+      return {
+        url: `https://cdn.example/mail-thumb-${attempt}.png`,
+        mimeType: 'image/png',
+        size: 512,
+      };
+    });
+
+    const fields = [
+      {
+        name: 'attachments',
+        label: 'Attachments',
+        value: '',
+        kind: 'mail-attachments' as const,
+      },
+    ];
+    const values = {
+      attachments: JSON.stringify([
+        {
+          key: 'att-1',
+          filename: 'chart.png',
+          previewUrl,
+          mimeType: 'image/png',
+          bytes: 512,
+        },
+      ]),
+    };
+
+    mount(
+      <GhostCardForm
+        fields={fields}
+        values={values}
+        disabled={false}
+        deviceId="dev-thumb"
+        online={true}
+        visible={true}
+        onChangeField={vi.fn()}
+        onChangeValues={vi.fn()}
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(container!.querySelector('img.nara-gcard-attach-thumb')?.getAttribute('src')).toBe(
+      'https://cdn.example/mail-thumb-1.png',
+    );
+
+    await act(async () => {
+      container!.querySelector('img.nara-gcard-attach-thumb')!.dispatchEvent(new Event('error'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    for (const [expectedCount, delayMs] of [
+      [3, 2_000],
+      [4, 4_000],
+      [5, 8_000],
+    ] as const) {
+      await act(async () => {
+        container!.querySelector('img.nara-gcard-attach-thumb')!.dispatchEvent(new Event('error'));
+      });
+      expect(container!.querySelector('img.nara-gcard-attach-thumb')).toBeNull();
+      expect(container!.querySelector('.nara-gcard-attach-glyph')).not.toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(delayMs);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(expectedCount);
+    }
+
+    await act(async () => {
+      container!.querySelector('img.nara-gcard-attach-thumb')!.dispatchEvent(new Event('error'));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(5);
+    expect(container!.querySelector('.nara-gcard-attach-glyph')).not.toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(6);
+    expect(container!.querySelector('img.nara-gcard-attach-thumb')?.getAttribute('src')).toBe(
+      'https://cdn.example/mail-thumb-6.png',
     );
   });
 });

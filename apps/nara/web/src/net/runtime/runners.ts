@@ -30,6 +30,7 @@ import {
 import type { UsageOverview } from '../../providerUsage';
 import { normalizeAgentKindToHarness } from '../../modelPickerPure';
 import {
+  evictSlashCommandCacheForDevice,
   mergeSlashCommands,
   normalizeAgentBuiltinCommands,
   normalizeAgentSkillCommands,
@@ -897,6 +898,10 @@ function observeRunnerStateForModelAutoRefresh(
   }
   if (prevVersion !== null && nextVersion !== null && prevVersion !== nextVersion) {
     invalidateRunnerModelAutoRefreshForDevice(runtime, deviceId);
+    evictSlashCommandCacheForDevice(deviceId, {
+      bumpGeneration: true,
+      shouldRefetch: true,
+    });
     return;
   }
   const unsupported = runtime.modelAutoRefreshUnsupported.get(deviceId);

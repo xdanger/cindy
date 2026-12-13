@@ -14,6 +14,7 @@ import { clearRichAnswerViewState } from '../../richAnswerStore';
 import { clearThreadPrStatusCache } from '../../threadPrStatusCache';
 import { draftCloudSocket, makeDraftScopeFromAuth } from '../../draftCloudSocket';
 import { resetSlashCommandCache } from '../../slashCommands';
+import { resetThreadUsageCache } from '../../threadUsageCache';
 import type { AppStateResponse } from '../../types';
 
 export function clearBackgroundAuthRetry(runtime: BrowserRuntimeContext, resetAttempt = false): void {
@@ -403,6 +404,7 @@ export async function setRegion(
     }
     runtime.scopeGeneration += 1;
     resetSlashCommandCache();
+    resetThreadUsageCache();
     runtime.activeScope = null;
     runtime.hydrationPromise = null;
     runtime.tabHub.clearAccountScopedSubscriptions({ markBoundary: hadActiveScope });
@@ -455,6 +457,7 @@ export async function logout(runtime: BrowserRuntimeContext): Promise<void> {
     try {
       runtime.scopeGeneration += 1;
       resetSlashCommandCache();
+      resetThreadUsageCache();
       runtime.activeScope = null;
       runtime.hydrationPromise = null;
       runtime.mirroredAppState = null;

@@ -1,3 +1,5 @@
+import type { FilePeerVideoCompat } from '@cindy/device-link';
+import { resolvePeerVideoCompat } from '../../videoCompat';
 import type { BrowserRuntimeContext } from './context';
 import { createRuntimeError } from './helpers';
 import {
@@ -37,6 +39,7 @@ export async function fetchRemoteMedia(
         cacheVersion?: string;
         maxBytes?: number;
         requireBoundedPreflight?: boolean;
+        videoCompat?: FilePeerVideoCompat;
         signal?: AbortSignal;
       },
 ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void; expiresAt?: number }> {
@@ -49,8 +52,9 @@ export async function fetchRemoteMedia(
     typeof opts?.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0
       ? opts.maxBytes
       : null;
+  const effectiveVideoCompat = resolvePeerVideoCompat(deviceId, opts?.videoCompat);
   const baseThumbCacheKey = useThumbnail
-    ? buildRemoteThumbCacheKey(deviceId, url, opts?.cacheVersion, opts?.sha256)
+    ? buildRemoteThumbCacheKey(deviceId, url, opts?.cacheVersion, opts?.sha256, effectiveVideoCompat)
     : null;
   if (baseThumbCacheKey) {
     const cached = remoteMediaCache.acquire(baseThumbCacheKey);
@@ -100,11 +104,13 @@ export async function fetchRemoteMedia(
             ...(opts?.requireBoundedPreflight !== undefined
               ? { requireBoundedPreflight: opts.requireBoundedPreflight }
               : {}),
+            ...(effectiveVideoCompat !== undefined ? { videoCompat: effectiveVideoCompat } : {}),
           },
         ],
         async () => {
           const res = await runtime.controller.fetchRemoteMedia(deviceId, url, {
             ...opts,
+            videoCompat: effectiveVideoCompat,
             signal,
           });
           try {
@@ -118,7 +124,11 @@ export async function fetchRemoteMedia(
             res.revoke?.();
           }
         },
-        { timeoutMs: 90_000, signal, retryOnFailover: true },
+        {
+          timeoutMs: effectiveVideoCompat === 'mp4' ? 135_000 : 90_000,
+          signal,
+          retryOnFailover: true,
+        },
       );
     } catch (error) {
       const code =

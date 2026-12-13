@@ -1,3 +1,4 @@
+import type { FilePeerVideoCompat } from '@cindy/device-link';
 import {
   acquireCachedRemoteVideo,
   downloadDesktopMedia,
@@ -6,6 +7,7 @@ import {
   joinInFlightRemoteVideo,
   lookupSentMediaPreview,
 } from '../../desktopMedia';
+import { isCompatibleCachedMediaMime } from '../../videoCompat';
 
 export type VideoPreviewPhase = 'idle' | 'loading' | 'ready' | 'oversize' | 'error';
 
@@ -33,9 +35,10 @@ export function toResolvedVideoEntry(entry: ResolvedVideoEntry): ResolvedVideoEn
 export function acquireCachedVideoEntry(
   fetchUrl: string,
   cacheKey: string,
+  videoCompat?: FilePeerVideoCompat,
 ): AcquiredVideoEntry | null {
   const sent = lookupSentMediaPreview(fetchUrl);
-  if (sent) {
+  if (sent && isCompatibleCachedMediaMime(sent.mimeType, videoCompat)) {
     return {
       entry: { url: sent.url, mimeType: sent.mimeType, size: sent.size },
       release: null,
@@ -62,6 +65,7 @@ export async function downloadVideoEntry({
   cacheKey,
   resolved,
   phase,
+  isCompatTranscoded = false,
   signal,
 }: {
   executorId: string;
@@ -70,6 +74,7 @@ export async function downloadVideoEntry({
   cacheKey: string;
   resolved: ResolvedVideoEntry | null;
   phase: VideoPreviewPhase;
+  isCompatTranscoded?: boolean;
   signal: AbortSignal;
 }): Promise<void> {
   const freshDownload = () =>
@@ -80,18 +85,20 @@ export async function downloadVideoEntry({
       signal,
     });
 
-  if (resolved && isVideoEntryUnexpired(resolved)) {
+  const reusableResolved = isCompatTranscoded ? null : resolved;
+
+  if (reusableResolved && isVideoEntryUnexpired(reusableResolved)) {
     try {
-      await downloadResolvedUrl(resolved.url, fileName, {
-        mimeType: resolved.mimeType,
+      await downloadResolvedUrl(reusableResolved.url, fileName, {
+        mimeType: reusableResolved.mimeType,
         signal,
       });
       return;
     } catch (err) {
       if (
         signal.aborted ||
-        resolved.url.startsWith('blob:') ||
-        resolved.url.startsWith('data:')
+        reusableResolved.url.startsWith('blob:') ||
+        reusableResolved.url.startsWith('data:')
       ) {
         throw err;
       }
@@ -101,7 +108,7 @@ export async function downloadVideoEntry({
     }
   }
 
-  if (resolved && !isVideoEntryUnexpired(resolved)) {
+  if (reusableResolved && !isVideoEntryUnexpired(reusableResolved)) {
     evictCachedRemoteVideo(cacheKey);
     await freshDownload();
     return;
@@ -132,7 +139,7 @@ export async function downloadVideoEntry({
     }
   }
 
-  if (phase === 'loading') {
+  if (!isCompatTranscoded && phase === 'loading') {
     try {
       const joined = await joinInFlightRemoteVideo(cacheKey, signal);
       if (joined) {
