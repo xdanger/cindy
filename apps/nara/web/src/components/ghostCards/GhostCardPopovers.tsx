@@ -5,6 +5,7 @@ import type {
   PluginModelSelection,
   PluginPageConfirm,
 } from '@cindy/device-link';
+import { formatEffortLabel } from '../../effortLabel';
 import { useI18n, type MessageKey } from '../../i18n';
 import { isImeComposing } from '../../ime';
 import { reconcileEffortForHarness, reconcileSpeedForHarness } from '../../modelPicker/items';
@@ -150,27 +151,6 @@ function normalizeAgentKind(agentKind: string): PluginModelSelection['agentKind'
   if (agentKind === 'codex') return 'codex';
   if (agentKind === 'pi') return 'pi';
   return 'acp';
-}
-
-function localizedEffortLabel(effort: string, t: (key: MessageKey) => string): string {
-  switch (effort) {
-    case 'minimal':
-      return t('newThread.effort.minimal');
-    case 'low':
-      return t('newThread.effort.low');
-    case 'medium':
-      return t('newThread.effort.medium');
-    case 'high':
-      return t('newThread.effort.high');
-    case 'xhigh':
-      return t('newThread.effort.xhigh');
-    case 'max':
-      return t('newThread.effort.max');
-    case 'ultra':
-      return t('newThread.effort.ultra');
-    default:
-      return effort ? effort[0]!.toUpperCase() + effort.slice(1) : '';
-  }
 }
 
 function localizedSpeedLabel(
@@ -360,7 +340,7 @@ export function GhostCardModelPickerModal({
               secondaryParts.push(harness.label);
             }
             if (itemEffort) {
-              secondaryParts.push(localizedEffortLabel(itemEffort, t));
+              secondaryParts.push(formatEffortLabel(itemEffort, t));
             }
             if (itemFastMode !== false || (needsPresetMatch && routeHasFast.has(routeKey))) {
               secondaryParts.push(localizedSpeedLabel(itemFastMode, t));

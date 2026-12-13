@@ -1,8 +1,10 @@
 import { remoteInputRefusal } from '@cindy/device-link';
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import {
+  isAcpModelNotOfferedStartupError,
   isProviderSafetyRefusalError,
   localizeSubscriptionAccountError,
+  localizeUnavailableModelGroup,
   parseAgentErrorCode,
   PROVIDER_SAFETY_REFUSAL_REASON,
   REQUEST_BUDGET_EXCEEDED_REASON,
@@ -45,6 +47,19 @@ const SUBSCRIPTION_ERROR_KEYS: ReadonlyMap<string, MessageKey> = new Map([
   ['chat.subscriptionAccountError.poolOtherSignedOut', 'thread.error.subPoolOtherSignedOut'],
   ['chat.subscriptionAccountError.legacy', 'thread.error.subLegacy'],
 ]);
+
+const MODEL_GROUP_ERROR_KEYS: ReadonlyMap<string, MessageKey> = new Map([
+  ['modelGroups.picker.switchUnavailable', 'thread.error.routeSwitchUnavailable'],
+  ['modelGroups.picker.selectedRouteUnavailable', 'thread.error.routeSelectedUnavailable'],
+  ['modelGroups.why.off', 'thread.error.routeWhyOff'],
+  ['modelGroups.why.unavailable', 'thread.error.routeWhyUnavailable'],
+  ['modelGroups.why.limited', 'thread.error.routeWhyLimited'],
+  ['modelGroups.why.belowReserve', 'thread.error.routeWhyBelowReserve'],
+  ['modelGroups.why.tight', 'thread.error.routeWhyTight'],
+  ['modelGroups.why.noVision', 'thread.error.routeWhyNoVision'],
+]);
+
+const TURN_PERMISSION_POLICY_UNSUPPORTED_AGENT_PREFIX = 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:';
 
 const AGENT_ERROR_CODE_KEYS: ReadonlyMap<string, MessageKey> = new Map([
   ['PLUGIN_ENGINE_RESUME_TIMEOUT', 'thread.error.pluginEngineResumeTimeout'],
@@ -115,6 +130,19 @@ export function isCompanionModelRefusal(message: string | null | undefined): boo
   return message ? isCompanionModelRequiredError(stripTransportPrefix(message)) : false;
 }
 
+export function isAcpModelNotOfferedError(message: string | null | undefined): boolean {
+  const trimmed = message?.trim();
+  if (!trimmed) return false;
+  return isAcpModelNotOfferedStartupError(stripTransportPrefix(trimmed));
+}
+
+export function isTurnPermissionPolicyUnsupportedReason(
+  reason: string | null | undefined,
+): boolean {
+  const trimmed = reason?.trim();
+  return Boolean(trimmed && trimmed.startsWith(TURN_PERMISSION_POLICY_UNSUPPORTED_AGENT_PREFIX));
+}
+
 export function isSafetyRefusalError(
   message: string | null | undefined,
   reason?: string | null,
@@ -182,6 +210,16 @@ export function localizeCodedError(
     if (CODEX_AUTH_ERRORS.has(unwrapped)) {
       return t('thread.error.codexAuthRequired');
     }
+    if (isAcpModelNotOfferedStartupError(unwrapped)) {
+      return t('thread.error.acpModelNotOffered');
+    }
+    const unavailableRoute = localizeUnavailableModelGroup(unwrapped, (key, params) => {
+      const mapped = MODEL_GROUP_ERROR_KEYS.get(key);
+      return mapped ? t(mapped, params) : key;
+    });
+    if (unavailableRoute) {
+      return unavailableRoute;
+    }
     const subscription = localizeSubscriptionAccountError(
       trimmed,
       (key, params) => {
@@ -200,6 +238,9 @@ export function localizeCodedError(
     }
   }
   const reason = options?.reason?.trim();
+  if (isTurnPermissionPolicyUnsupportedReason(reason)) {
+    return t('thread.error.turnPolicyUnsupported');
+  }
   const reasonKey = reason ? ERROR_REASON_KEYS.get(reason) : undefined;
   if (reasonKey) {
     return t(reasonKey);

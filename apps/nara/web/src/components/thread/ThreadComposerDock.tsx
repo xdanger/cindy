@@ -21,7 +21,12 @@ import {
 } from 'lucide-react';
 import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { ThreadPlan } from '../../agentPlan';
-import { isCompanionModelRefusal, localizeCodedError } from '../../codedError';
+import {
+  isAcpModelNotOfferedError,
+  isCompanionModelRefusal,
+  isTurnPermissionPolicyUnsupportedReason,
+  localizeCodedError,
+} from '../../codedError';
 import type { ComposerActionButtonState } from '../../composerState';
 import { useI18n } from '../../i18n';
 import type { LiveGeneration } from '../../liveGeneration';
@@ -62,6 +67,7 @@ import { PermissionPicker } from '../PermissionPicker';
 import { PlanDock } from '../PlanDock';
 import { SlashCommandPalette } from '../SlashCommandPalette';
 import { Spinner } from '../Spinner';
+import { hasAlternativeModelForError } from './errorModelRecovery';
 import { ThreadQueuedInputsStrip, type QueueMoveController } from './ThreadQueueStrip';
 import { formatErrorMessage } from './types';
 import type { useQueuedItemEditor } from './useQueuedItemEditor';
@@ -384,6 +390,7 @@ export function ThreadComposerDock({
     canSwitchModel,
     isReviewThread,
     isSshCodexThread,
+    effectiveModelRoute,
     currentModelSource,
     modelPickerOpen,
     setModelPickerOpen,
@@ -391,21 +398,51 @@ export function ThreadComposerDock({
   } = modelQueue;
   const { locale, t, tp } = useI18n();
 
+  const hasSelectableModel = modelCatalog.allItems.some((item) => !item.offline);
+  const canOpenModelPicker =
+    canSwitchModel &&
+    hasSelectableModel &&
+    !hideComposerForInteraction &&
+    !taskMoveFence;
+
+  const openModelPicker = () => {
+    setPermissionPickerOpen(false);
+    setModelPickerOpen(true);
+  };
+
   const renderCompanionModelChooser = () =>
-    canSwitchModel && modelCatalog.allItems.length > 0 && !hideComposerForInteraction ? (
+    canOpenModelPicker ? (
       <button
         type="button"
         className="nara-input-icon-btn"
         title={t('thread.companionModelChoose')}
         aria-label={t('thread.companionModelChoose')}
-        onClick={() => {
-          setPermissionPickerOpen(false);
-          setModelPickerOpen(true);
-        }}
+        onClick={openModelPicker}
       >
         <Sparkles size={13} />
       </button>
     ) : null;
+
+  const isInputCompanionModelRefusal = isCompanionModelRefusal(inputProjection?.error);
+  const isInputTurnPolicyUnsupported = isTurnPermissionPolicyUnsupportedReason(
+    inputProjection?.errorReason,
+  );
+  const isInputAcpModelNotOffered = isAcpModelNotOfferedError(inputProjection?.error);
+  const hasRecoveryAlternative =
+    canOpenModelPicker &&
+    (isInputTurnPolicyUnsupported || isInputAcpModelNotOffered) &&
+    hasAlternativeModelForError({
+      items: modelCatalog.allItems,
+      currentRoute: effectiveModelRoute,
+      localDeviceId: activeThread.executorId,
+      requirement: isInputTurnPolicyUnsupported ? 'different-engine' : 'different-route',
+    });
+  const showChooseAnotherModel =
+    Boolean(inputProjection?.error) &&
+    !autoContinueWait &&
+    !safetyRefusal.canSwitchModelAndRetry &&
+    !isInputCompanionModelRefusal &&
+    hasRecoveryAlternative;
 
   const composerPlaceholder = activeThread.executorOnline
     ? isStreaming
@@ -506,7 +543,7 @@ export function ThreadComposerDock({
           <div
             className={`nara-msg-error nara-input-error-bar${
               autoContinueWait ? ' is-auto-continue' : ''
-            }${safetyRefusal.canSwitchModelAndRetry ? ' has-pill-action' : ''}`}
+            }${safetyRefusal.canSwitchModelAndRetry || showChooseAnotherModel ? ' has-pill-action' : ''}`}
             role={autoContinueWait ? 'status' : 'alert'}
             data-auto-continue={autoContinueWait?.kind}
           >
@@ -520,7 +557,7 @@ export function ThreadComposerDock({
             )}
             <span className="nara-input-error-actions">
               {!autoContinueWait &&
-                isCompanionModelRefusal(inputProjection.error) &&
+                isInputCompanionModelRefusal &&
                 renderCompanionModelChooser()}
               {autoContinueWait && onCancelAutoContinue && activeThread.executorOnline && (
                 <button
@@ -550,7 +587,19 @@ export function ThreadComposerDock({
                   <span>{t('thread.switchModelAndRetry')}</span>
                 </button>
               )}
+              {showChooseAnotherModel && (
+                <button
+                  type="button"
+                  className={`nara-input-error-pill${switchingModel ? ' is-busy' : ''}`}
+                  disabled={switchingModel}
+                  onClick={openModelPicker}
+                >
+                  <ArrowRightLeft size={12} aria-hidden="true" />
+                  <span>{t('thread.chooseAnotherModel')}</span>
+                </button>
+              )}
               {!safetyRefusal.needsModelSwitch &&
+                !isInputTurnPolicyUnsupported &&
                 Boolean(inputProjection.errorRetryText) &&
                 onRetryInputError &&
                 acceptsInput && (

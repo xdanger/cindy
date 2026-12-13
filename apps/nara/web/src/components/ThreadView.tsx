@@ -106,6 +106,7 @@ import { useFileDropZone } from './useFileDropZone';
 import { useIdempotentSend } from './useIdempotentSend';
 import { runnerRouteKind } from './deviceVisuals';
 import { FeatureTabIcon } from './thread/FeatureTabIcon';
+import { hasAlternativeModelForError } from './thread/errorModelRecovery';
 import { ThreadComposerDock, ThreadInteractionDock } from './thread/ThreadComposerDock';
 import { AgentNetUpgradeBanner, ThreadHeader } from './thread/ThreadHeader';
 import { ThreadQueueItemMenu } from './thread/ThreadQueueStrip';
@@ -1555,6 +1556,27 @@ export function ThreadView({
   }, [setRightSidebarOpen]);
 
   const { handleOpenFile } = helpers;
+  const handleChooseAnotherModelFromError = useCallback(() => {
+    setPermissionPickerOpen(false);
+    setModelPickerOpen(true);
+  }, [setPermissionPickerOpen, setModelPickerOpen]);
+  const hasAlternativeEngineForTailError =
+    modelQueue.canSwitchModel &&
+    !hideComposerForInteraction &&
+    !taskMoveFence &&
+    !inTurn &&
+    !isStreaming &&
+    !awaitingTurnStart &&
+    !inputProjection?.error &&
+    hasAlternativeModelForError({
+      items: modelQueue.modelCatalog.allItems,
+      currentRoute: modelQueue.effectiveModelRoute,
+      localDeviceId: activeThread.executorId,
+      requirement: 'different-engine',
+    });
+  const onChooseAnotherModelForTailError = hasAlternativeEngineForTailError
+    ? handleChooseAnotherModelFromError
+    : undefined;
   const handleOpenSidebarFile = useCallback(
     (target: FilePreviewTarget) => {
       handleOpenFile(target);
@@ -1803,6 +1825,7 @@ export function ThreadView({
           workDetailsInvalidationRev={workDetailsInvalidationRev}
           trailingTurnRow={trailingTurnRow}
           recoveryLabel={recoveryLabel}
+          onChooseAnotherModelForTailError={onChooseAnotherModelForTailError}
           modelQueue={modelQueue}
           queueEditor={queueEditor}
           helpers={helpers}
