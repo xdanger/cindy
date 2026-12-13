@@ -458,6 +458,7 @@ function extractHostRunningLineKeys(summary: HistoryWorkSummary | undefined): {
   runningKeys: Set<string>;
   settledKeys: Set<string>;
   possiblyTruncated: boolean;
+  hasCollapsedLine: boolean;
 } {
   const lines =
     summary?.lines && summary.lines.length > 0
@@ -467,11 +468,21 @@ function extractHostRunningLineKeys(summary: HistoryWorkSummary | undefined): {
         : null;
   const runningKeys = new Set<string>();
   const settledKeys = new Set<string>();
+  let hasCollapsedLine = false;
   if (!lines) {
-    return { authoritative: false, runningKeys, settledKeys, possiblyTruncated: false };
+    return {
+      authoritative: false,
+      runningKeys,
+      settledKeys,
+      possiblyTruncated: false,
+      hasCollapsedLine: false,
+    };
   }
   for (const line of lines) {
     if (!line || line.kind !== 'tool' || typeof line.key !== 'string' || !line.key) continue;
+    if (typeof line.repeatCount === 'number' && line.repeatCount > 1) {
+      hasCollapsedLine = true;
+    }
     const source = line.key.replace(/:action:\d+$/, '');
     if (!source) continue;
     if (line.status === 'running') runningKeys.add(source);
@@ -485,16 +496,49 @@ function extractHostRunningLineKeys(summary: HistoryWorkSummary | undefined): {
     runningKeys,
     settledKeys,
     possiblyTruncated: lines.length >= MAX_LIVE_ACTIVITY_STEPS,
+    hasCollapsedLine,
   };
 }
 
 const RUNNING_PREVIEW_TOOL_CAP = 5;
 
-function parseRevisionRunningCount(revision: string | undefined): number | null {
+function parseRevisionRunningIndexes(revision: string | undefined): number[] | null {
   if (!revision) return null;
   const match = /:running:(\d+(?:,\d+)*)$/.exec(revision);
   if (!match) return null;
-  return match[1]!.split(',').length;
+  const indexes = match[1]!.split(',').map((part) => Number(part));
+  return indexes.every((idx) => Number.isSafeInteger(idx) && idx >= 0) ? indexes : null;
+}
+
+function addRawMessageKeys(msg: RawMessage, target: Set<string>): void {
+  if (typeof msg.id === 'string' && msg.id) target.add(msg.id);
+  if (typeof msg.clientId === 'string' && msg.clientId) target.add(msg.clientId);
+  if (typeof msg.toolUseId === 'string' && msg.toolUseId) target.add(msg.toolUseId);
+  if (msg.content && typeof msg.content === 'object' && !Array.isArray(msg.content)) {
+    const obj = msg.content as Record<string, unknown>;
+    if (typeof obj.toolUseId === 'string' && obj.toolUseId) target.add(obj.toolUseId);
+    if (typeof obj.id === 'string' && obj.id) target.add(obj.id);
+  }
+}
+
+function extractExactRevisionRunningKeys(
+  sourceSummary: HistoryWorkSummary | undefined,
+  sourceMessages: readonly RawMessage[] | undefined,
+  sourceComplete: boolean | undefined,
+  sourceRevision: string | undefined,
+): Set<string> | null {
+  if (!sourceComplete || !sourceSummary || !sourceMessages) return null;
+  if (sourceRevision !== sourceSummary.revision) return null;
+  if (sourceMessages.length !== sourceSummary.messageCount) return null;
+  const indexes = parseRevisionRunningIndexes(sourceSummary.revision);
+  if (!indexes) return null;
+  const keys = new Set<string>();
+  for (const idx of indexes) {
+    const msg = sourceMessages[idx];
+    if (!msg || msg.role !== 'tool_use') return null;
+    addRawMessageKeys(msg, keys);
+  }
+  return keys.size > 0 ? keys : null;
 }
 
 function findRunningPreviewLowerBound(
@@ -504,7 +548,7 @@ function findRunningPreviewLowerBound(
 ): number {
   const preview = summary?.preview;
   if (!preview || preview.isStreaming || !preview.hasRunningTools) return 0;
-  const previewRunningCount = parseRevisionRunningCount(preview.revision);
+  const previewRunningCount = parseRevisionRunningIndexes(preview.revision)?.length ?? null;
   if (summaryRunningCount !== null && previewRunningCount !== null) {
     if (previewRunningCount < summaryRunningCount) return 0;
   } else if (previewRunningCount !== null) {
@@ -526,18 +570,39 @@ function reconcileHydratedSteps(
     running: boolean;
     hasRunningTools: boolean;
     summary: HistoryWorkSummary | undefined;
+    sourceSummary?: HistoryWorkSummary | undefined;
+    sourceMessages?: readonly RawMessage[] | undefined;
+    sourceComplete?: boolean | undefined;
+    sourceRevision?: string | undefined;
   },
 ): ActivityStep[] {
   if (!opts.running && !opts.hasRunningTools) {
     return settleHydratedSteps(hydratedSteps);
   }
+  if (!opts.running) {
+    const exactRunningKeys = extractExactRevisionRunningKeys(
+      opts.sourceSummary,
+      opts.sourceMessages,
+      opts.sourceComplete,
+      opts.sourceRevision,
+    );
+    if (exactRunningKeys) {
+      let changed = false;
+      const exact = hydratedSteps.map((step) => {
+        if (!step.running || stepMatchesKeySet(step, exactRunningKeys)) return step;
+        changed = true;
+        return settleSingleHydratedStep(step);
+      });
+      return changed ? exact : (hydratedSteps as ActivityStep[]);
+    }
+  }
   const summaryRunningCount = !opts.running
-    ? parseRevisionRunningCount(opts.summary?.revision)
+    ? (parseRevisionRunningIndexes(opts.summary?.revision)?.length ?? null)
     : null;
   const minTruncatedIdx = !opts.running
     ? findRunningPreviewLowerBound(hydratedSteps, opts.summary, summaryRunningCount)
     : 0;
-  const { authoritative, runningKeys, settledKeys, possiblyTruncated } =
+  const { authoritative, runningKeys, settledKeys, possiblyTruncated, hasCollapsedLine } =
     extractHostRunningLineKeys(opts.summary);
   if (!authoritative) {
     if (opts.running || minTruncatedIdx <= 0) return hydratedSteps as ActivityStep[];
@@ -549,15 +614,24 @@ function reconcileHydratedSteps(
     });
     return changed ? bounded : (hydratedSteps as ActivityStep[]);
   }
-  const allRunningAccountedFor =
-    !opts.running &&
+  const matchedRunningSteps = hydratedSteps.filter((step) => stepMatchesKeySet(step, runningKeys));
+  const hasMissingRevisionRunning =
     summaryRunningCount !== null &&
-    runningKeys.size >= summaryRunningCount &&
-    hydratedSteps.filter((step) => stepMatchesKeySet(step, runningKeys)).length >=
-      summaryRunningCount;
-  const effectiveTruncated = possiblyTruncated && !allRunningAccountedFor;
+    (runningKeys.size < summaryRunningCount || matchedRunningSteps.length < summaryRunningCount);
+  const allRunningAccountedFor =
+    !opts.running && summaryRunningCount !== null && !hasMissingRevisionRunning;
+  const effectiveTruncated =
+    !allRunningAccountedFor &&
+    (possiblyTruncated || hasMissingRevisionRunning || hasCollapsedLine);
+  const runningReadTargets = !opts.running && !allRunningAccountedFor
+    ? new Set(
+        matchedRunningSteps
+          .filter((step) => step.category === 'read' && Boolean(step.target))
+          .map((step) => step.target),
+      )
+    : null;
   let earliestReportedIdx = -1;
-  if (!opts.running && effectiveTruncated) {
+  if (!opts.running && (effectiveTruncated || (runningReadTargets && runningReadTargets.size > 0))) {
     earliestReportedIdx = hydratedSteps.findIndex(
       (step) => stepMatchesKeySet(step, runningKeys) || stepMatchesKeySet(step, settledKeys),
     );
@@ -571,10 +645,12 @@ function reconcileHydratedSteps(
         changed = true;
         return settleSingleHydratedStep(step);
       }
+      const beforeReported =
+        index >= minTruncatedIdx && (earliestReportedIdx < 0 || index < earliestReportedIdx);
       if (
-        effectiveTruncated &&
-        index >= minTruncatedIdx &&
-        (earliestReportedIdx < 0 || index < earliestReportedIdx)
+        beforeReported &&
+        (effectiveTruncated ||
+          Boolean(step.category === 'read' && step.target && runningReadTargets?.has(step.target)))
       ) {
         return step;
       }
@@ -780,6 +856,10 @@ export function ActivityGroup({
             running,
             hasRunningTools: effectiveHasRunningTools,
             summary: deferredWork?.summary,
+            sourceSummary: deferredWork?.summary.preview,
+            sourceMessages: loadedPreview.messages,
+            sourceComplete: loadedPreview.complete,
+            sourceRevision: loadedPreview.revision,
           })
         : undefined,
     [deferredKey, deferredWork?.summary, effectiveHasRunningTools, loadedPreview, running],
@@ -793,6 +873,10 @@ export function ActivityGroup({
             running,
             hasRunningTools: effectiveHasRunningTools,
             summary: deferredWork?.summary,
+            sourceSummary: deferredWork?.summary,
+            sourceMessages: loadedDetails.messages,
+            sourceComplete: loadedDetails.complete,
+            sourceRevision: loadedDetails.revision,
           })
         : undefined,
     [deferredKey, deferredWork?.summary, effectiveHasRunningTools, loadedDetails, running],
@@ -1382,8 +1466,17 @@ export function ActivityGroup({
       ? renderedSteps[renderedSteps.length - 1]?.id
       : undefined;
 
+  const hasCompleteFullDetails = Boolean(
+    hydratedFullSteps && loadedDetails?.key === deferredKey && loadedDetails.complete,
+  );
+  const headerSteps =
+    !running && deferredWork
+      ? hasCompleteFullDetails
+        ? hydratedFullSteps!
+        : []
+      : effectiveSteps;
   const headerLabel = buildActivityHeaderLabel(
-    effectiveSteps,
+    headerSteps,
     running,
     locale,
     deferredWork?.summary,

@@ -124,7 +124,12 @@ function flattenPersistedMessages(
 ): { flat: FlatEvent[]; index: PersistedTurnIndex } {
   const flat: FlatEvent[] = [];
   const index = createPersistedTurnIndex();
-  const { ordered, pairedReplies, replyClientIdByRequestId } = placeAnsweredQuestionsAtReplies(messages);
+  const {
+    ordered,
+    pairedReplies,
+    replyClientIdByRequestId,
+    unpairedReplyImageKeysByRequestId,
+  } = placeAnsweredQuestionsAtReplies(messages);
   const replyTextByRequestId = new Map<string, string>();
   let hasUserTurnBoundary = false;
   let roundUsageSegments: TranscriptTurnUsage[] = [];
@@ -189,6 +194,18 @@ function flattenPersistedMessages(
         if (answerClientId) ev.answerClientId = answerClientId;
         const answerText = ev.requestId ? replyTextByRequestId.get(ev.requestId) : undefined;
         if (answerText) ev.answerText = answerText;
+        const unpairedReplyImageKeys = ev.requestId
+          ? unpairedReplyImageKeysByRequestId.get(ev.requestId)
+          : undefined;
+        if (unpairedReplyImageKeys && ev.images?.length) {
+          const remaining = ev.images.filter(
+            (img) =>
+              !unpairedReplyImageKeys.has(img.url) &&
+              !(img.sha256 && unpairedReplyImageKeys.has(`sha256:${img.sha256}`)),
+          );
+          if (remaining.length > 0) ev.images = remaining;
+          else delete ev.images;
+        }
       } else if (ev.kind === 'user' || ev.kind === 'answer_reply') {
         if (ev.kind === 'user') {
           if (msgClientId) ev.clientId = msgClientId;

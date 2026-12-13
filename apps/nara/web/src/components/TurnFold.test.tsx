@@ -892,4 +892,245 @@ describe('TurnFold', () => {
     );
     expect(statesCapped).toEqual(['running', 'running', 'running', 'running', 'running', 'running']);
   });
+
+  it('reconciles settled tools inside hydrated lines-less previews and full details using revision running indexes', async () => {
+    const toolA: RawMessage = {
+      id: 'bg-rev-a-use',
+      clientId: 'bg-rev-a',
+      toolUseId: 'bg-rev-a',
+      role: 'tool_use',
+      content: { toolName: 'Bash', input: { command: 'pnpm watch' } },
+      createdAt: T0 + 1_000,
+    };
+    const toolB: RawMessage = {
+      id: 'bg-rev-b-use',
+      clientId: 'bg-rev-b',
+      toolUseId: 'bg-rev-b',
+      role: 'tool_use',
+      content: { toolName: 'Bash', input: { command: 'pnpm lint' } },
+      createdAt: T0 + 2_000,
+    };
+    const onLoad = vi.fn(async () => ({
+      messages: [toolA, toolB],
+      complete: true,
+    }));
+    const summary = {
+      key: 'h-nolines-rev',
+      firstMessageId: 'bg-rev-a-use',
+      lastMessageId: 'bg-rev-b-use',
+      startedAtMs: T0,
+      endedAtMs: T0 + 3_000,
+      isStreaming: false,
+      hasRunningTools: true,
+      messageCount: 2,
+      toolCount: 2,
+      revision: 'bg-rev-b-use:2:h1:running:0',
+      preview: {
+        key: 'running-preview-h-nolines-rev',
+        anchorClientId: 'bg-rev-a',
+        firstMessageId: 'bg-rev-a-use',
+        lastMessageId: 'bg-rev-b-use',
+        startedAtMs: T0,
+        endedAtMs: T0 + 3_000,
+        isStreaming: false,
+        hasRunningTools: true,
+        messageCount: 2,
+        toolCount: 2,
+        revision: 'bg-rev-b-use:2:h2:running:0',
+      },
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ActivityGroup
+            steps={[]}
+            running={false}
+            hasRunningTools
+            deferredWork={{ key: 'h-nolines-rev', summary }}
+            onLoadWorkDetails={onLoad}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain('pnpm watch');
+    expect(container.textContent).not.toContain('pnpm lint');
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('.nara-activity-header')!.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const states = [...container.querySelectorAll<HTMLElement>('.nara-activity-item')].map((el) =>
+      el.getAttribute('data-step-state'),
+    );
+    expect(states).toEqual(['running', 'pending']);
+  });
+
+  it('keeps deduplicated running reads active when host lines collapse below MAX_LIVE_ACTIVITY_STEPS', async () => {
+    const read1: RawMessage = {
+      id: 'read-1-use',
+      clientId: 'read-1',
+      toolUseId: 'read-1',
+      role: 'tool_use',
+      content: { toolName: 'Read', input: { file_path: '/repo/src/app.ts' } },
+      createdAt: T0 + 1_000,
+    };
+    const read2: RawMessage = {
+      id: 'read-2-use',
+      clientId: 'read-2',
+      toolUseId: 'read-2',
+      role: 'tool_use',
+      content: { toolName: 'Read', input: { file_path: '/repo/src/app.ts' } },
+      createdAt: T0 + 2_000,
+    };
+    const onLoadExact = vi.fn(async () => ({
+      messages: [read1, read2],
+      complete: true,
+    }));
+    const summaryExact = {
+      key: 'h-dedup-read',
+      firstMessageId: 'read-1-use',
+      lastMessageId: 'read-2-use',
+      startedAtMs: T0,
+      endedAtMs: T0 + 3_000,
+      isStreaming: false,
+      hasRunningTools: true,
+      lines: [
+        {
+          kind: 'tool' as const,
+          key: 'read-2',
+          toolName: 'Read',
+          status: 'running' as const,
+          descriptor: { kind: 'read' as const, toolName: 'Read', path: '/repo/src/app.ts' },
+        },
+      ],
+      messageCount: 2,
+      toolCount: 2,
+      revision: 'read-2-use:2:h1:running:0,1',
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ActivityGroup
+            steps={[]}
+            running={false}
+            hasRunningTools
+            deferredWork={{ key: 'h-dedup-read', summary: summaryExact }}
+            onLoadWorkDetails={onLoadExact}
+          />
+        </I18nProvider>,
+      );
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('.nara-activity-header')!.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const exactStates = [...container.querySelectorAll<HTMLElement>('.nara-activity-item')].map(
+      (el) => el.getAttribute('data-step-state'),
+    );
+    expect(exactStates).toEqual(['running', 'running']);
+
+    const onLoadPartial = vi.fn(async () => ({
+      messages: [read1, read2],
+      complete: false,
+      nextCursor: 'c-2',
+    }));
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ActivityGroup
+            steps={[]}
+            running={false}
+            hasRunningTools
+            deferredWork={{
+              key: 'h-dedup-read-partial',
+              summary: { ...summaryExact, key: 'h-dedup-read-partial', messageCount: 3 },
+            }}
+            onLoadWorkDetails={onLoadPartial}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const partialStates = [...container.querySelectorAll<HTMLElement>('.nara-activity-item')].map(
+      (el) => el.getAttribute('data-step-state'),
+    );
+    expect(partialStates).toEqual(['running', 'running']);
+  });
+
+  it('preserves deferred summary toolCount in the collapsed header after hydrating a partial running preview', async () => {
+    const onLoadPreview = vi.fn(async () => ({
+      messages: [
+        {
+          id: 'bg-tail-use',
+          clientId: 'bg-tail',
+          toolUseId: 'bg-tail',
+          role: 'tool_use',
+          content: { toolName: 'Bash', input: { command: 'pnpm deploy' } },
+          createdAt: T0 + 9_000,
+        },
+      ] as RawMessage[],
+      complete: true,
+    }));
+    const summary = {
+      key: 'h-ten-tools-preview',
+      firstMessageId: 'bg-1-use',
+      lastMessageId: 'bg-tail-use',
+      startedAtMs: T0,
+      endedAtMs: T0 + 10_000,
+      isStreaming: false,
+      hasRunningTools: true,
+      messageCount: 19,
+      toolCount: 10,
+      revision: 'bg-tail-use:19:h1:running:18',
+      preview: {
+        key: 'running-preview-h-ten-tools-preview',
+        anchorClientId: 'bg-tail',
+        firstMessageId: 'bg-tail-use',
+        lastMessageId: 'bg-tail-use',
+        startedAtMs: T0 + 9_000,
+        endedAtMs: T0 + 10_000,
+        isStreaming: false,
+        hasRunningTools: true,
+        messageCount: 1,
+        toolCount: 1,
+        revision: 'bg-tail-use:1:h2:running:0',
+      },
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ActivityGroup
+            steps={[]}
+            running={false}
+            hasRunningTools
+            deferredWork={{ key: 'h-ten-tools-preview', summary }}
+            onLoadWorkDetails={onLoadPreview}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(onLoadPreview).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('.nara-activity-header-text')?.textContent).toBe('Used 10 tools');
+    expect(container.textContent).toContain('pnpm deploy');
+  });
 });

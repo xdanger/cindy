@@ -836,6 +836,7 @@ export function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[])
   ordered: readonly RawMessage[];
   pairedReplies: ReadonlySet<RawMessage>;
   replyClientIdByRequestId: ReadonlyMap<string, string>;
+  unpairedReplyImageKeysByRequestId: ReadonlyMap<string, ReadonlySet<string>>;
 } {
   const fullyShownByRequestId = new Map<
     string,
@@ -871,13 +872,26 @@ export function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[])
   }
   const pairedReplies = new Set<RawMessage>();
   const replyClientIdByRequestId = new Map<string, string>();
+  const unpairedReplyImageKeysByRequestId = new Map<string, Set<string>>();
   for (const { msg, requestId } of replies) {
     const shown = fullyShownByRequestId.get(requestId);
-    if (!shown) continue;
-    if (
-      shown.imageOnly &&
-      !isImageOnlyReplyWithoutAuthoredText(msg, shown.expectedQuotedDisplay)
-    ) {
+    const paired = Boolean(
+      shown &&
+        (!shown.imageOnly || isImageOnlyReplyWithoutAuthoredText(msg, shown.expectedQuotedDisplay)),
+    );
+    if (!paired) {
+      for (const ev of flattenMessage(msg, 0)) {
+        if (ev.kind !== 'user' || !ev.images?.length) continue;
+        let keys = unpairedReplyImageKeysByRequestId.get(requestId);
+        if (!keys) {
+          keys = new Set<string>();
+          unpairedReplyImageKeysByRequestId.set(requestId, keys);
+        }
+        for (const img of ev.images) {
+          if (img.url) keys.add(img.url);
+          if (img.sha256) keys.add(`sha256:${img.sha256}`);
+        }
+      }
       continue;
     }
     pairedReplies.add(msg);
@@ -890,7 +904,7 @@ export function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[])
     (msg) => roles.get(msg) ?? null,
     (ask, reply) => (reply?.createdAt !== undefined ? { ...ask, createdAt: reply.createdAt } : ask),
   );
-  return { ordered, pairedReplies, replyClientIdByRequestId };
+  return { ordered, pairedReplies, replyClientIdByRequestId, unpairedReplyImageKeysByRequestId };
 }
 
 export function collectPluginNames(

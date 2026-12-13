@@ -2124,8 +2124,13 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
         'reply-header-img',
         'ask-header-img',
       ]);
-      expect(headerWithImage[2]).toMatchObject({ kind: 'user', text: 'Ship it?\nTomorrow at 9' });
+      expect(headerWithImage[2]).toMatchObject({
+        kind: 'user',
+        text: 'Ship it?\nTomorrow at 9',
+        images: [{ url: image.url, name: 'shot.png', mimeType: 'image/png' }],
+      });
       expect(headerWithImage[3]).not.toHaveProperty('answerClientId');
+      expect(headerWithImage[3]).not.toHaveProperty('images');
     });
 
     it('restores image-only answered ask_user cards from history and pairs them with their replies', () => {
