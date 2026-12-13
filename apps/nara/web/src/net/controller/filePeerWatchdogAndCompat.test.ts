@@ -2,9 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DL_MEDIA_FETCH_CHANNEL,
   FILE_PEER_WRITE_BATCH_BYTES,
+  sharedTaskHostPeer,
 } from '@cindy/device-link';
 import { KeyedSerialQueue } from '../../asyncPrimitives';
-import { buildRemoteVideoCacheKey, sentMediaPreviewCache } from '../browserMedia';
+import {
+  buildRemoteThumbCacheKey,
+  buildRemoteVideoCacheKey,
+  remoteMediaCache,
+  sentMediaPreviewCache,
+} from '../browserMedia';
 import { fetchMediaViaFilePeer } from './filePeerTransfer';
 import { fetchControllerRemoteMedia } from './mediaTransfer';
 import { fetchRemoteMedia as fetchRuntimeRemoteMedia } from '../runtime/media';
@@ -352,5 +358,83 @@ describe('filePeerTransfer watchdog and videoCompat routing', () => {
       expect.any(Function),
       expect.objectContaining({ timeoutMs: 135_000 }),
     );
+  });
+
+  it('omits videoCompat for shared-task peers across media:fetch, file-peer open, follower proxy, and cache keys', async () => {
+    remoteMediaCache.clear();
+    const sharedPeer = sharedTaskHostPeer('task-1', 'dev-shared');
+    const webmUrl = 'cindy-media://blobs/shared-clip.webm';
+    const openRequests: Record<string, unknown>[] = [];
+    const mediaFetchRequests: Record<string, unknown>[] = [];
+
+    const ctx = makeMockControllerContext({
+      sessionInvoke: async (_deviceId, payload) => {
+        const req = payload.args[0] as Record<string, unknown>;
+        if (req.action === 'stream-open') return { ok: true, result: { connection: 'conn-shared' } };
+        if (req.action === 'open') {
+          openRequests.push(req);
+          return { ok: false, error: { code: 'FILE_PEER_UNAVAILABLE', message: 'FILE_PEER_UNAVAILABLE' } };
+        }
+        return { ok: true, result: null };
+      },
+      controllerInvoke: async (_deviceId, channel, args) => {
+        if (channel === DL_MEDIA_FETCH_CHANNEL) {
+          const req = (args?.[0] ?? {}) as Record<string, unknown>;
+          mediaFetchRequests.push(req);
+          if (req.prepareOnly === true) {
+            return { transferRequired: true, size: 1024, mimeType: 'video/webm' };
+          }
+          return { ossKey: 'oss/shared.webm', size: 1024, mimeType: 'video/webm' };
+        }
+        return {};
+      },
+      officialFetch: async () => ({ getUrl: 'https://cdn.example/shared.webm' }),
+    });
+    ctx.peerLinkEpochs.set(sharedPeer, 1);
+    ctx.filePeerCaps.set(sharedPeer, { epoch: 1, supported: true, streamTransport: true });
+
+    const first = await fetchControllerRemoteMedia(ctx, sharedPeer, webmUrl, {
+      thumbnail: true,
+      videoCompat: 'mp4',
+    });
+    expect(first.url).toBe('https://cdn.example/shared.webm');
+    expect(openRequests).toHaveLength(1);
+    expect('videoCompat' in openRequests[0]!).toBe(false);
+    expect(mediaFetchRequests).toHaveLength(2);
+    expect('videoCompat' in mediaFetchRequests[0]!).toBe(false);
+    expect('videoCompat' in mediaFetchRequests[1]!).toBe(false);
+
+    const uncompatKey = buildRemoteThumbCacheKey(sharedPeer, webmUrl);
+    const compatKey = buildRemoteThumbCacheKey(sharedPeer, webmUrl, undefined, undefined, 'mp4');
+    expect(remoteMediaCache.get(uncompatKey)?.url).toBe('https://cdn.example/shared.webm');
+    expect(remoteMediaCache.get(compatKey)).toBeNull();
+
+    const cachedSecond = await fetchControllerRemoteMedia(ctx, sharedPeer, webmUrl, {
+      thumbnail: true,
+    });
+    expect(cachedSecond.url).toBe('https://cdn.example/shared.webm');
+    expect(mediaFetchRequests).toHaveLength(2);
+
+    const runOrProxy = vi.fn().mockResolvedValue({
+      blob: new Blob(['webm'], { type: 'video/webm' }),
+      mimeType: 'video/webm',
+      size: 4,
+    });
+    const fakeRuntime = {
+      isFollowerProxy: () => true,
+      mediaScopeGeneration: 1,
+      followerThumbInFlight: new Map(),
+      runOrProxy,
+    } as unknown as BrowserRuntimeContext;
+
+    await fetchRuntimeRemoteMedia(fakeRuntime, sharedPeer, webmUrl, {
+      thumbnail: false,
+      videoCompat: 'mp4',
+    });
+    const proxyArgs = runOrProxy.mock.calls[0]?.[1] as [string, string, Record<string, unknown>];
+    const proxyOpts = runOrProxy.mock.calls[0]?.[3] as { timeoutMs?: number };
+    expect('videoCompat' in proxyArgs[2]).toBe(false);
+    expect(proxyOpts.timeoutMs).toBe(90_000);
+    remoteMediaCache.clear();
   });
 });

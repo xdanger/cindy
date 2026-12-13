@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import {
   browserNeedsWebmMp4Compat,
   isCompatibleCachedMediaMime,
   isWebmPathOrUrl,
   resolveBrowserVideoCompat,
+  resolvePeerVideoCompat,
 } from './videoCompat';
 
 describe('videoCompat', () => {
@@ -35,6 +37,17 @@ describe('videoCompat', () => {
     expect(resolveBrowserVideoCompat('cindy-media://blobs/clip.webm')).toBe('mp4');
     expect(resolveBrowserVideoCompat('xdt-video://opaque-id', 'demo.webm')).toBe('mp4');
     expect(resolveBrowserVideoCompat('cindy-media://blobs/clip.mp4', 'clip.mp4')).toBeUndefined();
+    expect(
+      resolveBrowserVideoCompat(
+        'cindy-media://blobs/clip.webm',
+        'clip.webm',
+        sharedTaskHostPeer('task-1', 'dev-1'),
+      ),
+    ).toBeUndefined();
+    expect(
+      resolvePeerVideoCompat(providerShareHostPeer('share-1', 'dev-1'), 'mp4'),
+    ).toBeUndefined();
+    expect(resolvePeerVideoCompat('dev-1', 'mp4')).toBe('mp4');
 
     canPlaySpy.mockImplementation((type: string) =>
       type.startsWith('video/mp4') || type.startsWith('video/webm') ? 'maybe' : '',

@@ -1,7 +1,7 @@
-import { FILE_PEER_PREVIEW_DEFAULT_WIDTH, parseFilePeerVideoCompat } from '@cindy/device-link';
+import { FILE_PEER_PREVIEW_DEFAULT_WIDTH } from '@cindy/device-link';
 import { isAgentNetMediaReference, parseAgentNetMediaKey } from '@cindy/agent-net-protocol';
 import { isFetchableDesktopMediaUrl } from '../../attachments';
-import { isCompatibleCachedMediaMime } from '../../videoCompat';
+import { isCompatibleCachedMediaMime, resolvePeerVideoCompat } from '../../videoCompat';
 import {
   MAX_BROWSER_IN_MEMORY_MEDIA_BYTES,
   buildRemoteThumbCacheKey,
@@ -93,7 +93,7 @@ export async function fetchControllerRemoteMedia(
   url: string,
   opts?: RemoteMediaFetchOptions,
 ): Promise<RemoteMediaResult> {
-  const videoCompat = parseFilePeerVideoCompat(opts?.videoCompat);
+  const videoCompat = resolvePeerVideoCompat(deviceId, opts?.videoCompat);
   const localHit = sentMediaPreviewCache.lookup(url, opts?.sha256);
   if (localHit && isCompatibleCachedMediaMime(localHit.mimeType, videoCompat)) {
     return { url: localHit.url, mimeType: localHit.mimeType, size: localHit.size };

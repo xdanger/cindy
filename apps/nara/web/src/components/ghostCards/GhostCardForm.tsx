@@ -122,7 +122,7 @@ function MailAttachmentChip({
 }) {
   const { t, locale } = useI18n();
   const chipRef = useRef<HTMLDivElement | null>(null);
-  const { resolvedUrl, markLoaded } = useRemoteDesktopImage({
+  const { resolvedUrl, failed, markLoaded, markFailed } = useRemoteDesktopImage({
     fetchUrl: file.previewUrl ?? null,
     executorId: deviceId,
     executorOnline: online,
@@ -153,8 +153,14 @@ function MailAttachmentChip({
           });
         }}
       >
-        {resolvedUrl ? (
-          <img src={resolvedUrl} alt="" className="nara-gcard-attach-thumb" onLoad={markLoaded} />
+        {resolvedUrl && !failed ? (
+          <img
+            src={resolvedUrl}
+            alt=""
+            className="nara-gcard-attach-thumb"
+            onLoad={markLoaded}
+            onError={markFailed}
+          />
         ) : (
           <span className="nara-gcard-attach-glyph" aria-hidden="true">
             <FileGlyph fileName={file.filename} size={16} />

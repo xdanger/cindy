@@ -1,4 +1,8 @@
-import type { FilePeerVideoCompat } from '@cindy/device-link';
+import {
+  isScopedPeer,
+  parseFilePeerVideoCompat,
+  type FilePeerVideoCompat,
+} from '@cindy/device-link';
 
 export function isWebmPathOrUrl(pathOrUrl: string | null | undefined): boolean {
   if (!pathOrUrl) return false;
@@ -33,10 +37,20 @@ export function browserNeedsWebmMp4Compat(): boolean {
   return !canPlayWebm;
 }
 
+export function resolvePeerVideoCompat(
+  deviceId: string | null | undefined,
+  videoCompat: unknown,
+): FilePeerVideoCompat | undefined {
+  if (isScopedPeer(deviceId)) return undefined;
+  return parseFilePeerVideoCompat(videoCompat);
+}
+
 export function resolveBrowserVideoCompat(
   fetchUrl: string | null | undefined,
   fileName?: string | null,
+  deviceId?: string | null,
 ): FilePeerVideoCompat | undefined {
+  if (isScopedPeer(deviceId)) return undefined;
   if (!isWebmPathOrUrl(fetchUrl) && !isWebmPathOrUrl(fileName)) {
     return undefined;
   }

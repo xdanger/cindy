@@ -62,7 +62,7 @@ export function DesktopVideoPreview({
   const downloadDoneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const shouldAutoPreview = autoPreview ?? isManagedVideoUrl(fetchUrl);
-  const videoCompat = resolveBrowserVideoCompat(fetchUrl, fileName);
+  const videoCompat = resolveBrowserVideoCompat(fetchUrl, fileName, executorId);
   const cacheKey = buildRemoteVideoCacheKey(executorId, fetchUrl, cacheVersion, videoCompat);
   const originalCacheKey = buildRemoteVideoCacheKey(executorId, fetchUrl, cacheVersion);
   const displayLabel = label?.trim() || fileName;

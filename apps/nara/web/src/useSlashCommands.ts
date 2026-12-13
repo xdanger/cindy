@@ -28,6 +28,8 @@ import {
 } from './slashCommands';
 import type { SlashTriggerState } from './slashCommandEditor';
 
+const TTL_CACHE_HIT_REASON = Symbol('slash-ttl-cache-hit');
+
 export interface UseSlashCommandsOptions {
   enabled: boolean;
   accountScope?: string | null;
@@ -217,9 +219,18 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
       if (!opts?.bypassTtl) {
         const cachedEntry = readSlashCommandCacheEntry(cacheKey);
         if (cachedEntry?.fresh && !isPiCatalogPending(cachedEntry.result)) {
-          loads.scope.reset();
-          loads.flight.clear();
           const freshResult = cachedEntry.result;
+          const nextState = {
+            key: cacheKey,
+            commands: freshResult.commands,
+            piRuntimeStatus: freshResult.piRuntimeStatus ?? null,
+            loading: false,
+            settled: true,
+            refreshTick: rosterStateRef.current.key === cacheKey ? rosterStateRef.current.refreshTick : 0,
+          };
+          rosterStateRef.current = nextState;
+          loads.scope.reset(TTL_CACHE_HIT_REASON);
+          loads.flight.clear();
           setRosterState((prev) => {
             if (
               prev.key === cacheKey &&
@@ -320,7 +331,21 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
             if (onAbort) {
               token.signal.removeEventListener('abort', onAbort);
             }
-            if (outcome.aborted || !isGenerationCurrent() || !token.isCurrent()) {
+            if (!isGenerationCurrent()) {
+              return EMPTY_SLASH_COMMANDS;
+            }
+            if (outcome.aborted || !token.isCurrent()) {
+              if (
+                token.signal.reason === TTL_CACHE_HIT_REASON &&
+                mountedRef.current &&
+                contextReadyRef.current &&
+                cacheKeyRef.current === cacheKey
+              ) {
+                const freshEntry = readSlashCommandCacheEntry(cacheKey);
+                if (freshEntry?.fresh && !isPiCatalogPending(freshEntry.result)) {
+                  return freshEntry.result.commands;
+                }
+              }
               return EMPTY_SLASH_COMMANDS;
             }
             if (!outcome.ok) {

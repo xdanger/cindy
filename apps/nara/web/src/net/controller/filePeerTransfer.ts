@@ -8,6 +8,7 @@ import {
   type FilePeerPreview,
   type FilePeerVideoCompat,
 } from '@cindy/device-link';
+import { resolvePeerVideoCompat } from '../../videoCompat';
 import {
   MAX_BROWSER_IN_MEMORY_MEDIA_BYTES,
   createMediaExceedsMaxBytesError,
@@ -229,6 +230,7 @@ export function fetchMediaViaFilePeer(
         connection = await openStreamConn();
       }
 
+      const effectiveVideoCompat = resolvePeerVideoCompat(deviceId, videoCompat);
       const openedFile = await raceWithAbort(
         invokeOnPinnedSession<{
           ticket?: unknown;
@@ -240,7 +242,7 @@ export function fetchMediaViaFilePeer(
             connection,
             url,
             ...(preview ? { preview } : {}),
-            ...(videoCompat ? { videoCompat } : {}),
+            ...(effectiveVideoCompat ? { videoCompat: effectiveVideoCompat } : {}),
           },
         ]),
         signal,

@@ -97,7 +97,7 @@ import { REGION_PUBLIC_ENDPOINTS } from '../regionEndpoints';
 import { compareThreadsByRecency } from '../threadFilters';
 import { makeThreadKey } from '../threadKey';
 import { getPrPushSeq } from '../threadPrStatusCache';
-import { isCompatibleCachedMediaMime } from '../videoCompat';
+import { isCompatibleCachedMediaMime, resolvePeerVideoCompat } from '../videoCompat';
 import type {
   AuthState,
   BuddyProfile,
@@ -2894,9 +2894,10 @@ function createDemoController(
       return attachment;
     },
     discardUploadedAttachment: async () => undefined,
-    fetchRemoteMedia: async (_deviceId, url, opts) => {
+    fetchRemoteMedia: async (deviceId, url, opts) => {
+      const effectiveVideoCompat = resolvePeerVideoCompat(deviceId, opts?.videoCompat);
       const localHit = sentMediaPreviewCache.lookup(url, opts?.sha256);
-      if (localHit && isCompatibleCachedMediaMime(localHit.mimeType, opts?.videoCompat)) {
+      if (localHit && isCompatibleCachedMediaMime(localHit.mimeType, effectiveVideoCompat)) {
         return { url: localHit.url, mimeType: localHit.mimeType, size: localHit.size };
       }
       if (url === DEMO_CLARA_AVATAR_URL) {
@@ -2919,7 +2920,7 @@ function createDemoController(
       const binary = demoFileBinary(url);
       if (binary !== null) {
         const effectiveMimeType =
-          opts?.videoCompat === 'mp4' && binary.mimeType.toLowerCase().startsWith('video/webm')
+          effectiveVideoCompat === 'mp4' && binary.mimeType.toLowerCase().startsWith('video/webm')
             ? 'video/mp4'
             : binary.mimeType;
         const blob = new Blob([binary.bytes as BlobPart], { type: effectiveMimeType });

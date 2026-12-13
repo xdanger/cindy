@@ -206,7 +206,8 @@ function RichClickToPlayMedia({
     const controller = new AbortController();
     abort.current = controller;
     setState({ status: 'loading' });
-    const videoCompat = kind === 'video' ? resolveBrowserVideoCompat(fetchUrl, fileName) : undefined;
+    const videoCompat =
+      kind === 'video' ? resolveBrowserVideoCompat(fetchUrl, fileName, executorId) : undefined;
     api
       .fetchRemoteMedia(executorId, applyBrowserDownloadSizeCap(fetchUrl), {
         thumbnail: false,

@@ -36,8 +36,11 @@ import { I18nProvider } from '../i18n';
 import { newThreadDraftStore } from '../newThreadDraftStore';
 import {
   SLASH_COMMAND_CACHE_TTL_MS,
+  buildSlashCommandCacheKey,
   evictSlashCommandCacheForDevice,
+  getSlashCommandCacheGeneration,
   resetSlashCommandCache,
+  writeSlashCommandCache,
   type NaraSlashCommand,
 } from '../slashCommands';
 import { useSlashCommands } from '../useSlashCommands';
@@ -843,5 +846,53 @@ describe('SlashCommandPalette in NewThreadModal', () => {
     const v2Result = await sendDuringWarmUpgrade;
     expect(v2Result.cancelled).toBeUndefined();
     expect(v2Result.text).toBe('/cindy:learn-v2');
+  });
+
+  it('resolves awaited slash send using fresh shared cache when palette open hits TTL and supersedes in-flight load', async () => {
+    const listSpy = vi.spyOn(api, 'listSlashCommands').mockImplementationOnce(
+      () => new Promise(() => undefined),
+    );
+
+    const latest: { current: ReturnType<typeof useSlashCommands> | null } = { current: null };
+    function Harness() {
+      const composerRef = React.useRef(null);
+      latest.current = useSlashCommands({
+        enabled: true,
+        accountScope: 'acct-ttl-hit',
+        executorId: 'dev-ttl-hit',
+        agentKind: 'claude-code',
+        workingDir: '/repo-ttl-hit',
+        sessionId: 'sess-ttl-hit',
+        composerRef,
+      });
+      return null;
+    }
+
+    root.render(<Harness />);
+    await vi.waitFor(() => {
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    });
+
+    const pendingSend = latest.current!.resolveSendPayload('/learn');
+
+    const sharedKey = buildSlashCommandCacheKey({
+      accountScope: 'acct-ttl-hit',
+      executorId: 'dev-ttl-hit',
+      agentKind: 'claude-code',
+      workingDir: '/repo-ttl-hit',
+      sessionId: 'sess-ttl-hit',
+    });
+    writeSlashCommandCache(
+      sharedKey,
+      { commands: SAMPLE_COMMANDS, builtinOk: true, skillOk: true },
+      getSlashCommandCacheGeneration(),
+    );
+
+    latest.current!.onTriggerChange({ kind: 'slash', query: '', from: 1 });
+
+    const resolved = await pendingSend;
+    expect(resolved.cancelled).toBeUndefined();
+    expect(resolved.text).toBe('/cindy:learn');
+    expect(listSpy).toHaveBeenCalledTimes(1);
   });
 });
