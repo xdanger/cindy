@@ -11,7 +11,7 @@ import { isRemoteCatalogTrusted, parseNewMakerDraft, parseProjectOrder } from '.
 import { refreshProjectAliases, refreshWorkdirs } from './projectDomains';
 import { refreshRemoteCatalogs } from './remoteCatalogs';
 import { makeRemoteRefreshCallbacks, refreshRemoteSourcePlugins } from './remotePlugins';
-import { persistIfValid } from './rpc';
+import { createWorkdirReadPacing, persistIfValid } from './rpc';
 import {
   bumpRemoteHostPluginInvalidationGen,
   bumpRemoteSourcePluginInvalidationGen,
@@ -51,6 +51,8 @@ export function handleDevicePresence(
     cancelAllDeviceTimers(ctx, deviceId);
     if (state?.tracked) {
       state.linkEpoch += 1;
+      state.workdirPacing = createWorkdirReadPacing();
+      state.workdirsUnsupported = false;
       state.pendingControlledPluginAllGen = 0;
       state.pendingControlledPluginSources.clear();
       markAllDomainsStale(ctx, state);
@@ -74,6 +76,8 @@ export function handleDevicePresence(
   if (becameConnectable) {
     if (state?.tracked) {
       state.linkEpoch += 1;
+      state.workdirPacing = createWorkdirReadPacing();
+      state.workdirsUnsupported = false;
       markAllDomainsStale(ctx, state);
       if (isDeviceActive(ctx, deviceId)) {
         void loadPrimaryMeta(ctx, deviceId, { onlyStale: true, mode: 'trailing' }).catch(
@@ -102,6 +106,8 @@ export function handleLinkClosed(ctx: DeviceConfigContext, deviceId: string): vo
   const state = ctx.devices.get(deviceId);
   if (state?.tracked) {
     state.linkEpoch += 1;
+    state.workdirPacing = createWorkdirReadPacing();
+    state.workdirsUnsupported = false;
     state.pendingControlledPluginAllGen = 0;
     state.pendingControlledPluginSources.clear();
     markAllDomainsStale(ctx, state);

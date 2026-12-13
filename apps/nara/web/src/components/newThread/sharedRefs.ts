@@ -8,6 +8,7 @@ import { buildProjectLaunchKey } from './prefs';
 import type {
   ArmedDirPickShownModel,
   ComposerAttachmentsController,
+  DeferredSyncedModelDraft,
   DraftAttachmentMeta,
   ModelSelectionSource,
   OpenComposerPicker,
@@ -17,6 +18,7 @@ import type {
   PermissionSelectionSource,
   ProjectAttachmentUploadMeta,
   StashedModalDraft,
+  WorkingDirSource,
 } from './types';
 
 export interface NewThreadSnapshot {
@@ -65,7 +67,9 @@ function createNewThreadRefs(initial: NewThreadSnapshot) {
     activeExecutorId: initial.executorId,
     onlineRunners: initial.onlineRunners,
     workingDir: initial.workingDir,
+    workingDirSource: null as WorkingDirSource,
     modelSelection: initial.modelSelection,
+    deferredSyncedModelDraft: null as DeferredSyncedModelDraft | null,
     prompt: initial.prompt,
     appliedSavedWorkdirKey: '',
     appliedPreferredWorkdir: false,
@@ -170,16 +174,20 @@ export function readGlobalDraftTargetFields(refs: NewThreadSharedRefs): {
 } {
   const retainOfflineTarget =
     Boolean(refs.draftExecutorId) && refs.draftExecutorId !== refs.activeExecutorId;
+  const hasDeferredSyncedModel =
+    refs.deferredSyncedModelDraft != null &&
+    refs.deferredSyncedModelDraft.targetExec === refs.activeExecutorId;
   return {
     executorId: retainOfflineTarget ? refs.draftExecutorId : refs.activeExecutorId,
     workingDir: retainOfflineTarget ? (refs.draftWorkingDir ?? '') : refs.workingDir,
-    modelSelection: retainOfflineTarget
-      ? refs.draftModelSelection
-      : refs.selectionSource === 'explicit'
-        ? refs.modelSelection
-        : null,
+    modelSelection:
+      retainOfflineTarget || hasDeferredSyncedModel
+        ? (refs.draftModelSelection ?? null)
+        : refs.selectionSource === 'explicit'
+          ? refs.modelSelection
+          : null,
     permissionMode: retainOfflineTarget
-      ? refs.draftPermissionMode
+      ? (refs.draftPermissionMode ?? null)
       : refs.permissionSource === 'explicit'
         ? refs.permissionMode
         : null,

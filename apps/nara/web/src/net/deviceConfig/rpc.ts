@@ -141,6 +141,37 @@ export function getDomainVersion(state: InternalDeviceState, domain: ConfigDomai
   return state.domainVersions.get(domain) ?? 0;
 }
 
+export const WORKDIR_PICKER_REFRESH_BASE_MS = 30_000;
+export const WORKDIR_PICKER_REFRESH_MAX_MS = 5 * 60_000;
+
+export interface WorkdirReadPacing {
+  lastStartedAt: number | null;
+  consecutiveFailures: number;
+}
+
+export function createWorkdirReadPacing(): WorkdirReadPacing {
+  return { lastStartedAt: null, consecutiveFailures: 0 };
+}
+
+export function workdirPickerRefreshIntervalMs(consecutiveFailures: number): number {
+  const failures = Math.max(0, Math.floor(consecutiveFailures));
+  return Math.min(WORKDIR_PICKER_REFRESH_BASE_MS * 2 ** failures, WORKDIR_PICKER_REFRESH_MAX_MS);
+}
+
+export function canAutoRefreshWorkdirs(pacing: WorkdirReadPacing, now: number): boolean {
+  if (pacing.lastStartedAt === null) return true;
+  const elapsed = now - pacing.lastStartedAt;
+  return elapsed < 0 || elapsed >= workdirPickerRefreshIntervalMs(pacing.consecutiveFailures);
+}
+
+export function noteWorkdirReadStarted(pacing: WorkdirReadPacing, now: number): void {
+  pacing.lastStartedAt = now;
+}
+
+export function noteWorkdirReadSettled(pacing: WorkdirReadPacing, ok: boolean): void {
+  pacing.consecutiveFailures = ok ? 0 : pacing.consecutiveFailures + 1;
+}
+
 export function isReadStillCurrent(
   ctx: DeviceConfigContext,
   state: InternalDeviceState,

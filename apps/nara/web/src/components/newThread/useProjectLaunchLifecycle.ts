@@ -64,6 +64,7 @@ export function useProjectLaunchLifecycle({
       resetDropZone();
       clearPendingSend();
       refs.pendingCreatedThread = null;
+      refs.workingDirSource = null;
       refs.appliedSavedWorkdirKey = '';
       refs.appliedPreferredWorkdir = false;
       refs.activePreferredTarget = null;
@@ -188,6 +189,7 @@ export function useProjectLaunchLifecycle({
             };
             refs.appliedPreferredWorkdir = true;
             refs.workingDir = savedProjectDraft.workingDir;
+            refs.workingDirSource = savedProjectDraft.workingDir.trim() ? 'user' : null;
             setWorkingDir(savedProjectDraft.workingDir);
             const hasSavedAttachments =
               savedProjectDraft.readyAttachments.length > 0 ||

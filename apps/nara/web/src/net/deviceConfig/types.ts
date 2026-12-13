@@ -6,6 +6,7 @@ import type {
   RunnerMetaResponse,
   RunnerRemoteCatalogsResult,
 } from '../../types';
+import type { WorkdirReadPacing } from './rpc';
 
 export type ConfigDomain =
   | 'agents'
@@ -76,6 +77,7 @@ export interface DeviceConfigSnapshot {
   remoteCatalogsFresh: boolean;
   hasStalePrimary: boolean;
   hasStaleWorkdirs: boolean;
+  workdirsIncomplete?: boolean;
   hasStaleProjectAliases: boolean;
 }
 
@@ -120,6 +122,10 @@ export interface InternalDeviceState {
   pluginsFetchedAt: number;
   projectAliasesFetchedAt: number;
   workdirsLive: boolean;
+  workdirsAuthoritative: boolean;
+  workdirsLoadFailed: boolean;
+  workdirsUnsupported: boolean;
+  workdirPacing: WorkdirReadPacing;
   projectAliasesLive: boolean;
   projectOrderConfirmed: NaraProjectOrderSnapshot | null;
   projectOrderFetchedAt: number;

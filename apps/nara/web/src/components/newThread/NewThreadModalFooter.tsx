@@ -17,6 +17,7 @@ export function NewThreadModalFooter({
   recentDirs,
   resolveDirName,
   loadingWorkdirs,
+  workdirsIncomplete,
   catalog,
   modelSelection,
   modelLoading,
@@ -45,6 +46,7 @@ export function NewThreadModalFooter({
   recentDirs: string[];
   resolveDirName: (dir: string) => string | null;
   loadingWorkdirs: boolean;
+  workdirsIncomplete: boolean;
   catalog: ModelPickerCatalog;
   modelSelection: ModelSelectionState | null;
   modelLoading: boolean;
@@ -82,6 +84,7 @@ export function NewThreadModalFooter({
           resolveDirName={resolveDirName}
           deviceName={selectedRunner?.name}
           loading={loadingWorkdirs}
+          incomplete={workdirsIncomplete}
           disabled={!executorId}
           open={openPicker === 'workdir'}
           onOpenChange={(next) => onOpenPickerChange(next ? 'workdir' : null)}

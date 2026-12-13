@@ -1,3 +1,4 @@
+import { api } from '../../api';
 import {
   findLastThreadModelSelectionForDir,
   reconcileModelSelection,
@@ -10,12 +11,12 @@ import { newThreadDraftStore } from '../../newThreadDraftStore';
 import type { SharedPermissionMode } from '../../permissionMode';
 import type { UnifiedThread } from '../../types';
 import {
+  readRestorableWorkingDir,
   readSavedDirModelSelection,
-  readSavedWorkingDir,
   resolveDirPermissionPreference,
+  unmarkTrackedWorkdir,
   writeSavedExecutorId,
   writeSavedModelSelection,
-  writeSavedPermissionMode,
   writeSavedWorkingDir,
 } from './prefs';
 import {readGlobalDraftTargetFields, type NewThreadSharedRefs } from './sharedRefs';
@@ -85,6 +86,7 @@ export function createNewThreadPickerHandlers({
     attachments.items.length > 0;
 
   const handleSelectModel = (next: ModelSelectionState) => {
+    refs.deferredSyncedModelDraft = null;
     refs.dirPickShownModel = null;
     refs.desiredSelection = next;
     refs.selectionSource = 'explicit';
@@ -121,7 +123,6 @@ export function createNewThreadPickerHandlers({
     refs.pendingCreatedThread = null;
     refs.permissionMode = next;
     setPermissionMode(next);
-    if (executorId) writeSavedPermissionMode(executorId, refs.workingDir, next);
     if (canPersistGlobalDraft() && hasNonEmptyDraftContent()) {
       newThreadDraftStore.updateDraft(
         accountScope,
@@ -242,6 +243,7 @@ export function createNewThreadPickerHandlers({
         refs.draftModelSelection = null;
         refs.draftPermissionMode = null;
       }
+      refs.workingDirSource = null;
       setWorkingDir('');
     }
     setExecutorId(nextId);
@@ -249,7 +251,7 @@ export function createNewThreadPickerHandlers({
       writeSavedExecutorId(nextId);
     }
     if (changed && canPersistGlobalDraft() && hasNonEmptyDraftContent()) {
-      const nextDir = readSavedWorkingDir(nextId);
+      const nextDir = readRestorableWorkingDir(accountScope, nextId);
       newThreadDraftStore.updateDraft(
         accountScope,
         {
@@ -272,6 +274,14 @@ export function createNewThreadPickerHandlers({
       refs.pendingCreatedThread = null;
     }
     refs.workingDir = nextDir;
+    refs.workingDirSource = nextDir.trim() ? 'user' : null;
+    if (executorId && nextDir.trim()) {
+      const nextKey = normalizeWorkingDirPrefKey(nextDir);
+      const knownDirs = api.peekCachedRunnerWorkdirs(executorId) ?? [];
+      if (!knownDirs.some((dir) => normalizeWorkingDirPrefKey(dir) === nextKey)) {
+        unmarkTrackedWorkdir(accountScope, executorId, nextDir);
+      }
+    }
     setWorkingDir(nextDir);
     writeSavedWorkingDir(executorId, nextDir);
 

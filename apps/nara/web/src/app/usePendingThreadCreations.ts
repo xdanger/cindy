@@ -7,6 +7,7 @@ import {
 import { api } from '../api';
 import type { MessageKey } from '../i18n';
 import { randomUuid } from '../net/browserCrypto';
+import { normalizeWorkingDirPrefKey } from '../net/localCache';
 import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import {
   buildOptimisticThread,
@@ -157,6 +158,55 @@ export function usePendingThreadCreations({
     setNewThreadRestoreDraft,
     setNewThreadOpen,
   } = state;
+  const permissionOrderRef = useRef<{
+    scope: string;
+    nextSeq: number;
+    byExec: Map<string, number>;
+    byDir: Map<string, number>;
+  }>({ scope: '', nextSeq: 0, byExec: new Map(), byDir: new Map() });
+
+  const getPermissionOrder = useCallback((scope: string) => {
+    const current = permissionOrderRef.current;
+    if (current.scope !== scope) {
+      current.scope = scope;
+      current.nextSeq = 0;
+      current.byExec.clear();
+      current.byDir.clear();
+    }
+    return current;
+  }, []);
+
+  const commitRememberedPermission = useCallback(
+    (entry: PendingThreadCreation, scope: string) => {
+      const order = getPermissionOrder(scope);
+      const seq = entry.permissionSubmitSeq ?? 0;
+      const trimmedDir = (entry.payload.workingDir ?? '').trim();
+      const dirKey = `${entry.executorId}::${normalizeWorkingDirPrefKey(trimmedDir)}`;
+      const prevExecSeq = order.byExec.get(entry.executorId) ?? 0;
+      const prevDirSeq = order.byDir.get(dirKey) ?? 0;
+      if (!entry.rememberPermissionMode) {
+        if (seq > prevDirSeq) order.byDir.set(dirKey, seq);
+        return;
+      }
+      const updateExec = seq >= prevExecSeq;
+      const updateDir = seq >= prevDirSeq;
+      if (!updateExec && !updateDir) return;
+      if (updateExec) order.byExec.set(entry.executorId, seq);
+      if (updateDir) order.byDir.set(dirKey, seq);
+      void api.saveExecutorComposerPrefs(entry.executorId, {
+        ...(updateExec ? { lastPermissionMode: entry.rememberPermissionMode } : {}),
+        ...(updateDir
+          ? {
+              lastPermissionModeForDir: {
+                workingDir: trimmedDir,
+                permissionMode: entry.rememberPermissionMode,
+              },
+            }
+          : {}),
+      });
+    },
+    [getPermissionOrder],
+  );
 
   const runPendingThreadCreation = useCallback(
     async (threadId: string) => {
@@ -206,6 +256,9 @@ export function usePendingThreadCreations({
             sessionId: entry.sessionId,
             ...(entry.optimisticMessage ? { clientId: entry.clientId } : {}),
           });
+          if (shared.authScopeKeyRef.current === startScope) {
+            commitRememberedPermission(entry, startScope);
+          }
           if (res.threadId && res.threadId !== threadId) {
             resolvedThreadId = res.threadId;
           }
@@ -285,6 +338,9 @@ export function usePendingThreadCreations({
                 .createdThread
             : undefined;
         const actualThreadId = createdThread?.threadId || threadId;
+        if (createdThread && !entry.sessionCreated) {
+          commitRememberedPermission(entry, startScope);
+        }
         if (!isSamePending()) {
           if (
             createdThread &&
@@ -421,6 +477,7 @@ export function usePendingThreadCreations({
       }
     },
     [
+      commitRememberedPermission,
       leaveActiveThread,
       loadMessagesForThread,
       navigate,
@@ -440,7 +497,7 @@ export function usePendingThreadCreations({
       const sessionId = randomUuid();
       const threadId = makeThreadKey(draft.executorId, sessionId);
       const clientId = draft.clientId?.trim() || randomUuid();
-      const { runnerName, projectName, modelSelection, draftFiles, ...payload } = draft;
+      const { runnerName, projectName, modelSelection, rememberPermissionMode, draftFiles, ...payload } = draft;
       const optimisticThread = buildOptimisticThread({
         threadId,
         sessionId,
@@ -468,6 +525,8 @@ export function usePendingThreadCreations({
         slashCommandRanges: draft.slashCommandRanges,
         now,
       });
+      const order = getPermissionOrder(shared.authScopeKeyRef.current);
+      const permissionSubmitSeq = (order.nextSeq += 1);
       const entry: PendingThreadCreation = {
         threadId,
         executorId: draft.executorId,
@@ -475,6 +534,8 @@ export function usePendingThreadCreations({
         clientId,
         payload,
         modelSelection,
+        ...(rememberPermissionMode ? { rememberPermissionMode } : {}),
+        permissionSubmitSeq,
         draftFiles,
         optimisticThread,
         optimisticMessage,
@@ -524,6 +585,7 @@ export function usePendingThreadCreations({
       void runPendingThreadCreation(threadId);
     },
     [
+      getPermissionOrder,
       messageLoadSeqRef,
       navigate,
       notificationTrackerRef,
@@ -567,6 +629,7 @@ export function usePendingThreadCreations({
         prompt: entry.payload.prompt,
         modelSelection: entry.modelSelection,
         permissionMode: entry.payload.permissionMode ?? null,
+        rememberPermissionMode: Boolean(entry.rememberPermissionMode),
         attachments: entry.draftFiles,
         keepProtected: entry.uncertainTimeout,
         error: entry.error,

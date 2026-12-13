@@ -1985,6 +1985,7 @@ export function App() {
                       />
                     ) : workspaceNavSection === 'projects' ? (
                       <ProjectsView
+                        accountScope={authScopeKey}
                         projects={projectsPage.projects}
                         selectedProjectId={selectedProjectId}
                         selectedDevice={projectsPage.deviceState(
