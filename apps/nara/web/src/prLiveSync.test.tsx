@@ -1338,6 +1338,51 @@ describe('useThreadPrStatus live push, fencing, and pr-refs-changed integration'
     expect(threadPrCache.entries.get('dev::s1')?.entries[0]?.status).toEqual(notFoundPush);
   });
 
+  it('rejects delayed pushes older than an authoritative poll while still letting pushes override cached card snapshots', () => {
+    const closed1000 = makeStatus(275, 'closed', { observedAt: 1_000 });
+    const reopened3000 = makeStatus(275, 'open', { observedAt: 3_000 });
+    const delayedClosed2000 = makeStatus(275, 'closed', { observedAt: 2_000 });
+    const merged2500 = makeStatus(275, 'merged', { observedAt: 2_500 });
+
+    threadPrCache.entries.set('dev::s1', {
+      entries: [{ ref: makeRef('s1', 275), status: closed1000 }],
+      fetchedAt: Date.now(),
+    });
+    expect(applyDevicePrStatus('dev', closed1000, { source: 'push' }).accepted).toBe(true);
+    recordPolledPrStatus('dev', 'dev::s1', reopened3000, closed1000);
+    threadPrCache.entries.get('dev::s1')!.entries[0]!.status = reopened3000;
+
+    const deviceNotified = vi.fn();
+    const off = subscribeDevicePrStatusChanges('dev', deviceNotified);
+    expect(applyDevicePrStatus('dev', delayedClosed2000, { source: 'push' })).toEqual({
+      accepted: false,
+      changed: false,
+    });
+    expect(threadPrCache.entries.get('dev::s1')?.entries[0]?.status).toEqual(reopened3000);
+    expect(deviceNotified).not.toHaveBeenCalled();
+
+    expect(applyDevicePrStatus('dev', merged2500, { source: 'push' })).toEqual({
+      accepted: true,
+      changed: true,
+    });
+    expect(threadPrCache.entries.get('dev::s1')?.entries[0]?.status).toEqual(merged2500);
+    expect(deviceNotified).toHaveBeenCalledTimes(1);
+
+    const cardOpen3000 = makeStatus(276, 'open', { observedAt: 3_000 });
+    const pushedClosed2000 = makeStatus(276, 'closed', { observedAt: 2_000 });
+    threadPrCache.entries.set('dev::s2', {
+      entries: [{ ref: makeRef('s2', 276), status: makeStatus(276, 'draft', { observedAt: 500 }) }],
+      fetchedAt: Date.now(),
+    });
+    expect(applyDevicePrStatus('dev', cardOpen3000, { source: 'card' }).accepted).toBe(true);
+    expect(applyDevicePrStatus('dev', pushedClosed2000, { source: 'push' })).toEqual({
+      accepted: true,
+      changed: true,
+    });
+    expect(threadPrCache.entries.get('dev::s2')?.entries[0]?.status).toEqual(pushedClosed2000);
+    off();
+  });
+
   it('rereads a mounted idle thread once on controller or link reconnect without storming fresh caches', async () => {
     const closed10 = makeStatus(10, 'closed', { observedAt: 1_000 });
     const reopened10 = makeStatus(10, 'open', { observedAt: 2_000 });

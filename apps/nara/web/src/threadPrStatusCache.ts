@@ -610,11 +610,16 @@ export function applyDevicePrStatus(
       return { accepted: false, changed: false };
     }
     const prevPushObservedAt = lastPushObservedAt.get(seqKey)?.observedAt;
+    const latestAuth = readLatestAuthoritativeDevicePrStatus(deviceId, prKey);
+    const mergedUpgrade =
+      status.ok &&
+      status.status === 'merged' &&
+      (!latestAuth?.ok || latestAuth.status !== 'merged');
     if (
       status.ok &&
       typeof status.observedAt === 'number' &&
-      prevPushObservedAt !== undefined &&
-      status.observedAt < prevPushObservedAt
+      ((prevPushObservedAt !== undefined && status.observedAt < prevPushObservedAt) ||
+        (!mergedUpgrade && isStalePrStatusByObservedAt(latestAuth, status)))
     ) {
       return { accepted: false, changed: false };
     }
