@@ -51,7 +51,7 @@ export function MarkdownMath({
     if (display || !el || !line || shownHtml === null) return;
     const measure = () => {
       const room = line.clientWidth;
-      const widest = Math.max(0, ...Array.from(el.querySelectorAll('.base'), (base) => base.getBoundingClientRect().width));
+      const widest = Math.max(0, ...Array.from(el.querySelectorAll('.katex-base'), (base) => base.getBoundingClientRect().width));
       setWide(room > 0 && widest > room);
     };
     measure();
