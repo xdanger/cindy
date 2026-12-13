@@ -1025,6 +1025,15 @@ export function handleRemoteHubEvent(
   ) {
     runtime.aggregator.applyLocalThreadPatch(ev.data.threadId, { status: 'deleted' });
     runtime.purgeDeletedThreadCache(ev.data.threadId);
+  } else if (
+    ev.type === 'threads-changed' &&
+    ev.data?.reason === 'reconcile-active' &&
+    typeof ev.data.threadId === 'string'
+  ) {
+    const cached = runtime.aggregator.getCachedThread(ev.data.threadId);
+    if (cached?.status === 'archived') {
+      runtime.aggregator.applyLocalThreadPatch(ev.data.threadId, { status: 'active' });
+    }
   }
   if (ev.type === 'link-accept' || ev.type === 'link-closed' || ev.type === 'presence') {
     observePrReadRuntimeEvent(ev);

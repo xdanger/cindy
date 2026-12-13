@@ -164,6 +164,10 @@ export class BrowserThreadAggregator {
     return this.ctx.cache.get(threadId);
   }
 
+  getThreadLivePatchSeq(threadId: string): number {
+    return this.ctx.liveSessionPatches.get(threadId)?.seq ?? 0;
+  }
+
   getCachedSnapshot(status: ThreadStatus = 'active', executorId?: string | null): UnifiedThread[] {
     return getCachedSnapshot(this.ctx, status, executorId);
   }

@@ -158,6 +158,7 @@ export interface EndpointHost {
   };
   readonly aggregator: {
     applyRemotePush(deviceId: string, channel: string, payload: unknown): boolean;
+    getThreadLivePatchSeq?(threadId: string): number;
   };
   readonly deviceConfigs: {
     loadPrimaryMeta(deviceId: string, opts?: { onlyStale?: boolean }): Promise<RunnerMetaResponse>;
@@ -177,6 +178,12 @@ export interface EndpointHost {
   evictUnavailableThread?(
     threadId: string,
     executorId: string,
+    startScope?: string | null,
+    startGen?: number,
+  ): void;
+  reconcileActiveThread?(
+    threadId: string,
+    patch: { status: 'active'; archivedAt?: string | null; updatedAt?: number },
     startScope?: string | null,
     startGen?: number,
   ): void;
@@ -656,12 +663,13 @@ export const HOST_ENDPOINTS = {
       if (!parsed) return { status: 'missing' };
       const startScope = host.activeScope ?? null;
       const startGen = host.scopeGeneration;
+      const startPatchSeq = host.aggregator.getThreadLivePatchSeq?.(threadId) ?? 0;
       let result: ThreadSessionLookupResult;
       try {
         const raw = await host.controller.invoke(parsed.executorId, 'local-db:sessions:get', [
           parsed.sessionId,
         ]);
-        result = classifyThreadSessionLookup(raw);
+        result = classifyThreadSessionLookup(raw, parsed.sessionId);
       } catch (err) {
         result = {
           status: isAuthoritativeSessionNotFoundError(err) ? 'missing' : 'unknown',
@@ -669,6 +677,35 @@ export const HOST_ENDPOINTS = {
       }
       if (result.status === 'missing' || result.status === 'deleted') {
         host.evictUnavailableThread?.(threadId, parsed.executorId, startScope, startGen);
+      } else if (
+        result.status === 'found' &&
+        result.session.id === parsed.sessionId &&
+        result.session.status === 'active' &&
+        (host.aggregator.getThreadLivePatchSeq?.(threadId) ?? 0) === startPatchSeq
+      ) {
+        const archivedAt =
+          typeof result.session.archivedAt === 'string' && result.session.archivedAt.trim()
+            ? result.session.archivedAt
+            : null;
+        const rawUpdatedAt = result.session.updatedAt;
+        const parsedUpdatedAt =
+          typeof rawUpdatedAt === 'number' && Number.isFinite(rawUpdatedAt)
+            ? rawUpdatedAt
+            : typeof rawUpdatedAt === 'string' && rawUpdatedAt.trim()
+              ? Date.parse(rawUpdatedAt)
+              : NaN;
+        host.reconcileActiveThread?.(
+          threadId,
+          {
+            status: 'active',
+            archivedAt,
+            ...(Number.isFinite(parsedUpdatedAt) && parsedUpdatedAt > 0
+              ? { updatedAt: parsedUpdatedAt }
+              : {}),
+          },
+          startScope,
+          startGen,
+        );
       }
       return result;
     },

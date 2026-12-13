@@ -77,6 +77,7 @@ function handleRunnerSyncError(
     effectiveForce: boolean;
     myRunnerSyncSeq: number;
     suspendEpochBeforeOp: number;
+    controlDisabledEpochBeforeSync: number;
     error: unknown;
     batch: RunnerSyncBatchContext;
   },
@@ -110,7 +111,11 @@ function handleRunnerSyncError(
   const isLocalPrimaryNotOnline =
     errorCode === 'CONTROLLER_NOT_STARTED' ||
     ctx.controller.getStatusSnapshot?.().status !== 'online';
-  if (isLocalControllerNotReadyError(error) && isLocalPrimaryNotOnline) {
+  if (
+    (isLocalControllerNotReadyError(error) && isLocalPrimaryNotOnline) ||
+    (ctx.runnerControlDisabledEpoch.get(runner.deviceId) ?? 0) !==
+      params.controlDisabledEpochBeforeSync
+  ) {
     batch.errors.push({
       executorId: runner.deviceId,
       executorName: runner.name,
@@ -213,6 +218,7 @@ export async function syncSingleRunner(
   const myRunnerSyncSeq = ++ctx.nextRunnerSyncSeq;
   const effectiveLimit = Math.max(limitPerRunner, ctx.runnerMaxSyncedLimit.get(syncKey) ?? 0);
   const presenceEpochBeforeLink = ctx.runnerPresenceEpoch.get(runner.deviceId) ?? 0;
+  const controlDisabledEpochBeforeSync = ctx.runnerControlDisabledEpoch.get(runner.deviceId) ?? 0;
   const { isSuperseded, hasWiderConcurrentRead } = registerRunnerInFlightLimit(
     ctx,
     syncKey,
@@ -404,6 +410,7 @@ export async function syncSingleRunner(
       effectiveForce,
       myRunnerSyncSeq,
       suspendEpochBeforeOp,
+      controlDisabledEpochBeforeSync,
       error,
       batch,
     });

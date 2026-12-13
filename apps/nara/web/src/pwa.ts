@@ -733,8 +733,13 @@ export class ThreadNotificationTracker {
   }
 
   seedThreads(threads: readonly TrackedThreadSnapshot[]): void {
-    for (let i = threads.length - 1; i >= 0; i -= 1) {
-      const thread = threads[i]!;
+    const uniqueIds: string[] = [];
+    const seen = new Set<string>();
+    for (const thread of threads) {
+      if (!seen.has(thread.id)) {
+        seen.add(thread.id);
+        uniqueIds.push(thread.id);
+      }
       const existing = this.states.get(thread.id);
       if (!existing) {
         this.states.set(thread.id, {
@@ -751,10 +756,14 @@ export class ThreadNotificationTracker {
           existing.observedActive = true;
           existing.pendingCompletion = false;
         }
-        if (existing.lastCompletionToken === null || existing.running) {
-          this.states.delete(thread.id);
-          this.states.set(thread.id, existing);
-        }
+      }
+    }
+    for (let i = uniqueIds.length - 1; i >= 0; i -= 1) {
+      const id = uniqueIds[i]!;
+      const entry = this.states.get(id);
+      if (entry) {
+        this.states.delete(id);
+        this.states.set(id, entry);
       }
     }
     this.pruneTrackedStates();

@@ -350,6 +350,12 @@ export interface RuntimeCoordinators {
     startScope?: string | null,
     startGen?: number,
   ): void;
+  reconcileActiveThread(
+    threadId: string,
+    patch: { status: 'active'; archivedAt?: string | null; updatedAt?: number },
+    startScope?: string | null,
+    startGen?: number,
+  ): void;
   rejoinDevice(
     expectedScope?: { region: AuthRegion; userId: string },
     opts?: { signal?: AbortSignal },

@@ -49,6 +49,7 @@ export function createThreadAggregatorContext(
     runnerMetaVersion: new Map(),
     lastConnectable: new Map(),
     runnerPresenceEpoch: new Map(),
+    runnerControlDisabledEpoch: new Map(),
     runnerBaselineEpoch: new Map(),
     runnerBaselineWriteSeq: new Map(),
     runnerSyncedPresenceEpoch: new Map(),
@@ -428,6 +429,7 @@ export function clearThreadAggregatorContext(ctx: ThreadAggregatorContext): void
   ctx.runnerMetaVersion.clear();
   ctx.lastConnectable.clear();
   ctx.runnerPresenceEpoch.clear();
+  ctx.runnerControlDisabledEpoch.clear();
   ctx.runnerBaselineEpoch.clear();
   ctx.runnerBaselineWriteSeq.clear();
   ctx.runnerSyncedPresenceEpoch.clear();
@@ -540,6 +542,14 @@ export function clearOfflineRunnerState(
     const runner = runnerById.get(id);
     return (!runner && isAbsentOffline(id)) || Boolean(runner && (!runner.online || !runner.remoteControlEnabled));
   };
+  for (const runner of runnerById.values()) {
+    if (runner.online && !runner.remoteControlEnabled) {
+      ctx.runnerControlDisabledEpoch.set(
+        runner.deviceId,
+        (ctx.runnerControlDisabledEpoch.get(runner.deviceId) ?? 0) + 1,
+      );
+    }
+  }
   const shouldClearBackoff = (id: string): boolean => {
     const runner = runnerById.get(id);
     return (

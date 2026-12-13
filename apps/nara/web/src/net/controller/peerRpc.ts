@@ -140,8 +140,14 @@ export async function invokeController<T = unknown>(
   } catch (error) {
     const code =
       error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+    const message =
+      error && typeof error === 'object' ? (error as { message?: unknown }).message : undefined;
+    const isDesktopLeaseSessionClosed =
+      code === 'LINK_NOT_OPEN' &&
+      typeof message === 'string' &&
+      /\bdesktop lease session closed\b/i.test(message);
     if (
-      (code === 'PEER_RESET' || code === 'LINK_NOT_OPEN') &&
+      (code === 'PEER_RESET' || (code === 'LINK_NOT_OPEN' && !isDesktopLeaseSessionClosed)) &&
       (ctx.peerLinkEpochs.get(deviceId) ?? 0) === linkEpochBeforeInvoke
     ) {
       ctx.invalidatePeerLink(deviceId, { preserveTopics: true });

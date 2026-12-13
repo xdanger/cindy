@@ -6347,4 +6347,47 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
     expect(sessionCalls).toBe(7);
     expect(afterControlReenable.unhealthyRunners).toEqual([]);
   });
+
+  it('prevents an in-flight sync rejection from reinstating backoff after remote control is disabled', async () => {
+    let now = 500_000;
+    let rejectInFlightLink: ((err: Error) => void) | null = null;
+    let ensureLinkCalls = 0;
+    const runners = [makeRunner('dev-1', 'Siena', true)];
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => {
+        ensureLinkCalls += 1;
+        if (ensureLinkCalls === 1) {
+          await new Promise<void>((_resolve, reject) => {
+            rejectInFlightLink = reject;
+          });
+        }
+      }),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [{ id: 's-1', title: 'Task', updatedAt: now, createdAt: now - 1000 }];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    const inFlightSync = agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(rejectInFlightLink).not.toBeNull();
+    });
+
+    agg.markExecutorOnline('dev-1', false, { remoteControlDisabled: true });
+    rejectInFlightLink!(new Error('[REMOTE_DISABLED] remote control disabled'));
+    const failedResult = await inFlightSync;
+    expect(failedResult.unhealthyRunners).toEqual([]);
+
+    now += 5_000;
+    agg.markExecutorOnline('dev-1', true, { becameConnectable: true });
+    const recovered = await agg.syncAll({ status: 'active' });
+    expect(ensureLinkCalls).toBe(2);
+    expect(recovered.unhealthyRunners).toEqual([]);
+    expect(recovered.threads.map((t) => t.id)).toEqual(['dev-1::s-1']);
+  });
 });

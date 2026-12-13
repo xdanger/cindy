@@ -711,4 +711,58 @@ describe('ThreadNotificationTracker', () => {
       expect(repeated.hasTrackedThread('d1::oldest')).toBe(false);
     }
   });
+
+  it('merges duplicate thread ids in forward order while evicting oldest entries first', () => {
+    let clock = 30_000;
+    const tracker = new ThreadNotificationTracker({ now: () => clock, maxTrackedThreads: 3 });
+
+    tracker.seedThreads([
+      { id: 'd1::buddy', running: false, needsYou: false },
+      { id: 'd1::recent', running: false, needsYou: false },
+      { id: 'd1::older', running: false, needsYou: false },
+      { id: 'd1::oldest', running: false, needsYou: false },
+      { id: 'd1::buddy', running: false, needsYou: true },
+    ]);
+
+    expect(tracker.trackedThreadCount).toBe(3);
+    expect(tracker.hasTrackedThread('d1::buddy')).toBe(true);
+    expect(tracker.hasTrackedThread('d1::recent')).toBe(true);
+    expect(tracker.hasTrackedThread('d1::older')).toBe(true);
+    expect(tracker.hasTrackedThread('d1::oldest')).toBe(false);
+
+    clock += 20_000;
+    const duplicateInteraction = tracker.recordActivityPhase({
+      threadId: 'd1::buddy',
+      phase: 'needs-interaction',
+      attention: true,
+      title: 'Buddy',
+      completedBody: 'Done',
+      errorBody: 'Err',
+      interactionBody: 'Waiting for approval',
+      url: '/threads/d1/buddy',
+      context: makeContext(),
+    });
+    expect(duplicateInteraction.descriptor).toBeNull();
+
+    const activeTracker = new ThreadNotificationTracker({ now: () => clock });
+    activeTracker.seedThreads([
+      { id: 'd1::buddy-active', running: true, needsYou: false },
+      { id: 'd1::buddy-active', running: false, needsYou: true },
+    ]);
+    clock += 20_000;
+    const completed = activeTracker.recordActivityPhase({
+      threadId: 'd1::buddy-active',
+      phase: 'completed',
+      attention: true,
+      completionToken: 'tok-buddy-done',
+      title: 'Buddy',
+      completedBody: 'Finished',
+      errorBody: 'Err',
+      interactionBody: 'Input',
+      url: '/threads/d1/buddy-active',
+      context: makeContext(),
+    });
+    expect(completed.descriptor?.kind).toBe('completed');
+    expect(completed.descriptor?.body).toBe('Finished');
+  });
 });

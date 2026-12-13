@@ -237,6 +237,10 @@ export function markExecutorOnline(
     ctx.runnerPresenceEpoch.set(deviceId, (ctx.runnerPresenceEpoch.get(deviceId) ?? 0) + 1);
     if (!online) {
       if (opts?.remoteControlDisabled === true) {
+        ctx.runnerControlDisabledEpoch.set(
+          deviceId,
+          (ctx.runnerControlDisabledEpoch.get(deviceId) ?? 0) + 1,
+        );
         ctx.runnerBackoff.delete(deviceId);
       }
     } else {
@@ -300,6 +304,10 @@ export function renameRunner(ctx: ThreadAggregatorContext, deviceId: string, nam
 
 export function removeRunner(ctx: ThreadAggregatorContext, deviceId: string): void {
   ctx.runnerPresenceEpoch.set(deviceId, (ctx.runnerPresenceEpoch.get(deviceId) ?? 0) + 1);
+  ctx.runnerControlDisabledEpoch.set(
+    deviceId,
+    (ctx.runnerControlDisabledEpoch.get(deviceId) ?? 0) + 1,
+  );
   if (ctx.lastDirectorySnapshot) {
     ctx.lastDirectorySnapshot.runners = ctx.lastDirectorySnapshot.runners.filter(
       (runner) => runner.deviceId !== deviceId,
@@ -427,6 +435,12 @@ export function applyLocalThreadPatch(
   if (!thread) return null;
   if (patch.status === 'active' || patch.status === 'archived') {
     thread.status = patch.status;
+    if (patch.status === 'active') {
+      thread.archivedAt = 'archivedAt' in patch ? (patch.archivedAt ?? null) : null;
+      if (typeof patch.updatedAt === 'number' && patch.updatedAt > thread.updatedAt) {
+        thread.updatedAt = patch.updatedAt;
+      }
+    }
     if (patch.status === 'archived') {
       delete thread.runningActivityAt;
       ctx.lastRunningProgressFingerprint.delete(threadId);

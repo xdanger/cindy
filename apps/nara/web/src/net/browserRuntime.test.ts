@@ -9487,4 +9487,85 @@ describe('Orca Worker project capability re-read', () => {
       runtime.dispose();
     }
   });
+
+  it('reconciles confirmed active threads into runtime cache and rejects mismatched deleted session ids', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const events: Array<{ reason: string; threadId?: string }> = [];
+    const unsub = runtime.onEvent((ev) => {
+      if (ev.type === 'threads-changed') events.push(ev.data);
+    });
+    const invokedChannels: string[] = [];
+    try {
+      let listShouldFail = false;
+      let getMode: 'active' | 'mismatched-deleted' = 'mismatched-deleted';
+      vi.spyOn(runtime.controller, 'listDevices').mockResolvedValue([
+        {
+          deviceId: 'dev-1',
+          name: 'Mac',
+          online: true,
+          remoteControlEnabled: true,
+        },
+      ]);
+      vi.spyOn(runtime.controller, 'ensureLink').mockResolvedValue({} as never);
+      vi.spyOn(runtime.controller, 'subscribe').mockResolvedValue(undefined);
+      vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        invokedChannels.push(channel);
+        if (channel === 'local-db:sessions:list') {
+          if (listShouldFail) throw new Error('no invoke-result within 12000ms');
+          const status = Array.isArray(args) ? args[1] : undefined;
+          if (status === 'archived') {
+            return [
+              {
+                id: 's-keep',
+                title: 'Keep',
+                status: 'archived',
+                archivedAt: '2026-01-01T00:00:00.000Z',
+                updatedAt: 2000,
+                createdAt: 1000,
+              },
+            ];
+          }
+          return [];
+        }
+        if (channel === 'local-db:sessions:get') {
+          if (getMode === 'mismatched-deleted') {
+            return { id: 's-other', status: 'deleted' };
+          }
+          return { id: 's-keep', status: 'active', archivedAt: null, updatedAt: 5000 };
+        }
+        return [];
+      });
+
+      const beforeArchived = await runtime.listThreads('archived');
+      expect(beforeArchived.threads.map((t) => t.id)).toEqual(['dev-1::s-keep']);
+
+      const mismatched = await runtime.getThreadSession('dev-1::s-keep');
+      expect(mismatched).toEqual({ status: 'unknown' });
+      expect(events).not.toContainEqual({ reason: 'missing', threadId: 'dev-1::s-keep' });
+
+      listShouldFail = true;
+      const stillArchived = await runtime.listThreads('archived');
+      expect(stillArchived.threads.map((t) => t.id)).toEqual(['dev-1::s-keep']);
+
+      getMode = 'active';
+      const confirmed = await runtime.getThreadSession('dev-1::s-keep');
+      expect(confirmed).toEqual({
+        status: 'found',
+        session: { id: 's-keep', status: 'active', archivedAt: null, updatedAt: 5000 },
+      });
+      expect(invokedChannels).not.toContain('local-db:sessions:patch-meta');
+      expect(events).toContainEqual({ reason: 'reconcile-active', threadId: 'dev-1::s-keep' });
+
+      const afterArchivedFail = await runtime.listThreads('archived');
+      expect(afterArchivedFail.threads).toEqual([]);
+      const afterActiveFail = await runtime.listThreads('active');
+      expect(afterActiveFail.threads.map((t) => t.id)).toEqual(['dev-1::s-keep']);
+      expect(afterActiveFail.threads[0]?.status).toBe('active');
+      expect(afterActiveFail.threads[0]?.archivedAt).toBeNull();
+      expect(afterActiveFail.threads[0]?.updatedAt).toBe(5000);
+    } finally {
+      unsub();
+      runtime.dispose();
+    }
+  });
 });
