@@ -691,6 +691,30 @@ describe('useWorkerThreadSession send', () => {
       expect(onStaleReceipt).toHaveBeenCalledWith(workerThread.executorId);
       clearSpy.mockClear();
 
+      await act(async () => {
+        root.render(
+          <WorkerSendHoldHarness
+            thread={{
+              ...unreadWorker,
+              unreadAttention: true,
+              needsYou: true,
+              activityCompletionToken: null,
+            }}
+          />,
+        );
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+      });
+      expect(clearSpy).toHaveBeenCalledTimes(1);
+      expect(clearSpy).toHaveBeenLastCalledWith(
+        workerThread.id,
+        expect.any(Function),
+        undefined,
+      );
+      clearSpy.mockClear();
+
       const holdId = gateRef.current.holdManualUnread(workerThread.id);
       gateRef.current.confirmManualUnread(workerThread.id, 'manual:worker-held', holdId!);
       expect(gateRef.current.isManualUnreadHeld(workerThread.id)).toBe(true);

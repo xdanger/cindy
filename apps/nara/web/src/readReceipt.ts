@@ -77,6 +77,16 @@ export class ReadReceiptGate {
       this.resetRetries();
     } else if (threadId !== null && view.completionToken && view.completionToken !== this.lastResultToken) {
       this.observeResult(threadId, view.completionToken);
+    } else if (
+      threadId !== null &&
+      !view.completionToken &&
+      this.lastResultToken !== null &&
+      this.manualUnreadHold === null &&
+      view.needsAttention
+    ) {
+      this.lastResultToken = null;
+      this.resetRetries();
+      this.owe(threadId);
     }
     if (!threadId || !this.owed || this.manualUnreadHold !== null) return null;
     if (!view.visible || !view.focused || !view.contentReady) return null;

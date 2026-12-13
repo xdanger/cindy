@@ -176,4 +176,26 @@ describe('ReadReceiptGate', () => {
     expect(gate.observeAttention(A, false)).toBe(false);
     expect(gate.isManualUnreadHeld(A)).toBe(false);
   });
+
+  it('re-owes a receipt when a non-null completion token clears to null while attention remains active without a manual hold', () => {
+    const gate = new ReadReceiptGate();
+    expect(gate.next(view({ needsAttention: true, completionToken: 'manual:tok-1' }))).toBe(A);
+    gate.begin(A);
+    gate.settle(A, true);
+    expect(gate.next(view({ needsAttention: true, completionToken: 'manual:tok-1' }))).toBeNull();
+
+    expect(gate.next(view({ needsAttention: true, completionToken: null }))).toBe(A);
+    gate.begin(A);
+    gate.settle(A, true);
+    expect(gate.next(view({ needsAttention: true, completionToken: null }))).toBeNull();
+
+    expect(gate.next(view({ needsAttention: true, completionToken: 'manual:tok-2' }))).toBe(A);
+    gate.begin(A);
+    gate.settle(A, true);
+    expect(gate.next(view({ needsAttention: false, completionToken: null }))).toBeNull();
+
+    const holdId = gate.holdManualUnread(A);
+    gate.confirmManualUnread(A, 'manual:tok-3', holdId!);
+    expect(gate.next(view({ needsAttention: true, completionToken: null }))).toBeNull();
+  });
 });

@@ -1041,7 +1041,37 @@ describe('manual unread hold-while-viewed, completion tokens, and unsupported fa
       await vi.advanceTimersByTimeAsync(UNCONFIRMED_CLEAR_RECONCILE_MS + 50);
     });
     expect(h.onStaleReceipt).toHaveBeenCalledWith('dev-1');
+    apiMocks.clearThreadAttention.mockClear();
 
+    h.setThreads((prev) =>
+      prev.map((t) =>
+        t.id === threadA.id
+          ? { ...t, unreadAttention: true, needsYou: true, activityCompletionToken: null }
+          : t,
+      ),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+    });
+    expect(apiMocks.clearThreadAttention).toHaveBeenCalledTimes(1);
+    expect(apiMocks.clearThreadAttention).toHaveBeenLastCalledWith(
+      threadA.id,
+      expect.any(Function),
+      undefined,
+    );
+
+    h.setThreads((prev) =>
+      prev.map((t) =>
+        t.id === threadA.id
+          ? {
+              ...t,
+              unreadAttention: true,
+              needsYou: true,
+              activityCompletionToken: 'manual:void-1',
+            }
+          : t,
+      ),
+    );
     const holdId = h.primaryGate.holdManualUnread(threadA.id);
     h.primaryGate.confirmManualUnread(threadA.id, 'manual:void-1', holdId!);
     h.scheduleThreadsSync.mockClear();
