@@ -819,16 +819,54 @@ function createDemoController(
     (deviceId) => {
       pushRemote(deviceId, REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'teammates' });
     },
-    (deviceId, botId, sessionIds) => {
+    (deviceId, botId, sessionIds, options) => {
       const idSet = new Set(sessionIds);
-      for (const rec of records.values()) {
+      const keepLocalProject = options?.keepLocalProject === true;
+      const retainHistory = keepLocalProject || options?.retainHistory === true;
+      let retainedDir: string | null = null;
+      if (keepLocalProject) {
+        const baseSlug =
+          (options?.botName || botId)
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '') || botId;
+        const state = projectsOf(deviceId);
+        for (let suffix = 1; suffix <= 1000; suffix += 1) {
+          const candidate =
+            suffix === 1 ? `/workspace/${baseSlug}` : `/workspace/${baseSlug}-${suffix}`;
+          if (
+            !state.folders.has(candidate) &&
+            !state.directories.some((entry) => entry.path === candidate)
+          ) {
+            retainedDir = candidate;
+            break;
+          }
+        }
+        if (retainedDir) {
+          state.folders.add(retainedDir);
+          state.directories.unshift({ path: retainedDir, lastUsedAt: Date.now() });
+          if (options?.botName && basenameOf(retainedDir) !== options.botName) {
+            state.aliases.set(retainedDir, options.botName);
+          }
+        }
+      }
+      for (const [threadKey, rec] of [...records.entries()]) {
         if (
           rec.thread.executorId === deviceId &&
           (rec.thread.companionId === botId || idSet.has(rec.thread.sessionId))
         ) {
-          rec.thread.status = 'archived';
-          rec.thread.isBuddyThread = false;
-          rec.thread.companionId = null;
+          if (retainHistory) {
+            rec.thread.status = 'archived';
+            rec.thread.isBuddyThread = false;
+            rec.thread.companionId = null;
+            if (retainedDir) {
+              rec.thread.workingDir = retainedDir;
+              rec.thread.projectDir = retainedDir;
+              rec.thread.projectName = options?.botName || basenameOf(retainedDir);
+            }
+          } else {
+            records.delete(threadKey);
+          }
         }
       }
     },

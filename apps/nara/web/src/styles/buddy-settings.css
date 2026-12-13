@@ -536,6 +536,21 @@
   line-height: 1.5;
 }
 
+.nara-buddy-danger-check {
+  width: auto;
+  align-items: flex-start;
+  line-height: 1.4;
+}
+
+.nara-buddy-danger-check .nara-checkbox-box {
+  margin-top: 1px;
+}
+
+.nara-buddy-danger-check:has(input:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .nara-sr-only {
   position: absolute;
   width: 1px;

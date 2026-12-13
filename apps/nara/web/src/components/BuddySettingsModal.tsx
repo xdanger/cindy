@@ -11,6 +11,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Brain,
+  Check,
   Cpu,
   Play,
   RotateCcw,
@@ -339,8 +340,8 @@ export function BuddySettingsModal({
   const [draftMemoryBody, setDraftMemoryBody] = useState('');
   const [confirmDeleteMemory, setConfirmDeleteMemory] = useState(false);
 
-  const [confirmLifecycle, setConfirmLifecycle] = useState<'restart' | 'resume' | null>(null);
-  const [deleteConfirmName, setDeleteConfirmName] = useState('');
+  const [confirmLifecycle, setConfirmLifecycle] = useState<'restart' | 'resume' | 'delete' | null>(null);
+  const [deleteKeepLocalProject, setDeleteKeepLocalProject] = useState(false);
 
   const [savingSection, setSavingSection] = useState<string | null>(null);
   const [sectionError, setSectionError] = useState<{ code: string; message: string } | null>(null);
@@ -405,6 +406,14 @@ export function BuddySettingsModal({
       setDraftPermissions((cur) =>
         cur === prev.profile.permissions ? next.profile.permissions : cur,
       );
+      const prevKeepSupported = Boolean(prev.capabilities.canKeepLocalProjectOnDelete);
+      const nextKeepSupported = Boolean(next.capabilities.canKeepLocalProjectOnDelete);
+      if (!nextKeepSupported) {
+        setDeleteKeepLocalProject(false);
+      }
+      if (prevKeepSupported !== nextKeepSupported || prev.profile.name !== next.profile.name) {
+        setConfirmLifecycle((cur) => (cur === 'delete' ? null : cur));
+      }
     },
     [],
   );
@@ -423,6 +432,7 @@ export function BuddySettingsModal({
     setDraftPermissions(next.profile.permissions);
     setConfirmTrusted(false);
     setConfirmLifecycle(null);
+    setDeleteKeepLocalProject(false);
     setSectionError(null);
   }, []);
 
@@ -441,7 +451,7 @@ export function BuddySettingsModal({
     setModelPickerOpen(false);
     setSavingSection(null);
     setUploadingAvatar(false);
-    setDeleteConfirmName('');
+    setDeleteKeepLocalProject(false);
     setSectionError(null);
   }, [targetExecutorId, targetBotId, reloadNonce]);
 
@@ -1087,7 +1097,13 @@ export function BuddySettingsModal({
         reqBotId,
         {
           action,
-          ...(action === 'delete' ? { confirmName: deleteConfirmName.trim() } : {}),
+          ...(action === 'delete'
+            ? {
+                keepLocalProject: Boolean(
+                  reqSnapshot.capabilities.canKeepLocalProjectOnDelete && deleteKeepLocalProject,
+                ),
+              }
+            : {}),
         },
         reqSnapshot,
         locale,
@@ -1118,6 +1134,7 @@ export function BuddySettingsModal({
       if (!isCurrentRequest(reqKey, reqEpoch)) return;
       const parsed = parseBuddySettingsError(error);
       if (isRevisionConflictError(parsed.code, parsed.message)) {
+        setConfirmLifecycle(null);
         await handleSettingsConflict(reqExecutorId, reqBotId, reqSnapshot, reqKey, reqEpoch);
       } else {
         setSectionError({ code: parsed.code, message: describeError(parsed.code, parsed.message) });
@@ -1406,6 +1423,7 @@ export function BuddySettingsModal({
         setSectionError(null);
         setConfirmTrusted(false);
         setConfirmLifecycle(null);
+        setDeleteKeepLocalProject(false);
         onSectionChange(next);
       }}
       onClose={onClose}
@@ -2059,7 +2077,7 @@ export function BuddySettingsModal({
                             : t('buddy.settings.lifecycle.restartDesc')}
                         </span>
                       </div>
-                      {confirmLifecycle ? (
+                      {confirmLifecycle === 'restart' || confirmLifecycle === 'resume' ? (
                         <div className="nara-buddy-inline-confirm">
                           <button
                             type="button"
@@ -2113,40 +2131,75 @@ export function BuddySettingsModal({
                     </div>
                     <div className="nara-buddy-form-body">
                       <p className="nara-buddy-danger-desc">
-                        {t('buddy.settings.lifecycle.deleteDesc')}
+                        {snapshot.capabilities.canKeepLocalProjectOnDelete && deleteKeepLocalProject
+                          ? t('buddy.settings.lifecycle.deleteDescKeepProject', {
+                              name: snapshot.profile.name,
+                            })
+                          : snapshot.capabilities.mode === 'resource' &&
+                              !snapshot.capabilities.canKeepLocalProjectOnDelete
+                            ? t('buddy.settings.lifecycle.deleteDescLegacy')
+                            : t('buddy.settings.lifecycle.deleteDesc', {
+                                name: snapshot.profile.name,
+                              })}
                       </p>
-                      <label className="nara-buddy-field">
-                        <span className="nara-buddy-field-label">
-                          {t('buddy.settings.lifecycle.deleteConfirmLabel', {
-                            name: snapshot.profile.name,
-                          })}
-                        </span>
-                        <input
-                          type="text"
-                          className="nara-buddy-input"
-                          value={deleteConfirmName}
-                          placeholder={snapshot.profile.name}
-                          onChange={(e) => setDeleteConfirmName(e.target.value)}
-                        />
-                      </label>
+                      {snapshot.capabilities.canKeepLocalProjectOnDelete && (
+                        <label className="nara-action-modal-check nara-buddy-danger-check">
+                          <input
+                            type="checkbox"
+                            checked={deleteKeepLocalProject}
+                            disabled={!targetOnline || savingSection === 'lifecycle:delete'}
+                            onChange={(e) => setDeleteKeepLocalProject(e.target.checked)}
+                          />
+                          <span
+                            className={`nara-checkbox-box ${deleteKeepLocalProject ? 'checked' : ''}`}
+                            aria-hidden="true"
+                          >
+                            {deleteKeepLocalProject && <Check size={12} strokeWidth={2.75} />}
+                          </span>
+                          <span>{t('buddy.settings.lifecycle.keepLocalProject')}</span>
+                        </label>
+                      )}
                       <div className="nara-buddy-settings-actions">
-                        <button
-                          type="button"
-                          className="nara-btn-danger nara-buddy-settings-btn"
-                          disabled={
-                            !targetOnline ||
-                            deleteConfirmName.trim() !== snapshot.profile.name.trim() ||
-                            savingSection === 'lifecycle:delete'
-                          }
-                          onClick={() => void handleRunLifecycle('delete')}
-                        >
-                          {savingSection === 'lifecycle:delete' ? (
-                            <span className="nara-working-light" aria-hidden="true" />
-                          ) : (
+                        {confirmLifecycle === 'delete' ? (
+                          <div className="nara-buddy-inline-confirm">
+                            <span>
+                              {t('buddy.settings.lifecycle.deleteConfirmTitle', {
+                                name: snapshot.profile.name,
+                              })}
+                            </span>
+                            <button
+                              type="button"
+                              className="nara-btn-danger nara-buddy-settings-inline-btn"
+                              disabled={!targetOnline || savingSection === 'lifecycle:delete'}
+                              onClick={() => void handleRunLifecycle('delete')}
+                            >
+                              {savingSection === 'lifecycle:delete' ? (
+                                <span className="nara-working-light" aria-hidden="true" />
+                              ) : (
+                                <Trash2 size={13} aria-hidden="true" />
+                              )}
+                              <span>{t('buddy.settings.lifecycle.deleteConfirm')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="nara-btn-secondary nara-buddy-settings-inline-btn"
+                              disabled={savingSection === 'lifecycle:delete'}
+                              onClick={() => setConfirmLifecycle(null)}
+                            >
+                              {t('buddy.settings.cancel')}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="nara-btn-danger nara-buddy-settings-btn"
+                            disabled={!targetOnline || savingSection === 'lifecycle:delete'}
+                            onClick={() => setConfirmLifecycle('delete')}
+                          >
                             <Trash2 size={13} aria-hidden="true" />
-                          )}
-                          <span>{t('buddy.settings.lifecycle.delete')}</span>
-                        </button>
+                            <span>{t('buddy.settings.lifecycle.delete')}</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
