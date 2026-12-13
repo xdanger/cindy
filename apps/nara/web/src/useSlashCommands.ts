@@ -9,15 +9,19 @@ import {
   filterSlashCommands,
   firstAvailableSlashCommandIndex,
   getSlashCommandCacheGeneration,
+  getSlashCommandDeviceGeneration,
   hasAvailableSlashCommand,
   hasUnavailableProjectSkillPreview,
   isSlashCommandUnavailable,
   leadingSlashInvocation,
   nextAvailableSlashCommandIndex,
   readSlashCommandCache,
+  readSlashCommandCacheEntry,
   reconcileSlashCommandsRefresh,
   resolveSlashMessageForSend,
+  subscribeSlashCommandInvalidations,
   writeSlashCommandCache,
+  type ListSlashCommandsResult,
   type NaraPiRuntimeCommandStatus,
   type NaraSlashCommand,
   type SlashCommandRange,
@@ -84,8 +88,17 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
   } = options;
 
   const trimmedExecutorId = executorId?.trim() ?? '';
+  const trimmedAgentDeviceId = agentDeviceId?.trim() ?? '';
   const effectiveAgentKind = agentKind?.trim() || 'claude-code';
   const contextReady = Boolean(enabled && trimmedExecutorId);
+
+  const isPiCatalogPending = useCallback(
+    (result: Pick<ListSlashCommandsResult, 'commands' | 'piRuntimeStatus'>): boolean =>
+      effectiveAgentKind === 'pi' &&
+      Boolean(sessionId) &&
+      (result.piRuntimeStatus === 'pending' || hasUnavailableProjectSkillPreview(result.commands)),
+    [effectiveAgentKind, sessionId],
+  );
 
   const cacheKey = useMemo(
     () =>
@@ -182,7 +195,11 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
   }, [loads]);
 
   const reloadCommands = useCallback(
-    (opts?: { forceReload?: boolean; coalesceInFlight?: boolean }): Promise<NaraSlashCommand[]> => {
+    (opts?: {
+      forceReload?: boolean;
+      coalesceInFlight?: boolean;
+      bypassTtl?: boolean;
+    }): Promise<NaraSlashCommand[]> => {
       if (!contextReady || !cacheKey) {
         loads.scope.reset();
         loads.flight.clear();
@@ -197,6 +214,35 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
         return Promise.resolve(EMPTY_SLASH_COMMANDS);
       }
 
+      if (!opts?.bypassTtl) {
+        const cachedEntry = readSlashCommandCacheEntry(cacheKey);
+        if (cachedEntry?.fresh && !isPiCatalogPending(cachedEntry.result)) {
+          loads.scope.reset();
+          loads.flight.clear();
+          const freshResult = cachedEntry.result;
+          setRosterState((prev) => {
+            if (
+              prev.key === cacheKey &&
+              prev.commands === freshResult.commands &&
+              prev.piRuntimeStatus === (freshResult.piRuntimeStatus ?? null) &&
+              !prev.loading &&
+              prev.settled
+            ) {
+              return prev;
+            }
+            return {
+              key: cacheKey,
+              commands: freshResult.commands,
+              piRuntimeStatus: freshResult.piRuntimeStatus ?? null,
+              loading: false,
+              settled: true,
+              refreshTick: prev.key === cacheKey ? prev.refreshTick : 0,
+            };
+          });
+          return Promise.resolve(freshResult.commands);
+        }
+      }
+
       const mode = opts?.coalesceInFlight !== false ? 'join' : 'replace';
       if (mode === 'join') {
         const existing = loads.flight.get(cacheKey);
@@ -208,6 +254,17 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
         () => {
           const token = loads.scope.enter();
           const cacheGen = getSlashCommandCacheGeneration();
+          const expectedDeviceGenerations: Array<readonly [string, number]> = [
+            [trimmedExecutorId, getSlashCommandDeviceGeneration(trimmedExecutorId)],
+            ...(trimmedAgentDeviceId && trimmedAgentDeviceId !== trimmedExecutorId
+              ? [[trimmedAgentDeviceId, getSlashCommandDeviceGeneration(trimmedAgentDeviceId)] as const]
+              : []),
+          ];
+          const isGenerationCurrent = () =>
+            cacheGen === getSlashCommandCacheGeneration() &&
+            expectedDeviceGenerations.every(
+              ([devId, expectedGen]) => getSlashCommandDeviceGeneration(devId) === expectedGen,
+            );
           const cached = readSlashCommandCache(cacheKey);
           setRosterState((prev) => {
             if (prev.key === cacheKey && (prev.commands.length > 0 || !prev.loading)) {
@@ -232,39 +289,41 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
               refreshTick: prev.key === cacheKey ? prev.refreshTick : 0,
             };
           });
-          return api
-            .listSlashCommands({
-              executorId: trimmedExecutorId,
-              agentKind: effectiveAgentKind,
-              workingDir: workingDir ?? null,
-              sessionId: sessionId ?? null,
-              remoteHostId: remoteHostId ?? null,
-              pluginEngineActive,
-              agentDeviceId: agentDeviceId ?? null,
-              forceReload: opts?.forceReload,
-            })
-            .then((res) => {
-              if (cacheGen !== getSlashCommandCacheGeneration() || !token.isCurrent()) {
-                return EMPTY_SLASH_COMMANDS;
-              }
-              const reconciled = reconcileSlashCommandsRefresh(readSlashCommandCache(cacheKey), res);
-              if (reconciled.builtinOk !== false || reconciled.skillOk !== false) {
-                writeSlashCommandCache(cacheKey, reconciled, cacheGen);
-              }
-              setRosterState((prev) => ({
-                key: cacheKey,
-                commands: reconciled.commands,
-                piRuntimeStatus: reconciled.piRuntimeStatus ?? null,
-                loading: false,
-                settled: true,
-                refreshTick: (prev.key === cacheKey ? prev.refreshTick : 0) + 1,
-              }));
-              return reconciled.commands;
-            })
-            .catch(() => {
-              if (cacheGen !== getSlashCommandCacheGeneration() || !token.isCurrent()) {
-                return EMPTY_SLASH_COMMANDS;
-              }
+          const request = api.listSlashCommands({
+            executorId: trimmedExecutorId,
+            agentKind: effectiveAgentKind,
+            workingDir: workingDir ?? null,
+            sessionId: sessionId ?? null,
+            remoteHostId: remoteHostId ?? null,
+            pluginEngineActive,
+            agentDeviceId: agentDeviceId ?? null,
+            forceReload: opts?.forceReload,
+          });
+          let onAbort: (() => void) | null = null;
+          const raced = new Promise<
+            | { aborted: true }
+            | { aborted: false; ok: true; res: ListSlashCommandsResult }
+            | { aborted: false; ok: false }
+          >((resolve) => {
+            if (token.signal.aborted) {
+              resolve({ aborted: true });
+              return;
+            }
+            onAbort = () => resolve({ aborted: true });
+            token.signal.addEventListener('abort', onAbort, { once: true });
+            request.then(
+              (res) => resolve({ aborted: false, ok: true, res }),
+              () => resolve({ aborted: false, ok: false }),
+            );
+          });
+          return raced.then((outcome) => {
+            if (onAbort) {
+              token.signal.removeEventListener('abort', onAbort);
+            }
+            if (outcome.aborted || !isGenerationCurrent() || !token.isCurrent()) {
+              return EMPTY_SLASH_COMMANDS;
+            }
+            if (!outcome.ok) {
               const fallback = readSlashCommandCache(cacheKey)?.commands ?? EMPTY_SLASH_COMMANDS;
               setRosterState((prev) =>
                 prev.key === cacheKey
@@ -279,7 +338,30 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
                     },
               );
               return fallback;
-            });
+            }
+            const res = outcome.res;
+            const reconciled = reconcileSlashCommandsRefresh(readSlashCommandCache(cacheKey), res);
+            const incomingHadData = res.builtinOk !== false || res.skillOk !== false;
+            const isFreshSnapshot =
+              res.builtinOk !== false &&
+              res.skillOk !== false &&
+              !isPiCatalogPending(reconciled);
+            if (incomingHadData && (reconciled.builtinOk !== false || reconciled.skillOk !== false)) {
+              writeSlashCommandCache(cacheKey, reconciled, cacheGen, {
+                fresh: isFreshSnapshot,
+                expectedDeviceGenerations,
+              });
+            }
+            setRosterState((prev) => ({
+              key: cacheKey,
+              commands: reconciled.commands,
+              piRuntimeStatus: reconciled.piRuntimeStatus ?? null,
+              loading: false,
+              settled: true,
+              refreshTick: (prev.key === cacheKey ? prev.refreshTick : 0) + 1,
+            }));
+            return reconciled.commands;
+          });
         },
         { mode },
       );
@@ -288,12 +370,14 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
       contextReady,
       cacheKey,
       trimmedExecutorId,
+      trimmedAgentDeviceId,
       effectiveAgentKind,
       workingDir,
       sessionId,
       remoteHostId,
       pluginEngineActive,
       agentDeviceId,
+      isPiCatalogPending,
       loads,
     ],
   );
@@ -333,6 +417,55 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
   }, [contextReady, trigger.kind]);
 
   const open = contextReady && trigger.kind === 'slash' && suppressedAt !== trigger.from;
+  const openRef = useRef(open);
+  openRef.current = open;
+
+  useEffect(() => {
+    if (!contextReady || !cacheKey) return;
+    return subscribeSlashCommandInvalidations((event) => {
+      if (
+        event.kind === 'device' &&
+        event.deviceId !== trimmedExecutorId &&
+        event.deviceId !== trimmedAgentDeviceId
+      ) {
+        return;
+      }
+      if (event.generationBumped) {
+        loads.scope.reset();
+        loads.flight.clear();
+        if (rosterStateRef.current.key === cacheKey) {
+          rosterStateRef.current = {
+            ...rosterStateRef.current,
+            loading: event.shouldRefetch ? rosterStateRef.current.commands.length === 0 : false,
+            settled: false,
+          };
+        }
+        setRosterState((prev) =>
+          prev.key === cacheKey
+            ? {
+                ...prev,
+                loading: event.shouldRefetch ? prev.commands.length === 0 : false,
+                settled: false,
+              }
+            : prev,
+        );
+        if (!event.shouldRefetch) {
+          return;
+        }
+      }
+      if (event.shouldRefetch) {
+        if (readSlashCommandCacheEntry(cacheKey)?.fresh) return;
+        if (event.generationBumped) {
+          void reloadCommands({ forceReload: true, coalesceInFlight: false, bypassTtl: true });
+        } else if (
+          !loads.flight.has(cacheKey) &&
+          (!rosterStateRef.current.settled || openRef.current)
+        ) {
+          void reloadCommands({ coalesceInFlight: true });
+        }
+      }
+    });
+  }, [contextReady, cacheKey, trimmedExecutorId, trimmedAgentDeviceId, loads, reloadCommands]);
 
   const filteredCommands = useMemo(
     () =>
@@ -375,7 +508,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
     if (attempt >= PI_RUNTIME_SKILL_RETRY_DELAYS_MS.length) return;
     piRetryAttemptRef.current = attempt + 1;
     const timer = window.setTimeout(() => {
-      void reloadCommands({ forceReload: true, coalesceInFlight: true });
+      void reloadCommands({ forceReload: true, coalesceInFlight: true, bypassTtl: true });
     }, PI_RUNTIME_SKILL_RETRY_DELAYS_MS[attempt]);
     return () => window.clearTimeout(timer);
   }, [
@@ -462,12 +595,24 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
       const startKey = cacheKey;
       const startAccount = accountScope ?? null;
       const startGen = getSlashCommandCacheGeneration();
+      const captureDeviceGens = () => ({
+        executorGen: getSlashCommandDeviceGeneration(trimmedExecutorId),
+        agentDeviceGen: trimmedAgentDeviceId
+          ? getSlashCommandDeviceGeneration(trimmedAgentDeviceId)
+          : 0,
+      });
+      let expectedDeviceGens = captureDeviceGens();
       const isContextStale = () =>
         !mountedRef.current ||
         !contextReadyRef.current ||
         cacheKeyRef.current !== startKey ||
         accountScopeRef.current !== startAccount ||
         getSlashCommandCacheGeneration() !== startGen;
+      const isDeviceGenChanged = () =>
+        getSlashCommandDeviceGeneration(trimmedExecutorId) !== expectedDeviceGens.executorGen ||
+        (Boolean(trimmedAgentDeviceId) &&
+          getSlashCommandDeviceGeneration(trimmedAgentDeviceId) !==
+            expectedDeviceGens.agentDeviceGen);
 
       const sameContext = rosterStateRef.current.key === startKey;
       let effectiveCommands = sameContext
@@ -481,9 +626,6 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
           (command.kind === 'agent-skill' &&
             command.runtimeCommandName?.toLowerCase() === lower),
       );
-      // Use the warm settled catalog immediately when it already resolves the command so a slow
-      // background refresh opened by `/` never stalls message submission. Only wait when the
-      // catalog is cold or the cached snapshot cannot resolve the leading command yet.
       const canUseCachedImmediately =
         catalogSettled &&
         matchedInCache !== undefined &&
@@ -498,6 +640,27 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
         if (isContextStale()) {
           return { text, cancelled: true };
         }
+        if (isDeviceGenChanged()) {
+          const replacement = loads.flight.get(startKey);
+          if (replacement) {
+            expectedDeviceGens = captureDeviceGens();
+            effectiveCommands = await replacement;
+            if (isContextStale() || isDeviceGenChanged()) {
+              return { text, cancelled: true };
+            }
+          } else {
+            const freshAfterInvalidation = readSlashCommandCacheEntry(startKey);
+            if (
+              freshAfterInvalidation?.fresh &&
+              rosterStateRef.current.key === startKey &&
+              rosterStateRef.current.settled
+            ) {
+              effectiveCommands = freshAfterInvalidation.result.commands;
+            } else {
+              return { text, cancelled: true };
+            }
+          }
+        }
         catalogSettled =
           rosterStateRef.current.key === startKey && rosterStateRef.current.settled;
       }
@@ -507,7 +670,16 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
         catalogSettled,
       });
     },
-    [accountScope, cacheKey, contextReady, effectiveAgentKind, reloadCommands],
+    [
+      accountScope,
+      cacheKey,
+      contextReady,
+      effectiveAgentKind,
+      loads,
+      reloadCommands,
+      trimmedAgentDeviceId,
+      trimmedExecutorId,
+    ],
   );
 
   const activeOptionId =

@@ -351,8 +351,12 @@ export function ThreadView({
   const isChatTabActive = activeFeatureTab === null;
   const isChatTabActiveRef = useRef(isChatTabActive);
   isChatTabActiveRef.current = isChatTabActive;
+  const creationPending = Boolean(pendingCreation);
   const sessionResourceEligible =
-    !isPluginPage && activeThread.status === 'active' && !activeThread.remoteHostId;
+    !isPluginPage &&
+    !creationPending &&
+    activeThread.status === 'active' &&
+    !activeThread.remoteHostId;
   const sessionResources = useSessionResourceCards({
     deviceId: sessionResourceEligible ? activeThread.executorId : undefined,
     sessionId: sessionResourceEligible ? activeThread.sessionId : undefined,
@@ -534,7 +538,6 @@ export function ThreadView({
     onSelectTab,
   });
 
-  const creationPending = Boolean(pendingCreation);
   const safetyRefusalCallbacksRef = useRef<{
     onModelSwitchSucceeded?: (
       threadId: string,
@@ -901,7 +904,12 @@ export function ThreadView({
     deviceId: activeThread.executorId,
     sessionId: activeThread.sessionId,
     running: inTurn,
-    enabled: !isPluginPage && !covered && activeThread.executorOnline && !loadingMessages,
+    enabled:
+      !isPluginPage &&
+      !covered &&
+      !creationPending &&
+      activeThread.executorOnline &&
+      !loadingMessages,
   });
   const turnChangeSetsByKey = useMemo(
     () => placeTurnChangeSets(transcriptRows, turnChanges.summaries),
@@ -965,6 +973,7 @@ export function ThreadView({
     enabled:
       !isPluginPage &&
       !covered &&
+      !creationPending &&
       activeThread.executorOnline &&
       Boolean(activeThread.sessionId) &&
       !loadingMessages,
@@ -1143,12 +1152,14 @@ export function ThreadView({
     activeThread.id,
     activeThread.executorId,
     sidebarModelTarget,
-    activeThread.executorOnline &&
+    !creationPending &&
+      activeThread.executorOnline &&
       canLoadOlderRemote &&
       (threadHarness === 'codex' || Boolean(rightSidebar?.open)),
     threadHarness === 'codex'
       ? `${inTurn ? 1 : 0}:${turnsEnded}:${sessionUsage?.contextWindow ?? 0}`
       : 0,
+    accountScope,
   );
   const sidebarContextWindow = resolveEffectiveContextWindow({
     harness: threadHarness,
@@ -1203,10 +1214,12 @@ export function ThreadView({
   }, [activeThread.id, compactChannel]);
   const sidebarUsage = useMemo<ThreadSidebarUsageInput>(
     () => ({
+      accountScope,
       threadId: activeThread.id,
       executorId: activeThread.executorId,
       executorOnline: activeThread.executorOnline,
       controllerOnline: canLoadOlderRemote,
+      creationPending,
       sessionUsage,
       catalogContextWindow,
       modelContextLimit: sidebarModelContextLimit,
@@ -1231,10 +1244,12 @@ export function ThreadView({
       onCompact: handleCompactThread,
     }),
     [
+      accountScope,
       activeThread.id,
       activeThread.executorId,
       activeThread.executorOnline,
       canLoadOlderRemote,
+      creationPending,
       sessionUsage,
       catalogContextWindow,
       sidebarModelContextLimit,

@@ -81,7 +81,7 @@ export function useSessionResourceCards({
   connected,
   active = true,
   readOnly = false,
-  running,
+  running: _running = false,
   onToast,
 }: {
   deviceId?: string;
@@ -90,7 +90,7 @@ export function useSessionResourceCards({
   connected: boolean;
   active?: boolean;
   readOnly?: boolean;
-  running: boolean;
+  running?: boolean;
   onToast?: (message: string, kind?: 'info' | 'error') => void;
 }): SessionResourceCardsState {
   const { locale } = useI18n();
@@ -103,8 +103,8 @@ export function useSessionResourceCards({
   const enabled = Boolean(deviceId && !isSharedTaskPeer(deviceId) && sessionId && normalizedSource);
   const binding = JSON.stringify([deviceId ?? '', sessionId ?? '', normalizedSource ?? '', locale]);
   const scope = useMemo(
-    () => ({ binding, connected, active, readOnly, running }),
-    [binding, connected, active, readOnly, running],
+    () => ({ binding, connected, active, readOnly }),
+    [binding, connected, active, readOnly],
   );
   const current = useRef(scope);
   current.current = scope;

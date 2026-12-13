@@ -245,7 +245,7 @@ function RemoteImageThumb({
     target.kind === 'direct-image' ||
     (fullSourceUrl !== null && !isFetchableDesktopMediaUrl(fullSourceUrl));
 
-  const { resolvedUrl, failed, retry, markFailed } = useRemoteDesktopImage({
+  const { resolvedUrl, failed, retry, markFailed, markLoaded } = useRemoteDesktopImage({
     fetchUrl: autoPreview ? previewUrl : null,
     executorId,
     executorOnline,
@@ -383,6 +383,7 @@ function RemoteImageThumb({
             className="nara-msg-image-img"
             loading="lazy"
             onLoad={(event) => {
+              markLoaded();
               const size = {
                 width: event.currentTarget.naturalWidth,
                 height: event.currentTarget.naturalHeight,

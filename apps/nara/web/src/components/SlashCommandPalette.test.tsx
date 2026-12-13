@@ -34,7 +34,12 @@ vi.hoisted(() => {
 import { api } from '../api';
 import { I18nProvider } from '../i18n';
 import { newThreadDraftStore } from '../newThreadDraftStore';
-import { resetSlashCommandCache, type NaraSlashCommand } from '../slashCommands';
+import {
+  SLASH_COMMAND_CACHE_TTL_MS,
+  evictSlashCommandCacheForDevice,
+  resetSlashCommandCache,
+  type NaraSlashCommand,
+} from '../slashCommands';
 import { useSlashCommands } from '../useSlashCommands';
 import { NewThreadModal } from './NewThreadModal';
 import { SlashCommandPalette } from './SlashCommandPalette';
@@ -370,6 +375,8 @@ describe('SlashCommandPalette in NewThreadModal', () => {
   });
 
   it('submits immediately using warm cache without blocking on an in-flight background palette refresh', async () => {
+    let nowMs = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
     let callCount = 0;
     let resolveStalledRefresh: ((value: { commands: NaraSlashCommand[] }) => void) | null = null;
     vi.spyOn(api, 'listSlashCommands').mockImplementation(() => {
@@ -377,7 +384,6 @@ describe('SlashCommandPalette in NewThreadModal', () => {
       if (callCount === 1) {
         return Promise.resolve({ commands: SAMPLE_COMMANDS });
       }
-      // Second call (background refresh on palette open) stays pending indefinitely.
       return new Promise((resolve) => {
         resolveStalledRefresh = resolve;
       });
@@ -401,7 +407,7 @@ describe('SlashCommandPalette in NewThreadModal', () => {
     const editorEl = container.querySelector('.ProseMirror') as (HTMLElement & { editor?: any }) | null;
     expect(editorEl?.editor).toBeTruthy();
 
-    // Open palette (triggers stalled background refresh), pick `/learn`, and submit immediately
+    nowMs += SLASH_COMMAND_CACHE_TTL_MS + 1;
     editorEl!.editor.commands.insertContent('/');
     await flushUi();
     expect(callCount).toBe(2);
@@ -635,5 +641,207 @@ describe('SlashCommandPalette in NewThreadModal', () => {
     renderPalette(118);
     await flushUi();
     expect(listbox.scrollTop).toBe(4020);
+  });
+
+  it('reuses fresh cached slash commands within 30s across switches and palette open, then refreshes on expiry or invalidation', async () => {
+    let nowMs = 500_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    const listSpy = vi.spyOn(api, 'listSlashCommands').mockResolvedValue({
+      commands: SAMPLE_COMMANDS,
+      builtinOk: true,
+      skillOk: true,
+    });
+
+    const latest: { current: ReturnType<typeof useSlashCommands> | null } = { current: null };
+    function Harness({
+      accountScope,
+      sessionId,
+    }: {
+      accountScope: string;
+      sessionId: string;
+    }) {
+      const composerRef = React.useRef(null);
+      latest.current = useSlashCommands({
+        enabled: true,
+        accountScope,
+        executorId: 'dev-ttl',
+        agentKind: 'claude-code',
+        workingDir: '/repo-ttl',
+        sessionId,
+        composerRef,
+      });
+      return null;
+    }
+
+    root.render(<Harness accountScope="acct-1" sessionId="sess-a" />);
+    await vi.waitFor(() => {
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    });
+    await flushUi();
+
+    latest.current!.onTriggerChange({ kind: 'slash', query: '', from: 1 });
+    await flushUi();
+    expect(listSpy).toHaveBeenCalledTimes(1);
+
+    root.render(<Harness accountScope="acct-1" sessionId="sess-b" />);
+    await vi.waitFor(() => {
+      expect(listSpy).toHaveBeenCalledTimes(2);
+    });
+    await flushUi();
+
+    nowMs += 10_000;
+    root.render(<Harness accountScope="acct-1" sessionId="sess-a" />);
+    await flushUi();
+    expect(listSpy).toHaveBeenCalledTimes(2);
+    expect(latest.current!.commands).toEqual(SAMPLE_COMMANDS);
+
+    nowMs += SLASH_COMMAND_CACHE_TTL_MS;
+    latest.current!.onTriggerChange({ kind: 'none' });
+    await flushUi();
+    latest.current!.onTriggerChange({ kind: 'slash', query: '', from: 1 });
+    await vi.waitFor(() => {
+      expect(listSpy).toHaveBeenCalledTimes(3);
+    });
+    await flushUi();
+
+    evictSlashCommandCacheForDevice('dev-ttl');
+    latest.current!.onTriggerChange({ kind: 'none' });
+    await flushUi();
+    latest.current!.onTriggerChange({ kind: 'slash', query: '', from: 1 });
+    await vi.waitFor(() => {
+      expect(listSpy).toHaveBeenCalledTimes(4);
+    });
+    await flushUi();
+
+    resetSlashCommandCache();
+    root.render(<Harness accountScope="acct-2" sessionId="sess-a" />);
+    await vi.waitFor(() => {
+      expect(listSpy).toHaveBeenCalledTimes(5);
+    });
+  });
+
+  it('recovers mounted slash palette and protects send resolution across link-closed, reconnect, and runner upgrades', async () => {
+    let resolveCold!: (value: { commands: NaraSlashCommand[]; builtinOk: boolean; skillOk: boolean }) => void;
+    let resolveSecond!: (value: { commands: NaraSlashCommand[]; builtinOk: boolean; skillOk: boolean }) => void;
+    let resolveUpgraded!: (value: { commands: NaraSlashCommand[]; builtinOk: boolean; skillOk: boolean }) => void;
+    const listSpy = vi
+      .spyOn(api, 'listSlashCommands')
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveCold = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveUpgraded = resolve;
+          }),
+      );
+
+    const latest: { current: ReturnType<typeof useSlashCommands> | null } = { current: null };
+    function Harness() {
+      const composerRef = React.useRef(null);
+      latest.current = useSlashCommands({
+        enabled: true,
+        accountScope: 'acct-1',
+        executorId: 'dev-recover',
+        agentKind: 'claude-code',
+        workingDir: '/repo-recover',
+        sessionId: 'sess-recover',
+        composerRef,
+      });
+      return null;
+    }
+
+    root.render(<Harness />);
+    await vi.waitFor(() => {
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    });
+    latest.current!.onTriggerChange({ kind: 'slash', query: '', from: 1 });
+    await flushUi();
+    expect(latest.current!.loading).toBe(true);
+
+    const sendWhileClosing = latest.current!.resolveSendPayload('/learn');
+    evictSlashCommandCacheForDevice('dev-recover', {
+      bumpGeneration: true,
+      shouldRefetch: false,
+    });
+    const closedResult = await sendWhileClosing;
+    expect(closedResult.cancelled).toBe(true);
+    await vi.waitFor(() => {
+      expect(latest.current!.loading).toBe(false);
+    });
+
+    resolveCold({ commands: SAMPLE_COMMANDS, builtinOk: true, skillOk: true });
+    await flushUi();
+    expect(latest.current!.commands).toEqual([]);
+
+    evictSlashCommandCacheForDevice('dev-recover', {
+      bumpGeneration: false,
+      shouldRefetch: true,
+    });
+    await vi.waitFor(() => {
+      expect(listSpy).toHaveBeenCalledTimes(2);
+    });
+
+    const sendDuringUpgrade = latest.current!.resolveSendPayload('/learn');
+    evictSlashCommandCacheForDevice('dev-recover', {
+      bumpGeneration: true,
+      shouldRefetch: true,
+    });
+    await vi.waitFor(() => {
+      expect(listSpy).toHaveBeenCalledTimes(3);
+    });
+    resolveSecond({ commands: [], builtinOk: true, skillOk: true });
+    resolveUpgraded({ commands: SAMPLE_COMMANDS, builtinOk: true, skillOk: true });
+
+    const upgradedResult = await sendDuringUpgrade;
+    expect(upgradedResult.cancelled).toBeUndefined();
+    expect(upgradedResult.text).toBe('/cindy:learn');
+    await vi.waitFor(() => {
+      expect(latest.current!.loading).toBe(false);
+      expect(latest.current!.commands).toEqual(SAMPLE_COMMANDS);
+    });
+
+    let resolveV2!: (value: { commands: NaraSlashCommand[]; builtinOk: boolean; skillOk: boolean }) => void;
+    listSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveV2 = resolve;
+        }),
+    );
+    evictSlashCommandCacheForDevice('dev-recover', {
+      bumpGeneration: true,
+      shouldRefetch: true,
+    });
+    const sendDuringWarmUpgrade = latest.current!.resolveSendPayload('/learn');
+    await vi.waitFor(() => {
+      expect(listSpy).toHaveBeenCalledTimes(4);
+    });
+    resolveV2({
+      commands: [
+        {
+          kind: 'agent-skill',
+          name: 'learn',
+          description: 'Upgraded skill.',
+          builtIn: true,
+          source: 'skill',
+          scope: 'global',
+          runtimeCommandName: 'cindy:learn-v2',
+        },
+      ],
+      builtinOk: true,
+      skillOk: true,
+    });
+    const v2Result = await sendDuringWarmUpgrade;
+    expect(v2Result.cancelled).toBeUndefined();
+    expect(v2Result.text).toBe('/cindy:learn-v2');
   });
 });

@@ -2,6 +2,7 @@ import type {
   DeviceLinkClient,
   DeviceLinkConnectionIssue,
   DeviceLinkStatus,
+  FilePeerVideoCompat,
   LinkAcceptPayload,
   PresenceSnapshot,
   PushPayload,
@@ -144,6 +145,7 @@ export interface RemoteMediaFetchOptions {
   cacheVersion?: string;
   maxBytes?: number;
   requireBoundedPreflight?: boolean;
+  videoCompat?: FilePeerVideoCompat;
   signal?: AbortSignal;
 }
 

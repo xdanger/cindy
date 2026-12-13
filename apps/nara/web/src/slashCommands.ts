@@ -434,42 +434,90 @@ export function reconcileSlashCommandsRefresh(
   };
 }
 
-// ─── Cross-view Stale-While-Revalidate Memory Cache ─────────────────────────
-
 const KEY_SEPARATOR = '\u0000';
 const MAX_CACHE_ENTRIES = 64;
+const MAX_DEVICE_GENERATION_ENTRIES = 256;
+export const SLASH_COMMAND_CACHE_TTL_MS = 30_000;
+
+export interface SlashCommandInvalidationEvent {
+  kind: 'global' | 'device';
+  deviceId?: string;
+  generationBumped: boolean;
+  shouldRefetch: boolean;
+}
+
+export type SlashCommandInvalidationListener = (event: SlashCommandInvalidationEvent) => void;
 
 interface SlashCommandCacheState {
   cache: Map<string, ListSlashCommandsResult>;
+  fetchedAt: Map<string, number>;
+  deviceGenerations: Map<string, number>;
+  listeners: Set<SlashCommandInvalidationListener>;
   generation: number;
 }
 
 const fallbackSlashCommandCacheState: SlashCommandCacheState = {
   cache: new Map<string, ListSlashCommandsResult>(),
+  fetchedAt: new Map<string, number>(),
+  deviceGenerations: new Map<string, number>(),
+  listeners: new Set<SlashCommandInvalidationListener>(),
   generation: 0,
 };
 
-/**
- * Resolves the shared slash-command cache & generation counter from the persistent Thin Shell
- * when running under dual-bundle hot-swap so `BrowserNaraRuntime.logout()` / `setRegion()` /
- * `handleRemoteHubEvent()` invalidations always invalidate the UI bundle's live cache.
- */
 function getSlashCommandCacheState(): SlashCommandCacheState {
   const host = getNaraShellHost();
   if (!host) return fallbackSlashCommandCacheState;
-  let state = host.singletons.slashCommandCache as SlashCommandCacheState | undefined;
+  let state = host.singletons.slashCommandCache as Partial<SlashCommandCacheState> | undefined;
   if (!state) {
-    state = {
+    const created: SlashCommandCacheState = {
       cache: new Map<string, ListSlashCommandsResult>(),
+      fetchedAt: new Map<string, number>(),
+      deviceGenerations: new Map<string, number>(),
+      listeners: new Set<SlashCommandInvalidationListener>(),
       generation: 0,
     };
-    host.singletons.slashCommandCache = state;
+    host.singletons.slashCommandCache = created;
+    return created;
   }
-  return state;
+  if (!(state.fetchedAt instanceof Map)) {
+    state.fetchedAt = new Map<string, number>();
+  }
+  if (!(state.deviceGenerations instanceof Map)) {
+    state.deviceGenerations = new Map<string, number>();
+  }
+  if (!(state.listeners instanceof Set)) {
+    state.listeners = new Set<SlashCommandInvalidationListener>();
+  }
+  return state as SlashCommandCacheState;
+}
+
+function notifySlashCommandInvalidations(
+  state: SlashCommandCacheState,
+  event: SlashCommandInvalidationEvent,
+): void {
+  for (const listener of [...state.listeners]) {
+    listener(event);
+  }
+}
+
+export function subscribeSlashCommandInvalidations(
+  listener: SlashCommandInvalidationListener,
+): () => void {
+  const state = getSlashCommandCacheState();
+  state.listeners.add(listener);
+  return () => {
+    state.listeners.delete(listener);
+  };
 }
 
 export function getSlashCommandCacheGeneration(): number {
   return getSlashCommandCacheState().generation;
+}
+
+export function getSlashCommandDeviceGeneration(deviceId: string | null | undefined): number {
+  const target = deviceId?.trim() ?? '';
+  if (!target) return 0;
+  return getSlashCommandCacheState().deviceGenerations.get(target) ?? 0;
 }
 
 export function buildSlashCommandCacheKey(params: {
@@ -494,45 +542,119 @@ export function buildSlashCommandCacheKey(params: {
   ].join(KEY_SEPARATOR);
 }
 
+export interface SlashCommandCacheEntry {
+  result: ListSlashCommandsResult;
+  fetchedAt: number;
+  fresh: boolean;
+}
+
 export function readSlashCommandCache(key: string): ListSlashCommandsResult | null {
   return getSlashCommandCacheState().cache.get(key) ?? null;
+}
+
+export function readSlashCommandCacheEntry(
+  key: string,
+  now = Date.now(),
+): SlashCommandCacheEntry | null {
+  const state = getSlashCommandCacheState();
+  const result = state.cache.get(key);
+  if (!result) return null;
+  const fetchedAt = state.fetchedAt.get(key) ?? 0;
+  const fresh = fetchedAt > 0 && now - fetchedAt < SLASH_COMMAND_CACHE_TTL_MS;
+  return { result, fetchedAt, fresh };
 }
 
 export function writeSlashCommandCache(
   key: string,
   result: ListSlashCommandsResult,
   expectedGeneration?: number,
+  opts?: {
+    now?: number;
+    fresh?: boolean;
+    expectedDeviceGenerations?: ReadonlyArray<readonly [string, number]>;
+  },
 ): boolean {
   const state = getSlashCommandCacheState();
   if (expectedGeneration !== undefined && expectedGeneration !== state.generation) {
     return false;
   }
+  if (opts?.expectedDeviceGenerations) {
+    for (const [deviceId, expectedDeviceGen] of opts.expectedDeviceGenerations) {
+      const target = deviceId.trim();
+      if (!target) continue;
+      if ((state.deviceGenerations.get(target) ?? 0) !== expectedDeviceGen) {
+        return false;
+      }
+    }
+  }
   if (state.cache.has(key)) {
     state.cache.delete(key);
   }
   state.cache.set(key, result);
+  if (opts?.fresh === false) {
+    state.fetchedAt.delete(key);
+  } else {
+    state.fetchedAt.set(key, opts?.now ?? Date.now());
+  }
   while (state.cache.size > MAX_CACHE_ENTRIES) {
     const oldestKey = state.cache.keys().next().value;
     if (oldestKey === undefined) break;
     state.cache.delete(oldestKey);
+    state.fetchedAt.delete(oldestKey);
   }
   return true;
 }
 
-export function evictSlashCommandCacheForDevice(deviceId: string): void {
+export function evictSlashCommandCacheForDevice(
+  deviceId: string,
+  opts?: { bumpGeneration?: boolean; shouldRefetch?: boolean },
+): void {
   const target = deviceId.trim();
   if (!target) return;
-  const { cache } = getSlashCommandCacheState();
-  for (const key of cache.keys()) {
-    const parts = key.split(KEY_SEPARATOR);
-    if (parts[1] === target) {
-      cache.delete(key);
+  const state = getSlashCommandCacheState();
+  const bumpGeneration = opts?.bumpGeneration !== false;
+  if (bumpGeneration) {
+    const nextGen = (state.deviceGenerations.get(target) ?? 0) + 1;
+    state.deviceGenerations.delete(target);
+    state.deviceGenerations.set(target, nextGen);
+    while (state.deviceGenerations.size > MAX_DEVICE_GENERATION_ENTRIES) {
+      const oldestDevice = state.deviceGenerations.keys().next().value;
+      if (oldestDevice === undefined) break;
+      state.deviceGenerations.delete(oldestDevice);
     }
   }
+  for (const key of [...state.cache.keys()]) {
+    const parts = key.split(KEY_SEPARATOR);
+    if (parts[1] === target || parts[7] === target) {
+      state.cache.delete(key);
+      state.fetchedAt.delete(key);
+    }
+  }
+  notifySlashCommandInvalidations(state, {
+    kind: 'device',
+    deviceId: target,
+    generationBumped: bumpGeneration,
+    shouldRefetch: opts?.shouldRefetch ?? false,
+  });
 }
 
-export function resetSlashCommandCache(): void {
+export function resetSlashCommandCache(opts?: { shouldRefetch?: boolean }): void {
   const state = getSlashCommandCacheState();
   state.generation += 1;
   state.cache.clear();
+  state.fetchedAt.clear();
+  state.deviceGenerations.clear();
+  notifySlashCommandInvalidations(state, {
+    kind: 'global',
+    generationBumped: true,
+    shouldRefetch: opts?.shouldRefetch ?? false,
+  });
+}
+
+export function notifySlashCommandReconnect(): void {
+  notifySlashCommandInvalidations(getSlashCommandCacheState(), {
+    kind: 'global',
+    generationBumped: false,
+    shouldRefetch: true,
+  });
 }

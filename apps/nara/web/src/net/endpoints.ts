@@ -913,7 +913,6 @@ export const HOST_ENDPOINTS = {
     payload: (sessionId) => [sessionId],
     retryOnFailover: true,
     parse: (raw) => (raw === 'gateway' || raw === 'subscription' ? raw : null),
-    onError: () => null,
   }),
   getModelContextLimit: deviceEndpoint<
     [

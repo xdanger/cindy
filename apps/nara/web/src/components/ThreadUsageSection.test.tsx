@@ -35,6 +35,24 @@ import type { UsageAccount } from '../providerUsage';
 import { ProviderUsageScopeContext, type ProviderUsageScope } from '../providerUsageScope';
 import { ProviderUsageStore, type UsageRunner } from '../providerUsageStore';
 import { ThreadSessionStore } from '../threadSessionStore';
+import {
+  HOST_ENDPOINTS,
+  createEndpointInvoker,
+  type EndpointHost,
+  type EndpointTimeoutTable,
+} from '../net/endpoints';
+import {
+  buildClaudeSessionRouteCacheKey,
+  buildModelContextLimitCacheKey,
+  ensureClaudeSessionRouteLoaded,
+  ensureModelContextLimitLoaded,
+  markClaudeSessionRouteStaleForThread,
+  observeThreadUsageRuntimeEvent,
+  peekCachedClaudeSessionRoute,
+  peekCachedModelContextLimit,
+  resetThreadUsageCache,
+  subscribeModelContextLimitKey,
+} from '../threadUsageCache';
 import { ThreadUsageSection, type ThreadSidebarUsageInput } from './ThreadUsageSection';
 
 function flushAsync() {
@@ -118,6 +136,7 @@ describe('ThreadUsageSection', () => {
   beforeEach(() => {
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
     localStorage.setItem('nara_locale', 'en');
+    resetThreadUsageCache();
     apiMocks.getModelContextLimit.mockReset();
     apiMocks.getClaudeSessionRoute.mockReset();
     apiMocks.getThreadContextUsage.mockReset();
@@ -1062,5 +1081,436 @@ describe('ThreadUsageSection', () => {
     });
     await flushAsync();
     expect(container.querySelector('.nara-rside-live-rate')).toBeNull();
+  });
+
+  it('deduplicates and reuses shared context-limit and route caches with auth-scope, link-reset, model-switch, and live-push fencing', async () => {
+    let resolveLimit!: (value: { limit: number; compactionPct: number }) => void;
+    let resolveRoute!: (value: 'gateway' | 'subscription' | null) => void;
+    apiMocks.getModelContextLimit.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLimit = resolve;
+        }),
+    );
+    apiMocks.getClaudeSessionRoute.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRoute = resolve;
+        }),
+    );
+
+    const usageA = makeBaseUsage({
+      accountScope: 'cn:user-1',
+      threadId: 'dev-1::sess-shared',
+      sessionUsage: {
+        contextTokens: 100_000,
+        contextWindow: 200_000,
+        totalTokenUsage: 100_000,
+        totalMoney: null,
+        totalCostUsd: 0,
+        compacting: false,
+      },
+    });
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <>
+            <ThreadUsageSection
+              usage={usageA}
+              collapsed={false}
+              onToggle={vi.fn()}
+              isMobile={false}
+              onClose={vi.fn()}
+            />
+            <ThreadUsageSection
+              usage={usageA}
+              collapsed={false}
+              onToggle={vi.fn()}
+              isMobile={false}
+              onClose={vi.fn()}
+            />
+          </>
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+
+    expect(apiMocks.getModelContextLimit).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getClaudeSessionRoute).toHaveBeenCalledTimes(1);
+
+    resolveLimit({ limit: 200_000, compactionPct: 90 });
+    resolveRoute('gateway');
+    await flushAsync();
+    expect(container.textContent).toContain('Gateway');
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={usageA}
+            collapsed={true}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={usageA}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(apiMocks.getModelContextLimit).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getClaudeSessionRoute).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('Gateway');
+
+    apiMocks.getModelContextLimit.mockResolvedValue({ limit: 200_000, compactionPct: 85 });
+    apiMocks.getClaudeSessionRoute.mockResolvedValue('subscription');
+    act(() => {
+      observeThreadUsageRuntimeEvent({ type: 'link-closed', data: { deviceId: 'dev-1' } });
+    });
+    await flushAsync();
+    expect(apiMocks.getModelContextLimit).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getClaudeSessionRoute).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      observeThreadUsageRuntimeEvent({ type: 'link-accept', data: { deviceId: 'dev-1' } });
+    });
+    await flushAsync();
+    expect(apiMocks.getModelContextLimit).toHaveBeenCalledTimes(2);
+    expect(apiMocks.getClaudeSessionRoute).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('Subscription');
+
+    let resolveSlowRoute!: (value: 'gateway' | 'subscription' | null) => void;
+    apiMocks.getClaudeSessionRoute.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSlowRoute = resolve;
+        }),
+    );
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={{
+              ...usageA,
+              turnsSettled: 2,
+              modelTarget: {
+                ...usageA.modelTarget!,
+                modelId: 'claude-sonnet-4-6',
+                displayName: 'Claude Sonnet 4.6',
+              },
+            }}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(apiMocks.getModelContextLimit).toHaveBeenCalledTimes(3);
+    expect(apiMocks.getClaudeSessionRoute).toHaveBeenCalledTimes(3);
+
+    act(() => {
+      observeThreadUsageRuntimeEvent({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'maker:claude-session-route-changed',
+          payload: { sessionId: 'sess-shared', route: 'gateway' },
+        },
+      });
+    });
+    resolveSlowRoute('subscription');
+    await flushAsync();
+    expect(container.textContent).not.toContain('Subscription');
+
+    apiMocks.getModelContextLimit.mockResolvedValueOnce({ limit: 150_000, compactionPct: 80 });
+    apiMocks.getClaudeSessionRoute.mockResolvedValueOnce('gateway');
+    act(() => {
+      resetThreadUsageCache();
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={{ ...usageA, accountScope: 'cn:user-2' }}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(apiMocks.getModelContextLimit).toHaveBeenCalledTimes(4);
+    expect(apiMocks.getClaudeSessionRoute).toHaveBeenCalledTimes(4);
+    expect(container.textContent).toContain('Gateway');
+  });
+
+  it('does not poison context-limit cache on error and fences pre-disconnect route errors from unsupported backoff', async () => {
+    apiMocks.getModelContextLimit
+      .mockRejectedValueOnce(new Error('transient timeout'))
+      .mockResolvedValueOnce({ limit: 200_000, compactionPct: 90 });
+
+    let rejectPreDisconnectRoute!: (err: Error) => void;
+    apiMocks.getClaudeSessionRoute
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectPreDisconnectRoute = reject;
+          }),
+      )
+      .mockResolvedValueOnce('gateway');
+
+    const usage = makeBaseUsage({
+      accountScope: 'cn:user-err',
+      threadId: 'dev-2::sess-err',
+      executorId: 'dev-2',
+      sessionUsage: {
+        contextTokens: 100_000,
+        contextWindow: 200_000,
+        totalTokenUsage: 100_000,
+        totalMoney: null,
+        totalCostUsd: 0,
+        compacting: false,
+      },
+    });
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={usage}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(apiMocks.getModelContextLimit).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getClaudeSessionRoute).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      observeThreadUsageRuntimeEvent({ type: 'status', data: { status: 'offline' } });
+    });
+    rejectPreDisconnectRoute(
+      Object.assign(new Error('[CHANNEL_NOT_ALLOWED]'), { code: 'CHANNEL_NOT_ALLOWED' }),
+    );
+    await flushAsync();
+
+    act(() => {
+      observeThreadUsageRuntimeEvent({ type: 'status', data: { status: 'online' } });
+    });
+    await flushAsync();
+    expect(apiMocks.getModelContextLimit).toHaveBeenCalledTimes(2);
+    expect(apiMocks.getClaudeSessionRoute).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('Gateway');
+  });
+
+  it('preserves route RPC errors through the real endpoint boundary without caching them as null', async () => {
+    const invoke = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce('gateway')
+      .mockRejectedValueOnce(
+        Object.assign(new Error('[CHANNEL_NOT_ALLOWED]'), { code: 'CHANNEL_NOT_ALLOWED' }),
+      )
+      .mockResolvedValueOnce(null);
+
+    const timeouts: EndpointTimeoutTable = {
+      runnerInvoke: 10_000,
+      listSchedules: 10_000,
+      discoverSso: 10_000,
+      orcaWorkerArchiveRpc: 10_000,
+      orcaWorkerArchiveInvoke: 10_000,
+      remoteDesktopRpc: 10_000,
+      mcpAppsOpenRpc: 10_000,
+      pluginOauthRpc: 10_000,
+    };
+    const realEndpoint = createEndpointInvoker(
+      'getClaudeSessionRoute',
+      HOST_ENDPOINTS.getClaudeSessionRoute,
+      timeouts,
+    );
+    const host = {
+      controller: {
+        ensureLink: vi.fn(async () => undefined),
+        invoke,
+        discardUploadedAttachment: vi.fn(async () => undefined),
+        loadRemoteDesktopIce: vi.fn(async () => ({ iceServers: [] })),
+      },
+      runOrProxy: <T,>(_method: string, _args: readonly unknown[], localFn: () => Promise<T>) =>
+        localFn(),
+    } as unknown as EndpointHost;
+
+    const callRealRoute = (threadId: string) =>
+      realEndpoint(host, threadId) as Promise<'gateway' | 'subscription' | null>;
+
+    const key1 = buildClaudeSessionRouteCacheKey({
+      accountScope: 'cn:ep',
+      executorId: 'dev-ep',
+      threadId: 'dev-ep::s-1',
+      modelSignature: 'claude-code|anthropic|claude-opus',
+    });
+
+    ensureClaudeSessionRouteLoaded({
+      key: key1,
+      executorId: 'dev-ep',
+      threadId: 'dev-ep::s-1',
+      turnsSettled: 1,
+      liveRouteSeq: 0,
+      fetch: () => callRealRoute('dev-ep::s-1'),
+    });
+    await flushAsync();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(peekCachedClaudeSessionRoute(key1)).toBeNull();
+
+    ensureClaudeSessionRouteLoaded({
+      key: key1,
+      executorId: 'dev-ep',
+      threadId: 'dev-ep::s-1',
+      turnsSettled: 1,
+      liveRouteSeq: 0,
+      fetch: () => callRealRoute('dev-ep::s-1'),
+    });
+    await flushAsync();
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(peekCachedClaudeSessionRoute(key1)?.route).toBe('gateway');
+
+    const keyUnsupported = buildClaudeSessionRouteCacheKey({
+      accountScope: 'cn:ep',
+      executorId: 'dev-old',
+      threadId: 'dev-old::s-2',
+      modelSignature: 'claude-code|anthropic|claude-opus',
+    });
+    ensureClaudeSessionRouteLoaded({
+      key: keyUnsupported,
+      executorId: 'dev-old',
+      threadId: 'dev-old::s-2',
+      turnsSettled: 1,
+      liveRouteSeq: 0,
+      fetch: () => callRealRoute('dev-old::s-2'),
+    });
+    await flushAsync();
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(peekCachedClaudeSessionRoute(keyUnsupported)).toBeNull();
+
+    ensureClaudeSessionRouteLoaded({
+      key: keyUnsupported,
+      executorId: 'dev-old',
+      threadId: 'dev-old::s-2',
+      turnsSettled: 1,
+      liveRouteSeq: 0,
+      fetch: () => callRealRoute('dev-old::s-2'),
+    });
+    await flushAsync();
+    expect(invoke).toHaveBeenCalledTimes(3);
+
+    observeThreadUsageRuntimeEvent({ type: 'link-accept', data: { deviceId: 'dev-old' } });
+    ensureClaudeSessionRouteLoaded({
+      key: keyUnsupported,
+      executorId: 'dev-old',
+      threadId: 'dev-old::s-2',
+      turnsSettled: 1,
+      liveRouteSeq: 0,
+      fetch: () => callRealRoute('dev-old::s-2'),
+    });
+    await flushAsync();
+    expect(invoke).toHaveBeenCalledTimes(4);
+    expect(peekCachedClaudeSessionRoute(keyUnsupported)?.route).toBeNull();
+    expect(peekCachedClaudeSessionRoute(keyUnsupported)?.turnsSettled).toBe(1);
+
+    ensureClaudeSessionRouteLoaded({
+      key: keyUnsupported,
+      executorId: 'dev-old',
+      threadId: 'dev-old::s-2',
+      turnsSettled: 1,
+      liveRouteSeq: 0,
+      fetch: () => callRealRoute('dev-old::s-2'),
+    });
+    await flushAsync();
+    expect(invoke).toHaveBeenCalledTimes(4);
+
+    invoke.mockResolvedValueOnce('subscription');
+    markClaudeSessionRouteStaleForThread('dev-old::s-2');
+    expect(peekCachedClaudeSessionRoute(keyUnsupported)?.stale).toBe(true);
+    ensureClaudeSessionRouteLoaded({
+      key: keyUnsupported,
+      executorId: 'dev-old',
+      threadId: 'dev-old::s-2',
+      turnsSettled: 1,
+      liveRouteSeq: 0,
+      fetch: () => callRealRoute('dev-old::s-2'),
+    });
+    await flushAsync();
+    expect(invoke).toHaveBeenCalledTimes(5);
+    expect(peekCachedClaudeSessionRoute(keyUnsupported)?.route).toBe('subscription');
+    expect(peekCachedClaudeSessionRoute(keyUnsupported)?.stale).toBe(false);
+  });
+
+  it('supersedes conflicting in-flight model context-limit requests when returning to a fresh cached refreshKey', async () => {
+    const key = buildModelContextLimitCacheKey({
+      accountScope: 'cn:sup',
+      executorId: 'dev-sup',
+      threadId: 'dev-sup::sess-sup',
+      sessionId: 'sess-sup',
+      harness: 'codex',
+      providerId: 'codex',
+      modelId: 'gpt-5',
+    });
+    const listener = vi.fn();
+    const unsub = subscribeModelContextLimitKey(key, listener);
+
+    ensureModelContextLimitLoaded({
+      key,
+      executorId: 'dev-sup',
+      refreshKey: 'turn-A',
+      fetch: async () => ({ limit: 200_000, compactionPct: 90 }),
+    });
+    await flushAsync();
+    expect(peekCachedModelContextLimit(key)?.limit).toBe(200_000);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    let resolveB!: (value: { limit: number; compactionPct: number }) => void;
+    ensureModelContextLimitLoaded({
+      key,
+      executorId: 'dev-sup',
+      refreshKey: 'turn-B',
+      fetch: () =>
+        new Promise((resolve) => {
+          resolveB = resolve;
+        }),
+    });
+
+    ensureModelContextLimitLoaded({
+      key,
+      executorId: 'dev-sup',
+      refreshKey: 'turn-A',
+      fetch: async () => ({ limit: 999_999, compactionPct: 50 }),
+    });
+
+    resolveB({ limit: 400_000, compactionPct: 75 });
+    await flushAsync();
+
+    expect(peekCachedModelContextLimit(key)?.limit).toBe(200_000);
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsub();
   });
 });

@@ -97,6 +97,7 @@ import { REGION_PUBLIC_ENDPOINTS } from '../regionEndpoints';
 import { compareThreadsByRecency } from '../threadFilters';
 import { makeThreadKey } from '../threadKey';
 import { getPrPushSeq } from '../threadPrStatusCache';
+import { isCompatibleCachedMediaMime } from '../videoCompat';
 import type {
   AuthState,
   BuddyProfile,
@@ -2807,7 +2808,9 @@ function createDemoController(
     discardUploadedAttachment: async () => undefined,
     fetchRemoteMedia: async (_deviceId, url, opts) => {
       const localHit = sentMediaPreviewCache.lookup(url, opts?.sha256);
-      if (localHit) return { url: localHit.url, mimeType: localHit.mimeType, size: localHit.size };
+      if (localHit && isCompatibleCachedMediaMime(localHit.mimeType, opts?.videoCompat)) {
+        return { url: localHit.url, mimeType: localHit.mimeType, size: localHit.size };
+      }
       if (url === DEMO_CLARA_AVATAR_URL) {
         const blob = new Blob([DEMO_CLARA_AVATAR_SVG], { type: 'image/svg+xml' });
         const objectUrl = URL.createObjectURL(blob);
@@ -2827,9 +2830,13 @@ function createDemoController(
       }
       const binary = demoFileBinary(url);
       if (binary !== null) {
-        const blob = new Blob([binary.bytes as BlobPart], { type: binary.mimeType });
+        const effectiveMimeType =
+          opts?.videoCompat === 'mp4' && binary.mimeType.toLowerCase().startsWith('video/webm')
+            ? 'video/mp4'
+            : binary.mimeType;
+        const blob = new Blob([binary.bytes as BlobPart], { type: effectiveMimeType });
         const objectUrl = URL.createObjectURL(blob);
-        return { url: objectUrl, mimeType: blob.type, size: blob.size, revoke: () => URL.revokeObjectURL(objectUrl) };
+        return { url: objectUrl, mimeType: blob.type || effectiveMimeType, size: blob.size, revoke: () => URL.revokeObjectURL(objectUrl) };
       }
       const text = demoFileText(url);
       if (text !== null) {

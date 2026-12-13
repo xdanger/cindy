@@ -11,6 +11,7 @@ import { applyBrowserDownloadSizeCap } from '../desktopMedia';
 import { useI18n } from '../i18n';
 import { loadKatex } from '../katexLoader';
 import { useMermaidSvg } from '../mermaidDiagram';
+import { resolveBrowserVideoCompat } from '../videoCompat';
 import { DesktopFileDownloadButton, DesktopVideoPreview, isManagedVideoUrl } from './DesktopMediaViews';
 import { MermaidLightbox } from './MermaidLightbox';
 import { Spinner } from './Spinner';
@@ -205,8 +206,13 @@ function RichClickToPlayMedia({
     const controller = new AbortController();
     abort.current = controller;
     setState({ status: 'loading' });
+    const videoCompat = kind === 'video' ? resolveBrowserVideoCompat(fetchUrl, fileName) : undefined;
     api
-      .fetchRemoteMedia(executorId, applyBrowserDownloadSizeCap(fetchUrl), { thumbnail: false, signal: controller.signal })
+      .fetchRemoteMedia(executorId, applyBrowserDownloadSizeCap(fetchUrl), {
+        thumbnail: false,
+        ...(videoCompat ? { videoCompat } : {}),
+        signal: controller.signal,
+      })
       .then((fetched) => {
         if (controller.signal.aborted) {
           fetched.revoke?.();

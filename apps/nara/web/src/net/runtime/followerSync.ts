@@ -24,7 +24,12 @@ import { draftCloudSocket } from '../../draftCloudSocket';
 import { applyTurnCostPatchToMessages } from '../../transcriptModel';
 import { unwrapMessages } from '../../messageOrder';
 import { replaceWithSettledRow, type PendingThreadCreation } from '../../pendingThreadCreation';
-import { resetSlashCommandCache } from '../../slashCommands';
+import {
+  evictSlashCommandCacheForDevice,
+  notifySlashCommandReconnect,
+  resetSlashCommandCache,
+} from '../../slashCommands';
+import { observeThreadUsageRuntimeEvent, resetThreadUsageCache } from '../../threadUsageCache';
 import type { AppStateResponse, RunnerDevice } from '../../types';
 
 export async function syncFromLeader(runtime: BrowserRuntimeContext, reason: string, expectedLeaderTabId?: string | null): Promise<AppStateResponse | null> {
@@ -197,6 +202,7 @@ export async function syncFromLeader(runtime: BrowserRuntimeContext, reason: str
         runtime.latestRemoteIssue = null;
         runtime.latestRemoteController = null;
         resetSlashCommandCache();
+        resetThreadUsageCache();
         switchedScope = prevScope !== null;
         runtime.scopeGeneration += 1;
         runtime.activeScope = null;
@@ -678,6 +684,7 @@ export function handleRemoteHubEvent(
         runtime.latestRemoteIssue = null;
         runtime.latestRemoteController = null;
         resetSlashCommandCache();
+        resetThreadUsageCache();
         void runtime.activateScope(nextScope);
       }
     } else {
@@ -691,6 +698,7 @@ export function handleRemoteHubEvent(
       runtime.latestRemoteIssue = null;
       runtime.latestRemoteController = null;
       resetSlashCommandCache();
+      resetThreadUsageCache();
       runtime.authInvalidationGen += 1;
       runtime.auth.syncRegionFromStorage(
         ev.data.region,
@@ -730,6 +738,11 @@ export function handleRemoteHubEvent(
   } else if (ev.type === 'status') {
     if (ev.data && typeof ev.data === 'object') {
       const nextController = ev.data as AppStateResponse['controller'];
+      if (nextController.status !== 'online') {
+        resetSlashCommandCache();
+      } else {
+        notifySlashCommandReconnect();
+      }
       runtime.remoteControllerSeq += 1;
       runtime.latestRemoteController = {
         seq: runtime.remoteControllerSeq,
@@ -784,9 +797,23 @@ export function handleRemoteHubEvent(
       deviceId?: string;
       online?: boolean;
       remoteControlEnabled?: boolean;
+      becameConnectable?: boolean;
+      appVersion?: string;
       busy?: boolean;
     };
     if (snap.deviceId) {
+      const prevRunner = runtime.cachedRunners.find((r) => r.deviceId === snap.deviceId);
+      const prevVersion = prevRunner?.appVersion?.trim() || null;
+      const nextVersion = typeof snap.appVersion === 'string' && snap.appVersion.trim() ? snap.appVersion.trim() : null;
+      const connectable = Boolean(snap.online && snap.remoteControlEnabled);
+      const versionChanged =
+        prevVersion !== null && nextVersion !== null && prevVersion !== nextVersion;
+      if (!connectable || snap.becameConnectable || versionChanged) {
+        evictSlashCommandCacheForDevice(snap.deviceId, {
+          bumpGeneration: !connectable || versionChanged,
+          shouldRefetch: Boolean(connectable && (snap.becameConnectable || versionChanged)),
+        });
+      }
       const seq = ++runtime.cachedRunnersVersion;
       if (runtime.activeFullSyncCount > 0) {
         const leaderPatches = runtime.getPendingRunnerPatchesForLeader(eventLeaderTabId);
@@ -813,6 +840,7 @@ export function handleRemoteHubEvent(
                   ? snap.remoteControlEnabled
                   : r.remoteControlEnabled,
               busy: typeof snap.busy === 'boolean' ? snap.busy : r.busy,
+              ...(nextVersion ? { appVersion: nextVersion } : {}),
               rttMs: snap.online ? r.rttMs : null,
             }
           : r,
@@ -821,6 +849,10 @@ export function handleRemoteHubEvent(
   } else if (ev.type === 'link-closed' && ev.data && typeof ev.data === 'object') {
     const closedDeviceId = (ev.data as { deviceId?: unknown }).deviceId;
     if (typeof closedDeviceId === 'string' && closedDeviceId) {
+      evictSlashCommandCacheForDevice(closedDeviceId, {
+        bumpGeneration: true,
+        shouldRefetch: false,
+      });
       const seq = ++runtime.cachedRunnersVersion;
       if (runtime.activeFullSyncCount > 0) {
         const leaderPatches = runtime.getPendingRunnerPatchesForLeader(eventLeaderTabId);
@@ -831,6 +863,14 @@ export function handleRemoteHubEvent(
         r.deviceId === closedDeviceId ? { ...r, linked: false, rttMs: null } : r,
       );
     }
+  } else if (ev.type === 'link-accept' && ev.data && typeof ev.data === 'object') {
+    const acceptedDeviceId = (ev.data as { deviceId?: unknown }).deviceId;
+    if (typeof acceptedDeviceId === 'string' && acceptedDeviceId) {
+      evictSlashCommandCacheForDevice(acceptedDeviceId, {
+        bumpGeneration: false,
+        shouldRefetch: true,
+      });
+    }
   } else if (ev.type === 'devices' && ev.data && typeof ev.data === 'object') {
     const snap = ev.data as {
       runners?: RunnerDevice[];
@@ -838,6 +878,21 @@ export function handleRemoteHubEvent(
       directoryComplete?: boolean;
     };
     if (Array.isArray(snap.runners) && (snap.directoryConfirmed !== false || snap.runners.length > 0)) {
+      const prevVersions = new Map<string, string>();
+      for (const prev of runtime.cachedRunners) {
+        const ver = prev.appVersion?.trim();
+        if (prev.deviceId && ver) prevVersions.set(prev.deviceId, ver);
+      }
+      for (const incoming of snap.runners) {
+        const nextVer = incoming.appVersion?.trim();
+        const prevVer = incoming.deviceId ? prevVersions.get(incoming.deviceId) : undefined;
+        if (incoming.deviceId && prevVer && nextVer && prevVer !== nextVer) {
+          evictSlashCommandCacheForDevice(incoming.deviceId, {
+            bumpGeneration: true,
+            shouldRefetch: Boolean(incoming.online && incoming.remoteControlEnabled),
+          });
+        }
+      }
       const isCompleteDirectory =
         snap.directoryConfirmed !== false && snap.directoryComplete !== false;
       if (isCompleteDirectory) {
@@ -1063,9 +1118,13 @@ export function handleRemoteHubEvent(
     ev.type === 'status' ||
     ev.type === 'runner-removed'
   ) {
+    observeThreadUsageRuntimeEvent(ev);
     observePrReadRuntimeEvent(ev);
     runWhileSuppressingPrReadEvent(ev, () => runtime.emitLocal(ev));
     return;
+  }
+  if (ev.type === 'remote-push') {
+    observeThreadUsageRuntimeEvent(ev);
   }
   runtime.emitLocal(ev);
 }

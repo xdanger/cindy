@@ -549,4 +549,67 @@ describe('SessionResourceCards', () => {
     expect(container.querySelector('[data-testid="blocked"]')?.textContent).toBe('no');
     expect(container.textContent).toContain('Ready to inspect.');
   });
+
+  it('does not abort, block, or re-fetch manifest/cards when running toggles while still updating on push and session switch', async () => {
+    vi.useFakeTimers();
+    const container = mount(<Harness running={false} />);
+    await flushMicrotasks();
+
+    expect(container.textContent).toContain('Preview workspace');
+    expect(container.querySelector('[data-testid="blocked"]')?.textContent).toBe('no');
+    expect(mocks.remoteResourceManifest).toHaveBeenCalledTimes(1);
+    expect(mocks.remoteResourceGet).toHaveBeenCalledTimes(1);
+
+    act(() => activeRoot!.render(<Harness running={true} />));
+    await flushMicrotasks();
+    expect(container.querySelector('[data-testid="blocked"]')?.textContent).toBe('no');
+    expect(mocks.remoteResourceManifest).toHaveBeenCalledTimes(1);
+    expect(mocks.remoteResourceGet).toHaveBeenCalledTimes(1);
+
+    act(() => activeRoot!.render(<Harness running={false} />));
+    await flushMicrotasks();
+    expect(container.querySelector('[data-testid="blocked"]')?.textContent).toBe('no');
+    expect(mocks.remoteResourceManifest).toHaveBeenCalledTimes(1);
+    expect(mocks.remoteResourceGet).toHaveBeenCalledTimes(1);
+
+    mocks.remoteResourceGet.mockResolvedValueOnce(
+      makeResource({
+        revision: 'rev-live',
+        display: { title: 'Live updated', status: { label: 'Ready', tone: 'positive' } },
+      }),
+    );
+    act(() => {
+      mocks.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+          payload: {
+            collectionId: 'make-col',
+            resourceRefs: [{ collectionId: 'make-col', kind: 'make-session', id: 'sess-1' }],
+          },
+        },
+      });
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain('Live updated');
+    expect(mocks.remoteResourceManifest).toHaveBeenCalledTimes(1);
+    expect(mocks.remoteResourceGet).toHaveBeenCalledTimes(2);
+
+    mocks.remoteResourceGet.mockResolvedValueOnce(
+      makeResource({
+        ref: { collectionId: 'make-col', kind: 'make-session', id: 'sess-next' },
+        display: { title: 'Next session card', status: { label: 'Ready', tone: 'positive' } },
+      }),
+    );
+    act(() => activeRoot!.render(<Harness sessionId="sess-next" running={false} />));
+    await flushMicrotasks();
+    expect(container.textContent).toContain('Next session card');
+    expect(mocks.remoteResourceManifest).toHaveBeenCalledTimes(2);
+    expect(mocks.remoteResourceGet).toHaveBeenCalledTimes(3);
+  });
 });

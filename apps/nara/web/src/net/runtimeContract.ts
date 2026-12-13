@@ -1,5 +1,6 @@
 import type { AuthRegion } from '@cindy/auth-client';
 import type {
+  FilePeerVideoCompat,
   RemoteDesktopRequest,
   RemoteResourceRef,
   SharedTaskHostCommand,
@@ -223,6 +224,7 @@ export interface RemoteMediaRpcOptions {
   cacheVersion?: string;
   maxBytes?: number;
   requireBoundedPreflight?: boolean;
+  videoCompat?: FilePeerVideoCompat;
 }
 
 export interface RemoteMediaFetchOptions extends RemoteMediaRpcOptions {

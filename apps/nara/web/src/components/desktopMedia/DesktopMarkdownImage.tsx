@@ -19,6 +19,10 @@ import {
 import { useI18n } from '../../i18n';
 import { Spinner } from '../Spinner';
 import type { LightboxImageTarget } from './helpers';
+import {
+  isPermanentRemoteMediaError,
+  useRemoteMediaAutoRetry,
+} from './useRemoteMediaAutoRetry';
 
 const DIRECT_IMAGE_URL_RE = /^(?:data:image\/|blob:|https?:\/\/|\/\/[^/\\])/i;
 
@@ -68,8 +72,10 @@ export function useRemoteDesktopImage(opts: {
   const decodeFailedKeyRef = useRef<string | null>(null);
   const autoRetriedKeyRef = useRef<string | null>(null);
   const leaseRef = useRef<{ key: string; release: () => void } | null>(null);
+  const wasOfflineRef = useRef(!executorOnline);
   const [isRevocable, setIsRevocable] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [retryableError, setRetryableError] = useState(false);
 
   const releaseActiveLease = useCallback(() => {
     const active = leaseRef.current;
@@ -119,6 +125,7 @@ export function useRemoteDesktopImage(opts: {
       setResolved({ url: null, source: null });
       setIsRevocable(false);
       setFailed(false);
+      setRetryableError(false);
       return;
     }
     if (!fetchUrl || !cacheKey) {
@@ -129,6 +136,7 @@ export function useRemoteDesktopImage(opts: {
       setResolved({ url: null, source: null });
       setIsRevocable(false);
       setFailed(true);
+      setRetryableError(false);
       return;
     }
     if (leaseRef.current && leaseRef.current.key !== cacheKey) {
@@ -139,10 +147,12 @@ export function useRemoteDesktopImage(opts: {
       setResolved({ url: null, source: null });
       setIsRevocable(false);
       setFailed(false);
+      setRetryableError(false);
     }
     if (decodeFailedKeyRef.current !== null && decodeFailedKeyRef.current !== cacheKey) {
       decodeFailedKeyRef.current = null;
       setFailed(false);
+      setRetryableError(false);
     }
     if (autoRetriedKeyRef.current !== null && autoRetriedKeyRef.current !== cacheKey) {
       autoRetriedKeyRef.current = null;
@@ -205,6 +215,7 @@ export function useRemoteDesktopImage(opts: {
     }
     if (!isFetchableDesktopMediaUrl(fetchUrl)) {
       setFailed(true);
+      setRetryableError(false);
       return;
     }
     if (!visible || !inView) {
@@ -212,12 +223,14 @@ export function useRemoteDesktopImage(opts: {
     }
     if (!executorOnline) {
       setFailed(false);
+      setRetryableError(false);
       return;
     }
 
     const controller = new AbortController();
     let active = true;
     setFailed(false);
+    setRetryableError(false);
 
     void api
       .fetchRemoteMedia(executorId, fetchUrl, {
@@ -241,10 +254,12 @@ export function useRemoteDesktopImage(opts: {
         resolvedForKeyRef.current = cacheKey;
         setResolved({ url: res.url, source: 'remote' });
         setFailed(false);
+        setRetryableError(false);
       })
-      .catch(() => {
+      .catch((error) => {
         if (active && !controller.signal.aborted) {
           setFailed(true);
+          setRetryableError(!isPermanentRemoteMediaError(error));
         }
       });
 
@@ -254,28 +269,71 @@ export function useRemoteDesktopImage(opts: {
     };
   }, [enabled, executorId, executorOnline, visible, inView, fetchUrl, cacheKey, sha256, cacheVersion, retryNonce, releaseActiveLease]);
 
-  const retry = useCallback(() => {
+  const triggerRetry = useCallback(() => {
     releaseActiveLease();
     if (cacheKey) {
       evictCachedRemoteMedia(cacheKey);
     }
     resolvedForKeyRef.current = null;
     decodeFailedKeyRef.current = null;
-    autoRetriedKeyRef.current = null;
     setResolved({ url: null, source: null });
     setIsRevocable(false);
     setFailed(false);
+    setRetryableError(false);
     setRetryNonce((n) => n + 1);
   }, [cacheKey, releaseActiveLease]);
 
+  const canAutoRetry = Boolean(
+    enabled &&
+      fetchUrl &&
+      cacheKey &&
+      isFetchableDesktopMediaUrl(fetchUrl) &&
+      !DIRECT_IMAGE_URL_RE.test(fetchUrl) &&
+      executorOnline &&
+      visible &&
+      inView,
+  );
+  const { resetRetryCount } = useRemoteMediaAutoRetry({
+    targetKey: cacheKey,
+    canRetry: canAutoRetry,
+    errored: failed,
+    retryableError,
+    onRetry: triggerRetry,
+  });
+
+  useEffect(() => {
+    const wasOffline = wasOfflineRef.current;
+    wasOfflineRef.current = !executorOnline;
+    if (wasOffline && executorOnline) {
+      resetRetryCount();
+    }
+  }, [executorOnline, resetRetryCount]);
+
+  const markLoaded = useCallback(() => {
+    autoRetriedKeyRef.current = null;
+    resetRetryCount();
+  }, [resetRetryCount]);
+
+  const retry = useCallback(() => {
+    autoRetriedKeyRef.current = null;
+    resetRetryCount();
+    triggerRetry();
+  }, [resetRetryCount, triggerRetry]);
+
   const markFailed = useCallback(() => {
     setFailed(true);
-    if (!cacheKey) return;
+    if (!cacheKey) {
+      setRetryableError(false);
+      return;
+    }
     const isRemoteDesktopMedia =
       Boolean(fetchUrl) &&
       isFetchableDesktopMediaUrl(fetchUrl!) &&
       !DIRECT_IMAGE_URL_RE.test(fetchUrl!);
-    if (!isRemoteDesktopMedia) return;
+    if (!isRemoteDesktopMedia) {
+      setRetryableError(false);
+      return;
+    }
 
     const isExpiredPresignedUrl =
       resolved.source === 'remote' &&
@@ -295,15 +353,30 @@ export function useRemoteDesktopImage(opts: {
         resolvedForKeyRef.current = null;
       }
       setResolved({ url: null, source: null });
+      setRetryableError(false);
       setRetryNonce((n) => n + 1);
       return;
     }
 
+    if (isExpiredPresignedUrl) {
+      releaseActiveLease();
+      if (peekCachedRemoteMedia(cacheKey)?.url === resolved.url) {
+        evictCachedRemoteMedia(cacheKey);
+      }
+      if (resolvedForKeyRef.current === cacheKey) {
+        resolvedForKeyRef.current = null;
+      }
+      setResolved({ url: null, source: null });
+      setRetryableError(true);
+      return;
+    }
+
     decodeFailedKeyRef.current = cacheKey;
+    setRetryableError(false);
     releaseActiveLease();
   }, [cacheKey, fetchUrl, releaseActiveLease, resolved, sha256]);
 
-  return { resolvedUrl, failed, retry, markFailed };
+  return { resolvedUrl, failed, retry, markFailed, markLoaded };
 }
 
 export function DesktopMarkdownImage({
@@ -374,18 +447,7 @@ export function DesktopMarkdownImage({
     },
     [effectivePreviewUrl],
   );
-  const handleImageLoad = useCallback(
-    (event: SyntheticEvent<HTMLImageElement>) => {
-      measureImgBox(event.currentTarget);
-    },
-    [measureImgBox],
-  );
-  const activeFootprint =
-    measuredFootprint && effectivePreviewUrl && measuredFootprint.key === effectivePreviewUrl
-      ? measuredFootprint
-      : null;
-
-  const { resolvedUrl, failed, retry, markFailed } = useRemoteDesktopImage({
+  const { resolvedUrl, failed, retry, markFailed, markLoaded } = useRemoteDesktopImage({
     fetchUrl: effectivePreviewUrl,
     executorId: executorId ?? '',
     executorOnline: executorOnline ?? true,
@@ -394,6 +456,18 @@ export function DesktopMarkdownImage({
     cacheVersion,
     hostRef,
   });
+
+  const handleImageLoad = useCallback(
+    (event: SyntheticEvent<HTMLImageElement>) => {
+      markLoaded();
+      measureImgBox(event.currentTarget);
+    },
+    [markLoaded, measureImgBox],
+  );
+  const activeFootprint =
+    measuredFootprint && effectivePreviewUrl && measuredFootprint.key === effectivePreviewUrl
+      ? measuredFootprint
+      : null;
 
   useEffect(() => {
     const img = imgRef.current;

@@ -1,6 +1,7 @@
-import { FILE_PEER_PREVIEW_DEFAULT_WIDTH } from '@cindy/device-link';
+import { FILE_PEER_PREVIEW_DEFAULT_WIDTH, parseFilePeerVideoCompat } from '@cindy/device-link';
 import { isAgentNetMediaReference, parseAgentNetMediaKey } from '@cindy/agent-net-protocol';
 import { isFetchableDesktopMediaUrl } from '../../attachments';
+import { isCompatibleCachedMediaMime } from '../../videoCompat';
 import {
   MAX_BROWSER_IN_MEMORY_MEDIA_BYTES,
   buildRemoteThumbCacheKey,
@@ -51,8 +52,17 @@ function toCachedMediaResult(acquired: {
 
 function isFilePeerTransportStallError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
-  const code = (error as { code?: unknown }).code;
-  return code === 'INVOKE_TIMEOUT' || code === 'BACKPRESSURE';
+  const err = error as { code?: unknown; message?: unknown };
+  const code = err.code;
+  const msg = typeof err.message === 'string' ? err.message : '';
+  return (
+    code === 'INVOKE_TIMEOUT' ||
+    code === 'BACKPRESSURE' ||
+    code === 'FILE_PEER_SLOW' ||
+    code === 'FILE_PEER_STALLED' ||
+    msg.includes('FILE_PEER_SLOW') ||
+    msg.includes('FILE_PEER_STALLED')
+  );
 }
 
 function isFilePeerRecoverableError(error: unknown): boolean {
@@ -83,8 +93,9 @@ export async function fetchControllerRemoteMedia(
   url: string,
   opts?: RemoteMediaFetchOptions,
 ): Promise<RemoteMediaResult> {
+  const videoCompat = parseFilePeerVideoCompat(opts?.videoCompat);
   const localHit = sentMediaPreviewCache.lookup(url, opts?.sha256);
-  if (localHit) {
+  if (localHit && isCompatibleCachedMediaMime(localHit.mimeType, videoCompat)) {
     return { url: localHit.url, mimeType: localHit.mimeType, size: localHit.size };
   }
   if (!isFetchableDesktopMediaUrl(url)) {
@@ -102,7 +113,7 @@ export async function fetchControllerRemoteMedia(
       ? Math.min(explicitMaxBytes, MAX_BROWSER_IN_MEMORY_MEDIA_BYTES)
       : MAX_BROWSER_IN_MEMORY_MEDIA_BYTES;
   const baseThumbCacheKey = useThumbnail
-    ? buildRemoteThumbCacheKey(deviceId, url, opts?.cacheVersion, opts?.sha256)
+    ? buildRemoteThumbCacheKey(deviceId, url, opts?.cacheVersion, opts?.sha256, videoCompat)
     : null;
   if (baseThumbCacheKey) {
     const cachedThumb = remoteMediaCache.acquire(baseThumbCacheKey);
@@ -173,6 +184,7 @@ export async function fetchControllerRemoteMedia(
         url,
         ...(includeThumbnail ? { thumbnail: true } : {}),
         ...(skipCache ? { skipCache: true } : {}),
+        ...(videoCompat ? { videoCompat } : {}),
       },
       signal,
       carrierGuards.assertEncryptedUploadCarrierSafe,
@@ -239,6 +251,7 @@ export async function fetchControllerRemoteMedia(
         url,
         prepareOnly: true,
         ...(includeThumbnail ? { thumbnail: true } : {}),
+        ...(videoCompat ? { videoCompat } : {}),
       },
       signal,
       carrierGuards.assertMediaCarrierSafe,
@@ -281,6 +294,7 @@ export async function fetchControllerRemoteMedia(
               previewFilePeer
                 ? { maxWidth: FILE_PEER_PREVIEW_DEFAULT_WIDTH, format: 'webp' }
                 : undefined,
+              videoCompat,
             );
           } catch (error) {
             const uploadBlockedByOriginalSize =
