@@ -1,6 +1,9 @@
 import { isAntigravityEngine, pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import type { ProviderView, UnifiedModelEntry } from '@cindy/model-providers';
-import { orderEffortsForDisplay } from '@cindy/model-providers/effort-resolution';
+import {
+  defaultEffortForCapabilities,
+  orderEffortsForDisplay,
+} from '@cindy/model-providers/effort-resolution';
 import {
   getHarnessLabel,
   inferModelIconKind,
@@ -66,7 +69,8 @@ export function resolveDefaultEffort(
   preferredEffort: string | null | undefined,
   efforts: readonly string[],
 ): string {
-  return preferredEffort && efforts.includes(preferredEffort) ? preferredEffort : (efforts[0] ?? '');
+  if (preferredEffort && efforts.includes(preferredEffort)) return preferredEffort;
+  return defaultEffortForCapabilities(efforts) ?? '';
 }
 
 function isPiContextWindowUnverified(

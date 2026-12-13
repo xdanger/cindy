@@ -126,6 +126,11 @@ import {
   type ThreadViewProps,
 } from './thread/types';
 import { useMessageDeepLink } from './thread/useMessageDeepLink';
+import {
+  beginScopedSendDispatch,
+  endScopedSendDispatch,
+  isScopedSendDispatchInFlight,
+} from './thread/modelSwitchCoordinator';
 import { useQueuedItemEditor } from './thread/useQueuedItemEditor';
 import { useSafetyRefusalRecovery } from './thread/useSafetyRefusalRecovery';
 import {
@@ -544,6 +549,27 @@ export function ThreadView({
       catalogSources?: ModelPickerSources,
     ) => void;
   }>({});
+  const inFlightSendScopesByThreadRef = useRef<Map<string, string[]>>(new Map());
+  const isSendDispatchInFlight = useCallback(
+    (threadId: string) => isScopedSendDispatchInFlight(accountScopeRef.current, threadId),
+    [],
+  );
+  const beginSendDispatch = useCallback((threadId: string) => {
+    const scope = accountScopeRef.current;
+    const stack = inFlightSendScopesByThreadRef.current.get(threadId) ?? [];
+    stack.push(scope);
+    inFlightSendScopesByThreadRef.current.set(threadId, stack);
+    beginScopedSendDispatch(scope, threadId);
+  }, []);
+  const endSendDispatch = useCallback((threadId: string) => {
+    const stack = inFlightSendScopesByThreadRef.current.get(threadId);
+    const scope = stack?.pop() ?? accountScopeRef.current;
+    if (stack && stack.length === 0) {
+      inFlightSendScopesByThreadRef.current.delete(threadId);
+    }
+    endScopedSendDispatch(scope, threadId);
+  }, []);
+
   const modelQueue = useThreadModelSwitchQueue({
     accountScope,
     activeThread,
@@ -567,6 +593,7 @@ export function ThreadView({
         catalogSources,
       ),
     onSetPermissionMode,
+    isSendDispatchInFlight,
     setSendError,
     tRef,
   });
@@ -614,6 +641,8 @@ export function ThreadView({
     onRemoveQueuedInput,
     onSteerQueuedInput,
     onMutateUnsentInput,
+    beginSendDispatch,
+    endSendDispatch,
     t,
   });
 
@@ -770,6 +799,8 @@ export function ThreadView({
     resolveSendPayload: slash.resolveSendPayload,
     onSend,
     onAbort,
+    beginSendDispatch,
+    endSendDispatch,
     t,
   });
 
@@ -1293,6 +1324,8 @@ export function ThreadView({
     legacyTransportConfirmed,
     agentNetPromptDismissed,
     onSend,
+    beginSendDispatch,
+    endSendDispatch,
     onOpenFeatureTab,
     onForkMessage,
     onDeleteMessage,
@@ -1457,6 +1490,8 @@ export function ThreadView({
     optimisticModelSelection: modelQueue.optimisticModelSelection,
     hasPendingModelSwitch: modelQueue.hasPendingModelSwitch,
     onRetryInputError,
+    beginSendDispatch,
+    endSendDispatch,
     setSendError,
     tRef,
   });

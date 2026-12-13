@@ -18,7 +18,7 @@ import {
   listThreadsForBuddy,
   reconcileBuddyAttentionAfterTerminalThreadPatch,
 } from '../net/buddies';
-import { normalizeThreadModelSwitchIntent } from '../net/browserRuntime';
+import { resolveSessionPatchModelSwitchIntent } from '../net/browserRuntime';
 import { resolveWorkdirDisplayName, toProjectAliasMap } from '../net/projectNaming';
 import { isRunnerMetaInvalidation, readRemotePush } from '../net/remoteEvents';
 import {
@@ -1112,11 +1112,9 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         if (push.kind === 'session-patched' && push.threadId && push.patch) {
           const { threadId: threadKey, patch } = push;
           session.applySessionModelFieldsToThread(threadKey, patch, { authoritative: true });
-          if ('agentSwitchIntent' in patch) {
-            session.modelSwitchIntentsByThreadRef.current.set(
-              threadKey,
-              normalizeThreadModelSwitchIntent(patch.agentSwitchIntent),
-            );
+          const intentUpdate = resolveSessionPatchModelSwitchIntent(patch);
+          if (intentUpdate.present) {
+            session.modelSwitchIntentsByThreadRef.current.set(threadKey, intentUpdate.intent);
             session.bumpThreadModelIntentRev?.(threadKey);
           }
           if (

@@ -494,6 +494,8 @@ export interface UseSafetyRefusalRecoveryParams {
     confirmedRecoveryClientId: string | null,
     expectedTailRecoveryId?: string,
   ) => Promise<void>;
+  beginSendDispatch?: (threadId: string) => void;
+  endSendDispatch?: (threadId: string) => void;
   setSendError: Dispatch<SetStateAction<string | null>>;
   tRef: MutableRefObject<(key: MessageKey) => string>;
 }
@@ -543,6 +545,8 @@ export function useSafetyRefusalRecovery({
   optimisticModelSelection,
   hasPendingModelSwitch,
   onRetryInputError,
+  beginSendDispatch,
+  endSendDispatch,
   setSendError,
   tRef,
 }: UseSafetyRefusalRecoveryParams): SafetyRefusalRecoveryState {
@@ -848,6 +852,10 @@ export function useSafetyRefusalRecovery({
 
   const onRetryInputErrorRef = useRef(onRetryInputError);
   onRetryInputErrorRef.current = onRetryInputError;
+  const beginSendDispatchRef = useRef(beginSendDispatch);
+  beginSendDispatchRef.current = beginSendDispatch;
+  const endSendDispatchRef = useRef(endSendDispatch);
+  endSendDispatchRef.current = endSendDispatch;
   const inputProjectionRef = useRef(inputProjection);
   inputProjectionRef.current = inputProjection;
 
@@ -870,6 +878,7 @@ export function useSafetyRefusalRecovery({
         next.add(targetThreadId);
         return next;
       });
+      beginSendDispatchRef.current?.(targetThreadId);
       try {
         await retryFn(confirmedRecoveryClientId, expectedTailRecoveryId);
       } catch (err) {
@@ -893,6 +902,7 @@ export function useSafetyRefusalRecovery({
             return next;
           });
         }
+        endSendDispatchRef.current?.(targetThreadId);
       }
     },
     [hasPendingModelSwitch, mountedRef, setSendError, tRef],

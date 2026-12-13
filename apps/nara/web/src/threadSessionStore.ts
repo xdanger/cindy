@@ -21,7 +21,7 @@ import {
 } from './backgroundToolWait';
 import { settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
 import {
-  normalizeThreadModelSwitchIntent,
+  resolveSessionPatchModelSwitchIntent,
   shouldAcceptInputProjection,
 } from './net/browserRuntime';
 import {
@@ -923,12 +923,12 @@ export class ThreadSessionStore {
         if (!patch) return false;
         let shouldReloadCleared = false;
         this.batch(() => {
-          if ('agentSwitchIntent' in patch) {
-            const nextIntent = normalizeThreadModelSwitchIntent(patch.agentSwitchIntent);
+          const intentUpdate = resolveSessionPatchModelSwitchIntent(patch);
+          if (intentUpdate.present) {
             if (callbacks.onModelSwitchIntent) {
-              callbacks.onModelSwitchIntent(activeId, nextIntent);
+              callbacks.onModelSwitchIntent(activeId, intentUpdate.intent);
             } else {
-              this.patch({ modelSwitchIntent: nextIntent });
+              this.patch({ modelSwitchIntent: intentUpdate.intent });
             }
           }
           if (push.hasClearedAt && push.clearedAt !== this.clearedAt) {

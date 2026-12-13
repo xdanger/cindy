@@ -396,6 +396,7 @@ const ptBR: MessageCatalog = {
   'thread.modelSwitchCurrent': 'Atual: {model}',
   'thread.modelSwitchTarget': 'Próximo: {model}',
   'thread.modelSwitchContextWindowConfirm': 'Mudar para uma janela de contexto menor exige confirmação no dispositivo host.',
+  'thread.modelSwitchSuperseded': 'A troca de modelo não foi aplicada. Mantendo a configuração atual.',
   'thread.companionModelRequired': 'Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Configurações → Provedores de modelos → Roteamento inteligente no computador principal. Depois, tente enviar a mensagem original novamente.',
   'thread.companionModelChoose': 'Selecione modelo e provedor',
   'thread.error.subLoginRequired': 'É necessário entrar na conta de assinatura.',

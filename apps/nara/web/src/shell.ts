@@ -63,6 +63,7 @@ import {
   browserRuntime,
   extractVisibleWorkdirs,
   normalizeThreadModelSwitchIntent,
+  resolveSessionPatchModelSwitchIntent,
   shouldAcceptInputProjection,
 } from './net/browserRuntime';
 import {
@@ -147,6 +148,7 @@ const runtimeModules: ShellRuntimeModuleContract = {
     browserRuntime,
     extractVisibleWorkdirs,
     normalizeThreadModelSwitchIntent,
+    resolveSessionPatchModelSwitchIntent,
     shouldAcceptInputProjection,
   },
   'net/browserMedia': {

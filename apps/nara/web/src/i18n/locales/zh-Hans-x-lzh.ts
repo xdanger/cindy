@@ -396,6 +396,7 @@ const zhHansLzh: MessageCatalog = {
   'thread.modelSwitchCurrent': '今：{model}',
   'thread.modelSwitchTarget': '次：{model}',
   'thread.modelSwitchContextWindowConfirm': '欲换至上下文窗口较小之模型，须于宿主之机确认。',
+  'thread.modelSwitchSuperseded': '此次易模型未成，仍循今设。',
   'thread.companionModelRequired': '请为此言谈择可用模型，或于主力电脑「规制 → 模型供方 → 智能路由 → 同伴之模型」设定后，重试原消息。',
   'thread.companionModelChoose': '请选择模型与供方',
   'thread.error.subLoginRequired': '请先登入订阅户籍。',

@@ -396,6 +396,7 @@ const es: MessageCatalog = {
   'thread.modelSwitchCurrent': 'Actual: {model}',
   'thread.modelSwitchTarget': 'Siguiente: {model}',
   'thread.modelSwitchContextWindowConfirm': 'Cambiar a una ventana de contexto más pequeña requiere confirmación en el dispositivo anfitrión.',
+  'thread.modelSwitchSuperseded': 'El cambio de modelo no se aplicó. Se mantiene la configuración actual.',
   'thread.companionModelRequired': 'Elige un modelo disponible para esta conversación o configura el modelo del amigo en Ajustes → Proveedores de modelos → Enrutamiento inteligente, en su ordenador principal. Después, reintenta el mensaje original.',
   'thread.companionModelChoose': 'Selecciona modelo y proveedor',
   'thread.error.subLoginRequired': 'Se requiere iniciar en la cuenta de suscripción.',

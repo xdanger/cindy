@@ -107,6 +107,8 @@ export interface UseQueuedItemEditorParams {
   onRemoveQueuedInput?: ThreadViewProps['onRemoveQueuedInput'];
   onSteerQueuedInput?: ThreadViewProps['onSteerQueuedInput'];
   onMutateUnsentInput?: ThreadViewProps['onMutateUnsentInput'];
+  beginSendDispatch?: (threadId: string) => void;
+  endSendDispatch?: (threadId: string) => void;
   t: (key: MessageKey) => string;
 }
 
@@ -137,6 +139,8 @@ export function useQueuedItemEditor({
   onRemoveQueuedInput,
   onSteerQueuedInput,
   onMutateUnsentInput,
+  beginSendDispatch,
+  endSendDispatch,
   t,
 }: UseQueuedItemEditorParams) {
   const { sending, sendingRef, applyWithdrawnPromptToDraft } = draftBridge;
@@ -144,6 +148,8 @@ export function useQueuedItemEditor({
     switchingModel,
     switchingPermission,
     inFlightModelSwitchThreadsRef,
+    queuedModelSwitchesRef,
+    hasPendingModelSwitch,
     inFlightPermissionSwitchThreadsRef,
     queuedPermissionSwitchesRef,
   } = modelQueue;
@@ -703,6 +709,8 @@ export function useQueuedItemEditor({
           switchingModel ||
           switchingPermission ||
           inFlightModelSwitchThreadsRef.current.has(targetThreadId) ||
+          queuedModelSwitchesRef.current.has(targetThreadId) ||
+          hasPendingModelSwitch?.(targetThreadId) ||
           inFlightPermissionSwitchThreadsRef.current.has(targetThreadId) ||
           queuedPermissionSwitchesRef.current.has(targetThreadId))) ||
       unsentActionsRef.current[targetThreadId]
@@ -714,6 +722,9 @@ export function useQueuedItemEditor({
     unsentActionsRef.current = { ...unsentActionsRef.current, [targetThreadId]: action };
     setUnsentActions(unsentActionsRef.current);
     setSendError(null);
+    if (mutation.action === 'retry') {
+      beginSendDispatch?.(targetThreadId);
+    }
     try {
       await onMutateUnsentInput(mutation);
     } catch (err) {
@@ -745,6 +756,9 @@ export function useQueuedItemEditor({
         delete next[targetThreadId];
         unsentActionsRef.current = next;
         if (mountedRef.current) setUnsentActions(next);
+      }
+      if (mutation.action === 'retry') {
+        endSendDispatch?.(targetThreadId);
       }
     }
   };

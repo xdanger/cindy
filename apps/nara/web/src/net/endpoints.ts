@@ -460,6 +460,25 @@ export function normalizeThreadModelSwitchIntent(raw: unknown): ThreadModelSwitc
   };
 }
 
+export function resolveSessionPatchModelSwitchIntent(
+  patch: Record<string, unknown>,
+): { present: true; intent: ThreadModelSwitchIntent | null } | { present: false } {
+  if (patch.agentSwitchIntentCanceled === true) {
+    return { present: true, intent: null };
+  }
+  if (!('agentSwitchIntent' in patch)) {
+    return { present: false };
+  }
+  if (patch.agentSwitchIntent === null) {
+    return { present: true, intent: null };
+  }
+  const normalized = normalizeThreadModelSwitchIntent(patch.agentSwitchIntent);
+  if (!normalized) {
+    return { present: false };
+  }
+  return { present: true, intent: normalized };
+}
+
 export const HOST_ENDPOINTS = {
   getProviders: proxyEndpoint<[], ProviderConfig>({
     unscoped: true,
