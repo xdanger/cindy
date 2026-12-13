@@ -417,6 +417,31 @@ describe('RemoteDesktopPane safety', () => {
       });
       expect(windowBanner()!.className).toContain('is-warn');
 
+      act(() =>
+        viewers[0]!.changed({
+          ...MULTI_DISPLAY_SNAPSHOT,
+          caps: {
+            ...MULTI_DISPLAY_SNAPSHOT.caps!,
+            displays: [
+              ...MULTI_DISPLAY_SNAPSHOT.caps!.displays,
+              { id: 'd3', name: 'Pro Display', width: 2560, height: 1440 },
+            ],
+          },
+          followWindow: false,
+          windowTarget: 'd3',
+        }),
+      );
+      expect(windowBanner()!.className).not.toContain('is-warn');
+      expect(windowBanner()!.textContent).toContain('Window on Pro Display');
+      expect(windowBanner()!.querySelector<HTMLButtonElement>('.nara-rd-window-move')).not.toBeNull();
+
+      viewers[0]!.moveWindowHere.mockResolvedValueOnce('failed');
+      await act(async () => {
+        windowBanner()!.querySelector<HTMLButtonElement>('.nara-rd-window-move')!.click();
+        await Promise.resolve();
+      });
+      expect(windowBanner()!.className).toContain('is-warn');
+
       render({ online: false });
       render({ online: true });
       act(() => viewers[1]!.changed(MULTI_DISPLAY_SNAPSHOT));

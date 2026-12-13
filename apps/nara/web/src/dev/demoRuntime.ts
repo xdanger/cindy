@@ -151,6 +151,7 @@ export type { DemoScenario };
 export type DemoNaraRuntime = NaraRuntime & {
   dispose(): void;
   emit(event: NaraRuntimeEvent): void;
+  focusDemoWindowDisplay(displayId: string): { id: string; serial: number } | null;
 };
 
 interface DemoDeviceProjects {
@@ -618,6 +619,7 @@ function createDemoController(
   isEmitting(event: unknown): boolean;
   projectsOf(deviceId: string): DemoDeviceProjects;
   buddiesForSnapshot(now: number): BuddyProfile[];
+  focusDemoWindowDisplay(displayId: string): { id: string; serial: number } | null;
   dispose(): void;
 } {
   const { runners, records, orcaWorkersByLead, logs } = seed;
@@ -673,7 +675,7 @@ function createDemoController(
     display: (typeof DEMO_DISPLAYS)[number];
     activeWindowDisplayId: string;
     windowSerial: number;
-    pendingWindowHint: { id: string; serial: number } | null;
+    pendingWindowHint: { id: string; serial: number; expiresAt: number } | null;
     inputs: number;
   } | null = null;
   let nextSeq = 1;
@@ -1269,6 +1271,28 @@ function createDemoController(
     return { directory, baseRepo: exists ? directory : null, exists };
   };
 
+  const activeWindowHint = (): { id: string; serial: number } | null => {
+    const hint = desktop?.pendingWindowHint;
+    if (!desktop || !hint) return null;
+    if (Date.now() >= hint.expiresAt || hint.id === desktop.display.id) {
+      desktop.pendingWindowHint = null;
+      return null;
+    }
+    return { id: hint.id, serial: hint.serial };
+  };
+
+  const focusDemoWindowDisplay = (displayId: string): { id: string; serial: number } | null => {
+    if (!desktop || !DEMO_DISPLAYS.some((d) => d.id === displayId)) return null;
+    desktop.activeWindowDisplayId = displayId;
+    const serial = ++desktop.windowSerial;
+    if (desktop.display.id === displayId) {
+      desktop.pendingWindowHint = null;
+      return { id: displayId, serial };
+    }
+    desktop.pendingWindowHint = { id: displayId, serial, expiresAt: Date.now() + 5000 };
+    return { id: displayId, serial };
+  };
+
   const handleRemoteDesktop = async (request: RemoteDesktopRequest): Promise<unknown> => {
     if (request.op === 'privacyScreen') await new Promise((resolve) => setTimeout(resolve, 1200));
     switch (request.op) {
@@ -1313,25 +1337,18 @@ function createDemoController(
         if (!nextDisplay) {
           throw demoError('[IPC_ERROR] DESKTOP_DISPLAY_BUSY', { code: 'IPC_ERROR' });
         }
+        const hint = activeWindowHint();
         if (
           request.serial !== undefined &&
-          (desktop.pendingWindowHint?.serial !== request.serial ||
-            desktop.pendingWindowHint.id !== request.displayId)
+          (hint?.serial !== request.serial || hint.id !== request.displayId)
         ) {
           return null;
         }
         desktop.display = nextDisplay;
         if (request.serial !== undefined) {
           desktop.activeWindowDisplayId = nextDisplay.id;
-          desktop.pendingWindowHint = null;
-        } else if (desktop.activeWindowDisplayId !== nextDisplay.id) {
-          desktop.pendingWindowHint = {
-            id: desktop.activeWindowDisplayId,
-            serial: ++desktop.windowSerial,
-          };
-        } else {
-          desktop.pendingWindowHint = null;
         }
+        desktop.pendingWindowHint = null;
         return {
           lease: desktop.lease,
           display: nextDisplay,
@@ -1347,20 +1364,25 @@ function createDemoController(
         desktop.pendingWindowHint = null;
         return { moved: true };
       }
-      case 'heartbeat':
+      case 'heartbeat': {
         if (!desktop || desktop.lease !== request.lease) {
           throw demoError('[IPC_ERROR] DESKTOP_LEASE_EXPIRED', { code: 'IPC_ERROR' });
         }
+        const hint = activeWindowHint();
         return {
           controlling: true,
-          ...(desktop.pendingWindowHint && desktop.pendingWindowHint.id !== desktop.display.id
-            ? { windowDisplay: desktop.pendingWindowHint }
-            : {}),
+          ...(hint ? { windowDisplay: hint } : {}),
         };
+      }
       case 'control':
         return { controlling: true };
       case 'input':
-        if (desktop) desktop.inputs += request.events.length;
+        if (desktop) {
+          desktop.inputs += request.events.length;
+          if (request.events.some((event) => event.kind !== 'move' && event.kind !== 'release')) {
+            desktop.pendingWindowHint = null;
+          }
+        }
         return { ok: true };
       case 'frame': {
         const activeWindowDisplay = desktop
@@ -3007,6 +3029,7 @@ function createDemoController(
       throw new Error('Demo remote media unavailable');
     },
     loadRemoteDesktopIce: async () => ({ kind: 'stun' }),
+    focusDemoWindowDisplay,
   };
 }
 
@@ -3118,6 +3141,7 @@ export function createDemoRuntime(scenario: DemoScenario): DemoNaraRuntime {
     controller.dispose();
     baseDispose();
   };
+  demo.focusDemoWindowDisplay = (displayId: string) => controller.focusDemoWindowDisplay(displayId);
   if (scenario === 'offline') {
     const schedulesCache = runtime.state.schedulesCacheByDevice;
     demo.bootstrap = async () => {

@@ -377,7 +377,7 @@ export function RemoteDesktopPane({
   useEffect(() => {
     clearMoveFailed();
     return clearMoveFailed;
-  }, [clearMoveFailed, deviceId, handoff, online, state?.displayId]);
+  }, [clearMoveFailed, deviceId, handoff, online, state?.displayId, state?.windowTarget]);
 
   const toggleFullscreen = () => {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});

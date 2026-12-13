@@ -168,6 +168,12 @@ const KEPT_VIDEO_ASPECT_TOLERANCE = 0.03;
 const KEPT_VIDEO_MIN_ASPECT_DIFF = 0.08;
 const MODIFIER_KEY_CODE = /^(Shift|Control|Alt|Meta)(Left|Right)$/;
 
+function isSignificantInput(event: DesktopInput): boolean {
+  if (event.kind === 'move' || event.kind === 'release') return false;
+  if (event.kind === 'key' && MODIFIER_KEY_CODE.test(event.code)) return false;
+  return true;
+}
+
 /**
  * The stable code of a failed request. A device reports its own refusals as an `IPC_ERROR` whose
  * message carries the code; link-level failures carry it in `code`.
@@ -253,11 +259,11 @@ export class NaraDesktopViewer {
   private heartbeatBusy: string | null = null;
   private streaming = false;
   private windowHintTimer: ReturnType<typeof setTimeout> | null = null;
-  private knownWindowDisplay: string | null = null;
+  private knownWindowHint: { hint: RemoteWindowDisplay; expiresAt: number } | null = null;
   private deferredWindowHint: { hint: RemoteWindowDisplay; expiresAt: number } | null = null;
   private lastWindowSerial = -1;
-  private pendingSwitch: { displayId: string; fromWindowHint: boolean } | null = null;
-  private switchingToDisplayId: string | null = null;
+  private pendingSwitch: { displayId: string; serial?: number; fromWindowHint: boolean } | null = null;
+  private switchingDisplay: { displayId: string; fromWindowHint: boolean } | null = null;
   private moveWindowSeq = 0;
   private keptVideoWait: { attemptId: string | undefined; cancel: () => void } | null = null;
   private verifiedDisplay: { width: number; height: number } | null = null;
@@ -345,7 +351,8 @@ export class NaraDesktopViewer {
         this.state.controlling &&
         keyboardInput !== null &&
         event.target === keyboardInput &&
-        !MODIFIER_KEY_CODE.test(event.code)
+        !MODIFIER_KEY_CODE.test(event.code) &&
+        !(event.ctrlKey && event.altKey && event.code === 'Escape')
       ) {
         this.noteLocalInput();
       }
@@ -460,11 +467,11 @@ export class NaraDesktopViewer {
     this.clearKeptVideoWait();
     this.verifiedDisplay = null;
     this.restoreKeyboardOnControl = false;
-    this.knownWindowDisplay = null;
+    this.knownWindowHint = null;
     this.deferredWindowHint = null;
     this.lastWindowSerial = -1;
     this.pendingSwitch = null;
-    this.switchingToDisplayId = null;
+    this.switchingDisplay = null;
     this.moveWindowSeq++;
     this.videoStream++;
     this.videoHidden = false;
@@ -532,7 +539,7 @@ export class NaraDesktopViewer {
       this.keptLease = null;
       this.verifiedDisplay = null;
       this.lastWindowSerial = -1;
-      this.knownWindowDisplay = null;
+      this.knownWindowHint = null;
       this.deferredWindowHint = null;
       this.clearWindowHintTimer();
       this.publish({
@@ -735,14 +742,31 @@ export class NaraDesktopViewer {
       !this.state.caps?.displays.some((display) => display.id === displayId)
     )
       return;
+    const isSameInFlightAuto =
+      this.switchingDisplay !== null &&
+      this.switchingDisplay.displayId === displayId &&
+      this.switchingDisplay.fromWindowHint;
+    if (isSameInFlightAuto) {
+      this.restoreKeyboardOnControl = false;
+      this.moveWindowSeq++;
+      if (this.state.moveWindowPending) this.publish({ moveWindowPending: false });
+      this.knownWindowHint = null;
+      this.discardDeferredWindowHint();
+      this.showWindowHint(null);
+      if (this.state.caps.windowDisplay && this.state.followWindow) {
+        this.publish({ followWindow: false });
+      }
+      this.pendingSwitch = { displayId, fromWindowHint: false };
+      return;
+    }
     const isCurrentDisplay =
-      this.switchingToDisplayId !== null
-        ? displayId === this.switchingToDisplayId
+      this.switchingDisplay !== null
+        ? displayId === this.switchingDisplay.displayId
         : displayId === this.state.displayId;
     if (isCurrentDisplay) {
       this.pendingSwitch = null;
       if (this.state.caps.windowDisplay && this.state.followWindow) {
-        this.knownWindowDisplay = null;
+        this.knownWindowHint = null;
         this.discardDeferredWindowHint();
         this.showWindowHint(null);
         this.publish({ followWindow: false });
@@ -752,7 +776,7 @@ export class NaraDesktopViewer {
     this.restoreKeyboardOnControl = false;
     this.moveWindowSeq++;
     if (this.state.moveWindowPending) this.publish({ moveWindowPending: false });
-    this.knownWindowDisplay = null;
+    this.knownWindowHint = null;
     this.discardDeferredWindowHint();
     this.showWindowHint(null);
     if (this.state.caps.windowDisplay) {
@@ -776,13 +800,14 @@ export class NaraDesktopViewer {
   setFollowWindow(enabled: boolean): void {
     if (this.disposed) return;
     const deferred = this.activeDeferredWindowHint();
-    const newestTarget = deferred ? deferred.id : (this.state.windowTarget ?? this.knownWindowDisplay);
-    const target = enabled && !this.hidden ? newestTarget : null;
+    const known = this.activeKnownWindowHint();
+    const candidate = deferred ?? known;
+    const target = enabled && !this.hidden ? candidate : null;
     if (!enabled) {
       this.restoreKeyboardOnControl = false;
       if (this.state.followWindow) this.pendingSwitch = null;
     }
-    this.knownWindowDisplay = null;
+    this.knownWindowHint = null;
     this.showWindowHint(null);
     if (enabled !== this.state.followWindow) this.publish({ followWindow: enabled });
     if (
@@ -790,30 +815,29 @@ export class NaraDesktopViewer {
       !target ||
       this.options.handoff ||
       !this.state.caps?.windowDisplay ||
-      !this.state.caps.displays.some((display) => display.id === target)
+      !this.state.caps.displays.some((display) => display.id === target.id)
     )
       return;
     const isCurrentTarget =
-      this.switchingToDisplayId !== null
-        ? target === this.switchingToDisplayId
-        : target === this.state.displayId;
+      this.switchingDisplay !== null
+        ? target.id === this.switchingDisplay.displayId
+        : target.id === this.state.displayId;
     if (deferred !== null) this.discardDeferredWindowHint();
     if (isCurrentTarget) return;
     this.moveWindowSeq++;
     if (this.state.moveWindowPending) this.publish({ moveWindowPending: false });
     if (this.session.lease?.controlling) {
       if (this.state.controlPending) {
-        this.pendingSwitch = { displayId: target, fromWindowHint: true };
+        this.pendingSwitch = { displayId: target.id, serial: target.serial, fromWindowHint: true };
         return;
       }
-      void this.switchDisplay(target, undefined, true);
+      void this.switchDisplay(target.id, target.serial, true);
       return;
     }
     if (this.state.controlPending && this.session.lease) {
-      this.pendingSwitch = { displayId: target, fromWindowHint: true };
+      this.pendingSwitch = { displayId: target.id, serial: target.serial, fromWindowHint: true };
       return;
     }
-    this.reconnectDisplay(target);
   }
 
   async moveWindowHere(): Promise<MoveWindowResult> {
@@ -843,7 +867,7 @@ export class NaraDesktopViewer {
     }
     this.publish({ moveWindowPending: false });
     if (moved) {
-      this.knownWindowDisplay = null;
+      this.knownWindowHint = null;
       this.showWindowHint(null);
       return 'moved';
     }
@@ -910,7 +934,7 @@ export class NaraDesktopViewer {
       this.lastWindowSerial = serial;
       this.moveWindowSeq++;
       if (this.state.moveWindowPending) this.publish({ moveWindowPending: false });
-      this.knownWindowDisplay = null;
+      this.knownWindowHint = null;
       this.showWindowHint(null);
       return;
     }
@@ -919,17 +943,27 @@ export class NaraDesktopViewer {
     this.moveWindowSeq++;
     if (this.state.moveWindowPending) this.publish({ moveWindowPending: false });
     if (!this.state.followWindow) {
-      this.knownWindowDisplay = hint.id;
+      this.knownWindowHint = { hint, expiresAt: Date.now() + WINDOW_HINT_MS };
       this.showWindowHint(hint.id);
     } else {
       void this.switchDisplay(hint.id, hint.serial);
     }
   }
 
+  private activeKnownWindowHint(): RemoteWindowDisplay | null {
+    const known = this.knownWindowHint;
+    if (!known) return null;
+    if (Date.now() >= known.expiresAt) {
+      this.knownWindowHint = null;
+      return null;
+    }
+    return known.hint;
+  }
+
   private activeDeferredWindowHint(): RemoteWindowDisplay | null {
     const deferred = this.deferredWindowHint;
     if (!deferred) return null;
-    if (Date.now() > deferred.expiresAt) {
+    if (Date.now() >= deferred.expiresAt) {
       this.discardDeferredWindowHint();
       return null;
     }
@@ -961,7 +995,7 @@ export class NaraDesktopViewer {
   private noteLocalInput(): void {
     this.moveWindowSeq++;
     if (this.state.moveWindowPending) this.publish({ moveWindowPending: false });
-    this.knownWindowDisplay = null;
+    this.knownWindowHint = null;
     this.discardDeferredWindowHint();
     this.showWindowHint(null);
   }
@@ -1072,8 +1106,9 @@ export class NaraDesktopViewer {
     }
     const hadUnverifiedDisplay = this.waitingForDisplayFrame();
     const previousDisplay = hadUnverifiedDisplay ? null : this.verifiedDisplay;
+    const currentSwitch = { displayId, fromWindowHint };
     this.moveWindowSeq++;
-    this.switchingToDisplayId = displayId;
+    this.switchingDisplay = currentSwitch;
     this.showWindowHint(null);
     this.publish({ controlPending: true, moveWindowPending: false });
     this.syncControl();
@@ -1081,16 +1116,12 @@ export class NaraDesktopViewer {
       const next = await this.session.switchDisplay(displayId, serial);
       if (this.session.lease !== lease || this.disposed) return;
       if (!next) {
-        if (!this.pendingSwitch) {
-          if (serial === undefined) this.reconnectDisplay(displayId);
-          else if (fromWindowHint) {
-            this.knownWindowDisplay = displayId;
-            this.showWindowHint(displayId);
-          }
+        if (!this.pendingSwitch && serial === undefined) {
+          this.reconnectDisplay(displayId);
         }
         return;
       }
-      this.knownWindowDisplay = null;
+      this.knownWindowHint = null;
       this.clearKeptVideoWait();
       const keptWithFrameWait =
         next.videoKept === true &&
@@ -1116,13 +1147,17 @@ export class NaraDesktopViewer {
       const code = error instanceof Error ? error.message : '';
       const queued = this.pendingSwitch;
       if (code === 'DESKTOP_DISPLAY_BUSY') {
-        if (!queued && fromWindowHint) {
-          this.knownWindowDisplay = displayId;
-          this.showWindowHint(displayId);
+        if (!queued) {
+          if (serial === undefined) {
+            this.reconnectDisplay(displayId);
+          } else if (fromWindowHint) {
+            this.knownWindowHint = { hint: { id: displayId, serial }, expiresAt: Date.now() + WINDOW_HINT_MS };
+            this.showWindowHint(displayId);
+          }
         }
       } else if (code === 'LINK_NOT_OPEN' || LEASE_ENDED.test(code)) {
         const targetDisplay = queued
-          ? !queued.fromWindowHint || queued.displayId !== this.state.displayId
+          ? !queued.fromWindowHint
             ? queued.displayId
             : null
           : serial === undefined
@@ -1138,13 +1173,13 @@ export class NaraDesktopViewer {
         this.fail(error);
       }
     } finally {
-      if (this.switchingToDisplayId === displayId) this.switchingToDisplayId = null;
+      if (this.switchingDisplay === currentSwitch) this.switchingDisplay = null;
       if (this.session.lease === lease && !this.disposed) {
         const queued = this.pendingSwitch;
         this.pendingSwitch = null;
         if (queued && queued.displayId !== this.state.displayId) {
           this.state = { ...this.state, controlPending: false };
-          void this.switchDisplay(queued.displayId, undefined, queued.fromWindowHint);
+          void this.switchDisplay(queued.displayId, queued.serial, queued.fromWindowHint);
         } else {
           this.publish({ controlPending: false });
           this.syncControl();
@@ -1197,7 +1232,7 @@ export class NaraDesktopViewer {
 
   inject(events: DesktopInput[]): boolean {
     if (!this.state.controlling) return false;
-    if (events.some((event) => event.kind !== 'move' && event.kind !== 'release')) {
+    if (events.some(isSignificantInput)) {
       this.noteLocalInput();
     }
     if (events.length > 0) this.runtime.receive({ type: 'events', events });
@@ -1225,6 +1260,7 @@ export class NaraDesktopViewer {
     } else {
       void this.syncHidden();
       this.flushDeferredWindowHint();
+      if (this.state.waitingForDisplay && !this.streaming) void this.frame();
     }
   }
 
@@ -1299,7 +1335,7 @@ export class NaraDesktopViewer {
       !lease ||
       this.streaming ||
       this.frameBusy === lease.lease ||
-      (this.hiddenSettled() && this.state.ready)
+      (this.hiddenSettled() && (this.state.ready || this.state.waitingForDisplay))
     )
       return;
     this.frameBusy = lease.lease;
@@ -1437,7 +1473,7 @@ export class NaraDesktopViewer {
           this.runtime.receive({ type: 'ack', epoch: lease.lease, sequence: message.sequence });
           return;
         }
-        if (message.events.some((event) => event.kind !== 'move' && event.kind !== 'release')) {
+        if (message.events.some(isSignificantInput)) {
           this.noteLocalInput();
         }
         this.inputsInFlight++;
@@ -1450,7 +1486,7 @@ export class NaraDesktopViewer {
           .catch((error) => {
             if (
               this.session.lease === lease &&
-              !(releaseOnly && this.switchingToDisplayId !== null) &&
+              !(releaseOnly && this.switchingDisplay !== null) &&
               !(error instanceof Error && error.message === 'INVOKE_TIMEOUT')
             )
               this.fail(error);

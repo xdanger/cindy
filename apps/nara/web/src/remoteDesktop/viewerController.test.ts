@@ -1655,6 +1655,7 @@ describe('NaraDesktopViewer', () => {
         op: 'switchDisplay',
         lease: 'lease-1',
         displayId: 'd2',
+        serial: 2,
       });
       expect(h.last()).toMatchObject({
         displayId: 'd2',
@@ -1987,10 +1988,11 @@ describe('NaraDesktopViewer', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(h.last()).toMatchObject({
         displayId: 'd1',
-        windowTarget: 'd2',
+        windowTarget: null,
         controlling: true,
         error: null,
       });
+      expect(h.sent.filter((r) => r.op === 'stop')).toHaveLength(0);
 
       h.viewer.selectDisplay('d2');
       await vi.advanceTimersByTimeAsync(0);
@@ -2066,7 +2068,7 @@ describe('NaraDesktopViewer', () => {
       h.viewer.dispose();
     });
 
-    it('clears visible and remembered window hints on both WebRTC DOM input and fallback input', async () => {
+    it('clears visible and remembered window hints on significant input while preserving them for Ctrl+Alt+Esc and modifiers', async () => {
       const h = createWindowViewer();
       await vi.advanceTimersByTimeAsync(0);
       h.presentVideo();
@@ -2077,10 +2079,14 @@ describe('NaraDesktopViewer', () => {
       await vi.advanceTimersByTimeAsync(5_000);
       expect(h.last().windowTarget).toBeNull();
 
+      const switchCountAfterExpiry = h.sent.filter((r) => r.op === 'switchDisplay').length;
       h.viewer.setFollowWindow(true);
       await vi.advanceTimersByTimeAsync(0);
-      expect(h.last().displayId).toBe('d1');
+      expect(h.sent.filter((r) => r.op === 'switchDisplay')).toHaveLength(switchCountAfterExpiry);
+      expect(h.last()).toMatchObject({ displayId: 'd2', followWindow: true, windowTarget: null });
 
+      h.viewer.selectDisplay('d1');
+      await vi.advanceTimersByTimeAsync(0);
       h.viewer.selectDisplay('d2');
       await vi.advanceTimersByTimeAsync(0);
       h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd1', serial: 2 });
@@ -2099,6 +2105,22 @@ describe('NaraDesktopViewer', () => {
       h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd2', serial: 3 });
       expect(h.last().windowTarget).toBe('d2');
       h.keyboardInput.dispatchEvent(new KeyboardEvent('keydown', { code: 'MetaLeft', bubbles: true }));
+      expect(h.last().windowTarget).toBe('d2');
+      h.keyboardInput.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'Escape', ctrlKey: true, altKey: true, bubbles: true }),
+      );
+      expect(h.last().windowTarget).toBe('d2');
+      h.post({
+        type: 'input',
+        epoch: 'lease-1',
+        sequence: 1,
+        events: [
+          { kind: 'key', code: 'ControlLeft', down: true },
+          { kind: 'key', code: 'AltLeft', down: true },
+        ],
+      });
+      expect(h.last().windowTarget).toBe('d2');
+      h.viewer.inject([{ kind: 'key', code: 'ShiftLeft', down: true }]);
       expect(h.last().windowTarget).toBe('d2');
       h.keyboardInput.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', bubbles: true }));
       expect(h.last().windowTarget).toBeNull();
@@ -2125,7 +2147,7 @@ describe('NaraDesktopViewer', () => {
       h.post({
         type: 'input',
         epoch: 'lease-1',
-        sequence: 1,
+        sequence: 2,
         events: [{ kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 }],
       });
       expect(h.last().windowTarget).toBeNull();
@@ -2226,7 +2248,7 @@ describe('NaraDesktopViewer', () => {
       noRvfc.viewer.dispose();
     });
 
-    it('preserves the previous kept-video frame wait when a subsequent switch is refused as busy', async () => {
+    it('preserves the previous kept-video frame wait when a subsequent window-hint switch is refused as busy', async () => {
       let refuseNext = false;
       const h = createWindowViewer(
         (req) => {
@@ -2251,7 +2273,8 @@ describe('NaraDesktopViewer', () => {
       });
 
       refuseNext = true;
-      h.viewer.selectDisplay('d3');
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd3', serial: 1 });
+      h.viewer.setFollowWindow(true);
       await vi.advanceTimersByTimeAsync(0);
       expect(h.last()).toMatchObject({
         displayId: 'd2',
@@ -2510,7 +2533,7 @@ describe('NaraDesktopViewer', () => {
       h2.viewer.dispose();
     });
 
-    it('does not infer window location from a failed manual display switch', async () => {
+    it('falls back to reconnect when a manual display switch gets DESKTOP_DISPLAY_BUSY without inferring a window hint', async () => {
       const h = createWindowViewer((req) => {
         if (req.op === 'switchDisplay') throw deviceError('DESKTOP_DISPLAY_BUSY');
         return undefined;
@@ -2520,19 +2543,24 @@ describe('NaraDesktopViewer', () => {
 
       h.viewer.selectDisplay('d2');
       await vi.advanceTimersByTimeAsync(0);
+      expect(h.sent.filter((r) => r.op === 'stop')).toEqual([{ op: 'stop', lease: 'lease-1' }]);
+      expect(h.sent.filter((r) => r.op === 'start').at(-1)).toMatchObject({
+        op: 'start',
+        displayId: 'd2',
+      });
       expect(h.last()).toMatchObject({
-        displayId: 'd1',
+        displayId: 'd2',
         followWindow: false,
         windowTarget: null,
-        controlling: true,
         error: null,
       });
 
+      h.presentVideo('lease-2', 'att-2');
       const switchesBefore = h.sent.filter((r) => r.op === 'switchDisplay').length;
       h.viewer.setFollowWindow(true);
       await vi.advanceTimersByTimeAsync(0);
       expect(h.sent.filter((r) => r.op === 'switchDisplay')).toHaveLength(switchesBefore);
-      expect(h.last()).toMatchObject({ displayId: 'd1', followWindow: true, windowTarget: null });
+      expect(h.last()).toMatchObject({ displayId: 'd2', followWindow: true, windowTarget: null });
 
       h.viewer.dispose();
     });
@@ -2682,6 +2710,17 @@ describe('NaraDesktopViewer', () => {
         restore: true,
         audio: false,
       });
+
+      h.post({ type: 'streaming', epoch: 'lease-1', attemptId: 'att-1' });
+      h.post({ type: 'framePresented', epoch: 'lease-1', displayRevision: 0 });
+      h.post({
+        type: 'input',
+        epoch: 'lease-1',
+        sequence: 41,
+        events: [{ kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 }],
+      });
+      expect(h.sent.filter((r) => r.op === 'input' && r.sequence === 41)).toEqual([]);
+      expect(h.last().controlling).toBe(false);
 
       h.presentVideo('lease-1', 'att-2');
       expect(h.last()).toMatchObject({
@@ -2875,7 +2914,10 @@ describe('NaraDesktopViewer', () => {
       });
 
       h.viewer.setHidden(true);
-      await vi.advanceTimersByTimeAsync(70_000);
+      await vi.advanceTimersByTimeAsync(2_000);
+      const framesAfterHiddenSettled = h.sent.filter((r) => r.op === 'frame').length;
+      await vi.advanceTimersByTimeAsync(68_000);
+      expect(h.sent.filter((r) => r.op === 'frame')).toHaveLength(framesAfterHiddenSettled);
       expect(h.last()).toMatchObject({
         displayId: 'd2',
         waitingForDisplay: true,
@@ -2883,6 +2925,8 @@ describe('NaraDesktopViewer', () => {
       });
 
       h.viewer.setHidden(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sent.filter((r) => r.op === 'frame').length).toBeGreaterThan(framesAfterHiddenSettled);
       await vi.advanceTimersByTimeAsync(5_000);
       expect(h.last().error).toBeNull();
 
@@ -2892,6 +2936,120 @@ describe('NaraDesktopViewer', () => {
         ready: true,
         status: 'live',
         waitingForDisplay: false,
+        controlling: true,
+        error: null,
+      });
+
+      h.viewer.dispose();
+    });
+
+    it('validates cached window hint serial with the host on follow re-enable and stays put when rejected', async () => {
+      let rejectSerialSwitch = false;
+      const h = createWindowViewer((req) => {
+        if (req.op === 'switchDisplay' && req.serial !== undefined && rejectSerialSwitch) {
+          return null;
+        }
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+
+      h.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd1', serial: 7 });
+      expect(h.last()).toMatchObject({ displayId: 'd2', followWindow: false, windowTarget: 'd1' });
+
+      rejectSerialSwitch = true;
+      h.viewer.setFollowWindow(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sent.filter((r) => r.op === 'switchDisplay').at(-1)).toEqual({
+        op: 'switchDisplay',
+        lease: 'lease-1',
+        displayId: 'd1',
+        serial: 7,
+      });
+      expect(h.sent.filter((r) => r.op === 'stop')).toHaveLength(0);
+      expect(h.last()).toMatchObject({
+        displayId: 'd2',
+        followWindow: true,
+        windowTarget: null,
+        controlling: true,
+        error: null,
+      });
+
+      rejectSerialSwitch = false;
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd3', serial: 8 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sent.filter((r) => r.op === 'switchDisplay').at(-1)).toEqual({
+        op: 'switchDisplay',
+        lease: 'lease-1',
+        displayId: 'd3',
+        serial: 8,
+      });
+      expect(h.last().displayId).toBe('d3');
+
+      h.viewer.dispose();
+    });
+
+    it('recovers directly to the latest queued manual display when a chained manual switch loses the link or lease', async () => {
+      let rejectSwitch: ((reason?: unknown) => void) | null = null;
+      const h = createWindowViewer((req) => {
+        if (req.op === 'switchDisplay' && req.displayId === 'd2') {
+          return new Promise((_resolve, reject) => {
+            rejectSwitch = reject;
+          });
+        }
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+
+      h.viewer.selectDisplay('d2');
+      h.viewer.selectDisplay('d3');
+      rejectSwitch!(deviceError('DESKTOP_LEASE_EXPIRED'));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(h.sent.filter((r) => r.op === 'start').at(-1)).toMatchObject({
+        op: 'start',
+        displayId: 'd3',
+      });
+      expect(h.last()).toMatchObject({
+        displayId: 'd3',
+        followWindow: false,
+        error: null,
+      });
+
+      h.viewer.dispose();
+    });
+
+    it('retries manually when a user clicks the same display as an in-flight auto-follow switch that returns null', async () => {
+      let resolveAuto: ((value: unknown) => void) | null = null;
+      const h = createWindowViewer((req) => {
+        if (req.op === 'switchDisplay' && req.serial !== undefined) {
+          return new Promise((resolve) => {
+            resolveAuto = resolve;
+          });
+        }
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd2', serial: 1 });
+      expect(h.last().controlPending).toBe(true);
+
+      h.viewer.selectDisplay('d2');
+      expect(h.last().followWindow).toBe(false);
+
+      resolveAuto!(null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sent.filter((r) => r.op === 'switchDisplay')).toEqual([
+        { op: 'switchDisplay', lease: 'lease-1', displayId: 'd2', serial: 1 },
+        { op: 'switchDisplay', lease: 'lease-1', displayId: 'd2' },
+      ]);
+      expect(h.last()).toMatchObject({
+        displayId: 'd2',
+        followWindow: false,
         controlling: true,
         error: null,
       });

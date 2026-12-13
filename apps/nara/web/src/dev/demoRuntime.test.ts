@@ -713,4 +713,84 @@ describe('demoRuntime', () => {
       legacy.dispose();
     }
   });
+
+  it('matches host windowDisplay semantics in demo remote desktop without synthesizing hints on manual switch', async () => {
+    const rt = createDemoRuntime('default');
+    try {
+      await rt.bootstrap();
+      const started = (await rt.remoteDesktopRequest('runner-studio', {
+        op: 'start',
+        displayId: 'demo-1',
+      })) as { lease: string; display: { id: string } };
+      expect(started.display.id).toBe('demo-1');
+
+      const switched = (await rt.remoteDesktopRequest('runner-studio', {
+        op: 'switchDisplay',
+        lease: started.lease,
+        displayId: 'demo-2',
+      })) as { display: { id: string } } | null;
+      expect(switched?.display.id).toBe('demo-2');
+
+      const heartbeatAfterManual = (await rt.remoteDesktopRequest('runner-studio', {
+        op: 'heartbeat',
+        lease: started.lease,
+      })) as { controlling: boolean; windowDisplay?: { id: string; serial: number } };
+      expect(heartbeatAfterManual.windowDisplay).toBeUndefined();
+
+      const focused = rt.focusDemoWindowDisplay('demo-1');
+      expect(focused).toEqual({ id: 'demo-1', serial: 1 });
+
+      const heartbeatAfterFocus = (await rt.remoteDesktopRequest('runner-studio', {
+        op: 'heartbeat',
+        lease: started.lease,
+      })) as { controlling: boolean; windowDisplay?: { id: string; serial: number } };
+      expect(heartbeatAfterFocus.windowDisplay).toEqual({ id: 'demo-1', serial: 1 });
+
+      const rejectedStale = await rt.remoteDesktopRequest('runner-studio', {
+        op: 'switchDisplay',
+        lease: started.lease,
+        displayId: 'demo-1',
+        serial: 99,
+      });
+      expect(rejectedStale).toBeNull();
+
+      const moved = (await rt.remoteDesktopRequest('runner-studio', {
+        op: 'moveWindowHere',
+        lease: started.lease,
+      })) as { moved: boolean };
+      expect(moved.moved).toBe(true);
+
+      const heartbeatAfterMove = (await rt.remoteDesktopRequest('runner-studio', {
+        op: 'heartbeat',
+        lease: started.lease,
+      })) as { controlling: boolean; windowDisplay?: { id: string; serial: number } };
+      expect(heartbeatAfterMove.windowDisplay).toBeUndefined();
+
+      const focusedAgain = rt.focusDemoWindowDisplay('demo-1');
+      expect(focusedAgain).toEqual({ id: 'demo-1', serial: 2 });
+      await rt.remoteDesktopRequest('runner-studio', {
+        op: 'input',
+        lease: started.lease,
+        sequence: 1,
+        events: [{ kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 }],
+      });
+      const heartbeatAfterInput = (await rt.remoteDesktopRequest('runner-studio', {
+        op: 'heartbeat',
+        lease: started.lease,
+      })) as { controlling: boolean; windowDisplay?: { id: string; serial: number } };
+      expect(heartbeatAfterInput.windowDisplay).toBeUndefined();
+
+      const focusedThird = rt.focusDemoWindowDisplay('demo-1');
+      expect(focusedThird).toEqual({ id: 'demo-1', serial: 3 });
+      const autoSwitched = (await rt.remoteDesktopRequest('runner-studio', {
+        op: 'switchDisplay',
+        lease: started.lease,
+        displayId: 'demo-1',
+        serial: 3,
+      })) as { display: { id: string } } | null;
+      expect(autoSwitched?.display.id).toBe('demo-1');
+    } finally {
+      rt.dispose();
+    }
+  });
 });
