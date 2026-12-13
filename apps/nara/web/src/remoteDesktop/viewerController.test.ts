@@ -24,6 +24,7 @@ import {
   directOfferResendable,
   directRouteFailed,
   videoRoute,
+  type ViewerResume,
   type ViewerSnapshot,
 } from './viewerController';
 
@@ -53,7 +54,7 @@ function mountViewer(
   reply: (request: RemoteDesktopRequest) => unknown,
   linkDirect = false,
   privacyScreen?: boolean,
-  resume?: { displayId: string; lease: string },
+  resume?: ViewerResume,
   handoff?: string,
 ) {
   const sent: RemoteDesktopRequest[] = [];
@@ -1486,7 +1487,7 @@ describe('NaraDesktopViewer', () => {
       capsOverride: Record<string, unknown> = {},
       handoff?: string,
       autoPaintVideo = true,
-      resume?: { displayId: string; lease: string; followWindow?: boolean },
+      resume?: ViewerResume,
     ) {
       let leaseSeq = 0;
       let currentLease = '';
@@ -3351,6 +3352,111 @@ describe('NaraDesktopViewer', () => {
       });
 
       h.viewer.dispose();
+    });
+
+    it('preserves an in-flight manual display target across offline dispose(false) and switches after resuming original display', async () => {
+      const first = createWindowViewer((req) => {
+        if (req.op === 'switchDisplay') return new Promise(() => {});
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      first.presentVideo();
+
+      first.viewer.selectDisplay('d2');
+      first.viewer.selectDisplay('d3');
+      const resume = first.viewer.dispose(false);
+      expect(resume).toEqual({
+        lease: 'lease-1',
+        displayId: 'd1',
+        followWindow: false,
+        resumeDisplayTarget: 'd3',
+      });
+      document.body.innerHTML = '';
+
+      const second = createWindowViewer(
+        (req) => {
+          if (req.op === 'start' && req.resume === true && req.displayId !== 'd1') {
+            throw deviceError('DESKTOP_BUSY');
+          }
+          return undefined;
+        },
+        {},
+        undefined,
+        true,
+        resume!,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(second.sent.find((r) => r.op === 'start')).toMatchObject({
+        op: 'start',
+        displayId: 'd1',
+        resume: true,
+      });
+      expect(second.sent.filter((r) => r.op === 'switchDisplay')).toEqual([
+        { op: 'switchDisplay', lease: 'lease-1', displayId: 'd3' },
+      ]);
+      expect(second.last()).toMatchObject({
+        displayId: 'd3',
+        followWindow: false,
+        error: null,
+      });
+
+      second.viewer.dispose();
+    });
+
+    it('preserves resumeDisplayTarget saved by fail() across offline dispose(false) and applies it after resume', async () => {
+      const first = createWindowViewer((req) => {
+        if (req.op === 'switchDisplay') throw deviceError('LINK_NOT_OPEN');
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      first.presentVideo();
+
+      first.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first.last()).toMatchObject({
+        displayId: 'd1',
+        status: 'reconnecting',
+        followWindow: false,
+        error: null,
+      });
+
+      const resume = first.viewer.dispose(false);
+      expect(resume).toEqual({
+        lease: 'lease-1',
+        displayId: 'd1',
+        followWindow: false,
+        resumeDisplayTarget: 'd2',
+      });
+      document.body.innerHTML = '';
+
+      const second = createWindowViewer(
+        (req) => {
+          if (req.op === 'start' && req.resume === true && req.displayId !== 'd1') {
+            throw deviceError('DESKTOP_BUSY');
+          }
+          return undefined;
+        },
+        {},
+        undefined,
+        true,
+        resume!,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(second.sent.find((r) => r.op === 'start')).toMatchObject({
+        op: 'start',
+        displayId: 'd1',
+        resume: true,
+      });
+      expect(second.sent.filter((r) => r.op === 'switchDisplay')).toEqual([
+        { op: 'switchDisplay', lease: 'lease-1', displayId: 'd2' },
+      ]);
+      expect(second.last()).toMatchObject({
+        displayId: 'd2',
+        followWindow: false,
+        error: null,
+      });
+
+      second.viewer.dispose();
     });
   });
 });

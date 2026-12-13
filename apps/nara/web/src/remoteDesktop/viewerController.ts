@@ -76,6 +76,7 @@ export interface ViewerResume {
   displayId: string;
   lease: string;
   followWindow?: boolean;
+  resumeDisplayTarget?: string;
 }
 
 export function leavingStop(resume: ViewerResume): RemoteDesktopRequest {
@@ -312,6 +313,7 @@ export class NaraDesktopViewer {
       this.resuming = true;
       this.keptLease = options.resume;
       this.state.displayId = options.resume.displayId;
+      this.resumeDisplayTarget = options.resume.resumeDisplayTarget ?? null;
     }
     this.session = new RemoteDesktopViewerSession(this.request);
     this.media = new RemoteDesktopViewerMedia({
@@ -610,14 +612,19 @@ export class NaraDesktopViewer {
     return true;
   }
 
+  private pendingManualDisplayTarget(): string | null {
+    if (this.pendingSwitch && !this.pendingSwitch.fromWindowHint) {
+      return this.pendingSwitch.displayId;
+    }
+    if (this.switchingDisplay && !this.switchingDisplay.fromWindowHint) {
+      return this.switchingDisplay.displayId;
+    }
+    return null;
+  }
+
   private fail(error: unknown): void {
     const code = error instanceof Error ? error.message : '';
-    const manualTarget =
-      this.pendingSwitch && !this.pendingSwitch.fromWindowHint
-        ? this.pendingSwitch.displayId
-        : this.switchingDisplay && !this.switchingDisplay.fromWindowHint
-          ? this.switchingDisplay.displayId
-          : null;
+    const manualTarget = this.pendingManualDisplayTarget();
     if (
       code === 'LINK_NOT_OPEN' ||
       code === 'DEVICE_OFFLINE' ||
@@ -1574,18 +1581,19 @@ export class NaraDesktopViewer {
     const kept = this.keptLease;
     this.keptLease = null;
     if (leaving && kept !== null) void this.request(leavingStop(kept)).catch(() => {});
-    const held = owned
-      ? {
-          lease: owned.lease,
-          displayId: owned.display.id,
-          ...(this.state.followWindow ? {} : { followWindow: false }),
-        }
+    const pendingTarget = leaving ? null : (this.pendingManualDisplayTarget() ?? this.resumeDisplayTarget);
+    const base = owned
+      ? { lease: owned.lease, displayId: owned.display.id }
       : kept
-        ? {
-            ...kept,
-            ...(this.state.followWindow ? {} : { followWindow: false }),
-          }
+        ? { lease: kept.lease, displayId: kept.displayId }
         : null;
+    const held = base
+      ? {
+          ...base,
+          ...(this.state.followWindow ? {} : { followWindow: false }),
+          ...(pendingTarget && pendingTarget !== base.displayId ? { resumeDisplayTarget: pendingTarget } : {}),
+        }
+      : null;
     const resume = keep ? held : null;
     this.cancel(false, keep, lockScreen);
     this.disposed = true;
