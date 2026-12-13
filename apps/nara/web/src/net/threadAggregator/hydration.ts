@@ -402,9 +402,17 @@ export function applyLocalThreadPatch(
   const thread = ctx.cache.get(threadId);
   const liveFields = buildLocalLiveFieldPatch(ctx, patch, thread);
   const hasLiveFields = Object.keys(liveFields).length > 0;
-  if (patch.status !== undefined || hasLiveFields) {
+  const activityAt =
+    patch.status === 'active' &&
+    typeof patch.updatedAt === 'number' &&
+    Number.isFinite(patch.updatedAt) &&
+    patch.updatedAt > 0
+      ? patch.updatedAt
+      : undefined;
+  if (patch.status !== undefined || hasLiveFields || activityAt !== undefined) {
     recordLivePatch(ctx, parsed.executorId, threadId, {
       ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(activityAt !== undefined ? { activityAt } : {}),
       ...(hasLiveFields ? { fields: liveFields } : {}),
     });
   }

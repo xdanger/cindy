@@ -6390,4 +6390,67 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
     expect(recovered.unhealthyRunners).toEqual([]);
     expect(recovered.threads.map((t) => t.id)).toEqual(['dev-1::s-1']);
   });
+
+  it('preserves confirmed active updatedAt in live patch against an in-flight stale sessions list', async () => {
+    const now = 600_000;
+    let holdActiveList = false;
+    let resolveActiveList: ((rows: unknown[]) => void) | null = null;
+    const runners = [makeRunner('dev-1', 'Siena', true)];
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel, args) => {
+        if (channel === 'local-db:sessions:list') {
+          const status = Array.isArray(args) ? args[1] : undefined;
+          if (status === 'archived') {
+            return [
+              {
+                id: 's-restored',
+                title: 'Restored',
+                status: 'archived',
+                archivedAt: '2026-01-01T00:00:00.000Z',
+                updatedAt: 2000,
+                createdAt: 1000,
+              },
+            ];
+          }
+          if (holdActiveList) {
+            return new Promise<unknown[]>((resolve) => {
+              resolveActiveList = resolve;
+            });
+          }
+          return [
+            { id: 's-other', title: 'Other', status: 'active', updatedAt: 3500, createdAt: 1000 },
+          ];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    await agg.syncAll({ status: 'archived' });
+    await agg.syncAll({ status: 'active' });
+
+    holdActiveList = true;
+    const inFlightActiveSync = agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(resolveActiveList).not.toBeNull();
+    });
+
+    agg.applyLocalThreadPatch('dev-1::s-restored', {
+      status: 'active',
+      archivedAt: null,
+      updatedAt: 5000,
+    });
+
+    resolveActiveList!([
+      { id: 's-restored', title: 'Restored', status: 'active', updatedAt: 2000, createdAt: 1000 },
+      { id: 's-other', title: 'Other', status: 'active', updatedAt: 3500, createdAt: 1000 },
+    ]);
+
+    const synced = await inFlightActiveSync;
+    expect(agg.getCachedThread('dev-1::s-restored')?.updatedAt).toBe(5000);
+    expect(synced.threads.map((t) => t.id)).toEqual(['dev-1::s-restored', 'dev-1::s-other']);
+  });
 });

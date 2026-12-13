@@ -9568,4 +9568,76 @@ describe('Orca Worker project capability re-read', () => {
       runtime.dispose();
     }
   });
+
+  it('returns unknown from getThreadSession when a newer live patch supersedes an active read', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const events: Array<{ reason: string; threadId?: string }> = [];
+    const unsub = runtime.onEvent((ev) => {
+      if (ev.type === 'threads-changed') events.push(ev.data);
+    });
+    try {
+      let listShouldFail = false;
+      let resolveSessionGet: ((value: unknown) => void) | null = null;
+      vi.spyOn(runtime.controller, 'listDevices').mockResolvedValue([
+        {
+          deviceId: 'dev-1',
+          name: 'Mac',
+          online: true,
+          remoteControlEnabled: true,
+        },
+      ]);
+      vi.spyOn(runtime.controller, 'ensureLink').mockResolvedValue({} as never);
+      vi.spyOn(runtime.controller, 'subscribe').mockResolvedValue(undefined);
+      vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        if (channel === 'local-db:sessions:list') {
+          if (listShouldFail) throw new Error('no invoke-result within 12000ms');
+          const status = Array.isArray(args) ? args[1] : undefined;
+          if (status === 'archived') {
+            return [
+              {
+                id: 's-race',
+                title: 'Race',
+                status: 'archived',
+                archivedAt: '2026-01-01T00:00:00.000Z',
+                updatedAt: 2000,
+                createdAt: 1000,
+              },
+            ];
+          }
+          return [];
+        }
+        if (channel === 'local-db:sessions:get') {
+          return new Promise((resolve) => {
+            resolveSessionGet = resolve;
+          });
+        }
+        return [];
+      });
+
+      const initial = await runtime.listThreads('archived');
+      expect(initial.threads.map((t) => t.id)).toEqual(['dev-1::s-race']);
+
+      const lookupPromise = runtime.getThreadSession('dev-1::s-race');
+      await vi.waitFor(() => {
+        expect(resolveSessionGet).not.toBeNull();
+      });
+
+      runtime.aggregator.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+        sessionId: 's-race',
+        patch: { status: 'archived' },
+      });
+      resolveSessionGet!({ id: 's-race', status: 'active', archivedAt: null, updatedAt: 5000 });
+
+      const lookup = await lookupPromise;
+      expect(lookup).toEqual({ status: 'unknown' });
+      expect(events).not.toContainEqual({ reason: 'reconcile-active', threadId: 'dev-1::s-race' });
+
+      listShouldFail = true;
+      const stillArchived = await runtime.listThreads('archived');
+      expect(stillArchived.threads.map((t) => t.id)).toEqual(['dev-1::s-race']);
+    } finally {
+      unsub();
+      runtime.dispose();
+    }
+  });
 });

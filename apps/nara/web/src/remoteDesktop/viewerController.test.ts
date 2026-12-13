@@ -1419,5 +1419,52 @@ describe('NaraDesktopViewer', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(h.getActiveHostLease()).toBeNull();
     });
+
+    it('preserves pending display switch intent on manual retry after stop recovery fails', async () => {
+      const h = createRoutedDesktopHarness();
+      h.setRerouteStartsToSession(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.getActiveHostLease()).toBe('lease-1');
+
+      h.dropLink();
+      let dropAfterCapabilities = true;
+      h.setOnEnsureLink(() => {
+        if (dropAfterCapabilities) {
+          dropAfterCapabilities = false;
+          queueMicrotask(() => h.dropLink());
+        }
+      });
+      h.sent.length = 0;
+
+      h.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(h.sent.map((r) => r.op)).toEqual(['stop', 'capabilities', 'stop']);
+      expect(h.getActiveHostLease()).toBe('lease-1');
+      expect(h.states[h.states.length - 1]?.displayId).toBe('d2');
+
+      h.sent.length = 0;
+      h.viewer.retry();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(h.sent.map((r) => r.op)).toEqual([
+        'stop',
+        'capabilities',
+        'stop',
+        'capabilities',
+        'start',
+        'privacyScreen',
+      ]);
+      expect(h.sent[2]).toEqual({ op: 'stop', lease: 'lease-1' });
+      expect(h.sent[4]).toMatchObject({ op: 'start', displayId: 'd2' });
+      expect((h.sent[4] as { resume?: unknown }).resume).toBeUndefined();
+      expect(h.getActiveHostLease()).toBe('lease-2');
+      expect(h.states[h.states.length - 1]?.displayId).toBe('d2');
+      expect(h.states[h.states.length - 1]?.error).toBeNull();
+
+      h.viewer.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.getActiveHostLease()).toBeNull();
+    });
   });
 });

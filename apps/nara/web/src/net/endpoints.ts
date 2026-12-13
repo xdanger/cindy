@@ -680,9 +680,11 @@ export const HOST_ENDPOINTS = {
       } else if (
         result.status === 'found' &&
         result.session.id === parsed.sessionId &&
-        result.session.status === 'active' &&
-        (host.aggregator.getThreadLivePatchSeq?.(threadId) ?? 0) === startPatchSeq
+        result.session.status === 'active'
       ) {
+        if ((host.aggregator.getThreadLivePatchSeq?.(threadId) ?? 0) !== startPatchSeq) {
+          return { status: 'unknown' };
+        }
         const archivedAt =
           typeof result.session.archivedAt === 'string' && result.session.archivedAt.trim()
             ? result.session.archivedAt

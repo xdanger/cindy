@@ -501,8 +501,8 @@ export class NaraDesktopViewer {
       this.cancel(true, true);
     } else {
       this.cancel(true);
-      this.resuming = this.keptLease !== null;
-      if (this.keptLease) this.publish({ displayId: this.keptLease.displayId });
+      this.resuming = this.resuming && this.keptLease !== null;
+      if (this.resuming && this.keptLease) this.publish({ displayId: this.keptLease.displayId });
     }
     this.retryDelay = 1000;
     void this.connect(takeover);
