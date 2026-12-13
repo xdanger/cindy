@@ -1,3 +1,4 @@
+import { isScopedPeer } from '@cindy/device-link';
 import type { BrowserRuntimeContext } from './context';
 import type { RejoinDeviceResult } from '../runtimeContract';
 import {
@@ -8,6 +9,7 @@ import {
   REJOIN_DEVICE_RPC_TIMEOUT_MS,
 } from './constants';
 import { createRuntimeError, computeThreadsSnapshotFingerprint } from './helpers';
+import { extractErrorCode, isDeviceMissingChannelError } from '../channelErrors';
 import { translateRuntime } from '../../i18n/runtimeBridge';
 import { shouldOptimisticallyDropInteraction } from '../../interactionQuestionModel';
 import type { AuthRegion } from '@cindy/auth-client';
@@ -166,6 +168,7 @@ export async function listRunners(runtime: BrowserRuntimeContext): Promise<{
               const nextName = overrides.get(r.deviceId);
               return nextName ? { ...r, name: nextName } : r;
             });
+      observeRunnerVersionsForModelAutoRefresh(runtime, runners);
       return {
         runners,
         directoryConfirmed: interruptedBySuspend ? false : directoryConfirmed,
@@ -370,6 +373,7 @@ export async function deleteRunner(
   runtime.runnerMetaMemCache.delete(id);
   runtime.mirroredDeviceConfigs.delete(id);
   runtime.deviceConfigs.forgetDevice(id);
+  invalidateRunnerModelAutoRefreshForDevice(runtime, id, { clearThrottle: true });
   runtime.schedulesCacheByDevice.delete(id);
   runtime.purgeRunnerThreadCaches(id, startScope);
   runtime.aggregator.removeRunner(id);
@@ -766,6 +770,241 @@ export function invalidateUsageProviderList(runtime: BrowserRuntimeContext, devi
   runtime.usageProviderLists.delete(deviceId);
   runtime.usageProviderListGen.set(deviceId, (runtime.usageProviderListGen.get(deviceId) ?? 0) + 1);
   runtime.inFlightProviderUsageReads?.delete(deviceId);
+}
+
+export const MODEL_AUTO_REFRESH_MIN_INTERVAL_MS = 5 * 60_000;
+export const MODEL_AUTO_REFRESH_ERROR_BACKOFF_MS = 30_000;
+
+const AUTO_REFRESH_UNSUPPORTED_MESSAGE_RE =
+  /^(?:Error invoking remote method '[^']+': Error: )?\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\]/;
+
+function isUnsupportedModelAutoRefreshError(error: unknown): boolean {
+  const code = extractErrorCode(error);
+  if (code === 'CHANNEL_NOT_ALLOWED' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {
+    return true;
+  }
+  if (isDeviceMissingChannelError(error)) return true;
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return AUTO_REFRESH_UNSUPPORTED_MESSAGE_RE.test(message);
+}
+
+function resolveRunnerObservedVersion(runtime: BrowserRuntimeContext, deviceId: string): string | null {
+  const fromCached = runtime.cachedRunners.find((r) => r.deviceId === deviceId)?.appVersion?.trim();
+  if (fromCached) return fromCached;
+  const observed = runtime.modelAutoRefreshObservedVersion.get(deviceId)?.trim();
+  return observed || null;
+}
+
+export function resetRunnerModelAutoRefresh(runtime: BrowserRuntimeContext): void {
+  runtime.modelAutoRefreshGen = (runtime.modelAutoRefreshGen ?? 0) + 1;
+  runtime.modelAutoRefreshDeviceEpoch?.clear();
+  runtime.modelAutoRefreshInFlight?.clear();
+  runtime.modelAutoRefreshNextAllowedAt?.clear();
+  runtime.modelAutoRefreshObservedVersion?.clear();
+  runtime.modelAutoRefreshObservedConnectable?.clear();
+  runtime.modelAutoRefreshUnsupported?.clear();
+}
+
+export function invalidateRunnerModelAutoRefreshForDevice(
+  runtime: BrowserRuntimeContext,
+  deviceId: string,
+  opts?: { clearThrottle?: boolean },
+): void {
+  if (!deviceId || !runtime.modelAutoRefreshUnsupported) return;
+  runtime.modelAutoRefreshUnsupported.delete(deviceId);
+  runtime.modelAutoRefreshInFlight?.delete(deviceId);
+  runtime.modelAutoRefreshDeviceEpoch?.set(
+    deviceId,
+    (runtime.modelAutoRefreshDeviceEpoch.get(deviceId) ?? 0) + 1,
+  );
+  if (opts?.clearThrottle) {
+    runtime.modelAutoRefreshNextAllowedAt?.delete(deviceId);
+    runtime.modelAutoRefreshObservedVersion?.delete(deviceId);
+  }
+}
+
+export function clearUnsupportedModelAutoRefreshForDevice(
+  runtime: BrowserRuntimeContext,
+  deviceId: string,
+): void {
+  if (!deviceId || !runtime.modelAutoRefreshUnsupported) return;
+  runtime.modelAutoRefreshUnsupported.delete(deviceId);
+}
+
+export function invalidateAllUnsupportedModelAutoRefresh(runtime: BrowserRuntimeContext): void {
+  if (!runtime.modelAutoRefreshUnsupported) return;
+  const affected = new Set<string>([
+    ...runtime.modelAutoRefreshUnsupported.keys(),
+    ...(runtime.modelAutoRefreshInFlight?.keys() ?? []),
+  ]);
+  runtime.modelAutoRefreshUnsupported.clear();
+  runtime.modelAutoRefreshInFlight?.clear();
+  for (const deviceId of affected) {
+    runtime.modelAutoRefreshDeviceEpoch?.set(
+      deviceId,
+      (runtime.modelAutoRefreshDeviceEpoch.get(deviceId) ?? 0) + 1,
+    );
+  }
+}
+
+export function observeRunnerPresenceForModelAutoRefresh(
+  runtime: BrowserRuntimeContext,
+  deviceId: string,
+  connectable: boolean,
+): void {
+  if (!deviceId || !runtime.modelAutoRefreshObservedConnectable) return;
+  runtime.modelAutoRefreshObservedConnectable.set(deviceId, connectable);
+}
+
+export function observeRunnerVersionsForModelAutoRefresh(
+  runtime: BrowserRuntimeContext,
+  runners: readonly RunnerDevice[],
+): void {
+  if (!runtime.modelAutoRefreshUnsupported) return;
+  for (const runner of runners) {
+    if (!runner?.deviceId) continue;
+    const prevVersion = runtime.modelAutoRefreshObservedVersion?.get(runner.deviceId) ?? null;
+    const nextVersion = runner.appVersion?.trim() || null;
+    if (nextVersion) {
+      runtime.modelAutoRefreshObservedVersion?.set(runner.deviceId, nextVersion);
+    }
+    const connectable = Boolean(runner.online && runner.remoteControlEnabled);
+    runtime.modelAutoRefreshObservedConnectable?.set(runner.deviceId, connectable);
+    if (!connectable) {
+      if (
+        runtime.modelAutoRefreshUnsupported.has(runner.deviceId) ||
+        runtime.modelAutoRefreshInFlight?.has(runner.deviceId)
+      ) {
+        invalidateRunnerModelAutoRefreshForDevice(runtime, runner.deviceId);
+      }
+      continue;
+    }
+    if (prevVersion !== null && nextVersion !== null && prevVersion !== nextVersion) {
+      invalidateRunnerModelAutoRefreshForDevice(runtime, runner.deviceId);
+      continue;
+    }
+    const unsupported = runtime.modelAutoRefreshUnsupported.get(runner.deviceId);
+    if (!unsupported) continue;
+    if (unsupported.appVersion === null && nextVersion !== null) {
+      unsupported.appVersion = nextVersion;
+    } else if (
+      unsupported.appVersion !== null &&
+      nextVersion !== null &&
+      unsupported.appVersion !== nextVersion
+    ) {
+      invalidateRunnerModelAutoRefreshForDevice(runtime, runner.deviceId);
+    }
+  }
+}
+
+function isRunnerKnownUnconnectableForModelAutoRefresh(
+  runtime: BrowserRuntimeContext,
+  deviceId: string,
+): boolean {
+  const observedConnectable = runtime.modelAutoRefreshObservedConnectable?.get(deviceId);
+  if (observedConnectable !== undefined) return !observedConnectable;
+  const dirSnap = runtime.controller.getLatestDirectorySnapshot?.();
+  const dirRunner = dirSnap?.runners.find((r) => r.deviceId === deviceId);
+  if (dirRunner) return !dirRunner.online || !dirRunner.remoteControlEnabled;
+  const cachedRunner = runtime.cachedRunners.find((r) => r.deviceId === deviceId);
+  if (cachedRunner) return !cachedRunner.online || !cachedRunner.remoteControlEnabled;
+  return false;
+}
+
+export async function autoRefreshRunnerModels(
+  runtime: BrowserRuntimeContext,
+  executorId: string,
+  reason: 'model-selector-open' = 'model-selector-open',
+): Promise<void> {
+  const id = typeof executorId === 'string' ? executorId.trim() : '';
+  if (!id || reason !== 'model-selector-open' || isScopedPeer(id) || id.startsWith('share:')) {
+    return;
+  }
+  return runtime.runOrProxy(
+    'autoRefreshRunnerModels',
+    [id, reason],
+    async () => {
+      if (isRunnerKnownUnconnectableForModelAutoRefresh(runtime, id)) {
+        return;
+      }
+      const currentVersion = resolveRunnerObservedVersion(runtime, id);
+      let currentEpoch = runtime.modelAutoRefreshDeviceEpoch.get(id) ?? 0;
+      const unsupported = runtime.modelAutoRefreshUnsupported.get(id);
+      if (unsupported) {
+        if (
+          unsupported.appVersion !== null &&
+          currentVersion !== null &&
+          unsupported.appVersion !== currentVersion
+        ) {
+          invalidateRunnerModelAutoRefreshForDevice(runtime, id);
+          currentEpoch = runtime.modelAutoRefreshDeviceEpoch.get(id) ?? 0;
+        } else if (unsupported.epoch === currentEpoch) {
+          return;
+        } else {
+          runtime.modelAutoRefreshUnsupported.delete(id);
+        }
+      }
+      if (runtime.modelAutoRefreshInFlight.has(id)) return;
+      if ((runtime.modelAutoRefreshNextAllowedAt.get(id) ?? 0) > Date.now()) return;
+
+      const startGen = runtime.modelAutoRefreshGen;
+      const startScopeGen = runtime.scopeGeneration;
+      const startDeviceEpoch = currentEpoch;
+      const startVersion = currentVersion;
+
+      const flight = Promise.resolve()
+        .then(() =>
+          runtime.controller.invoke(id, 'maker:provider:models-auto-refresh', [reason]),
+        )
+        .then(
+          () => {
+            const latestVersion = resolveRunnerObservedVersion(runtime, id);
+            if (
+              runtime.modelAutoRefreshGen === startGen &&
+              runtime.scopeGeneration === startScopeGen &&
+              (runtime.modelAutoRefreshDeviceEpoch.get(id) ?? 0) === startDeviceEpoch &&
+              !(startVersion !== null && latestVersion !== null && startVersion !== latestVersion)
+            ) {
+              runtime.modelAutoRefreshNextAllowedAt.set(
+                id,
+                Date.now() + MODEL_AUTO_REFRESH_MIN_INTERVAL_MS,
+              );
+            }
+          },
+          (err: unknown) => {
+            const latestVersion = resolveRunnerObservedVersion(runtime, id);
+            if (
+              runtime.modelAutoRefreshGen !== startGen ||
+              runtime.scopeGeneration !== startScopeGen ||
+              (runtime.modelAutoRefreshDeviceEpoch.get(id) ?? 0) !== startDeviceEpoch ||
+              (startVersion !== null && latestVersion !== null && startVersion !== latestVersion)
+            ) {
+              return;
+            }
+            if (isUnsupportedModelAutoRefreshError(err)) {
+              runtime.modelAutoRefreshUnsupported.set(id, {
+                epoch: startDeviceEpoch,
+                appVersion: startVersion ?? latestVersion,
+              });
+              return;
+            }
+            runtime.modelAutoRefreshNextAllowedAt.set(
+              id,
+              Date.now() + MODEL_AUTO_REFRESH_ERROR_BACKOFF_MS,
+            );
+          },
+        )
+        .finally(() => {
+          if (runtime.modelAutoRefreshInFlight.get(id) === flight) {
+            runtime.modelAutoRefreshInFlight.delete(id);
+          }
+        });
+
+      runtime.modelAutoRefreshInFlight.set(id, flight);
+      await flight;
+    },
+    { retryOnFailover: true },
+  );
 }
 
 export async function readUsageOverview(runtime: BrowserRuntimeContext, deviceId: string, signal?: AbortSignal): Promise<UsageOverview | null> {

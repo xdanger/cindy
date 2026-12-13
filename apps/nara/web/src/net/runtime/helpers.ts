@@ -30,7 +30,10 @@ import type {
   ThreadsResponse,
 } from '../../types';
 
-export { normalizeThreadModelSwitchIntent } from '../endpoints';
+export {
+  normalizeThreadModelSwitchIntent,
+  resolveSessionPatchModelSwitchIntent,
+} from '../endpoints';
 
 export interface PendingRunnerPatch {
   snapshot?: { seq: number; runner: RunnerDevice };

@@ -470,6 +470,7 @@ export interface NaraRuntime extends Omit<EndpointClient<HostEndpointMap>, 'remo
   markScheduleRunsRead(scheduleKey: string): Promise<void>;
   clearThreadAttention(threadKey: string, stillViewing?: () => boolean): Promise<boolean>;
   listRunners(): Promise<RunnersListResponse>;
+  autoRefreshRunnerModels(executorId: string, reason?: 'model-selector-open'): Promise<void>;
   renameRunner(deviceId: string, name: string): Promise<{ deviceId: string; name: string }>;
   deleteRunner(
     deviceId: string,

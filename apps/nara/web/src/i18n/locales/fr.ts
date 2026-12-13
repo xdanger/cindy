@@ -392,6 +392,7 @@ const fr: MessageCatalog = {
   'thread.modelSwitchCurrent': 'Actuel : {model}',
   'thread.modelSwitchTarget': 'Suivant : {model}',
   'thread.modelSwitchContextWindowConfirm': 'Passer à une fenêtre de contexte plus petite nécessite une confirmation sur l’appareil hôte.',
+  'thread.modelSwitchSuperseded': 'Le changement de modèle n’a pas été appliqué. Le réglage actuel est conservé.',
   'thread.companionModelRequired': 'Choisissez un modèle disponible pour cette conversation ou configurez celui de votre ami dans Réglages → Fournisseurs de modèles → Routage intelligent sur son ordinateur principal, puis réessayez le message initial.',
   'thread.companionModelChoose': 'Choisir un modèle et un fournisseur',
   'thread.error.subLoginRequired': 'Connexion au compte d’abonnement requise.',

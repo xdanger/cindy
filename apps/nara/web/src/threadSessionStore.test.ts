@@ -287,6 +287,93 @@ describe('ThreadSessionStore', () => {
     });
   });
 
+  it('clears modelSwitchIntent when sessions:patched carries agentSwitchIntentCanceled and ignores malformed values', () => {
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    const cbDirect = makeCallbacks();
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'local-db:sessions:patched',
+        payload: {
+          sessionId: 's-1',
+          patch: {
+            agentSwitchIntent: { targetAgentKind: 'codex', model: 'gpt-6.3-astra' },
+          },
+        },
+      },
+      cbDirect,
+    );
+    expect(store.getSnapshot().modelSwitchIntent?.model).toBe('gpt-6.3-astra');
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'local-db:sessions:patched',
+        payload: {
+          sessionId: 's-1',
+          patch: {
+            agentSwitchIntent: 'malformed-string',
+          },
+        },
+      },
+      cbDirect,
+    );
+    expect(store.getSnapshot().modelSwitchIntent?.model).toBe('gpt-6.3-astra');
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'local-db:sessions:patched',
+        payload: {
+          sessionId: 's-1',
+          patch: {
+            agentSwitchIntentCanceled: true,
+          },
+        },
+      },
+      cbDirect,
+    );
+    expect(store.getSnapshot().modelSwitchIntent).toBeNull();
+
+    const onIntentPatch = vi.fn();
+    const cbDelegated = makeCallbacks({ onModelSwitchIntent: onIntentPatch });
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'local-db:sessions:patched',
+        payload: {
+          sessionId: 's-1',
+          patch: {
+            agentSwitchIntent: { targetAgentKind: 'codex', model: 'gpt-6.3-astra' },
+          },
+        },
+      },
+      cbDelegated,
+    );
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'local-db:sessions:patched',
+        payload: {
+          sessionId: 's-1',
+          patch: {
+            agentSwitchIntentCanceled: true,
+          },
+        },
+      },
+      cbDelegated,
+    );
+    expect(onIntentPatch).toHaveBeenCalledTimes(2);
+    expect(onIntentPatch).toHaveBeenNthCalledWith(
+      1,
+      'dev-1::s-1',
+      expect.objectContaining({ targetAgentKind: 'codex', model: 'gpt-6.3-astra' }),
+    );
+    expect(onIntentPatch).toHaveBeenNthCalledWith(2, 'dev-1::s-1', null);
+  });
+
   it('guards interaction upsert revisions and honors matchMissingThreadKeyOnDismiss', () => {
     const reqV2 = { requestId: 'r-1', revision: 2, kind: 'plugin_setup' } as unknown as InteractionRequest;
     const reqV1 = { requestId: 'r-1', revision: 1, kind: 'plugin_setup' } as unknown as InteractionRequest;

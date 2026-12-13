@@ -137,11 +137,25 @@ export function useActiveThreadCommands({
         current: currentSnapshot,
         pendingIntent,
       });
-      if (res.superseded) {
-        return res;
-      }
       const activeTarget = store.getTargetThreadId() === targetId;
       const newerIntentForTarget = getThreadModelIntentRev(targetId) !== startThreadIntentRev;
+      if (res.superseded) {
+        if (res.intentReconciled && !newerIntentForTarget) {
+          modelSwitchIntentsByThreadRef.current.set(targetId, res.intent);
+          if (activeTarget) {
+            modelIntentRevisionRef.current += 1;
+            store.patch({ modelSwitchIntent: res.intent });
+          }
+        }
+        if (res.authoritativeState) {
+          applySessionModelFieldsToThread(
+            targetId,
+            res.authoritativeState as Record<string, unknown>,
+            { authoritative: true },
+          );
+        }
+        return res;
+      }
       if (!newerIntentForTarget) {
         modelSwitchIntentsByThreadRef.current.set(targetId, res.intent);
         if (activeTarget) {
@@ -159,32 +173,40 @@ export function useActiveThreadCommands({
       const hostAlreadyPatched =
         res.hostPatchedDuringSwitch === true ||
         (isModelOrAgentSwitch ? localRoutePatchChanged : localPatchChanged);
-      if (!res.deferred && res.kind !== 'noop' && !hostAlreadyPatched) {
-        applySessionModelFieldsToThread(
-          targetId,
-          {
-            ...(res.kind === 'set-effort'
-              ? { effort: payload.effort ?? null }
-              : res.kind === 'set-fast-mode'
-                ? { fastMode: payload.fastMode ?? false }
-                : {
-                    agentKind:
-                      payload.targetAgentKind === 'claude-code' ? 'cc' : payload.targetAgentKind,
-                    model: payload.model,
-                    providerId: payload.providerId ?? null,
-                    ...(res.kind === 'switch-agent' && payload.agentDeviceId !== undefined
-                      ? { agentDeviceId: payload.agentDeviceId }
-                      : {}),
-                    ...(getSessionModelFieldRev(targetId, 'effort') === startEffortRev
-                      ? { effort: payload.effort ?? null }
-                      : {}),
-                    ...(getSessionModelFieldRev(targetId, 'fastMode') === startFastModeRev
-                      ? { fastMode: payload.fastMode ?? false }
-                      : {}),
-                  }),
-          },
-          { authoritative: true },
-        );
+      if (!res.deferred && res.kind !== 'noop') {
+        if (res.authoritativeState) {
+          applySessionModelFieldsToThread(
+            targetId,
+            res.authoritativeState as Record<string, unknown>,
+            { authoritative: true },
+          );
+        } else if (!hostAlreadyPatched) {
+          applySessionModelFieldsToThread(
+            targetId,
+            {
+              ...(res.kind === 'set-effort'
+                ? { effort: payload.effort ?? null }
+                : res.kind === 'set-fast-mode'
+                  ? { fastMode: payload.fastMode ?? false }
+                  : {
+                      agentKind:
+                        payload.targetAgentKind === 'claude-code' ? 'cc' : payload.targetAgentKind,
+                      model: payload.model,
+                      providerId: payload.providerId ?? null,
+                      ...(res.kind === 'switch-agent' && payload.agentDeviceId !== undefined
+                        ? { agentDeviceId: payload.agentDeviceId }
+                        : {}),
+                      ...(getSessionModelFieldRev(targetId, 'effort') === startEffortRev
+                        ? { effort: payload.effort ?? null }
+                        : {}),
+                      ...(getSessionModelFieldRev(targetId, 'fastMode') === startFastModeRev
+                        ? { fastMode: payload.fastMode ?? false }
+                        : {}),
+                    }),
+            },
+            { authoritative: true },
+          );
+        }
       }
       const latestThread =
         (shared.activeThreadRef.current?.id === targetId ? shared.activeThreadRef.current : null) ??

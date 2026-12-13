@@ -12,6 +12,7 @@ import {
   unwrapMessages,
 } from './messageOrder';
 import type { ModelRetryProgress } from './modelRetry';
+import { resolveSessionPatchModelSwitchIntent } from './net/browserRuntime';
 import { readRemotePush } from './net/remoteEvents';
 import {
   extractSessionUsageFromRecord,
@@ -625,6 +626,13 @@ export function useWorkerThreadSession({
             }
           }
         }
+        if (push.threadId !== store.getTargetThreadId()) {
+          const intentUpdate = resolveSessionPatchModelSwitchIntent(patch);
+          if (intentUpdate.present) {
+            modelSwitchIntentsByThreadRef.current.set(push.threadId, intentUpdate.intent);
+            bumpWorkerThreadIntentRev(push.threadId);
+          }
+        }
       }
       store.applyRemotePush(push, {
           bumpInteractionLiveRev: true,
@@ -659,7 +667,13 @@ export function useWorkerThreadSession({
         },
       );
     });
-  }, [loadMessages, scheduleCoalescedHistoryRefresh, clearAwaitingTurnStart, store]);
+  }, [
+    bumpWorkerThreadIntentRev,
+    loadMessages,
+    scheduleCoalescedHistoryRefresh,
+    clearAwaitingTurnStart,
+    store,
+  ]);
 
   const onLoadOlder = useCallback(
     async (opts?: { beforeApply?: () => void }) => {
@@ -831,12 +845,19 @@ export function useWorkerThreadSession({
       const res = await api.switchThreadModel(targetThreadId, payload, {
         pendingIntent,
       });
-      if (res.superseded) {
-        return res;
-      }
       const activeTarget = store.getTargetThreadId() === targetThreadId;
       const newerIntentForTarget =
         getWorkerThreadIntentRev(targetThreadId) !== startThreadIntentRev;
+      if (res.superseded) {
+        if (res.intentReconciled && !newerIntentForTarget) {
+          modelSwitchIntentsByThreadRef.current.set(targetThreadId, res.intent ?? null);
+          if (activeTarget) {
+            modelIntentReadRevRef.current += 1;
+            store.patch({ modelSwitchIntent: res.intent ?? null });
+          }
+        }
+        return res;
+      }
       if (!newerIntentForTarget) {
         modelSwitchIntentsByThreadRef.current.set(targetThreadId, res.intent ?? null);
         if (activeTarget) {

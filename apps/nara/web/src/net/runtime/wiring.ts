@@ -1,4 +1,12 @@
-import { cancelInFlightUsageReads } from './runners';
+import {
+  cancelInFlightUsageReads,
+  clearUnsupportedModelAutoRefreshForDevice,
+  invalidateAllUnsupportedModelAutoRefresh,
+  invalidateRunnerModelAutoRefreshForDevice,
+  observeRunnerPresenceForModelAutoRefresh,
+  observeRunnerVersionsForModelAutoRefresh,
+  resetRunnerModelAutoRefresh,
+} from './runners';
 import type { BrowserRuntimeContext } from './context';
 import type { BrowserNaraRuntimeOptions } from './helpers';
 import { markHostTurnPushAccepted, readRemotePush } from '../remoteEvents';
@@ -249,6 +257,7 @@ export function bindTabLeadershipEvents(runtime: BrowserRuntimeContext): void {
       runtime.prewarmedPrRefs.clear();
       runtime.inFlightPrRefsPrewarm.clear();
       cancelInFlightUsageReads(runtime);
+      resetRunnerModelAutoRefresh(runtime);
       runtime.aggregator.cancelInFlightSyncs();
       runtime.aggregator.suspendErrorAttentionExpiry();
       draftCloudSocket.setSession(null);
@@ -317,6 +326,7 @@ export function bindAuthEvents(runtime: BrowserRuntimeContext): void {
       runtime.prewarmedPrRefs.clear();
       runtime.inFlightPrRefsPrewarm.clear();
       cancelInFlightUsageReads(runtime);
+      resetRunnerModelAutoRefresh(runtime);
       if (definitiveLogout) {
         runtime.scopeGeneration += 1;
         runtime.activeScope = null;
@@ -459,6 +469,7 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
           snap.runners,
           snap.directoryComplete !== false,
         );
+        observeRunnerVersionsForModelAutoRefresh(runtime, snap.runners);
       }
     } else if (ev.type === 'presence' && ev.data && typeof ev.data === 'object') {
       const snap = ev.data as {
@@ -478,7 +489,11 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
           becameConnectable,
         });
         runtime.deviceConfigs.handleDevicePresence(snap.deviceId, connectable, becameConnectable);
-        if (!connectable || becameConnectable) runtime.invalidateUsageProviderList(snap.deviceId);
+        observeRunnerPresenceForModelAutoRefresh(runtime, snap.deviceId, connectable);
+        if (!connectable || becameConnectable) {
+          runtime.invalidateUsageProviderList(snap.deviceId);
+          invalidateRunnerModelAutoRefreshForDevice(runtime, snap.deviceId);
+        }
         if (!connectable) {
           runtime.clearValidatedAnchorsForDevice(snap.deviceId);
           runtime.dropLiveGenerations(snap.deviceId);
@@ -507,6 +522,7 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
         runtime.aggregator.invalidateRunningProgressBaseline?.(closedDeviceId);
         runtime.deviceConfigs.handleLinkClosed(closedDeviceId);
         runtime.invalidateUsageProviderList(closedDeviceId);
+        invalidateRunnerModelAutoRefreshForDevice(runtime, closedDeviceId);
         runtime.clearValidatedAnchorsForDevice(closedDeviceId);
         runtime.dropLiveGenerations(closedDeviceId);
         runtime.cachedRunners = runtime.cachedRunners.map((r) =>
@@ -517,11 +533,13 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
       const acceptedDeviceId = (ev.data as { deviceId?: unknown }).deviceId;
       if (typeof acceptedDeviceId === 'string' && acceptedDeviceId) {
         runtime.deviceConfigs.handleLinkAccepted(acceptedDeviceId);
+        clearUnsupportedModelAutoRefreshForDevice(runtime, acceptedDeviceId);
       }
     } else if (ev.type === 'status' && ev.data && typeof ev.data === 'object') {
       const nextStatus = (ev.data as { status?: string }).status;
       if (nextStatus !== 'online') {
         runtime.confirmedThreadSubscriptions.clear();
+        invalidateAllUnsupportedModelAutoRefresh(runtime);
         runtime.aggregator.invalidateRunningProgressBaseline?.();
         runtime.dropLiveGenerations();
         if (runtime.cachedRunners.some((r) => r.rttMs !== null)) {
