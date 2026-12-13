@@ -428,6 +428,9 @@ export function observeActivityReadReceipt(
   attention: boolean | undefined,
   completionToken: string | undefined,
 ): boolean {
+  if (classified === 'running' || classified === 'interaction') {
+    gate.releaseManualUnreadHold(threadId);
+  }
   const listNeedsAttention = classified === 'interaction' || attention === true;
   const attentionRose =
     (listNeedsAttention || attention === false || classified !== 'other') &&

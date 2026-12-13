@@ -1,3 +1,6 @@
+import { isSharedTaskPeer } from '@cindy/device-link';
+import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
+import type { ClassifiedActivityPhase } from './pwa';
 import type { RunnerDevice, UnifiedThread } from './types';
 
 const INTERACTION_PHASES = new Set(['needs-interaction', 'waiting_approval', 'waiting_input', 'needs_input']);
@@ -16,6 +19,19 @@ export function nextUnreadAttention(
   return prev;
 }
 
+export function nextActivityCompletionToken(
+  prev: string | null | undefined,
+  phase: string,
+  attention: boolean | undefined,
+  incomingToken: string | undefined,
+): string | null | undefined {
+  if (attention === false || phase === 'running' || INTERACTION_PHASES.has(phase) || phase === 'error') {
+    return null;
+  }
+  if (incomingToken) return incomingToken;
+  return prev;
+}
+
 export function markReadSupportKey(
   thread: Pick<UnifiedThread, 'executorId'>,
   runners: readonly Pick<RunnerDevice, 'deviceId' | 'appVersion'>[],
@@ -24,12 +40,210 @@ export function markReadSupportKey(
   return `${thread.executorId}\0${appVersion}`;
 }
 
+export function pruneUnsupportedKeysForDevice(
+  keys: ReadonlySet<string>,
+  deviceId: string,
+): ReadonlySet<string> {
+  const prefix = `${deviceId}\0`;
+  let changed = false;
+  for (const key of keys) {
+    if (key.startsWith(prefix)) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return keys;
+  const next = new Set<string>();
+  for (const key of keys) {
+    if (!key.startsWith(prefix)) next.add(key);
+  }
+  return next;
+}
+
+export function isEmptyDraftThread(
+  thread: Pick<UnifiedThread, 'title' | 'preview' | 'userSendAt' | 'messageCount'>,
+): boolean {
+  const trimmedTitle = (thread.title ?? '').trim();
+  const hasCustomTitle = Boolean(trimmedTitle) && !isDefaultDraftSessionTitle(trimmedTitle);
+  if (hasCustomTitle) return false;
+  const hasPreview = Boolean((thread.preview ?? '').trim());
+  if (typeof thread.messageCount === 'number') {
+    return thread.messageCount <= 0 && !hasPreview && !thread.userSendAt;
+  }
+  return !hasPreview && !thread.userSendAt;
+}
+
 export function canMarkThreadRead(
   thread: Pick<UnifiedThread, 'executorId' | 'unreadAttention'>,
   runners: readonly Pick<RunnerDevice, 'deviceId' | 'appVersion'>[],
   unsupportedKeys: ReadonlySet<string>,
 ): boolean {
   return thread.unreadAttention === true && !unsupportedKeys.has(markReadSupportKey(thread, runners));
+}
+
+export type MarkUnreadThreadInput = Pick<
+  UnifiedThread,
+  | 'executorId'
+  | 'executorOnline'
+  | 'status'
+  | 'title'
+  | 'preview'
+  | 'userSendAt'
+  | 'messageCount'
+  | 'source'
+  | 'pluginSession'
+  | 'running'
+  | 'needsYou'
+  | 'unreadAttention'
+  | 'waitingOn'
+  | 'pendingInteractionCount'
+  | 'orcaLeadOwn'
+  | 'orcaWorkerState'
+  | 'orcaWorkers'
+>;
+
+export function isThreadEligibleForMarkUnread(
+  thread: MarkUnreadThreadInput,
+  opts?: { isBusyOrError?: boolean },
+): boolean {
+  if (thread.status !== 'active') return false;
+  if (!thread.executorOnline) return false;
+  if (isSharedTaskPeer(thread.executorId)) return false;
+  if (thread.source === 'plugin-page' || Boolean(thread.pluginSession)) return false;
+  if (isEmptyDraftThread(thread)) return false;
+  if (thread.unreadAttention === true) return false;
+  if (thread.running || thread.orcaLeadOwn?.running) return false;
+  if (thread.needsYou || thread.pendingInteractionCount > 0 || thread.waitingOn === 'user') return false;
+  if (thread.orcaWorkerState === 'error') return false;
+  if (
+    thread.orcaWorkers?.some(
+      (worker) =>
+        worker.running ||
+        worker.needsYou ||
+        worker.unreadAttention === true ||
+        worker.pendingInteractionCount > 0 ||
+        worker.orcaWorkerState === 'error',
+    )
+  ) {
+    return false;
+  }
+  if (opts?.isBusyOrError) return false;
+  return true;
+}
+
+export function canMarkThreadUnread(
+  thread: MarkUnreadThreadInput,
+  runners: readonly Pick<RunnerDevice, 'deviceId' | 'appVersion'>[],
+  unsupportedKeys: ReadonlySet<string>,
+  opts?: { isBusyOrError?: boolean },
+): boolean {
+  return (
+    isThreadEligibleForMarkUnread(thread, opts) &&
+    !unsupportedKeys.has(markReadSupportKey(thread, runners))
+  );
+}
+
+export type ThreadActivityJournalEntry =
+  | {
+      seq: number;
+      kind: 'session-activity';
+      classified: ClassifiedActivityPhase;
+      attention: boolean | undefined;
+      completionToken: string | undefined;
+    }
+  | { seq: number; kind: 'interaction-request' }
+  | { seq: number; kind: 'error-expired' };
+
+export function hasInterveningAttentionActivity(
+  entriesSinceStart: readonly ThreadActivityJournalEntry[],
+): boolean {
+  for (const entry of entriesSinceStart) {
+    if (entry.kind === 'interaction-request') return true;
+    if (entry.kind === 'session-activity') {
+      if (
+        entry.classified === 'running' ||
+        entry.classified === 'interaction' ||
+        entry.classified === 'error' ||
+        entry.attention === true
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function canApplyLocalMarkReadClear(
+  entriesSinceStart: readonly ThreadActivityJournalEntry[],
+  currentThread: Pick<
+    UnifiedThread,
+    'running' | 'unreadAttention' | 'needsYou' | 'activityCompletionToken'
+  > | null,
+  expectedCompletionToken: string | null,
+  startUiToken: string | null = expectedCompletionToken,
+): boolean {
+  if (hasInterveningAttentionActivity(entriesSinceStart)) return false;
+  if (!currentThread) return true;
+  if (currentThread.running) return false;
+  const currentToken = currentThread.activityCompletionToken ?? null;
+  if (currentToken === expectedCompletionToken || currentToken === startUiToken) {
+    return true;
+  }
+  return !currentThread.unreadAttention && !currentThread.needsYou;
+}
+
+export function hasBlockingPendingInteraction(
+  thread: Pick<UnifiedThread, 'pendingInteractionCount' | 'unreadAttention'>,
+): boolean {
+  return thread.pendingInteractionCount > 0 && thread.unreadAttention !== true;
+}
+
+function isMatchingManualUnreadJournalEntry(
+  entry: ThreadActivityJournalEntry,
+  confirmedToken: string | undefined,
+): boolean {
+  if (entry.kind !== 'session-activity') return false;
+  if (entry.classified !== 'completed' || entry.attention !== true) return false;
+  if (confirmedToken) {
+    return entry.completionToken === confirmedToken;
+  }
+  return typeof entry.completionToken === 'string' && entry.completionToken.startsWith('manual:');
+}
+
+export function isMarkUnreadConfirmationCurrent(
+  entriesSinceStart: readonly ThreadActivityJournalEntry[],
+  currentThread: Pick<
+    UnifiedThread,
+    'running' | 'status' | 'pendingInteractionCount' | 'unreadAttention' | 'activityCompletionToken'
+  > | null,
+  confirmedToken: string | undefined,
+): boolean {
+  if (currentThread) {
+    if (
+      currentThread.running ||
+      currentThread.status !== 'active' ||
+      hasBlockingPendingInteraction(currentThread)
+    ) {
+      return false;
+    }
+    if (
+      currentThread.activityCompletionToken &&
+      confirmedToken &&
+      currentThread.activityCompletionToken !== confirmedToken
+    ) {
+      return false;
+    }
+  }
+  let lastMatchIndex = -1;
+  for (let i = 0; i < entriesSinceStart.length; i += 1) {
+    if (isMatchingManualUnreadJournalEntry(entriesSinceStart[i]!, confirmedToken)) {
+      lastMatchIndex = i;
+    }
+  }
+  if (lastMatchIndex !== -1) {
+    return lastMatchIndex === entriesSinceStart.length - 1;
+  }
+  return entriesSinceStart.length === 0;
 }
 
 export class LiveInteractionIds {

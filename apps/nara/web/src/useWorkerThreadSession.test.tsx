@@ -20,6 +20,7 @@ vi.hoisted(() => {
 
 import { api } from './api';
 import type { NaraRuntimeEvent } from './net/runtime';
+import { READ_RECEIPT_DWELL_MS, ReadReceiptGate } from './readReceipt';
 import type { ThreadInputProjection, UnifiedThread } from './types';
 import { useWorkerThreadSession, type UseWorkerThreadSessionResult } from './useWorkerThreadSession';
 
@@ -431,5 +432,194 @@ describe('useWorkerThreadSession send', () => {
       expect.objectContaining({ model: 'claude-sonnet-4-5' }),
       { pendingIntent: null },
     );
+  });
+
+  it('forwards worker activityCompletionToken on read receipts, holds manual unread while viewed, and releases on send', async () => {
+    vi.useFakeTimers();
+    try {
+      const workerPane = document.createElement('div');
+      workerPane.className = 'nara-orca-worker-pane';
+      const scroller = document.createElement('div');
+      scroller.className = 'nara-thread-scroll';
+      Object.defineProperty(scroller, 'clientHeight', { value: 500, configurable: true });
+      Object.defineProperty(scroller, 'scrollHeight', { value: 500, configurable: true });
+      Object.defineProperty(scroller, 'scrollTop', { value: 0, configurable: true });
+      workerPane.appendChild(scroller);
+      document.body.appendChild(workerPane);
+
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+      vi.spyOn(api, 'getThreadMessages').mockResolvedValue({
+        threadId: workerThread.id,
+        executorId: workerThread.executorId,
+        sessionId: workerThread.sessionId,
+        session: null,
+        messages: [{ id: 'm-1', role: 'assistant', content: 'Done', createdAt: 1_000 }],
+        pendingInteractions: [],
+        inTurn: false,
+        hasMoreOlder: false,
+      });
+      const clearSpy = vi.spyOn(api, 'clearThreadAttention').mockResolvedValue(true);
+      vi.spyOn(api, 'sendMessage').mockResolvedValue({ ok: true, inputProjection: null });
+
+      const gateRef = { current: new ReadReceiptGate() };
+      function WorkerReceiptHarness({ thread }: { thread: UnifiedThread }) {
+        latest.current = useWorkerThreadSession({
+          workerThread: thread,
+          enabled: true,
+          controllerOnline: true,
+          readReceiptGateRef: gateRef,
+        });
+        return null;
+      }
+
+      const unreadWorker: UnifiedThread = {
+        ...workerThread,
+        needsYou: true,
+        unreadAttention: true,
+        activityCompletionToken: 'worker:tok-1',
+      };
+      await act(async () => {
+        root.render(<WorkerReceiptHarness thread={unreadWorker} />);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+      });
+      expect(clearSpy).toHaveBeenCalledWith(
+        workerThread.id,
+        expect.any(Function),
+        'worker:tok-1',
+      );
+      clearSpy.mockClear();
+
+      const holdId = gateRef.current.holdManualUnread(workerThread.id);
+      expect(holdId).not.toBeNull();
+      act(() => {
+        for (const listener of listeners) {
+          listener({
+            type: 'remote-push',
+            data: {
+              deviceId: workerThread.executorId,
+              channel: 'local-db:sessions:activity',
+              payload: {
+                sessionId: workerThread.sessionId,
+                phase: 'completed',
+                attention: true,
+                completionToken: 'manual:worker-2',
+                completionNotification: 'silent',
+              },
+            },
+          });
+        }
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 100);
+      });
+      expect(clearSpy).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await latest.current!.onSend('follow up', 'send');
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+      });
+      expect(clearSpy).toHaveBeenCalledWith(
+        workerThread.id,
+        expect.any(Function),
+        'manual:worker-2',
+      );
+      clearSpy.mockClear();
+
+      const reopenHoldId = gateRef.current.holdManualUnread(workerThread.id);
+      gateRef.current.confirmManualUnread(workerThread.id, 'manual:worker-reopen', reopenHoldId!);
+      expect(gateRef.current.isManualUnreadHeld(workerThread.id)).toBe(true);
+
+      await act(async () => {
+        root.render(null);
+      });
+      expect(gateRef.current.isManualUnreadHeld(workerThread.id)).toBe(false);
+
+      const onStaleReceipt = vi.fn();
+      clearSpy.mockResolvedValueOnce('stale-token').mockResolvedValueOnce(true);
+      function ReopenHarness({ thread }: { thread: UnifiedThread }) {
+        latest.current = useWorkerThreadSession({
+          workerThread: thread,
+          enabled: true,
+          controllerOnline: true,
+          readReceiptGateRef: gateRef,
+          onStaleReceipt,
+        });
+        return null;
+      }
+
+      const manualUnreadWorker: UnifiedThread = {
+        ...workerThread,
+        needsYou: true,
+        unreadAttention: true,
+        activityCompletionToken: 'manual:worker-reopen',
+      };
+      await act(async () => {
+        root.render(<ReopenHarness thread={manualUnreadWorker} />);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+      });
+      expect(clearSpy).toHaveBeenCalledWith(
+        workerThread.id,
+        expect.any(Function),
+        'manual:worker-reopen',
+      );
+      expect(onStaleReceipt).toHaveBeenCalledWith(workerThread.executorId);
+
+      await act(async () => {
+        root.render(
+          <ReopenHarness
+            thread={{ ...manualUnreadWorker, activityCompletionToken: 'manual:worker-fresh' }}
+          />,
+        );
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+      });
+      expect(clearSpy).toHaveBeenLastCalledWith(
+        workerThread.id,
+        expect.any(Function),
+        'manual:worker-fresh',
+      );
+      clearSpy.mockClear();
+
+      await act(async () => {
+        root.render(
+          <ReopenHarness
+            thread={{
+              ...workerThread,
+              needsYou: true,
+              unreadAttention: true,
+              activityCompletionToken: undefined,
+            }}
+          />,
+        );
+        await Promise.resolve();
+      });
+      act(() => {
+        gateRef.current.observeAttention(workerThread.id, false);
+        gateRef.current.observeAttention(workerThread.id, true);
+        window.dispatchEvent(new Event('focus'));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+      });
+      expect(clearSpy).toHaveBeenLastCalledWith(
+        workerThread.id,
+        expect.any(Function),
+        undefined,
+      );
+      workerPane.remove();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

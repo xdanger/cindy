@@ -88,7 +88,9 @@ import {
 import type { NaraRpcMethod, NaraRpcSchema } from './rpcContract';
 import type {
   AnswerPluginCallOutcome,
+  ClearThreadAttentionResult,
   CloudAuthContext,
+  MarkThreadUnreadResult,
   NaraRuntime,
   NaraRuntimeEvent,
 } from './runtimeContract';
@@ -110,7 +112,14 @@ export {
   type ThreadLiveSnapshot,
 };
 
-export type { AnswerPluginCallOutcome, CloudAuthContext, NaraRuntime, NaraRuntimeEvent };
+export type {
+  AnswerPluginCallOutcome,
+  ClearThreadAttentionResult,
+  CloudAuthContext,
+  MarkThreadUnreadResult,
+  NaraRuntime,
+  NaraRuntimeEvent,
+};
 
 export {
   QUEUE_MOVE_UNSUPPORTED_ERROR_CODE,
@@ -207,6 +216,7 @@ const PUBLIC_RUNTIME_METHODS = {
   deleteSchedule: scheduleOps.deleteSchedule,
   markScheduleRunsRead: scheduleOps.markScheduleRunsRead,
   clearThreadAttention: scheduleOps.clearThreadAttention,
+  markThreadUnread: scheduleOps.markThreadUnread,
   listRunners: runnerOps.listRunners,
   rejoinDevice: runnerOps.rejoinDevice,
   renameRunner: runnerOps.renameRunner,

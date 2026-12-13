@@ -1208,6 +1208,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
       running: false,
       needsYou: true,
       unreadAttention: true,
+      activityCompletionToken: 'demo:sess-long-1',
       waitingOn: 'user',
       pendingInteractionCount: 0,
       createdAt: now - 8 * HOUR,

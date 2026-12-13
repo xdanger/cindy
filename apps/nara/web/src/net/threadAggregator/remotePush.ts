@@ -2,7 +2,7 @@ import { normalizeTaskTags } from '@cindy/maker-shared';
 import { reconcileLegacySessionErrorDeadline } from '@cindy/maker-shared/session-activity';
 import { parseThreadTaskMove } from '../../taskMoveRecord';
 import { parseOrcaRemoteLead } from '../../threadKey';
-import { nextUnreadAttention } from '../../threadMarkRead';
+import { nextActivityCompletionToken, nextUnreadAttention } from '../../threadMarkRead';
 import type { UnifiedThread } from '../../types';
 import { collapseWorktreeDir } from '../projectNaming';
 import {
@@ -147,6 +147,7 @@ function getOrCreateInFlightActivity(
       addedInFlightSeqs: new Map(),
       clearAttentionOnlySeq: 0,
       unreadAttentionSeq: 0,
+      activityCompletionTokenSeq: 0,
       ordinaryErrorSeq: 0,
       hasOrdinaryErrorAttention: false,
     };
@@ -263,8 +264,27 @@ function applySessionActivityPush(
     : null;
   const nextPending = needsInteraction ? Math.max(1, currentPending, liveCount) : liveCount;
   const nextNeedsYou = needsInteraction ? true : liveCount > 0;
+  const seq = ++ctx.activityPushSeq;
+  ctx.lastActivityPushSeqByThread.set(key, seq);
+  if (
+    push.classified === 'completed' &&
+    push.attention === true &&
+    !hasPendingInteraction &&
+    typeof push.completionToken === 'string' &&
+    push.completionToken.startsWith('manual:')
+  ) {
+    ctx.confirmedManualUnreadByThread.set(key, push.completionToken);
+  } else if (
+    push.attention === false ||
+    running ||
+    push.classified === 'interaction' ||
+    push.classified === 'error' ||
+    hasPendingInteraction ||
+    (typeof push.completionToken === 'string' && !push.completionToken.startsWith('manual:'))
+  ) {
+    ctx.confirmedManualUnreadByThread.delete(key);
+  }
   if (inFlight) {
-    const seq = ++ctx.activityPushSeq;
     if (running) {
       const prevInFlightAt = inFlight.running
         ? readPositiveTimeMs(inFlight.runningActivityAt)
@@ -317,6 +337,13 @@ function applySessionActivityPush(
       inFlight.unreadAttentionSeq = seq;
       inFlight.lastUnreadPhase = hasPendingInteraction ? undefined : push.phase;
     }
+    const explicitCompletionToken = hasPendingInteraction
+      ? null
+      : nextActivityCompletionToken(undefined, push.phase, push.attention, push.completionToken);
+    if (explicitCompletionToken !== undefined) {
+      inFlight.activityCompletionToken = explicitCompletionToken;
+      inFlight.activityCompletionTokenSeq = seq;
+    }
     if (clearsAttentionOnly) {
       inFlight.clearAttentionOnlySeq = seq;
       if (inFlight.hasInteractionState && inFlight.pendingCountKind === 'attention') {
@@ -357,6 +384,7 @@ function applySessionActivityPush(
       ...rest,
       running: false,
       unreadAttention: false,
+      activityCompletionToken: null,
       pendingInteractionCount: 0,
       needsYou: false,
       waitingOn: thread.waitingOn === 'user' ? resolveThreadWaitingOn(thread, false, now) : thread.waitingOn,
@@ -371,6 +399,14 @@ function applySessionActivityPush(
     fallbackRunningAt,
   );
   const { runningActivityAt: _runningActivityAt, ...rest } = thread;
+  const nextCompletionToken = hasPendingInteraction
+    ? null
+    : nextActivityCompletionToken(
+        thread.activityCompletionToken,
+        push.phase,
+        push.attention,
+        push.completionToken,
+      );
   const nextThread: UnifiedThread = {
     ...rest,
     running,
@@ -378,6 +414,7 @@ function applySessionActivityPush(
     unreadAttention: hasPendingInteraction
       ? false
       : nextUnreadAttention(thread.unreadAttention, push.phase, push.attention),
+    ...(nextCompletionToken !== undefined ? { activityCompletionToken: nextCompletionToken } : {}),
   };
   if (needsInteraction) {
     setPendingCountKind(ctx, key, nextKind);
@@ -423,6 +460,8 @@ function applyInteractionRequestPush(
     thread.pendingInteractionCount > 0 &&
     (ctx.lastKnownInteractionIds.get(key)?.has(reqId) ?? false);
   const isNewRequest = reqId ? addTrackedInteraction(ctx.liveInteractions, key, reqId) : true;
+  ctx.confirmedManualUnreadByThread.delete(key);
+  ctx.lastActivityPushSeqByThread.set(key, ++ctx.activityPushSeq);
   if (reqId) {
     addTrackedInteraction(ctx.lastKnownInteractionIds, key, reqId);
     ctx.recentDismissedInteractions.delete(interactionDismissKey(key, reqId));
@@ -455,6 +494,8 @@ function applyInteractionRequestPush(
     inFlight.interactionSeq = seq;
     inFlight.unreadAttention = false;
     inFlight.unreadAttentionSeq = seq;
+    inFlight.activityCompletionToken = null;
+    inFlight.activityCompletionTokenSeq = seq;
     inFlight.lastUnreadPhase = undefined;
   }
   deleteErrorAttentionDeadline(ctx, key);
@@ -463,6 +504,7 @@ function applyInteractionRequestPush(
     thread.pendingInteractionCount = nextPending;
     thread.needsYou = true;
     thread.unreadAttention = false;
+    thread.activityCompletionToken = null;
     thread.waitingOn = 'user';
     ctx.liveTouchedThreads.add(key);
     return true;
@@ -818,8 +860,11 @@ function applySessionPatchedPush(
     thread.status = 'archived';
     delete thread.runningActivityAt;
     ctx.lastRunningProgressFingerprint.delete(key);
+    ctx.confirmedManualUnreadByThread.delete(key);
     ctx.liveTouchedThreads.add(key);
     changed = true;
+  } else if (patchStatus === 'archived') {
+    ctx.confirmedManualUnreadByThread.delete(key);
   } else if (patchStatus === 'active' && thread && thread.status !== 'active') {
     thread.status = 'active';
     ctx.liveTouchedThreads.add(key);
@@ -914,9 +959,16 @@ export function applyRemotePush(ctx: ThreadAggregatorContext, push: DecodedRemot
         ? applySessionPatchedPush(ctx, push.deviceId, push.threadId, push.patch, push.status)
         : false;
     case 'message-created': {
-      const thread = push.preview ? ctx.cache.get(push.threadId) : undefined;
-      if (!thread || !push.preview) return false;
-      thread.preview = push.preview;
+      const thread = ctx.cache.get(push.threadId);
+      if (!thread) return false;
+      const nextMessageCount =
+        typeof thread.messageCount === 'number' ? thread.messageCount + 1 : undefined;
+      if (!push.preview && nextMessageCount === undefined) return false;
+      ctx.cache.set(push.threadId, {
+        ...thread,
+        ...(push.preview ? { preview: push.preview } : {}),
+        ...(nextMessageCount !== undefined ? { messageCount: nextMessageCount } : {}),
+      });
       ctx.liveTouchedThreads.add(push.threadId);
       return true;
     }

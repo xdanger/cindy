@@ -190,17 +190,25 @@ export function indexActiveSessions(rawActive: unknown): Map<string, ActiveSessi
       !worktreeProvisioningFailed &&
       !interactionPending &&
       (phase === '' || phase === 'running');
+    const unreadAttention = isClearableUnreadActivity(
+      running ? 'running' : phase,
+      row.activityAttention === true && !worktreeProvisioningFailed,
+      Boolean(row.hasPendingInteraction) ||
+        Boolean(row.waitingForApproval) ||
+        hasExplicitPendingCount,
+    );
+    const rawCompletionToken =
+      typeof row.activityCompletionToken === 'string' && row.activityCompletionToken.trim()
+        ? row.activityCompletionToken.trim()
+        : undefined;
+    const activityCompletionToken =
+      unreadAttention && phase !== 'error' ? rawCompletionToken : undefined;
     activeBySession.set(sid, {
       running,
       runningRecencyEligible,
       needsYou: pendingCount > 0 || needsInteraction,
-      unreadAttention: isClearableUnreadActivity(
-        running ? 'running' : phase,
-        row.activityAttention === true && !worktreeProvisioningFailed,
-        Boolean(row.hasPendingInteraction) ||
-          Boolean(row.waitingForApproval) ||
-          hasExplicitPendingCount,
-      ),
+      unreadAttention,
+      ...(activityCompletionToken ? { activityCompletionToken } : {}),
       pendingCount,
       pendingCountKind,
       worktreeProvisioningFailed,
@@ -343,6 +351,9 @@ function buildUnifiedThread(
     inFlight !== undefined && inFlight.runningSeq > params.activitySeqBeforeFetch;
   const hasNewerUnread =
     inFlight !== undefined && inFlight.unreadAttentionSeq > params.activitySeqBeforeFetch;
+  const hasNewerCompletionToken =
+    inFlight !== undefined &&
+    inFlight.activityCompletionTokenSeq > params.activitySeqBeforeFetch;
   const running = params.presenceInvalidated
     ? params.executorOnline && hasNewerRunning
       ? Boolean(inFlight.running)
@@ -368,6 +379,11 @@ function buildUnifiedThread(
     rawUnreadAttention === true
       ? undefined
       : rawUnreadAttention;
+  const rawCompletionToken = hasNewerCompletionToken
+    ? (inFlight.activityCompletionToken ?? undefined)
+    : activeMeta?.activityCompletionToken && liveCount === 0
+      ? activeMeta.activityCompletionToken
+      : undefined;
   const source = asTrimmedStringOrNull(row.source);
   const pluginSession = parsePluginSessionSource(row.pluginSession);
   const prevTurnTimes = ctx.threadTurnTimes.get(key);
@@ -545,6 +561,50 @@ function buildUnifiedThread(
     : undefined;
 
   const modelGroupRouteName = asTrimmedStringOrNull(row.modelGroupRouteName);
+  let effectiveCompletionToken =
+    effectiveUnreadAttention === true ? rawCompletionToken : undefined;
+  if (effectiveStatus !== 'active') {
+    ctx.confirmedManualUnreadByThread.delete(key);
+  } else if (activeMeta !== undefined) {
+    if (!hasNewerUnread && !hasNewerCompletionToken && !hasNewerRunning) {
+      if (
+        liveCount === 0 &&
+        effectiveUnreadAttention === true &&
+        effectiveCompletionToken?.startsWith('manual:')
+      ) {
+        ctx.confirmedManualUnreadByThread.set(key, effectiveCompletionToken);
+      } else {
+        ctx.confirmedManualUnreadByThread.delete(key);
+      }
+    }
+  } else if (
+    !hasNewerRunning &&
+    !hasNewerUnread &&
+    !hasNewerCompletionToken &&
+    liveCount === 0 &&
+    !running &&
+    !effectiveNeedsYou
+  ) {
+    const preservedManualToken = ctx.confirmedManualUnreadByThread.get(key);
+    if (preservedManualToken !== undefined) {
+      effectiveUnreadAttention = true;
+      effectiveCompletionToken = preservedManualToken || undefined;
+      effectiveNeedsYou = true;
+      effectivePendingCount = Math.max(effectivePendingCount, 1);
+      effectivePendingCountKind = 'attention';
+    }
+  }
+  const rowCountRecord = isRecord(row._count) ? row._count : null;
+  const rawMessageCount =
+    typeof rowCountRecord?.messages === 'number' &&
+    Number.isFinite(rowCountRecord.messages) &&
+    rowCountRecord.messages >= 0
+      ? rowCountRecord.messages
+      : typeof row.messageCount === 'number' &&
+          Number.isFinite(row.messageCount) &&
+          row.messageCount >= 0
+        ? row.messageCount
+        : undefined;
 
   const thread: UnifiedThread = {
     id: key,
@@ -600,6 +660,8 @@ function buildUnifiedThread(
     running,
     needsYou: effectiveNeedsYou,
     ...(effectiveUnreadAttention !== undefined ? { unreadAttention: effectiveUnreadAttention } : {}),
+    ...(effectiveCompletionToken ? { activityCompletionToken: effectiveCompletionToken } : {}),
+    ...(rawMessageCount !== undefined ? { messageCount: rawMessageCount } : {}),
     waitingOn: resolveWaitingOn(
       {
         ...row,

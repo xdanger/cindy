@@ -28,6 +28,7 @@ import { withFileTabLine } from '../filePreview';
 import { formatThreadDisplayTitle, type MessageKey } from '../i18n';
 import { removeDeletedMessages } from '../messageOrder';
 import { listThreadsForBuddy } from '../net/buddies';
+import { readRemotePush } from '../net/remoteEvents';
 import {
   buildRosterWorkerThreads,
   resolveMessageSenderHome,
@@ -65,7 +66,15 @@ import {
   isDirtyWorktreePreflight,
 } from '../threadContextMenuModel';
 import { makeThreadKey } from '../threadKey';
-import { markReadSupportKey } from '../threadMarkRead';
+import {
+  canApplyLocalMarkReadClear,
+  hasBlockingPendingInteraction,
+  isMarkUnreadConfirmationCurrent,
+  markReadSupportKey,
+  pruneUnsupportedKeysForDevice,
+  type ThreadActivityJournalEntry,
+} from '../threadMarkRead';
+import { resolveThreadWaitingOn } from '../net/threadAggregator/normalize';
 import { parseRowKey, pickThreadAfterRemoval } from '../threadRemovalNavigation';
 import type { ThreadSessionStore } from '../threadSessionStore';
 import { getThreadTabsState, openThreadFeatureTab } from '../threadTabs';
@@ -89,6 +98,7 @@ import type {
   ToastNoticeState,
 } from './types';
 import type { useActiveThreadSession } from './useActiveThreadSession';
+import type { useAppNotifications } from './useAppNotifications';
 import type { useAppPreferences } from './useAppPreferences';
 import type { useAppRouting, useRouteThreadReconciliation } from './useAppRouting';
 import type { useOrcaCollab } from './useOrcaCollab';
@@ -127,6 +137,10 @@ export interface UseThreadActionsParams {
   pendingState: ReturnType<typeof usePendingCreationsState>;
   pendingActions: ReturnType<typeof usePendingThreadCreations>;
   orca: ReturnType<typeof useOrcaCollab>;
+  notifications?: Pick<
+    ReturnType<typeof useAppNotifications>,
+    'readReceiptGateRef' | 'workerReadReceiptGateRef' | 'setReadReceiptTick' | 'setThreadActiveAttention'
+  >;
   authScopeKey: string;
   threadDraftScope: string;
   threads: UnifiedThread[];
@@ -157,6 +171,7 @@ export function useThreadActions({
   pendingState,
   pendingActions,
   orca,
+  notifications,
   authScopeKey,
   threadDraftScope,
   threads,
@@ -503,27 +518,418 @@ export function useThreadActions({
   const [markReadUnsupportedKeys, setMarkReadUnsupportedKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [markUnreadUnsupportedKeys, setMarkUnreadUnsupportedKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const supportEpochByDeviceRef = useRef<Map<string, number>>(new Map());
+  const lastLinkOfferByDeviceRef = useRef<Map<string, string>>(new Map());
+  const prevRunnerMetaRef = useRef<Map<string, { online: boolean; appVersion: string }>>(new Map());
+  const unreadActionSeqByThreadRef = useRef<Map<string, number>>(new Map());
+  const inflightMarkUnreadByThreadRef = useRef<Map<string, Promise<string | undefined>>>(new Map());
+  const inflightClearByThreadRef = useRef<Map<string, Promise<void>>>(new Map());
+  const activityJournalSeqRef = useRef(0);
+  const activityJournalByThreadRef = useRef<Map<string, ThreadActivityJournalEntry[]>>(new Map());
+  const findThreadByIdRef = useRef(findThreadById);
+  findThreadByIdRef.current = findThreadById;
+
+  const findLiveThreadById = useCallback(
+    (threadId: string): UnifiedThread | null =>
+      shared.threadsRef.current.find((th) => th.id === threadId) ??
+      (shared.deepLinkThreadRef?.current?.id === threadId ? shared.deepLinkThreadRef.current : null) ??
+      findThreadByIdRef.current(threadId),
+    [shared],
+  );
+
+  const readActivityJournalSince = useCallback(
+    (threadId: string, sinceSeq: number): ThreadActivityJournalEntry[] => {
+      const entries = activityJournalByThreadRef.current.get(threadId);
+      if (!entries || entries.length === 0) return [];
+      return entries.filter((entry) => entry.seq > sinceSeq);
+    },
+    [],
+  );
+
+  const resetUnsupportedForDevice = useCallback((deviceId: string) => {
+    if (!deviceId) return;
+    supportEpochByDeviceRef.current.set(
+      deviceId,
+      (supportEpochByDeviceRef.current.get(deviceId) ?? 0) + 1,
+    );
+    setMarkReadUnsupportedKeys((prev) => pruneUnsupportedKeysForDevice(prev, deviceId));
+    setMarkUnreadUnsupportedKeys((prev) => pruneUnsupportedKeysForDevice(prev, deviceId));
+  }, []);
+
+  useEffect(() => {
+    supportEpochByDeviceRef.current.clear();
+    lastLinkOfferByDeviceRef.current.clear();
+    prevRunnerMetaRef.current.clear();
+    unreadActionSeqByThreadRef.current.clear();
+    inflightMarkUnreadByThreadRef.current.clear();
+    inflightClearByThreadRef.current.clear();
+    activityJournalByThreadRef.current.clear();
+    setMarkReadUnsupportedKeys(new Set());
+    setMarkUnreadUnsupportedKeys(new Set());
+  }, [authScopeKey]);
+
+  useEffect(() => {
+    const prevMap = prevRunnerMetaRef.current;
+    const nextMap = new Map<string, { online: boolean; appVersion: string }>();
+    const devicesToReset: string[] = [];
+    for (const runner of runners) {
+      const online = Boolean(runner.online && runner.remoteControlEnabled);
+      const appVersion = runner.appVersion ?? '';
+      nextMap.set(runner.deviceId, { online, appVersion });
+      const prev = prevMap.get(runner.deviceId);
+      if (prev && ((!prev.online && online) || prev.appVersion !== appVersion)) {
+        devicesToReset.push(runner.deviceId);
+      }
+    }
+    for (const prevDeviceId of prevMap.keys()) {
+      if (!nextMap.has(prevDeviceId)) {
+        devicesToReset.push(prevDeviceId);
+      }
+    }
+    prevRunnerMetaRef.current = nextMap;
+    for (const deviceId of devicesToReset) {
+      resetUnsupportedForDevice(deviceId);
+    }
+  }, [runners, resetUnsupportedForDevice]);
+
+  useEffect(() => {
+    if (typeof api.subscribeEvents !== 'function') return;
+    const appendJournal = (threadId: string, entry: ThreadActivityJournalEntry) => {
+      const prev = activityJournalByThreadRef.current.get(threadId) ?? [];
+      const next = prev.length >= 16 ? [...prev.slice(-15), entry] : [...prev, entry];
+      activityJournalByThreadRef.current.set(threadId, next);
+    };
+    return api.subscribeEvents((event) => {
+      if (event.type === 'remote-push') {
+        const push = readRemotePush(event.data);
+        if (push?.kind === 'session-activity') {
+          appendJournal(push.threadId, {
+            seq: ++activityJournalSeqRef.current,
+            kind: 'session-activity',
+            classified: push.classified,
+            attention: push.attention,
+            completionToken: push.completionToken,
+          });
+        } else if (push?.kind === 'interaction-request') {
+          appendJournal(push.threadId, {
+            seq: ++activityJournalSeqRef.current,
+            kind: 'interaction-request',
+          });
+        }
+        return;
+      }
+      if (event.type === 'thread-error-attention-expired') {
+        const payload =
+          event.data && typeof event.data === 'object'
+            ? (event.data as { threadIds?: unknown })
+            : null;
+        if (Array.isArray(payload?.threadIds)) {
+          for (const threadId of payload.threadIds) {
+            if (typeof threadId === 'string' && threadId) {
+              appendJournal(threadId, {
+                seq: ++activityJournalSeqRef.current,
+                kind: 'error-expired',
+              });
+            }
+          }
+        }
+        return;
+      }
+      if (event.type !== 'link-accept' && event.type !== 'link-closed') return;
+      const payload =
+        event.data && typeof event.data === 'object'
+          ? (event.data as { deviceId?: unknown; appVersion?: unknown; allowlistHash?: unknown })
+          : null;
+      const deviceId = typeof payload?.deviceId === 'string' ? payload.deviceId : '';
+      if (!deviceId) return;
+      if (event.type === 'link-closed') {
+        lastLinkOfferByDeviceRef.current.delete(deviceId);
+        resetUnsupportedForDevice(deviceId);
+        return;
+      }
+      const appVersion = typeof payload?.appVersion === 'string' ? payload.appVersion : '';
+      const allowlistHash = typeof payload?.allowlistHash === 'string' ? payload.allowlistHash : '';
+      const offer = `${appVersion}\0${allowlistHash}`;
+      const prevOffer = lastLinkOfferByDeviceRef.current.get(deviceId);
+      lastLinkOfferByDeviceRef.current.set(deviceId, offer);
+      if (prevOffer !== undefined) {
+        resetUnsupportedForDevice(deviceId);
+      }
+    });
+  }, [resetUnsupportedForDevice]);
+
+  const syncBuddyNeedsYouForThread = useCallback(
+    (threadKey: string, nextNeedsYou: boolean) => {
+      shared.setBuddies((prev) => {
+        let changed = false;
+        const next = prev.map((b) => {
+          const members =
+            shared.statusModeRef.current === 'active'
+              ? listThreadsForBuddy(shared.threadsRef.current, b)
+              : [];
+          if (b.canonicalThreadId !== threadKey && !members.some((t) => t.id === threadKey)) {
+            return b;
+          }
+          const updatedNeedsYou =
+            members.length > 0
+              ? members.some((t) => (t.id === threadKey ? nextNeedsYou : t.needsYou))
+              : nextNeedsYou;
+          if (updatedNeedsYou === b.needsYou) return b;
+          changed = true;
+          return { ...b, needsYou: updatedNeedsYou };
+        });
+        if (changed) shared.buddiesRef.current = next;
+        return changed ? next : prev;
+      });
+    },
+    [shared],
+  );
+
   const handleMarkThreadRead = useCallback(
     async (thread: UnifiedThread) => {
       if (!thread.executorOnline) return;
       const scope = shared.authScopeKeyRef.current;
       const supportKey = markReadSupportKey(thread, runners);
-      try {
-        const cleared = await api.clearThreadAttention(thread.id);
-        if (shared.authScopeKeyRef.current !== scope) return;
-        if (cleared === false) {
-          setMarkReadUnsupportedKeys((prev) => new Set(prev).add(supportKey));
-          showToast(t('threadMenu.toast.markReadUnsupported'), 'error');
-          return;
+      const deviceEpoch = supportEpochByDeviceRef.current.get(thread.executorId) ?? 0;
+      const actionSeq = (unreadActionSeqByThreadRef.current.get(thread.id) ?? 0) + 1;
+      unreadActionSeqByThreadRef.current.set(thread.id, actionSeq);
+      const priorMark = inflightMarkUnreadByThreadRef.current.get(thread.id);
+      const run = (async () => {
+        try {
+          let expectedCompletionToken =
+            findLiveThreadById(thread.id)?.activityCompletionToken ??
+            thread.activityCompletionToken ??
+            undefined;
+          if (priorMark) {
+            const confirmedToken = await priorMark.catch(() => undefined);
+            if (shared.authScopeKeyRef.current !== scope) return;
+            if (unreadActionSeqByThreadRef.current.get(thread.id) !== actionSeq) return;
+            const latestThread = findLiveThreadById(thread.id);
+            expectedCompletionToken =
+              confirmedToken ?? latestThread?.activityCompletionToken ?? expectedCompletionToken;
+          }
+          const startUiToken = findLiveThreadById(thread.id)?.activityCompletionToken ?? null;
+          const rpcStartSeq = activityJournalSeqRef.current;
+          const cleared = await api.clearThreadAttention(
+            thread.id,
+            undefined,
+            expectedCompletionToken,
+          );
+          if (shared.authScopeKeyRef.current !== scope) return;
+          if (cleared === false) {
+            if ((supportEpochByDeviceRef.current.get(thread.executorId) ?? 0) === deviceEpoch) {
+              setMarkReadUnsupportedKeys((prev) => new Set(prev).add(supportKey));
+            }
+            showToast(t('threadMenu.toast.markReadUnsupported'), 'error');
+            return;
+          }
+          if (cleared === 'stale-token') {
+            scheduleThreadsSync('mark-read', true, [thread.executorId]);
+            return;
+          }
+          if (unreadActionSeqByThreadRef.current.get(thread.id) === actionSeq) {
+            const entriesSinceStart = readActivityJournalSince(thread.id, rpcStartSeq);
+            const liveThread = findLiveThreadById(thread.id);
+            const expectedToken = expectedCompletionToken ?? null;
+            if (
+              canApplyLocalMarkReadClear(entriesSinceStart, liveThread, expectedToken, startUiToken)
+            ) {
+              notifications?.readReceiptGateRef.current.releaseManualUnreadHold(thread.id);
+              notifications?.workerReadReceiptGateRef.current.releaseManualUnreadHold(thread.id);
+              const clearedNeedsYou = liveThread ? !hasBlockingPendingInteraction(liveThread) : true;
+              patchThreadInUiState(thread.id, (th) => {
+                if (th.running) return th;
+                const currentToken = th.activityCompletionToken ?? null;
+                if (currentToken !== expectedToken && currentToken !== startUiToken) {
+                  return th;
+                }
+                const nextPendingCount = th.unreadAttention === true ? 0 : th.pendingInteractionCount;
+                const nextNeedsYou = nextPendingCount > 0;
+                return {
+                  ...th,
+                  unreadAttention: false,
+                  activityCompletionToken: null,
+                  pendingInteractionCount: nextPendingCount,
+                  needsYou: nextNeedsYou,
+                  waitingOn:
+                    !nextNeedsYou && th.waitingOn === 'user'
+                      ? resolveThreadWaitingOn(th, false)
+                      : th.waitingOn,
+                };
+              });
+              if (clearedNeedsYou) {
+                notifications?.setThreadActiveAttention(thread.id, false);
+                syncBuddyNeedsYouForThread(thread.id, false);
+              }
+            }
+          }
+          scheduleThreadsSync('mark-read', true, [thread.executorId]);
+        } catch {
+          if (shared.authScopeKeyRef.current === scope) {
+            showToast(t('threadMenu.toast.markReadFailed'), 'error');
+          }
         }
-        scheduleThreadsSync('mark-read', true, [thread.executorId]);
-      } catch {
-        if (shared.authScopeKeyRef.current === scope) {
-          showToast(t('threadMenu.toast.markReadFailed'), 'error');
+      })();
+      inflightClearByThreadRef.current.set(thread.id, run);
+      void run.finally(() => {
+        if (inflightClearByThreadRef.current.get(thread.id) === run) {
+          inflightClearByThreadRef.current.delete(thread.id);
         }
-      }
+      });
+      await run;
     },
-    [runners, scheduleThreadsSync, shared.authScopeKeyRef, showToast, t],
+    [
+      findLiveThreadById,
+      notifications,
+      patchThreadInUiState,
+      readActivityJournalSince,
+      runners,
+      scheduleThreadsSync,
+      shared.authScopeKeyRef,
+      showToast,
+      syncBuddyNeedsYouForThread,
+      t,
+    ],
+  );
+
+  const handleMarkThreadUnread = useCallback(
+    async (thread: UnifiedThread) => {
+      if (!thread.executorOnline) return;
+      const scope = shared.authScopeKeyRef.current;
+      const supportKey = markReadSupportKey(thread, runners);
+      const deviceEpoch = supportEpochByDeviceRef.current.get(thread.executorId) ?? 0;
+      const actionSeq = (unreadActionSeqByThreadRef.current.get(thread.id) ?? 0) + 1;
+      unreadActionSeqByThreadRef.current.set(thread.id, actionSeq);
+      const priorClear = inflightClearByThreadRef.current.get(thread.id);
+      const primaryHoldId =
+        notifications?.readReceiptGateRef.current.holdManualUnread(thread.id) ?? null;
+      const workerHoldId =
+        notifications?.workerReadReceiptGateRef.current.holdManualUnread(thread.id) ?? null;
+      if (primaryHoldId !== null || workerHoldId !== null) {
+        notifications?.setReadReceiptTick((n) => n + 1);
+      }
+      const releaseHolds = (oweIfAttention = false) => {
+        let released = false;
+        if (primaryHoldId !== null) {
+          released =
+            notifications?.readReceiptGateRef.current.releaseManualUnreadHold(thread.id, {
+              holdId: primaryHoldId,
+              oweIfAttention,
+            }) || released;
+        }
+        if (workerHoldId !== null) {
+          released =
+            notifications?.workerReadReceiptGateRef.current.releaseManualUnreadHold(thread.id, {
+              holdId: workerHoldId,
+              oweIfAttention,
+            }) || released;
+        }
+        if (released) {
+          notifications?.setReadReceiptTick((n) => n + 1);
+        }
+      };
+      const run = (async (): Promise<string | undefined> => {
+        try {
+          if (priorClear) {
+            await priorClear.catch(() => undefined);
+            if (
+              shared.authScopeKeyRef.current !== scope ||
+              unreadActionSeqByThreadRef.current.get(thread.id) !== actionSeq
+            ) {
+              releaseHolds();
+              return undefined;
+            }
+          }
+          const rpcStartSeq = activityJournalSeqRef.current;
+          const result = await api.markThreadUnread(thread.id);
+          if (shared.authScopeKeyRef.current !== scope) return undefined;
+          if (!result.marked) {
+            releaseHolds(true);
+            if (result.unsupported) {
+              if ((supportEpochByDeviceRef.current.get(thread.executorId) ?? 0) === deviceEpoch) {
+                setMarkUnreadUnsupportedKeys((prev) => new Set(prev).add(supportKey));
+              }
+              showToast(t('threadMenu.toast.markUnreadUnsupported'), 'error');
+              return undefined;
+            }
+            showToast(t('threadMenu.toast.markUnreadFailed'), 'error');
+            scheduleThreadsSync('mark-unread', true, [thread.executorId]);
+            return undefined;
+          }
+          const confirmedToken = result.completionToken;
+          if (unreadActionSeqByThreadRef.current.get(thread.id) !== actionSeq) {
+            releaseHolds();
+            return confirmedToken;
+          }
+          const entriesSinceStart = readActivityJournalSince(thread.id, rpcStartSeq);
+          const liveThread = findLiveThreadById(thread.id);
+          if (!isMarkUnreadConfirmationCurrent(entriesSinceStart, liveThread, confirmedToken)) {
+            releaseHolds(true);
+            scheduleThreadsSync('mark-unread', true, [thread.executorId]);
+            return confirmedToken;
+          }
+          if (primaryHoldId !== null) {
+            notifications?.readReceiptGateRef.current.confirmManualUnread(
+              thread.id,
+              confirmedToken ?? null,
+              primaryHoldId,
+            );
+          }
+          if (workerHoldId !== null) {
+            notifications?.workerReadReceiptGateRef.current.confirmManualUnread(
+              thread.id,
+              confirmedToken ?? null,
+              workerHoldId,
+            );
+          }
+          patchThreadInUiState(thread.id, (th) => {
+            if (th.running || th.status !== 'active' || hasBlockingPendingInteraction(th)) return th;
+            if (th.activityCompletionToken && confirmedToken && th.activityCompletionToken !== confirmedToken) {
+              return th;
+            }
+            return {
+              ...th,
+              unreadAttention: true,
+              needsYou: true,
+              waitingOn: 'user',
+              ...(confirmedToken ? { activityCompletionToken: confirmedToken } : {}),
+            };
+          });
+          notifications?.setThreadActiveAttention(thread.id, true);
+          syncBuddyNeedsYouForThread(thread.id, true);
+          scheduleThreadsSync('mark-unread', true, [thread.executorId]);
+          return confirmedToken;
+        } catch {
+          releaseHolds(true);
+          if (shared.authScopeKeyRef.current === scope) {
+            showToast(t('threadMenu.toast.markUnreadFailed'), 'error');
+          }
+          return undefined;
+        }
+      })();
+      inflightMarkUnreadByThreadRef.current.set(thread.id, run);
+      void run.finally(() => {
+        if (inflightMarkUnreadByThreadRef.current.get(thread.id) === run) {
+          inflightMarkUnreadByThreadRef.current.delete(thread.id);
+        }
+      });
+      await run;
+    },
+    [
+      findLiveThreadById,
+      notifications,
+      patchThreadInUiState,
+      readActivityJournalSince,
+      runners,
+      scheduleThreadsSync,
+      shared.authScopeKeyRef,
+      showToast,
+      syncBuddyNeedsYouForThread,
+      t,
+    ],
   );
 
   const handleSnoozeThread = useCallback(
@@ -1414,8 +1820,10 @@ export function useThreadActions({
     handleOpenAgentNetSettingsFromStatus,
     findThreadById,
     markReadUnsupportedKeys,
+    markUnreadUnsupportedKeys,
     handleTogglePinThread,
     handleMarkThreadRead,
+    handleMarkThreadUnread,
     handleSnoozeThread,
     handleCommitRenameThread,
     handleThreadTagsChanged,

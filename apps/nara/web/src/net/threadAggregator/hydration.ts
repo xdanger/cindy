@@ -63,7 +63,11 @@ export function hydrateFromCache(
       continue;
     }
     if (ctx.liveTouchedThreads.has(thread.id) || ctx.cache.has(thread.id)) continue;
-    const { runningActivityAt: _runningActivityAt, ...persistedThread } = thread;
+    const {
+      runningActivityAt: _runningActivityAt,
+      activityCompletionToken: _activityCompletionToken,
+      ...persistedThread
+    } = thread;
     ctx.cache.set(thread.id, {
       ...persistedThread,
       executorOnline: false,
@@ -423,6 +427,7 @@ export function applyLocalThreadPatch(
     if (patch.status === 'archived') {
       delete thread.runningActivityAt;
       ctx.lastRunningProgressFingerprint.delete(threadId);
+      ctx.confirmedManualUnreadByThread.delete(threadId);
     }
   }
   if (liveFields.title !== undefined) {

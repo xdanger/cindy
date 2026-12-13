@@ -10,7 +10,11 @@ import {
   isDeviceMissingChannelError as deviceLacksChannel,
   isUnsupportedChannelError as isUnsupportedScheduleChannelError,
 } from '../channelErrors';
-import type { AnswerPluginCallOutcome } from '../runtimeContract';
+import type {
+  AnswerPluginCallOutcome,
+  ClearThreadAttentionResult,
+  MarkThreadUnreadResult,
+} from '../runtimeContract';
 import { parseThreadKey } from '../../threadKey';
 import {
   RICH_ANSWER_CALL_CHANNEL,
@@ -727,26 +731,90 @@ export function markScheduleRunsRead(runtime: BrowserRuntimeContext, scheduleKey
   );
 }
 
-export async function clearThreadAttention(runtime: BrowserRuntimeContext, threadKey: string, stillViewing?: () => boolean): Promise<boolean> {
+function isStaleClearAttentionResult(raw: unknown): boolean {
+  if (raw === 'stale-token') return true;
+  if (!raw || typeof raw !== 'object') return false;
+  const record = raw as { cleared?: unknown; status?: unknown; reason?: unknown };
+  return (
+    record.cleared === false ||
+    record.status === 'stale-token' ||
+    record.reason === 'stale-token'
+  );
+}
+
+export async function clearThreadAttention(
+  runtime: BrowserRuntimeContext,
+  threadKey: string,
+  stillViewing?: () => boolean,
+  expectedCompletionToken?: string | null,
+): Promise<ClearThreadAttentionResult> {
   const assertStillViewing = () => {
     if (stillViewing && !stillViewing()) throw new Error('Read receipt superseded');
   };
   assertStillViewing();
-  return runtime.runOrProxy('clearThreadAttention', [threadKey], async () => {
+  const token =
+    typeof expectedCompletionToken === 'string' && expectedCompletionToken.trim()
+      ? expectedCompletionToken.trim()
+      : undefined;
+  return runtime.runOrProxy(
+    'clearThreadAttention',
+    token ? [threadKey, token] : [threadKey],
+    async () => {
+      const parsed = parseThreadKey(threadKey);
+      if (!parsed) return true;
+      await runtime.controller.ensureLink(parsed.executorId);
+      try {
+        const raw = await runtime.controller.invoke(
+          parsed.executorId,
+          'notification:clear-session-attention',
+          token ? [parsed.sessionId, 'explicit', token] : [parsed.sessionId, 'explicit'],
+          { beforeDispatch: assertStillViewing },
+        );
+        if (isStaleClearAttentionResult(raw)) return 'stale-token';
+        runtime.aggregator.clearManualUnread(threadKey, token);
+        return true;
+      } catch (err) {
+        if (!isUnsupportedScheduleChannelError(err) && !deviceLacksChannel(err)) throw err;
+        return false;
+      }
+    },
+  );
+}
+
+export async function markThreadUnread(
+  runtime: BrowserRuntimeContext,
+  threadKey: string,
+): Promise<MarkThreadUnreadResult> {
+  return runtime.runOrProxy('markThreadUnread', [threadKey], async (): Promise<MarkThreadUnreadResult> => {
     const parsed = parseThreadKey(threadKey);
-    if (!parsed) return true;
+    if (!parsed) return { marked: false };
     await runtime.controller.ensureLink(parsed.executorId);
     try {
-      await runtime.controller.invoke(
+      const seqBefore = runtime.aggregator.getActivityPushSeq();
+      const raw = await runtime.controller.invoke(
         parsed.executorId,
-        'notification:clear-session-attention',
-        [parsed.sessionId, 'explicit'],
-        { beforeDispatch: assertStillViewing },
+        'notification:mark-session-unread',
+        [parsed.sessionId],
       );
-      return true;
+      const record =
+        raw && typeof raw === 'object'
+          ? (raw as { marked?: unknown; completionToken?: unknown })
+          : null;
+      if (record?.marked !== true) {
+        return { marked: false };
+      }
+      const completionToken =
+        typeof record.completionToken === 'string' && record.completionToken.trim()
+          ? record.completionToken.trim()
+          : undefined;
+      runtime.aggregator.recordManualUnread(threadKey, completionToken, seqBefore);
+      return {
+        marked: true,
+        ...(completionToken ? { completionToken } : {}),
+      };
     } catch (err) {
       if (!isUnsupportedScheduleChannelError(err) && !deviceLacksChannel(err)) throw err;
-      return false;
+      return { marked: false, unsupported: true };
     }
   });
 }

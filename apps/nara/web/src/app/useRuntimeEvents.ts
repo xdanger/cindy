@@ -56,7 +56,11 @@ import {
   type HeartbeatBackoffState,
 } from '../syncDiagnostics';
 import { parseThreadKey } from '../threadKey';
-import { nextUnreadAttention, type LiveInteractionIds } from '../threadMarkRead';
+import {
+  nextActivityCompletionToken,
+  nextUnreadAttention,
+  type LiveInteractionIds,
+} from '../threadMarkRead';
 import {
   observeActivityReadReceipt,
   type ThreadSessionRemotePushCallbacks,
@@ -361,6 +365,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               ...t,
               needsYou: false,
               unreadAttention: false,
+              activityCompletionToken: null,
               pendingInteractionCount: 0,
               waitingOn: nextWaitingOn,
             };
@@ -1265,47 +1270,66 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         } else if (effectiveAttention === false || clearsPhase) {
           notifications.setThreadActiveAttention(threadKey, false);
         }
+        const applyActivityToThread = (t: UnifiedThread): UnifiedThread => {
+          const nextRunning = running && t.executorOnline;
+          const nextRunningActivityAt = resolveNextRunningActivityAt(
+            t,
+            nextRunning,
+            push.lastActivityAtMs,
+          );
+          const nextCompletionToken = hasKnownPendingInteraction
+            ? null
+            : nextActivityCompletionToken(
+                t.activityCompletionToken,
+                phase,
+                effectiveAttention,
+                completionToken,
+              );
+          const { runningActivityAt: _runningActivityAt, ...rest } = t;
+          return {
+            ...rest,
+            running: nextRunning,
+            ...(nextRunningActivityAt !== undefined
+              ? { runningActivityAt: nextRunningActivityAt }
+              : {}),
+            needsYou: listNeedsAttention
+              ? true
+              : effectiveAttention === false || clearsPhase
+                ? false
+                : t.needsYou,
+            unreadAttention: hasKnownPendingInteraction
+              ? false
+              : nextUnreadAttention(t.unreadAttention, phase, effectiveAttention),
+            ...(nextCompletionToken !== undefined
+              ? { activityCompletionToken: nextCompletionToken }
+              : {}),
+            waitingOn: listNeedsAttention
+              ? 'user'
+              : clearsWaitingOn && t.waitingOn === 'user'
+                ? resolveThreadWaitingOn(t, false, nowMs)
+                : t.waitingOn,
+            pendingInteractionCount:
+              needsInteraction || (listNeedsAttention && hasKnownPendingInteraction)
+                ? Math.max(1, t.pendingInteractionCount)
+                : clearsPhase
+                  ? 0
+                  : t.pendingInteractionCount,
+          };
+        };
         const nextThreads = updateThreads((prev) => {
           let changed = false;
           const next = prev.map((t) => {
             if (t.id !== threadKey) return t;
             changed = true;
-            const nextRunning = running && t.executorOnline;
-            const nextRunningActivityAt = resolveNextRunningActivityAt(
-              t,
-              nextRunning,
-              push.lastActivityAtMs,
-            );
-            const { runningActivityAt: _runningActivityAt, ...rest } = t;
-            return {
-              ...rest,
-              running: nextRunning,
-              ...(nextRunningActivityAt !== undefined
-                ? { runningActivityAt: nextRunningActivityAt }
-                : {}),
-              needsYou: listNeedsAttention
-                ? true
-                : effectiveAttention === false || clearsPhase
-                  ? false
-                  : t.needsYou,
-              unreadAttention: hasKnownPendingInteraction
-                ? false
-                : nextUnreadAttention(t.unreadAttention, phase, effectiveAttention),
-              waitingOn: listNeedsAttention
-                ? 'user'
-                : clearsWaitingOn && t.waitingOn === 'user'
-                  ? resolveThreadWaitingOn(t, false, nowMs)
-                  : t.waitingOn,
-              pendingInteractionCount:
-                needsInteraction || (listNeedsAttention && hasKnownPendingInteraction)
-                  ? Math.max(1, t.pendingInteractionCount)
-                  : clearsPhase
-                    ? 0
-                    : t.pendingInteractionCount,
-            };
+            return applyActivityToThread(t);
           });
           return changed ? next : prev;
         });
+        if (shared.deepLinkThreadRef?.current?.id === threadKey) {
+          const updatedDeep = applyActivityToThread(shared.deepLinkThreadRef.current);
+          shared.deepLinkThreadRef.current = updatedDeep;
+          shared.setDeepLinkThread?.(updatedDeep);
+        }
         shared.setBuddies((prev) => {
           let changed = false;
           const next = prev.map((b) => {
@@ -1361,6 +1385,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               ...t,
               needsYou: true,
               unreadAttention: false,
+              activityCompletionToken: null,
               waitingOn: 'user' as const,
               pendingInteractionCount: t.pendingInteractionCount + 1,
             };
@@ -1450,17 +1475,22 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           }
           sync.scheduleThreadsSync('pending-reconciled-push', true, [deviceId]);
         }
-        if (preview) {
-          updateThreads((prev) => {
-            let changed = false;
-            const next = prev.map((t) => {
-              if (t.id !== threadKey) return t;
-              changed = true;
-              return { ...t, preview };
-            });
-            return changed ? next : prev;
+        updateThreads((prev) => {
+          let changed = false;
+          const next = prev.map((t) => {
+            if (t.id !== threadKey) return t;
+            const nextMessageCount =
+              typeof t.messageCount === 'number' ? t.messageCount + 1 : undefined;
+            if (!preview && nextMessageCount === undefined) return t;
+            changed = true;
+            return {
+              ...t,
+              ...(preview ? { preview } : {}),
+              ...(nextMessageCount !== undefined ? { messageCount: nextMessageCount } : {}),
+            };
           });
-        }
+          return changed ? next : prev;
+        });
       }
 
       store.applyRemotePush(push, pushCallbacks);

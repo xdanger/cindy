@@ -3800,6 +3800,50 @@ describe('BrowserNaraRuntime & review regressions', () => {
       await expect(rt.clearThreadAttention('dev-1::s-1')).resolves.toBe(false);
       invoke.mockRejectedValueOnce(new Error('Request timed out'));
       await expect(rt.clearThreadAttention('dev-1::s-1')).rejects.toThrow('timed out');
+
+      invoke.mockResolvedValueOnce({ ok: true, cleared: true });
+      await expect(
+        rt.clearThreadAttention('dev-1::s-1', undefined, 'manual:tok-9'),
+      ).resolves.toBe(true);
+      expect(invoke).toHaveBeenLastCalledWith(
+        'dev-1',
+        'notification:clear-session-attention',
+        ['s-1', 'explicit', 'manual:tok-9'],
+        expect.anything(),
+      );
+
+      invoke.mockResolvedValueOnce('stale-token');
+      await expect(
+        rt.clearThreadAttention('dev-1::s-1', undefined, 'manual:old'),
+      ).resolves.toBe('stale-token');
+
+      invoke.mockResolvedValueOnce({ cleared: false });
+      await expect(
+        rt.clearThreadAttention('dev-1::s-1', undefined, 'manual:old'),
+      ).resolves.toBe('stale-token');
+
+      invoke.mockResolvedValueOnce({ marked: true, completionToken: 'manual:m-1' });
+      await expect(rt.markThreadUnread('dev-1::s-1')).resolves.toEqual({
+        marked: true,
+        completionToken: 'manual:m-1',
+      });
+      expect(invoke).toHaveBeenLastCalledWith(
+        'dev-1',
+        'notification:mark-session-unread',
+        ['s-1'],
+      );
+
+      invoke.mockResolvedValueOnce({ marked: false });
+      await expect(rt.markThreadUnread('dev-1::s-1')).resolves.toEqual({ marked: false });
+
+      invoke.mockRejectedValueOnce(new Error('[CHANNEL_NOT_ALLOWED] notification:mark-session-unread'));
+      await expect(rt.markThreadUnread('dev-1::s-1')).resolves.toEqual({
+        marked: false,
+        unsupported: true,
+      });
+
+      invoke.mockRejectedValueOnce(new Error('Request timed out'));
+      await expect(rt.markThreadUnread('dev-1::s-1')).rejects.toThrow('timed out');
       rt.dispose();
     });
 

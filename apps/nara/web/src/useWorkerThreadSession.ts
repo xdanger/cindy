@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type MutableRefObject,
+} from 'react';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { replayLivePlanRewrites } from './agentPlan';
@@ -18,10 +26,16 @@ import {
   sameSessionUsage,
   type ThreadSessionUsageSnapshot,
 } from './net/threadLiveState';
-import { READ_RECEIPT_DWELL_MS, READ_RECEIPT_TAIL_SLACK_PX, ReadReceiptGate } from './readReceipt';
+import {
+  READ_RECEIPT_DWELL_MS,
+  READ_RECEIPT_TAIL_SLACK_PX,
+  ReadReceiptGate,
+  UNCONFIRMED_CLEAR_RECONCILE_MS,
+} from './readReceipt';
 import { INPUT_RETAINED_UNSENT_ERROR_CODE } from './runtimeErrorCodes';
 import type { SlashCommandRange } from './slashCommands';
 import { EMPTY_STREAMING, type StreamingState } from './streamingReconcile';
+import { nextActivityCompletionToken } from './threadMarkRead';
 import {
   createSharedThreadInputActions,
   dismissPendingInteraction,
@@ -131,12 +145,16 @@ export function useWorkerThreadSession({
   enabled,
   controllerOnline,
   covered = false,
+  readReceiptGateRef: externalReadReceiptGateRef,
+  onStaleReceipt,
   onToast,
 }: {
   workerThread: UnifiedThread | null;
   enabled: boolean;
   controllerOnline: boolean;
   covered?: boolean;
+  readReceiptGateRef?: MutableRefObject<ReadReceiptGate>;
+  onStaleReceipt?: (executorId: string) => void;
   onToast?: (message: string, kind?: 'info' | 'error') => void;
 }): UseWorkerThreadSessionResult {
   const threadId = enabled && workerThread ? workerThread.id : null;
@@ -175,8 +193,52 @@ export function useWorkerThreadSession({
   const prevSubscribedIdRef = useRef<string | null>(null);
   const captureScrollAnchorRef = useRef<(() => void) | null>(null);
   const awaitingTimerRef = useRef<number | null>(null);
-  const readReceiptGateRef = useRef(new ReadReceiptGate());
+  const localReadReceiptGateRef = useRef(new ReadReceiptGate());
+  const readReceiptGateRef = externalReadReceiptGateRef ?? localReadReceiptGateRef;
+  const onStaleReceiptRef = useRef(onStaleReceipt);
+  onStaleReceiptRef.current = onStaleReceipt;
+  const unconfirmedClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconciledUnconfirmedKeyRef = useRef<string | null>(null);
   const [readReceiptTick, setReadReceiptTick] = useState(0);
+  const latestCompletionTokenRef = useRef<{
+    threadId: string | null;
+    token: string | null;
+    propToken: string | null | undefined;
+    propRunning: boolean;
+    propUnread: boolean;
+  }>({
+    threadId: null,
+    token: null,
+    propToken: undefined,
+    propRunning: false,
+    propUnread: false,
+  });
+  const propCompletionToken = workerThread?.activityCompletionToken;
+  const propRunning = Boolean(workerThread?.running);
+  const propUnread = Boolean(workerThread?.unreadAttention);
+  if (latestCompletionTokenRef.current.threadId !== threadId) {
+    latestCompletionTokenRef.current = {
+      threadId,
+      token: propCompletionToken ?? null,
+      propToken: propCompletionToken,
+      propRunning,
+      propUnread,
+    };
+    reconciledUnconfirmedKeyRef.current = null;
+  } else {
+    const tokenPropChanged = propCompletionToken !== latestCompletionTokenRef.current.propToken;
+    const turnedRunning = propRunning && !latestCompletionTokenRef.current.propRunning;
+    const clearedUnread = !propUnread && latestCompletionTokenRef.current.propUnread;
+    if (tokenPropChanged || turnedRunning || clearedUnread) {
+      latestCompletionTokenRef.current.propToken = propCompletionToken;
+      latestCompletionTokenRef.current.propRunning = propRunning;
+      latestCompletionTokenRef.current.propUnread = propUnread;
+      latestCompletionTokenRef.current.token = propCompletionToken ?? null;
+    } else {
+      latestCompletionTokenRef.current.propRunning = propRunning;
+      latestCompletionTokenRef.current.propUnread = propUnread;
+    }
+  }
   const pendingHistoryRefreshRef = useRef<string | null>(null);
   const loadMessagesRef = useRef<
     ((targetId: string, opts?: { silent?: boolean; forceReplace?: boolean }) => Promise<void>) | null
@@ -473,7 +535,30 @@ export function useWorkerThreadSession({
     };
   }, []);
 
+  useEffect(
+    () => () => {
+      if (unconfirmedClearTimerRef.current !== null) {
+        clearTimeout(unconfirmedClearTimerRef.current);
+        unconfirmedClearTimerRef.current = null;
+      }
+      readReceiptGateRef.current.next({
+        threadId: null,
+        visible: false,
+        focused: false,
+        contentReady: false,
+        needsAttention: false,
+      });
+    },
+    [readReceiptGateRef],
+  );
+
   const hasRenderedMessages = snapshot.messages.length > 0;
+  const workerCompletionToken =
+    (latestCompletionTokenRef.current.threadId === threadId
+      ? latestCompletionTokenRef.current.token
+      : null) ??
+    workerThread?.activityCompletionToken ??
+    null;
   useEffect(() => {
     const gate = readReceiptGateRef.current;
     const scroller = document.querySelector<HTMLElement>(
@@ -498,6 +583,7 @@ export function useWorkerThreadSession({
         !store.historyLoadsInFlight.has(threadId) &&
         tailVisible,
       needsAttention: workerNeedsAttention,
+      completionToken: workerCompletionToken,
     });
     if (!targetId) {
       const retryDelay = gate.pendingRetryDelay();
@@ -521,6 +607,7 @@ export function useWorkerThreadSession({
         setReadReceiptTick((n) => n + 1);
         return;
       }
+      if (gate.isManualUnreadHeld(targetId)) return;
       gate.begin(targetId);
       const settle = (delivered: boolean) => {
         const retryDelay = gate.settle(targetId, delivered);
@@ -530,11 +617,69 @@ export function useWorkerThreadSession({
       };
       const stillReading = () =>
         gate.isCurrent(targetId) &&
+        !gate.isManualUnreadHeld(targetId) &&
         document.visibilityState === 'visible' &&
         document.hasFocus() &&
         isTailVisible();
-      api.clearThreadAttention(targetId, stillReading).then(
-        () => settle(true),
+      const expectedCompletionToken =
+        (latestCompletionTokenRef.current.threadId === targetId
+          ? latestCompletionTokenRef.current.token
+          : null) ??
+        threadRef.current?.activityCompletionToken ??
+        undefined;
+      api.clearThreadAttention(targetId, stillReading, expectedCompletionToken).then(
+        (result) => {
+          if (result === 'stale-token') {
+            if (unconfirmedClearTimerRef.current !== null) {
+              clearTimeout(unconfirmedClearTimerRef.current);
+              unconfirmedClearTimerRef.current = null;
+            }
+            const refreshedToken =
+              (latestCompletionTokenRef.current.threadId === targetId
+                ? latestCompletionTokenRef.current.token
+                : null) ??
+              threadRef.current?.activityCompletionToken ??
+              null;
+            if (refreshedToken && refreshedToken !== (expectedCompletionToken ?? null)) {
+              gate.settle(targetId, true);
+              gate.observeResult(targetId, refreshedToken);
+              setReadReceiptTick((n) => n + 1);
+              return;
+            }
+            if (threadRef.current?.executorId) {
+              onStaleReceiptRef.current?.(threadRef.current.executorId);
+            }
+            settle(false);
+            return;
+          }
+          settle(true);
+          if (result === true && expectedCompletionToken) {
+            const reconcileKey = `${targetId}\0${expectedCompletionToken}`;
+            if (reconciledUnconfirmedKeyRef.current !== reconcileKey) {
+              if (unconfirmedClearTimerRef.current !== null) {
+                clearTimeout(unconfirmedClearTimerRef.current);
+              }
+              unconfirmedClearTimerRef.current = setTimeout(() => {
+                unconfirmedClearTimerRef.current = null;
+                if (gate.isManualUnreadHeld(targetId)) return;
+                if (store.getTargetThreadId() !== targetId) return;
+                const currentToken =
+                  (latestCompletionTokenRef.current.threadId === targetId
+                    ? latestCompletionTokenRef.current.token
+                    : null) ??
+                  threadRef.current?.activityCompletionToken ??
+                  null;
+                if (
+                  threadRef.current?.unreadAttention === true &&
+                  currentToken === expectedCompletionToken
+                ) {
+                  reconciledUnconfirmedKeyRef.current = reconcileKey;
+                  onStaleReceiptRef.current?.(threadRef.current.executorId);
+                }
+              }, UNCONFIRMED_CLEAR_RECONCILE_MS);
+            }
+          }
+        },
         () => settle(false),
       );
     }, READ_RECEIPT_DWELL_MS);
@@ -545,12 +690,14 @@ export function useWorkerThreadSession({
   }, [
     threadId,
     workerNeedsAttention,
+    workerCompletionToken,
     hasRenderedMessages,
     snapshot.loadingMessages,
     snapshot.historyLoadsRev,
     snapshot.freshHistoryThreadId,
     snapshot.freshHistoryRev,
     covered,
+    readReceiptGateRef,
     readReceiptTick,
     store,
   ]);
@@ -626,6 +773,16 @@ export function useWorkerThreadSession({
           }
         }
       }
+      if (push.kind === 'interaction-request' && push.threadId === activeId) {
+        const prev = latestCompletionTokenRef.current;
+        latestCompletionTokenRef.current = {
+          threadId: activeId,
+          token: null,
+          propToken: prev.threadId === activeId ? prev.propToken : undefined,
+          propRunning: prev.threadId === activeId ? prev.propRunning : false,
+          propUnread: prev.threadId === activeId ? prev.propUnread : false,
+        };
+      }
       store.applyRemotePush(push, {
           bumpInteractionLiveRev: true,
           bumpInputProjectionLiveRev: true,
@@ -637,6 +794,28 @@ export function useWorkerThreadSession({
             store.patch({ modelSwitchIntent: nextIntent });
           },
           onActivity: (targetId, info) => {
+            if (targetId === store.getTargetThreadId()) {
+              const prevToken =
+                latestCompletionTokenRef.current.threadId === targetId
+                  ? latestCompletionTokenRef.current.token
+                  : null;
+              const nextToken = nextActivityCompletionToken(
+                prevToken,
+                info.classified === 'interaction' ? 'needs-interaction' : info.classified,
+                info.attention,
+                info.completionToken,
+              );
+              if (nextToken !== undefined) {
+                const prev = latestCompletionTokenRef.current;
+                latestCompletionTokenRef.current = {
+                  threadId: targetId,
+                  token: nextToken,
+                  propToken: prev.threadId === targetId ? prev.propToken : undefined,
+                  propRunning: prev.threadId === targetId ? prev.propRunning : false,
+                  propUnread: prev.threadId === targetId ? prev.propUnread : false,
+                };
+              }
+            }
             if (
               observeActivityReadReceipt(
                 readReceiptGateRef.current,
@@ -741,6 +920,16 @@ export function useWorkerThreadSession({
       }
       try {
         const res = await api.sendMessage(activeId, text, mode, attachments ?? [], opts);
+        const rejectedOrPaused = Boolean(
+          res.inputProjection &&
+            (isQueueEffectivelyPaused(res.inputProjection) || res.inputProjection.error),
+        );
+        if (
+          !rejectedOrPaused &&
+          readReceiptGateRef.current.releaseManualUnreadHold(activeId, { oweIfAttention: true })
+        ) {
+          setReadReceiptTick((n) => n + 1);
+        }
         if (res.inputProjection) {
           store.applyInputProjection(activeId, res.inputProjection);
           const current =

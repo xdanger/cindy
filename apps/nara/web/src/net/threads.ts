@@ -27,12 +27,14 @@ import { sortUnifiedThreads } from './threadAggregator/normalize';
 import { applyRemotePush } from './threadAggregator/remotePush';
 import {
   cancelInFlightSyncs,
+  clearConfirmedManualUnread,
   clearThreadAggregatorContext,
   createThreadAggregatorContext,
   disposeThreadAggregatorContext,
   expireStaleErrorAttention,
   getCachedBuddies,
   getCachedSnapshot,
+  recordConfirmedManualUnread,
   isErrorAttentionExpired,
   resumeErrorAttentionExpiry,
   suspendErrorAttentionExpiry,
@@ -158,6 +160,22 @@ export class BrowserThreadAggregator {
 
   getRunnerCooldownOverrideEpoch(): number {
     return this.ctx.runnerCooldownOverrideEpoch;
+  }
+
+  getActivityPushSeq(): number {
+    return this.ctx.activityPushSeq;
+  }
+
+  recordManualUnread(
+    threadId: string,
+    completionToken?: string,
+    seqBeforeRpc?: number,
+  ): void {
+    recordConfirmedManualUnread(this.ctx, threadId, completionToken, seqBeforeRpc);
+  }
+
+  clearManualUnread(threadId: string, expectedCompletionToken?: string | null): void {
+    clearConfirmedManualUnread(this.ctx, threadId, expectedCompletionToken);
   }
 
   getCachedThread(threadId: string): UnifiedThread | undefined {
