@@ -80,6 +80,7 @@ import {
   recordPolledPrStatus,
   resetPrPushOwnerFence,
   setPrPushAuthScope,
+  subscribeDevicePrStatusChanges,
   subscribeThreadPrRefsInvalidation,
   syncGhostCardPrStatuses,
   threadPrCache,
@@ -1107,6 +1108,8 @@ describe('useThreadPrStatus live push, fencing, and pr-refs-changed integration'
     act(() => {
       applyDevicePrStatus('dev', cardApproved3000, { source: 'card' });
     });
+    const deviceStatusNotified = vi.fn();
+    const offDeviceStatus = subscribeDevicePrStatusChanges('dev', deviceStatusNotified);
     await act(async () =>
       resolveOlderPoll([
         { ref: makeRef('s1', 80), status: makeStatus(80, 'open', { observedAt: 2_800 }) },
@@ -1114,6 +1117,9 @@ describe('useThreadPrStatus live push, fencing, and pr-refs-changed integration'
     );
     await advance(0);
     expect(seen[0]?.status).toEqual(cardApproved3000);
+    expect(readLatestAuthoritativeDevicePrStatus('dev', 'github:github.com/makecindy/cindy#80')).toBeUndefined();
+    expect(deviceStatusNotified).not.toHaveBeenCalled();
+    offDeviceStatus();
   });
 
   it('recovers via authoritative reread when a later Ghost Card disagrees with a pushed closed status after a missed reopen push', async () => {

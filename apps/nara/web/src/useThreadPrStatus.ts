@@ -137,8 +137,7 @@ function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean
               }
               const rawPolled = polledByKey.get(key);
               if (!rawPolled || (!rawPolled.ok && rawPolled.reason !== 'not-found')) continue;
-              if (!entry.status) continue;
-              recordPolledPrStatus(deviceId, threadId, entry.status, previousByKey.get(key) ?? null, now);
+              recordPolledPrStatus(deviceId, threadId, rawPolled, previousByKey.get(key) ?? null, now);
             }
           }
           return true;
