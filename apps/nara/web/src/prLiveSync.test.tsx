@@ -1331,6 +1331,117 @@ describe('useThreadPrStatus live push, fencing, and pr-refs-changed integration'
     });
     expect(threadPrCache.entries.get('dev::s1')?.entries[0]?.status).toEqual(notFoundPush);
   });
+
+  it('rereads a mounted idle thread once on controller or link reconnect without storming fresh caches', async () => {
+    const closed10 = makeStatus(10, 'closed', { observedAt: 1_000 });
+    const reopened10 = makeStatus(10, 'open', { observedAt: 2_000 });
+    const added11 = makeStatus(11, 'open', { observedAt: 2_100 });
+    const added12 = makeStatus(12, 'open', { observedAt: 3_000 });
+    const merged10 = makeStatus(10, 'merged', { observedAt: 4_000 });
+
+    getThreadPrStatus
+      .mockResolvedValueOnce([{ ref: makeRef('s1', 10), status: closed10 }])
+      .mockResolvedValueOnce([{ ref: makeRef('s1', 10), status: closed10 }])
+      .mockResolvedValueOnce([
+        { ref: makeRef('s1', 10), status: reopened10 },
+        { ref: makeRef('s1', 11), status: added11 },
+      ])
+      .mockResolvedValueOnce([{ ref: makeRef('s1', 10), status: merged10 }])
+      .mockResolvedValueOnce([
+        { ref: makeRef('s1', 10), status: merged10 },
+        { ref: makeRef('s1', 12), status: added12 },
+      ]);
+
+    await act(async () => root.render(<Probe />));
+    await advance(0);
+    await advance(65_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(seen.map((e) => e.ref.prNumber)).toEqual([10]);
+    expect(seen[0]?.status).toEqual(closed10);
+
+    emitRuntime({ type: 'status', data: { status: 'online' } });
+    emitRuntime({
+      type: 'link-accept',
+      data: { deviceId: 'dev', appVersion: '0.1.200', allowlistHash: 'offer-1', capabilities: [] },
+    });
+    await advance(10_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+
+    emitRuntime({ type: 'status', data: { status: 'reconnecting' } });
+    expect(threadPrCache.entries.get('dev::s1')?.expired).toBe(true);
+    await advance(10_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+
+    emitRuntime({ type: 'status', data: { status: 'online' } });
+    emitRuntime({ type: 'status', data: { status: 'online' } });
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(3);
+    expect(getThreadPrStatus.mock.calls[2]?.[3]).toEqual({ bypassPrewarm: true });
+    expect(seen.map((e) => e.ref.prNumber)).toEqual([10, 11]);
+    expect(seen.find((e) => e.ref.prNumber === 10)?.status).toEqual(reopened10);
+
+    await advance(90_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(4);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.status).toEqual(merged10);
+    await advance(65_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(4);
+
+    emitRuntime({ type: 'status', data: { status: 'reconnecting' } });
+    emitRuntime({ type: 'link-closed', data: { deviceId: 'dev' } });
+    emitRuntime({ type: 'status', data: { status: 'online' } });
+    await advance(5_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(4);
+
+    emitRuntime({
+      type: 'link-accept',
+      data: { deviceId: 'dev', appVersion: '0.1.200', allowlistHash: 'offer-1', capabilities: [] },
+    });
+    emitRuntime({
+      type: 'presence',
+      data: { deviceId: 'dev', online: true, remoteControlEnabled: true, becameConnectable: true },
+    });
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(5);
+    expect(seen.map((e) => e.ref.prNumber)).toEqual([12, 10]);
+
+    const added13 = makeStatus(13, 'open', { observedAt: 5_000 });
+    getThreadPrStatus.mockResolvedValueOnce([
+      { ref: makeRef('s1', 10), status: merged10 },
+      { ref: makeRef('s1', 12), status: added12 },
+      { ref: makeRef('s1', 13), status: added13 },
+    ]);
+    emitRuntime({
+      type: 'link-accept',
+      data: { deviceId: 'dev', appVersion: '0.1.200', allowlistHash: 'offer-1', capabilities: [] },
+    });
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(6);
+    expect(seen.map((e) => e.ref.prNumber)).toEqual([13, 12, 10]);
+  });
+
+  it('preserves retained merged status on a cold sibling thread poll even after reconnect clears device status cache', async () => {
+    const merged270 = makeStatus(270, 'merged', { observedAt: 1_000 });
+    const staleOpen270 = makeStatus(270, 'open');
+
+    threadPrCache.entries.set('dev::s-existing', {
+      entries: [{ ref: makeRef('s-existing', 270), status: merged270 }],
+      fetchedAt: Date.now(),
+    });
+    observePrReadRuntimeEvent({ type: 'link-closed', data: { deviceId: 'dev' } });
+    observePrReadRuntimeEvent({
+      type: 'link-accept',
+      data: { deviceId: 'dev', appVersion: '0.1.200', allowlistHash: 'offer-1', capabilities: [] },
+    });
+    expect(readLatestDevicePrStatus('dev', 'github:github.com/makecindy/cindy#270')).toEqual(
+      merged270,
+    );
+
+    getThreadPrStatus.mockResolvedValueOnce([{ ref: makeRef('s-cold-sib', 270), status: staleOpen270 }]);
+    await act(async () => root.render(<Probe initialThreadId="dev::s-cold-sib" />));
+    await advance(0);
+    expect(seen[0]?.status).toEqual(merged270);
+  });
 });
 
 describe('bidirectional PR Ghost Card <-> sidebar sync', () => {
@@ -2134,6 +2245,92 @@ describe('bidirectional PR Ghost Card <-> sidebar sync', () => {
     });
     root = createRoot(container);
   });
+
+  it('notifies sibling PR Ghost Cards when a poll promotes a card-only observation to authoritative status', async () => {
+    const { store, remoteResourceGet } = makeCardHarness();
+    const initialPending = makeStatus(271, 'open', {
+      checks: { total: 2, passed: 0, failed: 0, pending: 2, skipped: 0 },
+      observedAt: 1_000,
+    });
+    const updatedFailed = makeStatus(271, 'open', {
+      checks: { total: 2, passed: 1, failed: 1, pending: 0, skipped: 0 },
+      observedAt: 2_000,
+    });
+
+    threadPrCache.entries.set('mac::s-promote', {
+      entries: [{ ref: makeRef('s-promote', 271), status: initialPending }],
+      fetchedAt: Date.now(),
+    });
+
+    let revB: string | undefined;
+    let revalidateA: (() => void) | null = null;
+    remoteResourceGet.mockImplementation(async (_deviceId, req) => {
+      const [, callId] = JSON.parse(req.ref.id) as [string, string];
+      return callId === 'pr-271-a'
+        ? makePrCardResource('s-promote', 'pr-271-a', 'r1-a', initialPending)
+        : makePrCardResource('s-promote', 'pr-271-b', 'r1-b', initialPending);
+    });
+
+    function SiblingCardsProbe() {
+      const cardA = usePluginResultCard({
+        deviceId: 'mac',
+        sessionId: 's-promote',
+        callId: 'pr-271-a',
+        online: true,
+        visible: true,
+        store,
+      });
+      const cardB = usePluginResultCard({
+        deviceId: 'mac',
+        sessionId: 's-promote',
+        callId: 'pr-271-b',
+        online: true,
+        visible: true,
+        store,
+      });
+      revalidateA = cardA.revalidate;
+      revB = cardB.revision;
+      return null;
+    }
+
+    await act(async () => root.render(<SiblingCardsProbe />));
+    await advance(0);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+    expect(revB).toBe('r1-b');
+
+    remoteResourceGet.mockResolvedValueOnce(
+      makePrCardResource('s-promote', 'pr-271-a', 'r2-a', updatedFailed),
+    );
+    await act(async () => {
+      revalidateA?.();
+      await Promise.resolve();
+    });
+    await advance(300);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(3);
+    expect(revB).toBe('r1-b');
+
+    remoteResourceGet.mockResolvedValueOnce(
+      makePrCardResource('s-promote', 'pr-271-b', 'r2-b', updatedFailed),
+    );
+    await act(async () => {
+      recordPolledPrStatus('mac', 'mac::s-promote', updatedFailed, updatedFailed);
+    });
+    await advance(250);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(4);
+    expect(revB).toBe('r2-b');
+
+    await act(async () => {
+      recordPolledPrStatus('mac', 'mac::s-promote', updatedFailed, updatedFailed);
+    });
+    await advance(250);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(4);
+
+    act(() => {
+      root.unmount();
+      store.dispose();
+    });
+    root = createRoot(container);
+  });
 });
 
 describe('demoRuntime live PR status and refs pushes', () => {
@@ -2273,6 +2470,37 @@ describe('demoRuntime live PR status and refs pushes', () => {
         (actionsAfterOtherRunner?.data as { prStatus?: Array<{ status?: { status?: string } }> })
           ?.prStatus?.[0]?.status?.status,
       ).toBe('merged');
+
+      demo.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'runner-studio',
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: {
+            ok: false,
+            owner: 'makecindy',
+            repo: 'cindy',
+            prNumber: 482,
+            reason: 'not-found',
+          },
+          ownerStamp: { dataOwnerId: 'demo-user-01', ownerGeneration: 6 },
+        },
+      });
+      const cardAfterNotFound = await demo.remoteResourceGet('runner-studio', {
+        ref: {
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify([DEMO_GHOST_CARDS_SESSION_ID, 'gh-pr-482']),
+        },
+        client: { protocolVersion: 1, primitives: ['plugin-card-actions'] },
+      });
+      const actionsAfterNotFound = cardAfterNotFound?.blocks?.find(
+        (b) => b.primitive === 'plugin-card-actions',
+      );
+      const item0 = (
+        actionsAfterNotFound?.data as { items?: Array<{ prState?: string }> }
+      )?.items?.[0];
+      expect(item0?.prState).toBeUndefined();
     } finally {
       demo.dispose();
     }

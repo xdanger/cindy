@@ -12,6 +12,7 @@ import {
 import { parseThreadKey } from './threadKey';
 import {
   clearThreadPrPrewarmBypass,
+  clearThreadPrReconnectPending,
   expireThreadPrStatus,
   getPrPushSeq,
   getThreadPrRefsInvalidationGen,
@@ -19,6 +20,7 @@ import {
   isPrStatusFencedByPush,
   notifyThreadPrEntries,
   readLatestDevicePrStatus,
+  rearmThreadPrReconnectIfExpired,
   recordPolledPrStatus,
   subscribeThreadPrEntries,
   subscribeThreadPrRefsInvalidation,
@@ -108,6 +110,7 @@ function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean
           if (bypassPrewarm) {
             clearThreadPrPrewarmBypass(threadId, startedRefsGen);
           }
+          clearThreadPrReconnectPending(threadId, startedRefsGen);
           cache.delete(threadId);
           cache.set(threadId, { entries, fetchedAt: now, expired: expiredDuringRead });
           if (cache.size > MAX_CACHED_THREADS) {
@@ -145,6 +148,9 @@ function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean
             notePrReadFailure(threadId, 'status', error, linkEpoch);
             if (retried && !arePrReadsUnsupported(threadId, 'status')) {
               notePrStatusUnsupportedResult(threadId, true, prReadLinkEpoch(threadId));
+            }
+            if (!arePrReadsUnsupported(threadId, 'status')) {
+              rearmThreadPrReconnectIfExpired(threadId);
             }
           }
           return false;

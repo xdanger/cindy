@@ -760,7 +760,7 @@ export function createDemoGhostCardController(
                 label: '#482 Native structured ghost tool cards',
                 url: 'https://github.com/makecindy/cindy/pull/482',
                 disabled: false,
-                prState: p.status.ok ? p.status.status : 'open',
+                ...(p.status.ok ? { prState: p.status.status } : {}),
               },
               {
                 id: 'prui:settings',
