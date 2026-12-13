@@ -150,6 +150,15 @@ export function clearDevicePrRefsPrewarm(runtime: BrowserRuntimeContext, deviceI
   runtime.inFlightPrRefsPrewarm.delete(deviceId);
 }
 
+export function invalidateSessionPrRefsPrewarm(
+  runtime: BrowserRuntimeContext,
+  deviceId: string,
+  sessionId: string,
+): void {
+  if (!deviceId || !sessionId) return;
+  markSessionDirectPrRead(runtime, deviceId, sessionId, devicePrReadLinkEpoch(deviceId));
+}
+
 export function prewarmPrRefsForDevice(runtime: BrowserRuntimeContext, deviceId: string): Promise<boolean> {
   if (!deviceId || runtime.disposed || runtime.isFollowerProxy()) return Promise.resolve(false);
   if (!isRunnerConnectable(runtime, deviceId)) return Promise.resolve(false);

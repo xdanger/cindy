@@ -82,22 +82,121 @@ export function prCommentCount(status: OkPrStatus): number | null {
  * A request whose status differs from the one shown before is stamped with `now`, which moves it
  * to the front. The first status seen for a request is not a change.
  */
+export interface MergePrEntriesOptions {
+  isFenced?: (prKey: string) => boolean;
+  latestStatusFor?: (prKey: string) => PrStatusResult | null;
+}
+
+export function isStalePrStatusByObservedAt(
+  prev: PrStatusResult | null | undefined,
+  next: PrStatusResult,
+): boolean {
+  return (
+    prev?.ok === true &&
+    next.ok === true &&
+    typeof prev.observedAt === 'number' &&
+    typeof next.observedAt === 'number' &&
+    next.observedAt < prev.observedAt
+  );
+}
+
+export function samePrStatus(
+  a: PrStatusResult | null | undefined,
+  b: PrStatusResult | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function fresherPrStatus(
+  a: PrStatusResult | null,
+  b: PrStatusResult | null,
+): PrStatusResult | null {
+  if (!a) return b;
+  if (!b) return a;
+  if (!a.ok && isUnclearFailure(a) && b.ok) return b;
+  if (!b.ok && isUnclearFailure(b) && a.ok) return a;
+  if (isStalePrStatusByObservedAt(b, a)) return b;
+  if (isStalePrStatusByObservedAt(a, b)) return a;
+  return b;
+}
+
 export function mergePrEntries(
   previous: readonly ThreadPrEntry[],
   next: readonly ThreadPrEntry[],
   now: number = Date.now(),
+  options?: MergePrEntriesOptions,
 ): ThreadPrEntry[] {
   return next.map((entry) => {
-    const before = previous.find((item) => prStatusKey(item.ref) === prStatusKey(entry.ref));
+    const key = prStatusKey(entry.ref);
+    const before = previous.find((item) => prStatusKey(item.ref) === key);
     const kept = before?.changedAt !== undefined ? { changedAt: before.changedAt } : {};
-    if (!entry.status?.ok && isUnclearFailure(entry.status)) {
-      return before?.status?.ok ? { ref: entry.ref, status: before.status, ...kept } : { ...entry, ...kept };
+    const deviceKnown = options?.latestStatusFor?.(key) ?? null;
+    if (options?.isFenced?.(key)) {
+      const fenced = deviceKnown ?? before?.status ?? null;
+      if (fenced) {
+        const changed =
+          before?.status?.ok === true &&
+          prStatusSignature(before.status) !== prStatusSignature(fenced);
+        return { ref: entry.ref, status: fenced, ...(changed ? { changedAt: now } : kept) };
+      }
     }
-    // Measured against the last status the computer actually gave: a first answer, or one that
-    // follows a failed read, is where watching starts, not a change.
-    const changed = before?.status?.ok === true && prStatusSignature(before.status) !== prStatusSignature(entry.status);
+    const known = fresherPrStatus(before?.status ?? null, deviceKnown);
+    if (!entry.status?.ok && isUnclearFailure(entry.status)) {
+      if (known?.ok) {
+        const changed =
+          before?.status?.ok === true &&
+          prStatusSignature(before.status) !== prStatusSignature(known);
+        return { ref: entry.ref, status: known, ...(changed ? { changedAt: now } : kept) };
+      }
+      return { ...entry, ...kept };
+    }
+    if (entry.status && known && isStalePrStatusByObservedAt(known, entry.status)) {
+      const changed =
+        before?.status?.ok === true &&
+        prStatusSignature(before.status) !== prStatusSignature(known);
+      return { ref: entry.ref, status: known, ...(changed ? { changedAt: now } : kept) };
+    }
+    const changed =
+      before?.status?.ok === true &&
+      prStatusSignature(before.status) !== prStatusSignature(entry.status);
     return { ref: entry.ref, status: entry.status, ...(changed ? { changedAt: now } : kept) };
   });
+}
+
+export function applyPrStatusToEntries(
+  previous: readonly ThreadPrEntry[],
+  status: PrStatusResult,
+  now: number = Date.now(),
+  options?: { fromPush?: boolean },
+): { entries: ThreadPrEntry[]; changed: boolean } {
+  if (!status.ok && status.reason !== 'not-found') {
+    return { entries: [...previous], changed: false };
+  }
+  const key = prStatusKey(status);
+  let changed = false;
+  const next = previous.map((entry) => {
+    if (prStatusKey(entry.ref) !== key) return entry;
+    if (
+      !options?.fromPush &&
+      entry.status &&
+      !entry.status.ok &&
+      entry.status.reason === 'unsupported'
+    ) {
+      return entry;
+    }
+    if (!options?.fromPush && isStalePrStatusByObservedAt(entry.status, status)) return entry;
+    if (samePrStatus(entry.status, status)) return entry;
+    changed = true;
+    const sigChanged =
+      entry.status?.ok === true &&
+      prStatusSignature(entry.status) !== prStatusSignature(status);
+    const kept = entry.changedAt !== undefined ? { changedAt: entry.changedAt } : {};
+    return { ref: entry.ref, status, ...(sigChanged ? { changedAt: now } : kept) };
+  });
+  if (!changed) return { entries: [...previous], changed: false };
+  return { entries: sortPrEntries(next), changed: true };
 }
 
 /**

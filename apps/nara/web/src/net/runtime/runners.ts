@@ -1,6 +1,11 @@
 import type { BrowserRuntimeContext } from './context';
 import type { RejoinDeviceResult } from '../runtimeContract';
 import {
+  observePrReadRuntimeEvent,
+  runWhileSuppressingPrReadEvent,
+} from '../../threadPrStatusCache';
+import { clearDevicePrRefsPrewarm } from './projects';
+import {
   USAGE_PROVIDER_LIST_TTL_MS,
   LIST_RUNNERS_RPC_TIMEOUT_MS,
   RENAME_RUNNER_RPC_TIMEOUT_MS,
@@ -391,7 +396,10 @@ export async function deleteRunner(
       });
     }
   }
-  runtime.emit({ type: 'runner-removed', data: { deviceId: id } });
+  const removedEvent = { type: 'runner-removed' as const, data: { deviceId: id } };
+  clearDevicePrRefsPrewarm(runtime, id);
+  observePrReadRuntimeEvent(removedEvent);
+  runWhileSuppressingPrReadEvent(removedEvent, () => runtime.emit(removedEvent));
   return result;
 }
 

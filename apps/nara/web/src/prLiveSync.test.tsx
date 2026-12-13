@@ -1,0 +1,1655 @@
+// @vitest-environment jsdom
+import { act, useState } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  PR_REFS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+  providerShareHostPeer,
+  sharedTaskHostPeer,
+  type RemoteCollectionListResponse,
+  type RemoteResource,
+  type RemoteResourceGetRequest,
+} from '@cindy/device-link';
+import type { PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
+import type { NaraRuntimeEvent } from './net/runtimeContract';
+import { resolvePrAttentionTone, type ThreadPrEntry } from './prStatus';
+
+const { getThreadPrStatus, runtimeListeners } = vi.hoisted(() => {
+  const store = new Map<string, string>();
+  const storage: Storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+  return {
+    getThreadPrStatus:
+      vi.fn<(threadId: string, skip?: readonly string[], signal?: AbortSignal) => Promise<ThreadPrEntry[]>>(),
+    runtimeListeners: new Set<(event: NaraRuntimeEvent) => void>(),
+  };
+});
+
+vi.mock('./api', () => ({
+  api: {
+    getThreadPrStatus,
+    subscribeEvents: (listener: (event: NaraRuntimeEvent) => void) => {
+      runtimeListeners.add(listener);
+      return () => runtimeListeners.delete(listener);
+    },
+  },
+}));
+
+import { createDemoRuntime } from './dev/demoRuntime';
+import { DEMO_GHOST_CARDS_SESSION_ID } from './dev/demoGhostCards';
+import { DEMO_WORK_FOLD_SESSION_ID } from './dev/demoWorkFold';
+import {
+  createGhostCardStore,
+  type GhostCardStore,
+  type GhostCardTransport,
+} from './ghostCards/ghostCardCache';
+import { usePluginResultCard } from './ghostCards/useGhostCard';
+import { handleInboundPush } from './net/controller/lifecycle';
+import type { ControllerContext } from './net/controller/types';
+import { createRuntimeState, type BrowserRuntimeContext } from './net/runtime/context';
+import { handleRemoteHubEvent } from './net/runtime/followerSync';
+import { getThreadPrStatus as runtimeGetThreadPrStatus, prewarmPrRefsForDevice } from './net/runtime/projects';
+import { bindControllerEvents } from './net/runtime/wiring';
+import {
+  acceptPrPushOwnerStamp,
+  applyDevicePrStatus,
+  clearThreadPrStatusCache,
+  observePrPushRuntimeEvent,
+  observePrReadRuntimeEvent,
+  readLatestDevicePrStatus,
+  resetPrPushOwnerFence,
+  setPrPushAuthScope,
+  subscribeThreadPrRefsInvalidation,
+  syncGhostCardPrStatuses,
+  threadPrCache,
+} from './threadPrStatusCache';
+import { useThreadPrStatus } from './useThreadPrStatus';
+import type { RunnerDevice } from './types';
+
+function makeRef(sessionId: string, prNumber: number, lastSeenAt = prNumber * 10): SessionPrRef {
+  return {
+    id: `${sessionId}-pr-${prNumber}`,
+    sessionId,
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber,
+    url: `https://github.com/makecindy/cindy/pull/${prNumber}`,
+    firstSeenAt: 1,
+    lastSeenAt,
+  };
+}
+
+function makeStatus(
+  prNumber: number,
+  status: 'open' | 'draft' | 'merged' | 'closed',
+  patch: Partial<Extract<PrStatusResult, { ok: true }>> = {},
+): Extract<PrStatusResult, { ok: true }> {
+  return {
+    ok: true,
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber,
+    status,
+    title: `PR ${prNumber}`,
+    htmlUrl: `https://github.com/makecindy/cindy/pull/${prNumber}`,
+    branch: `feat/pr-${prNumber}`,
+    unresolvedCount: 0,
+    ...patch,
+  };
+}
+
+function makePrCardResource(
+  sessionId: string,
+  callId: string,
+  revision: string,
+  status: Record<string, unknown>,
+  extraData: Record<string, unknown> = {},
+): RemoteResource {
+  const prNumber = typeof status.prNumber === 'number' ? status.prNumber : 136;
+  const htmlUrl =
+    typeof status.htmlUrl === 'string'
+      ? status.htmlUrl
+      : `https://github.com/makecindy/cindy/pull/${prNumber}`;
+  const prState = typeof status.status === 'string' ? status.status : 'open';
+  return {
+    ref: {
+      collectionId: 'plugin-results',
+      kind: 'card',
+      id: JSON.stringify([sessionId, callId]),
+    },
+    display: { title: 'GitHub' },
+    links: [],
+    revision,
+    blocks: [
+      {
+        id: 'actions',
+        primitive: 'plugin-card-actions',
+        fallbackMarkdown: '',
+        data: {
+          pluginId: 'cindy-github',
+          revision,
+          items: [{ id: 'link:0', label: `#${prNumber}`, url: htmlUrl, prState }],
+          prStatus: [{ key: `makecindy/cindy#${prNumber}`, fallback: [], status }],
+          ...extraData,
+        },
+      },
+    ],
+  };
+}
+
+function makeRunner(deviceId: string): RunnerDevice {
+  return {
+    deviceId,
+    name: deviceId,
+    online: true,
+    remoteControlEnabled: true,
+    busy: false,
+    platform: 'darwin',
+    appVersion: '0.1.200',
+    lastSeenAt: 1,
+    transport: 'device-link',
+    path: null,
+    rttMs: 10,
+    linked: true,
+    isSelf: false,
+  };
+}
+
+function createRuntimeHarness(opts: {
+  scope?: string | null;
+  follower?: boolean;
+  invoke?: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>;
+} = {}) {
+  const controllerListeners = new Set<(ev: { type: string; data: unknown }) => void>();
+  const broadcasted: NaraRuntimeEvent[] = [];
+  const emittedLocal: NaraRuntimeEvent[] = [];
+  const invoke = vi.fn(opts.invoke ?? (async () => []));
+  const follower = opts.follower ?? false;
+  const base = createRuntimeState({
+    facade: {} as BrowserRuntimeContext['facade'],
+    auth: {
+      getState: () => ({
+        authenticated: Boolean(opts.scope),
+        region: 'global',
+        deviceId: 'web-1',
+        deviceName: 'Web',
+        user: opts.scope ? { id: opts.scope.slice(opts.scope.indexOf(':') + 1), displayName: 'Alex' } : null,
+        error: null,
+      }),
+    } as unknown as BrowserRuntimeContext['auth'],
+    controller: {
+      invoke,
+      onEvent: (listener: (ev: { type: string; data: unknown }) => void) => {
+        controllerListeners.add(listener);
+        return () => controllerListeners.delete(listener);
+      },
+      isPeerUsingCompatibilityRelay: () => false,
+    } as unknown as BrowserRuntimeContext['controller'],
+    aggregator: {
+      applyRemotePush: () => false,
+      isErrorAttentionExpired: () => false,
+      getCachedThread: () => undefined,
+      markExecutorOnline: () => undefined,
+      invalidateRunningProgressBaseline: () => undefined,
+      expireBackoffCooldownForErrorCode: () => undefined,
+    } as unknown as BrowserRuntimeContext['aggregator'],
+    tabLeader: {
+      getState: () => (follower ? 'standby' : 'leader'),
+      getLeaderTabId: () => 'leader-1',
+    } as unknown as BrowserRuntimeContext['tabLeader'],
+    liveThreads: {
+      applyRemotePushResult: () => ({ snapshot: null, stale: false }),
+      dropGenerations: () => [],
+      dropGeneration: () => false,
+    } as unknown as BrowserRuntimeContext['liveThreads'],
+    localCache: {} as BrowserRuntimeContext['localCache'],
+    deviceConfigs: {
+      handleRemotePush: () => undefined,
+      handleDevicePresence: () => undefined,
+      handleLinkClosed: () => undefined,
+      handleLinkAccepted: () => undefined,
+    } as unknown as BrowserRuntimeContext['deviceConfigs'],
+  });
+  base.tabHub = {
+    broadcastEvent: (ev: NaraRuntimeEvent) => {
+      broadcasted.push(ev);
+    },
+    hasCrossedAccountBoundary: () => false,
+  } as unknown as BrowserRuntimeContext['tabHub'];
+  base.cachedRunners = [makeRunner('dev-1')];
+  base.activeScope = opts.scope ?? 'global:user-1';
+  const runtime = Object.assign(base, {
+    isFollowerProxy: () => follower,
+    getCurrentScope: () => base.activeScope,
+    applyRemotePushToLocalCache: () => undefined,
+    invalidateUsageProviderList: () => undefined,
+    clearConfirmedSubscriptionsForDevice: () => undefined,
+    clearValidatedAnchorsForDevice: () => undefined,
+    flushPendingOfflineRevalidationsForDevice: () => undefined,
+    resubscribeAllHubPeers: () => undefined,
+    discardUnopenedTranscriptOnHistoryRemoval: () => undefined,
+    runOrProxy: async <T,>(_method: string, _args: unknown[], localFn: () => Promise<T>) => localFn(),
+    usageInvoke: () => (deviceId: string, channel: string, args: unknown[]) =>
+      invoke(deviceId, channel, args),
+  }) as unknown as BrowserRuntimeContext;
+  runtime.listeners.add((ev) => emittedLocal.push(ev));
+  const unbindController = bindControllerEvents(runtime);
+  const emitController = (ev: { type: string; data: unknown }) => {
+    for (const listener of [...controllerListeners]) listener(ev);
+  };
+  return {
+    runtime,
+    invoke,
+    broadcasted,
+    emittedLocal,
+    emitController,
+    dispose: () => {
+      runtime.disposed = true;
+      unbindController();
+    },
+  };
+}
+
+function setHidden(hidden: boolean) {
+  Object.defineProperty(document, 'hidden', { value: hidden, configurable: true });
+  Object.defineProperty(document, 'visibilityState', {
+    value: hidden ? 'hidden' : 'visible',
+    configurable: true,
+  });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
+describe('handleInboundPush ownerStamp propagation', () => {
+  it('preserves ownerStamp on emitted remote-push events and omits it when absent', () => {
+    const emitted: Array<{ type: string; data: unknown }> = [];
+    const ctx = {
+      emit: (ev: { type: string; data: unknown }) => emitted.push(ev),
+      peerSupportsCapability: () => false,
+    } as unknown as ControllerContext;
+
+    handleInboundPush(ctx, 'dev-1', {
+      channel: PR_STATUS_CHANGED_CHANNEL,
+      payload: makeStatus(42, 'merged'),
+      ownerStamp: { dataOwnerId: 'user-1', ownerGeneration: 3 },
+    });
+    handleInboundPush(ctx, 'dev-1', {
+      channel: PR_REFS_CHANGED_CHANNEL,
+      payload: { sessionId: 's1' },
+    });
+
+    expect(emitted[0]).toEqual({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev-1',
+        channel: PR_STATUS_CHANGED_CHANNEL,
+        payload: makeStatus(42, 'merged'),
+        ownerStamp: { dataOwnerId: 'user-1', ownerGeneration: 3 },
+      },
+    });
+    expect(emitted[1]).toEqual({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev-1',
+        channel: PR_REFS_CHANGED_CHANNEL,
+        payload: { sessionId: 's1' },
+      },
+    });
+    expect('ownerStamp' in (emitted[1]!.data as Record<string, unknown>)).toBe(false);
+  });
+});
+
+describe('ownerStamp fencing, scoped peer rejection, and reconnect/auth resets', () => {
+  beforeEach(() => {
+    clearThreadPrStatusCache();
+  });
+
+  it('enforces required ownerStamp, matching dataOwnerId, monotonic ownerGeneration, and rejects scoped peers', () => {
+    expect(acceptPrPushOwnerStamp('mac', undefined, 'u1')).toBe(false);
+    expect(acceptPrPushOwnerStamp('mac', { dataOwnerId: 'u1', ownerGeneration: 1 }, null)).toBe(false);
+    expect(acceptPrPushOwnerStamp('mac', { dataOwnerId: 'u2', ownerGeneration: 1 }, 'u1')).toBe(false);
+    expect(acceptPrPushOwnerStamp('mac', { dataOwnerId: 'u1', ownerGeneration: -1 }, 'u1')).toBe(false);
+    expect(acceptPrPushOwnerStamp('mac', { dataOwnerId: 'u1', ownerGeneration: 1.5 }, 'u1')).toBe(false);
+    expect(acceptPrPushOwnerStamp('mac', { dataOwnerId: 'u1', ownerGeneration: 2 }, 'u1')).toBe(true);
+    expect(acceptPrPushOwnerStamp('mac', { dataOwnerId: 'u1', ownerGeneration: 1 }, 'u1')).toBe(false);
+    expect(acceptPrPushOwnerStamp('mac', { dataOwnerId: 'u1', ownerGeneration: 2 }, 'u1')).toBe(true);
+    expect(acceptPrPushOwnerStamp('mac', { dataOwnerId: 'u1', ownerGeneration: 3 }, 'u1')).toBe(true);
+
+    resetPrPushOwnerFence('mac');
+    expect(acceptPrPushOwnerStamp('mac', { dataOwnerId: 'u1', ownerGeneration: 1 }, 'u1')).toBe(true);
+
+    const sharedPeer = sharedTaskHostPeer('task-1', 'dev-1');
+    const providerPeer = providerShareHostPeer('share-1', 'dev-1');
+    expect(
+      observePrPushRuntimeEvent(
+        {
+          type: 'remote-push',
+          data: {
+            deviceId: sharedPeer,
+            channel: PR_STATUS_CHANGED_CHANNEL,
+            payload: makeStatus(10, 'merged'),
+            ownerStamp: { dataOwnerId: 'u1', ownerGeneration: 1 },
+          },
+        },
+        'u1',
+      ),
+    ).toEqual({ handled: true, accepted: false });
+    expect(
+      observePrPushRuntimeEvent(
+        {
+          type: 'remote-push',
+          data: {
+            deviceId: providerPeer,
+            channel: PR_REFS_CHANGED_CHANNEL,
+            payload: { sessionId: 's1' },
+            ownerStamp: { dataOwnerId: 'u1', ownerGeneration: 1 },
+          },
+        },
+        'u1',
+      ),
+    ).toEqual({ handled: true, accepted: false });
+  });
+
+  it('resets ownerGeneration fence on link-closed, link-accept, offline presence, controller status drop, and auth switch', () => {
+    setPrPushAuthScope('global:u1');
+    const pushAt = (gen: number, prNumber: number) =>
+      observePrPushRuntimeEvent({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: makeStatus(prNumber, 'open', { observedAt: 1000 }),
+          ownerStamp: { dataOwnerId: 'u1', ownerGeneration: gen },
+        },
+      });
+
+    expect(pushAt(5, 1).accepted).toBe(true);
+    expect(pushAt(1, 2).accepted).toBe(false);
+
+    observePrReadRuntimeEvent({ type: 'link-closed', data: { deviceId: 'dev-1' } });
+    expect(pushAt(1, 2).accepted).toBe(true);
+
+    expect(pushAt(4, 3).accepted).toBe(true);
+    expect(pushAt(2, 4).accepted).toBe(false);
+    observePrReadRuntimeEvent({
+      type: 'link-accept',
+      data: { deviceId: 'dev-1', appVersion: '0.1.200', allowlistHash: 'same', capabilities: [] },
+    });
+    observePrReadRuntimeEvent({
+      type: 'link-accept',
+      data: { deviceId: 'dev-1', appVersion: '0.1.200', allowlistHash: 'same', capabilities: [] },
+    });
+    expect(pushAt(1, 4).accepted).toBe(true);
+
+    expect(pushAt(6, 5).accepted).toBe(true);
+    observePrReadRuntimeEvent({
+      type: 'presence',
+      data: { deviceId: 'dev-1', online: false, remoteControlEnabled: true },
+    });
+    expect(pushAt(1, 6).accepted).toBe(true);
+
+    expect(pushAt(7, 7).accepted).toBe(true);
+    observePrReadRuntimeEvent({ type: 'status', data: { status: 'reconnecting' } });
+    expect(pushAt(1, 8).accepted).toBe(true);
+
+    observePrReadRuntimeEvent({
+      type: 'auth',
+      data: {
+        authenticated: true,
+        region: 'global',
+        deviceId: 'web-1',
+        deviceName: 'Web',
+        user: { id: 'u2', displayName: 'Bob' },
+        error: null,
+      },
+    });
+    expect(pushAt(1, 9).accepted).toBe(false);
+    expect(
+      observePrPushRuntimeEvent({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: makeStatus(9, 'open'),
+          ownerStamp: { dataOwnerId: 'u2', ownerGeneration: 1 },
+        },
+      }).accepted,
+    ).toBe(true);
+  });
+});
+
+describe('runtime prewarmedPrRefs invalidation and leader/follower forwarding', () => {
+  beforeEach(() => {
+    clearThreadPrStatusCache();
+  });
+
+  it('invalidates completed and in-flight prewarmedPrRefs for affected session only, drops rejected pushes, and forwards ownerStamp to follower', async () => {
+    let resolveListAll!: (value: unknown) => void;
+    let listAllCalls = 0;
+    const { runtime, invoke, broadcasted, emitController, dispose } = createRuntimeHarness({
+      scope: 'global:user-1',
+      invoke: async (_deviceId, channel, args) => {
+        if (channel === 'git-context:pr-refs:list-all') {
+          listAllCalls += 1;
+          if (listAllCalls === 1) {
+            return [makeRef('s1', 10), makeRef('s2', 20)];
+          }
+          return new Promise((resolve) => {
+            resolveListAll = resolve;
+          });
+        }
+        if (channel === 'git-context:pr-refs:list') {
+          return args?.[0] === 's1' ? [makeRef('s1', 10), makeRef('s1', 11)] : [makeRef('s2', 20)];
+        }
+        if (channel === 'git-context:pr-status') {
+          return [makeStatus(10, 'open'), makeStatus(11, 'open'), makeStatus(20, 'open')];
+        }
+        return [];
+      },
+    });
+
+    expect(await prewarmPrRefsForDevice(runtime, 'dev-1')).toBe(true);
+    expect(runtime.prewarmedPrRefs.get('dev-1')?.bySession?.has('s1')).toBe(true);
+    expect(runtime.prewarmedPrRefs.get('dev-1')?.bySession?.has('s2')).toBe(true);
+
+    emitController({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev-1',
+        channel: PR_REFS_CHANGED_CHANNEL,
+        payload: { sessionId: 's1' },
+        ownerStamp: { dataOwnerId: 'wrong-user', ownerGeneration: 1 },
+      },
+    });
+    expect(runtime.prewarmedPrRefs.get('dev-1')?.bySession?.has('s1')).toBe(true);
+    expect(broadcasted).toHaveLength(0);
+
+    emitController({
+      type: 'remote-push',
+      data: {
+        deviceId: sharedTaskHostPeer('t-1', 'dev-1'),
+        channel: PR_REFS_CHANGED_CHANNEL,
+        payload: { sessionId: 's1' },
+        ownerStamp: { dataOwnerId: 'user-1', ownerGeneration: 1 },
+      },
+    });
+    expect(runtime.prewarmedPrRefs.get('dev-1')?.bySession?.has('s1')).toBe(true);
+    expect(broadcasted).toHaveLength(0);
+
+    emitController({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev-1',
+        channel: PR_REFS_CHANGED_CHANNEL,
+        payload: { sessionId: 's1' },
+        ownerStamp: { dataOwnerId: 'user-1', ownerGeneration: 2 },
+      },
+    });
+    expect(runtime.prewarmedPrRefs.get('dev-1')?.bySession?.has('s1')).toBe(false);
+    expect(runtime.prewarmedPrRefs.get('dev-1')?.bySession?.has('s2')).toBe(true);
+    expect(broadcasted).toHaveLength(1);
+    expect(broadcasted[0]).toEqual({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev-1',
+        channel: PR_REFS_CHANGED_CHANNEL,
+        payload: { sessionId: 's1' },
+        ownerStamp: { dataOwnerId: 'user-1', ownerGeneration: 2 },
+      },
+    });
+
+    const entriesS1 = await runtimeGetThreadPrStatus(runtime, 'dev-1::s1');
+    expect(entriesS1.map((item) => item.ref.prNumber)).toEqual([11, 10]);
+    expect(invoke.mock.calls.some((call) => call[1] === 'git-context:pr-refs:list' && (call[2] as unknown[])[0] === 's1')).toBe(true);
+
+    const callsBeforeS2 = invoke.mock.calls.length;
+    const entriesS2 = await runtimeGetThreadPrStatus(runtime, 'dev-1::s2');
+    expect(entriesS2.map((item) => item.ref.prNumber)).toEqual([20]);
+    expect(
+      invoke.mock.calls
+        .slice(callsBeforeS2)
+        .some((call) => call[1] === 'git-context:pr-refs:list'),
+    ).toBe(false);
+
+    runtime.prewarmedPrRefs.clear();
+    const inFlightPrewarm = prewarmPrRefsForDevice(runtime, 'dev-1');
+    emitController({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev-1',
+        channel: PR_REFS_CHANGED_CHANNEL,
+        payload: { sessionId: 's1' },
+        ownerStamp: { dataOwnerId: 'user-1', ownerGeneration: 2 },
+      },
+    });
+    resolveListAll([makeRef('s1', 10), makeRef('s2', 20)]);
+    expect(await inFlightPrewarm).toBe(true);
+    expect(runtime.prewarmedPrRefs.get('dev-1')?.bySession?.has('s1')).toBe(false);
+    expect(runtime.prewarmedPrRefs.get('dev-1')?.bySession?.has('s2')).toBe(true);
+
+    const follower = createRuntimeHarness({ scope: 'global:user-1', follower: true });
+    const followerInvalidated = vi.fn();
+    const offInv = subscribeThreadPrRefsInvalidation('dev-1::s1', followerInvalidated);
+    handleRemoteHubEvent(follower.runtime, broadcasted[0]!, {
+      fromLeaderTabId: 'leader-1',
+      hasAccountScope: true,
+      accountScope: 'global:user-1',
+    });
+    expect(followerInvalidated).toHaveBeenCalledTimes(1);
+    expect(follower.emittedLocal).toContainEqual(broadcasted[0]);
+
+    handleRemoteHubEvent(
+      follower.runtime,
+      {
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: PR_REFS_CHANGED_CHANNEL,
+          payload: { sessionId: 's1' },
+          ownerStamp: { dataOwnerId: 'user-1', ownerGeneration: 1 },
+        },
+      },
+      {
+        fromLeaderTabId: 'leader-1',
+        hasAccountScope: true,
+        accountScope: 'global:user-1',
+      },
+    );
+    expect(followerInvalidated).toHaveBeenCalledTimes(1);
+    offInv();
+    follower.dispose();
+    dispose();
+  });
+
+  it('bypasses completed and in-flight prewarmedPrRefs when a Ghost Card reveals a missing PR', async () => {
+    let resolveListAll!: (value: unknown) => void;
+    let listAllCalls = 0;
+    const { runtime, invoke, dispose } = createRuntimeHarness({
+      scope: 'global:user-1',
+      invoke: async (_deviceId, channel, args) => {
+        if (channel === 'git-context:pr-refs:list-all') {
+          listAllCalls += 1;
+          if (listAllCalls === 1) {
+            return [makeRef('s1', 10), makeRef('s2', 20)];
+          }
+          return new Promise((resolve) => {
+            resolveListAll = resolve;
+          });
+        }
+        if (channel === 'git-context:pr-refs:list') {
+          return args?.[0] === 's1' ? [makeRef('s1', 10), makeRef('s1', 99)] : [makeRef('s2', 20)];
+        }
+        if (channel === 'git-context:pr-status') {
+          return [makeStatus(10, 'open'), makeStatus(99, 'open'), makeStatus(20, 'open')];
+        }
+        return [];
+      },
+    });
+    try {
+      expect(await prewarmPrRefsForDevice(runtime, 'dev-1')).toBe(true);
+      const invalidated = vi.fn();
+      const off = subscribeThreadPrRefsInvalidation('dev-1::s1', invalidated);
+      syncGhostCardPrStatuses('dev-1', 's1', makePrCardResource('s1', 'pr-99', 'r1', makeStatus(99, 'open')).blocks);
+      expect(invalidated).toHaveBeenCalledTimes(1);
+      expect(runtime.prewarmedPrRefs.get('dev-1')?.bySession?.has('s1')).toBe(false);
+      expect(runtime.prewarmedPrRefs.get('dev-1')?.bySession?.has('s2')).toBe(true);
+      const entries = await runtimeGetThreadPrStatus(runtime, 'dev-1::s1');
+      expect(entries.map((entry) => entry.ref.prNumber)).toEqual([99, 10]);
+      expect(
+        invoke.mock.calls.some(
+          (call) => call[1] === 'git-context:pr-refs:list' && (call[2] as unknown[])[0] === 's1',
+        ),
+      ).toBe(true);
+
+      runtime.prewarmedPrRefs.clear();
+      const inFlight = prewarmPrRefsForDevice(runtime, 'dev-1');
+      syncGhostCardPrStatuses('dev-1', 's1', makePrCardResource('s1', 'pr-100', 'r1', makeStatus(100, 'open')).blocks);
+      resolveListAll([makeRef('s1', 10), makeRef('s2', 20)]);
+      expect(await inFlight).toBe(true);
+      expect(runtime.prewarmedPrRefs.get('dev-1')?.bySession?.has('s1')).toBe(false);
+      expect(runtime.prewarmedPrRefs.get('dev-1')?.bySession?.has('s2')).toBe(true);
+      off();
+    } finally {
+      dispose();
+    }
+  });
+});
+
+describe('useThreadPrStatus live push, fencing, and pr-refs-changed integration', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let seen: ThreadPrEntry[] = [];
+  let setProps: (next: { threadId?: string; enabled?: boolean; signal?: string }) => void = () => {};
+
+  function Probe({ initialThreadId = 'dev::s1' }: { initialThreadId?: string }) {
+    const [props, set] = useState({ threadId: initialThreadId, enabled: true, signal: 'a' });
+    setProps = (next) => set((prev) => ({ ...prev, ...next }));
+    seen = useThreadPrStatus(props);
+    return null;
+  }
+
+  const emitRuntime = (event: NaraRuntimeEvent) => {
+    act(() => {
+      for (const listener of [...runtimeListeners]) listener(event);
+    });
+  };
+
+  const advance = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  };
+
+  beforeEach(() => {
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.useFakeTimers();
+    clearThreadPrStatusCache();
+    setPrPushAuthScope('global:u1');
+    getThreadPrStatus.mockReset();
+    setHidden(false);
+    seen = [];
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+  });
+
+  it('applies live pr-status-changed pushes, updates attention tone, fences late in-flight polls, and drops out-of-order pushes', async () => {
+    const entry135: ThreadPrEntry = {
+      ref: makeRef('s1', 135, 10),
+      status: makeStatus(135, 'open', { observedAt: 1_000 }),
+    };
+    const entry136: ThreadPrEntry = {
+      ref: makeRef('s1', 136, 20),
+      status: makeStatus(136, 'open', {
+        observedAt: 2_000,
+        checks: { total: 2, passed: 1, failed: 0, pending: 1, skipped: 0 },
+      }),
+    };
+    getThreadPrStatus.mockResolvedValueOnce([entry136, entry135]);
+    await act(async () => root.render(<Probe />));
+    await advance(0);
+    expect(seen.map((e) => e.ref.prNumber)).toEqual([136, 135]);
+    expect(resolvePrAttentionTone(seen)).toBe('running');
+
+    let resolveLatePoll!: (entries: ThreadPrEntry[]) => void;
+    getThreadPrStatus.mockReturnValueOnce(new Promise((resolve) => (resolveLatePoll = resolve)));
+    await advance(90_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+
+    const pushedMerged1800 = makeStatus(136, 'merged', { observedAt: 1_800 });
+    emitRuntime({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev',
+        channel: PR_STATUS_CHANGED_CHANNEL,
+        payload: pushedMerged1800,
+        ownerStamp: { dataOwnerId: 'u1', ownerGeneration: 1 },
+      },
+    });
+    expect(seen.map((e) => e.ref.prNumber)).toEqual([135, 136]);
+    expect(seen[1]!.status).toEqual(pushedMerged1800);
+    expect(resolvePrAttentionTone(seen)).toBeNull();
+
+    await act(async () =>
+      resolveLatePoll([
+        {
+          ref: makeRef('s1', 136, 20),
+          status: makeStatus(136, 'open', { observedAt: 2_500 }),
+        },
+        entry135,
+      ]),
+    );
+    await advance(0);
+    expect(seen[1]!.status).toEqual(pushedMerged1800);
+
+    emitRuntime({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev',
+        channel: PR_STATUS_CHANGED_CHANNEL,
+        payload: makeStatus(136, 'open', { observedAt: 1_500 }),
+        ownerStamp: { dataOwnerId: 'u1', ownerGeneration: 1 },
+      },
+    });
+    expect(seen[1]!.status).toEqual(pushedMerged1800);
+  });
+
+  it('fills partial-load entries from live push and protects cold threads against stale initial poll', async () => {
+    const merged2000 = makeStatus(50, 'merged', { observedAt: 2_000 });
+    applyDevicePrStatus('dev', merged2000, { source: 'push' });
+
+    getThreadPrStatus.mockResolvedValueOnce([
+      { ref: makeRef('s1', 50, 20), status: makeStatus(50, 'open', { observedAt: 1_000 }) },
+      { ref: makeRef('s1', 51, 10), status: null },
+    ]);
+    await act(async () => root.render(<Probe />));
+    await advance(0);
+    expect(seen.find((e) => e.ref.prNumber === 50)?.status).toEqual(merged2000);
+    expect(seen.find((e) => e.ref.prNumber === 51)?.status).toBeNull();
+
+    const failed51 = makeStatus(51, 'open', {
+      observedAt: 2_100,
+      checks: { total: 2, passed: 1, failed: 1, pending: 0, skipped: 0 },
+    });
+    emitRuntime({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev',
+        channel: PR_STATUS_CHANGED_CHANNEL,
+        payload: failed51,
+        ownerStamp: { dataOwnerId: 'u1', ownerGeneration: 1 },
+      },
+    });
+    expect(seen.find((e) => e.ref.prNumber === 51)?.status).toEqual(failed51);
+    expect(resolvePrAttentionTone(seen)).toBe('bad');
+  });
+
+  it('re-reads immediately on pr-refs-changed bypassing MIN_REREAD_MS, coalesces in-flight pushes, and catches up after hidden', async () => {
+    getThreadPrStatus
+      .mockResolvedValueOnce([{ ref: makeRef('s1', 10), status: makeStatus(10, 'merged') }])
+      .mockResolvedValueOnce([
+        { ref: makeRef('s1', 10), status: makeStatus(10, 'merged') },
+        { ref: makeRef('s1', 11), status: makeStatus(11, 'open') },
+      ]);
+    await act(async () => root.render(<Probe />));
+    await advance(0);
+    expect(seen.map((e) => e.ref.prNumber)).toEqual([10]);
+
+    emitRuntime({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev',
+        channel: PR_REFS_CHANGED_CHANNEL,
+        payload: { sessionId: 's1' },
+        ownerStamp: { dataOwnerId: 'u1', ownerGeneration: 1 },
+      },
+    });
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(seen.map((e) => e.ref.prNumber)).toEqual([11, 10]);
+
+    let resolveInFlight!: (entries: ThreadPrEntry[]) => void;
+    getThreadPrStatus
+      .mockReturnValueOnce(new Promise((resolve) => (resolveInFlight = resolve)))
+      .mockResolvedValueOnce([
+        { ref: makeRef('s1', 12), status: makeStatus(12, 'open') },
+        { ref: makeRef('s1', 11), status: makeStatus(11, 'open') },
+      ]);
+    emitRuntime({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev',
+        channel: PR_REFS_CHANGED_CHANNEL,
+        payload: { sessionId: 's1' },
+        ownerStamp: { dataOwnerId: 'u1', ownerGeneration: 1 },
+      },
+    });
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(3);
+
+    emitRuntime({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev',
+        channel: PR_REFS_CHANGED_CHANNEL,
+        payload: { sessionId: 's1' },
+        ownerStamp: { dataOwnerId: 'u1', ownerGeneration: 1 },
+      },
+    });
+    emitRuntime({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev',
+        channel: PR_REFS_CHANGED_CHANNEL,
+        payload: { sessionId: 's1' },
+        ownerStamp: { dataOwnerId: 'u1', ownerGeneration: 1 },
+      },
+    });
+    await act(async () =>
+      resolveInFlight([{ ref: makeRef('s1', 11), status: makeStatus(11, 'open') }]),
+    );
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(4);
+    expect(seen.map((e) => e.ref.prNumber)).toEqual([12, 11]);
+
+    getThreadPrStatus.mockResolvedValueOnce([
+      { ref: makeRef('s1', 13), status: makeStatus(13, 'open') },
+    ]);
+    setHidden(true);
+    emitRuntime({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev',
+        channel: PR_REFS_CHANGED_CHANNEL,
+        payload: { sessionId: 's1' },
+        ownerStamp: { dataOwnerId: 'u1', ownerGeneration: 1 },
+      },
+    });
+    await advance(5_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(4);
+
+    setHidden(false);
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(5);
+    expect(seen.map((e) => e.ref.prNumber)).toEqual([13]);
+  });
+
+  it('expires cached thread PRs on offline presence so reconnect reads immediately and resumes polling when reopened via push', async () => {
+    getThreadPrStatus
+      .mockResolvedValueOnce([{ ref: makeRef('s1', 7), status: makeStatus(7, 'closed') }])
+      .mockResolvedValueOnce([{ ref: makeRef('s1', 7), status: makeStatus(7, 'closed') }])
+      .mockResolvedValueOnce([{ ref: makeRef('s1', 7), status: makeStatus(7, 'open') }])
+      .mockResolvedValueOnce([{ ref: makeRef('s1', 7), status: makeStatus(7, 'open') }]);
+    await act(async () => root.render(<Probe />));
+    await advance(0);
+    await advance(65_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+
+    emitRuntime({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev',
+        channel: PR_STATUS_CHANGED_CHANNEL,
+        payload: makeStatus(7, 'open', { observedAt: 3_000 }),
+        ownerStamp: { dataOwnerId: 'u1', ownerGeneration: 2 },
+      },
+    });
+    expect(seen[0]?.status).toMatchObject({ status: 'open' });
+    await advance(90_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(3);
+
+    emitRuntime({
+      type: 'presence',
+      data: { deviceId: 'dev', online: false, remoteControlEnabled: true },
+    });
+    await act(async () => setProps({ enabled: false }));
+    emitRuntime({
+      type: 'presence',
+      data: { deviceId: 'dev', online: true, remoteControlEnabled: true, becameConnectable: true },
+    });
+    await act(async () => setProps({ enabled: true }));
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not let a cached Ghost Card snapshot fence a fresher concurrent poll result while still rejecting older polls', async () => {
+    let resolveInitialPoll!: (entries: ThreadPrEntry[]) => void;
+    getThreadPrStatus.mockReturnValueOnce(new Promise((resolve) => (resolveInitialPoll = resolve)));
+    await act(async () => root.render(<Probe />));
+    await advance(0);
+
+    const cardClosed1500 = makeStatus(80, 'closed', { observedAt: 1_500 });
+    act(() => {
+      applyDevicePrStatus('dev', cardClosed1500, { source: 'card' });
+    });
+
+    const freshReopened2500 = makeStatus(80, 'open', { observedAt: 2_500 });
+    await act(async () =>
+      resolveInitialPoll([{ ref: makeRef('s1', 80), status: freshReopened2500 }]),
+    );
+    await advance(0);
+    expect(seen[0]?.status).toEqual(freshReopened2500);
+
+    let resolveOlderPoll!: (entries: ThreadPrEntry[]) => void;
+    getThreadPrStatus.mockReturnValueOnce(new Promise((resolve) => (resolveOlderPoll = resolve)));
+    await advance(90_000);
+    const cardApproved3000 = makeStatus(80, 'open', {
+      reviewDecision: 'APPROVED',
+      observedAt: 3_000,
+    });
+    act(() => {
+      applyDevicePrStatus('dev', cardApproved3000, { source: 'card' });
+    });
+    await act(async () =>
+      resolveOlderPoll([
+        { ref: makeRef('s1', 80), status: makeStatus(80, 'open', { observedAt: 2_800 }) },
+      ]),
+    );
+    await advance(0);
+    expect(seen[0]?.status).toEqual(cardApproved3000);
+  });
+
+  it('recovers via authoritative reread when a later Ghost Card disagrees with a pushed closed status after a missed reopen push', async () => {
+    const closed1000 = makeStatus(81, 'closed', { observedAt: 1_000 });
+    const reopened2000 = makeStatus(81, 'open', { observedAt: 2_000 });
+    getThreadPrStatus
+      .mockResolvedValueOnce([{ ref: makeRef('s1', 81), status: makeStatus(81, 'open', { observedAt: 500 }) }])
+      .mockResolvedValueOnce([{ ref: makeRef('s1', 81), status: reopened2000 }])
+      .mockResolvedValueOnce([{ ref: makeRef('s1', 81), status: reopened2000 }]);
+
+    await act(async () => root.render(<Probe />));
+    await advance(0);
+
+    emitRuntime({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev',
+        channel: PR_STATUS_CHANGED_CHANNEL,
+        payload: closed1000,
+        ownerStamp: { dataOwnerId: 'u1', ownerGeneration: 1 },
+      },
+    });
+    expect(seen[0]?.status).toEqual(closed1000);
+
+    const cardBlocks = makePrCardResource('s1', 'pr-81', 'r2', reopened2000).blocks;
+    act(() => {
+      syncGhostCardPrStatuses('dev', 's1', cardBlocks);
+    });
+    expect(seen[0]?.status).toEqual(closed1000);
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(seen[0]?.status).toEqual(reopened2000);
+
+    await advance(90_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it('retains ref invalidation across a late in-flight poll that resolves while hidden so returning rereads immediately', async () => {
+    let resolveInFlight!: (entries: ThreadPrEntry[]) => void;
+    getThreadPrStatus
+      .mockReturnValueOnce(new Promise((resolve) => (resolveInFlight = resolve)))
+      .mockResolvedValueOnce([
+        { ref: makeRef('s1', 82), status: makeStatus(82, 'open') },
+        { ref: makeRef('s1', 83), status: makeStatus(83, 'open') },
+      ]);
+    await act(async () => root.render(<Probe />));
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+
+    emitRuntime({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev',
+        channel: PR_REFS_CHANGED_CHANNEL,
+        payload: { sessionId: 's1' },
+        ownerStamp: { dataOwnerId: 'u1', ownerGeneration: 1 },
+      },
+    });
+    setHidden(true);
+
+    await act(async () => {
+      resolveInFlight([{ ref: makeRef('s1', 82), status: makeStatus(82, 'open') }]);
+      await Promise.resolve();
+    });
+    await advance(0);
+    expect(threadPrCache.entries.get('dev::s1')?.expired).toBe(true);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+
+    setHidden(false);
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(seen.map((entry) => entry.ref.prNumber)).toEqual([83, 82]);
+  });
+});
+
+describe('bidirectional PR Ghost Card <-> sidebar sync', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  const advance = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  };
+
+  function makeCardHarness() {
+    const listeners = new Set<(event: NaraRuntimeEvent) => void>();
+    const remoteResourceGet = vi.fn<
+      (deviceId: string, request: RemoteResourceGetRequest) => Promise<RemoteResource | null>
+    >();
+    const remoteResourceList = vi.fn<() => Promise<RemoteCollectionListResponse | null>>(async () => ({
+      collectionId: 'plugin-results',
+      revision: '1',
+      items: [],
+    }));
+    const transport: GhostCardTransport = {
+      remoteResourceGet,
+      remoteResourceList,
+      subscribeEvents: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    const store = createGhostCardStore(transport);
+    return { store, remoteResourceGet, emit: (ev: NaraRuntimeEvent) => listeners.forEach((l) => l(ev)) };
+  }
+
+  beforeEach(() => {
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.useFakeTimers();
+    clearThreadPrStatusCache();
+    setHidden(false);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+  });
+
+  it('publishes card PR status to sidebar without self-reloading, dedups identical digests, and silently reloads on digest change', async () => {
+    const { store, remoteResourceGet } = makeCardHarness();
+    const openStatus = makeStatus(136, 'open', { unresolvedCount: 1, observedAt: 1_000 });
+    const mergedStatus = makeStatus(136, 'merged', { unresolvedCount: 0, observedAt: 2_000 });
+
+    threadPrCache.entries.set('mac::s1', {
+      entries: [{ ref: makeRef('s1', 136), status: makeStatus(136, 'draft', { observedAt: 500 }) }],
+      fetchedAt: Date.now(),
+    });
+
+    const cardWithReorderedKeys = makePrCardResource('s1', 'pr-136', 'r1', {
+      branch: openStatus.branch,
+      htmlUrl: openStatus.htmlUrl,
+      title: openStatus.title,
+      status: 'open',
+      prNumber: 136,
+      repo: 'cindy',
+      owner: 'makecindy',
+      unresolvedCount: 1,
+      ok: true,
+      observedAt: 1_000,
+      metadata: { internal: true },
+    });
+    remoteResourceGet.mockResolvedValueOnce(cardWithReorderedKeys);
+
+    let snapshotRevision: string | undefined;
+    let triggerRevalidate: (() => void) | null = null;
+    function CardProbe({ visible = true }: { visible?: boolean }) {
+      const card = usePluginResultCard({
+        deviceId: 'mac',
+        sessionId: 's1',
+        callId: 'pr-136',
+        online: true,
+        visible,
+        store,
+      });
+      snapshotRevision = card.revision;
+      triggerRevalidate = card.revalidate;
+      return null;
+    }
+
+    await act(async () => root.render(<CardProbe />));
+    await advance(0);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+    expect(threadPrCache.entries.get('mac::s1')?.entries[0]?.status).toEqual(openStatus);
+
+    await advance(500);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+
+    remoteResourceGet.mockResolvedValueOnce(
+      makePrCardResource('s1', 'pr-136', 'r2', makeStatus(136, 'open', { reviewDecision: 'APPROVED', observedAt: 1_200 })),
+    );
+    await act(async () => {
+      triggerRevalidate?.();
+      await Promise.resolve();
+    });
+    await advance(0);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+    expect(threadPrCache.entries.get('mac::s1')?.entries[0]?.status).toMatchObject({
+      reviewDecision: 'APPROVED',
+      observedAt: 1_200,
+    });
+
+    await act(async () => {
+      applyDevicePrStatus(
+        'mac',
+        makeStatus(136, 'open', { reviewDecision: 'APPROVED', observedAt: 1_500 }),
+        { source: 'push' },
+      );
+    });
+    await advance(500);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+
+    remoteResourceGet.mockResolvedValueOnce(makePrCardResource('s1', 'pr-136', 'r3', mergedStatus));
+    await act(async () => {
+      applyDevicePrStatus('mac', mergedStatus, { source: 'push' });
+    });
+    await advance(250);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(3);
+    expect(snapshotRevision).toBe('r3');
+    expect(threadPrCache.entries.get('mac::s1')?.entries[0]?.status).toEqual(mergedStatus);
+
+    await act(async () => {
+      applyDevicePrStatus('mac', makeStatus(136, 'open', { observedAt: 900 }), { source: 'push' });
+    });
+    await advance(500);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(3);
+    act(() => {
+      root.unmount();
+      store.dispose();
+    });
+    root = createRoot(container);
+  });
+
+  it('guards pushed PR status against in-flight card read and stale follow-up with higher observedAt without looping', async () => {
+    const { store, remoteResourceGet } = makeCardHarness();
+    const open3000 = makeStatus(140, 'open', { unresolvedCount: 1, observedAt: 3_000 });
+    const merged2000 = makeStatus(140, 'merged', { unresolvedCount: 0, observedAt: 2_000 });
+    const staleOpen3500 = makeStatus(140, 'open', { unresolvedCount: 1, observedAt: 3_500 });
+    const mergedCommented2500 = makeStatus(140, 'merged', {
+      unresolvedCount: 0,
+      commentCount: 4,
+      observedAt: 2_500,
+    });
+
+    threadPrCache.entries.set('mac::s-flight', {
+      entries: [{ ref: makeRef('s-flight', 140), status: makeStatus(140, 'open', { observedAt: 1_000 }) }],
+      fetchedAt: Date.now(),
+    });
+
+    let resolveInitial!: (value: RemoteResource | null) => void;
+    remoteResourceGet.mockImplementationOnce(() => new Promise((resolve) => (resolveInitial = resolve)));
+
+    function CardProbe() {
+      usePluginResultCard({
+        deviceId: 'mac',
+        sessionId: 's-flight',
+        callId: 'pr-140',
+        online: true,
+        visible: true,
+        store,
+      });
+      return null;
+    }
+
+    await act(async () => root.render(<CardProbe />));
+    await advance(0);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      applyDevicePrStatus('mac', merged2000, { source: 'push' });
+    });
+    expect(threadPrCache.entries.get('mac::s-flight')?.entries[0]?.status).toEqual(merged2000);
+
+    remoteResourceGet.mockResolvedValueOnce(makePrCardResource('s-flight', 'pr-140', 'r1-stale', staleOpen3500));
+    await act(async () => {
+      resolveInitial(makePrCardResource('s-flight', 'pr-140', 'r1', open3000));
+      await Promise.resolve();
+    });
+    await advance(250);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+    expect(threadPrCache.entries.get('mac::s-flight')?.entries[0]?.status).toEqual(merged2000);
+
+    await advance(500);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+
+    remoteResourceGet.mockResolvedValueOnce(
+      makePrCardResource('s-flight', 'pr-140', 'r2', mergedCommented2500),
+    );
+    await act(async () => {
+      applyDevicePrStatus('mac', mergedCommented2500, { source: 'push' });
+    });
+    await advance(250);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(3);
+    expect(threadPrCache.entries.get('mac::s-flight')?.entries[0]?.status).toEqual(mergedCommented2500);
+    act(() => {
+      root.unmount();
+      store.dispose();
+    });
+    root = createRoot(container);
+  });
+
+  it('reloads a cached PR card on remount when a newer push arrived while unmounted, and ignores superseded cards', async () => {
+    const { store, remoteResourceGet } = makeCardHarness();
+    const open138 = makeStatus(138, 'open', { observedAt: 1_000 });
+    const merged138 = makeStatus(138, 'merged', { observedAt: 2_000 });
+
+    remoteResourceGet.mockResolvedValueOnce(makePrCardResource('s-remount', 'pr-138', 'r1', open138));
+    let currentRev: string | undefined;
+    function CardProbe({ storeRef }: { storeRef: GhostCardStore }) {
+      const card = usePluginResultCard({
+        deviceId: 'mac',
+        sessionId: 's-remount',
+        callId: 'pr-138',
+        online: true,
+        visible: true,
+        store: storeRef,
+      });
+      currentRev = card.revision;
+      return null;
+    }
+
+    await act(async () => root.render(<CardProbe storeRef={store} />));
+    await advance(0);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+    expect(currentRev).toBe('r1');
+
+    act(() => root.unmount());
+    root = createRoot(container);
+
+    applyDevicePrStatus('mac', merged138, { source: 'push' });
+
+    remoteResourceGet.mockResolvedValueOnce(makePrCardResource('s-remount', 'pr-138', 'r2', merged138));
+    await act(async () => root.render(<CardProbe storeRef={store} />));
+    await advance(0);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+    expect(currentRev).toBe('r2');
+
+    threadPrCache.entries.set('mac::s-sup', {
+      entries: [{ ref: makeRef('s-sup', 139), status: makeStatus(139, 'open', { observedAt: 1_000 }) }],
+      fetchedAt: Date.now(),
+    });
+    syncGhostCardPrStatuses('mac', 's-sup', [
+      {
+        id: 'actions',
+        primitive: 'plugin-card-actions',
+        fallbackMarkdown: '',
+        data: {
+          supersededBy: 'newer',
+          prStatus: [{ key: 'makecindy/cindy#139', status: makeStatus(139, 'merged', { observedAt: 2_000 }) }],
+        },
+      },
+    ]);
+    expect(threadPrCache.entries.get('mac::s-sup')?.entries[0]?.status).toMatchObject({ status: 'open' });
+    act(() => {
+      root.unmount();
+      store.dispose();
+    });
+    root = createRoot(container);
+  });
+
+  it('detects cold-mount PR staleness via checkResourcePrStatusStale when latest device status predates card mount', async () => {
+    const open145 = makeStatus(145, 'open', { observedAt: 1_000 });
+    const merged145 = makeStatus(145, 'merged', { observedAt: 2_000 });
+    const remoteResourceGet = vi.fn<
+      (deviceId: string, request: RemoteResourceGetRequest) => Promise<RemoteResource | null>
+    >();
+    const store = createGhostCardStore({
+      remoteResourceGet,
+      remoteResourceList: vi.fn(async () => ({ collectionId: 'plugin-results', revision: '1', items: [] })),
+      subscribeEvents: () => () => undefined,
+      prStatus: {
+        syncCardPrStatuses: () => undefined,
+        readLatestDevicePrStatus: (_deviceId, prKey) =>
+          prKey === 'github:github.com/makecindy/cindy#145' ? merged145 : undefined,
+        subscribeAllDevicePrStatusChanges: () => () => undefined,
+      },
+    });
+    remoteResourceGet.mockResolvedValueOnce(makePrCardResource('s-cold', 'pr-145', 'r1', open145));
+    await store.fetchResource({
+      accountScope: 'default',
+      deviceId: 'mac',
+      sessionId: 's-cold',
+      resourceId: 'pr-145',
+      collectionId: 'plugin-results',
+      kind: 'card',
+    });
+    expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+
+    remoteResourceGet.mockResolvedValueOnce(makePrCardResource('s-cold', 'pr-145', 'r2', merged145));
+    let rev: string | undefined;
+    function ColdProbe() {
+      const card = usePluginResultCard({
+        deviceId: 'mac',
+        sessionId: 's-cold',
+        callId: 'pr-145',
+        online: true,
+        visible: true,
+        store,
+      });
+      rev = card.revision;
+      return null;
+    }
+    await act(async () => root.render(<ColdProbe />));
+    await advance(0);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+    expect(rev).toBe('r2');
+
+    act(() => {
+      root.unmount();
+      store.dispose();
+    });
+    root = createRoot(container);
+  });
+
+  it('deduplicates item-only prState invalidations per PR across sibling untracked cards', () => {
+    threadPrCache.entries.set('mac::s-items', {
+      entries: [{ ref: makeRef('s-items', 136), status: makeStatus(136, 'open') }],
+      fetchedAt: Date.now(),
+    });
+    const invalidated = vi.fn();
+    const off = subscribeThreadPrRefsInvalidation('mac::s-items', invalidated);
+    const cardA = [
+      {
+        id: 'actions-a',
+        primitive: 'plugin-card-actions',
+        fallbackMarkdown: '',
+        data: {
+          items: [{ id: 'a', label: '#201', url: 'https://github.com/makecindy/cindy/pull/201', prState: 'open' }],
+        },
+      },
+    ];
+    const cardB = [
+      {
+        id: 'actions-b',
+        primitive: 'plugin-card-actions',
+        fallbackMarkdown: '',
+        data: {
+          items: [{ id: 'b', label: '#202', url: 'https://github.com/makecindy/cindy/pull/202', prState: 'open' }],
+        },
+      },
+    ];
+    syncGhostCardPrStatuses('mac', 's-items', cardA);
+    syncGhostCardPrStatuses('mac', 's-items', cardB);
+    syncGhostCardPrStatuses('mac', 's-items', cardA);
+    syncGhostCardPrStatuses('mac', 's-items', cardB);
+    expect(invalidated).toHaveBeenCalledTimes(2);
+    off();
+  });
+
+  it('re-arms item-only prState invalidation after card and sidebar agree on an intervening state', () => {
+    threadPrCache.entries.set('mac::s-rearm', {
+      entries: [{ ref: makeRef('s-rearm', 210), status: makeStatus(210, 'closed') }],
+      fetchedAt: Date.now(),
+    });
+    const invalidated = vi.fn();
+    const off = subscribeThreadPrRefsInvalidation('mac::s-rearm', invalidated);
+    const makeItemCard = (prState: string) => [
+      {
+        id: 'actions-rearm',
+        primitive: 'plugin-card-actions',
+        fallbackMarkdown: '',
+        data: {
+          items: [{ id: 'a', label: '#210', url: 'https://github.com/makecindy/cindy/pull/210', prState }],
+        },
+      },
+    ];
+
+    syncGhostCardPrStatuses('mac', 's-rearm', makeItemCard('open'));
+    expect(invalidated).toHaveBeenCalledTimes(1);
+    syncGhostCardPrStatuses('mac', 's-rearm', makeItemCard('open'));
+    expect(invalidated).toHaveBeenCalledTimes(1);
+
+    syncGhostCardPrStatuses('mac', 's-rearm', makeItemCard('closed'));
+    expect(invalidated).toHaveBeenCalledTimes(1);
+
+    syncGhostCardPrStatuses('mac', 's-rearm', makeItemCard('open'));
+    expect(invalidated).toHaveBeenCalledTimes(2);
+    off();
+  });
+
+  it('resets reload digest deduplication after convergence so returning to an earlier digest reloads again', async () => {
+    const { store, remoteResourceGet } = makeCardHarness();
+    const running = makeStatus(146, 'open', {
+      checks: { total: 2, passed: 1, failed: 0, pending: 1, skipped: 0 },
+      observedAt: 1_000,
+    });
+    const failed = makeStatus(146, 'open', {
+      checks: { total: 2, passed: 1, failed: 1, pending: 0, skipped: 0 },
+      observedAt: 2_000,
+    });
+    const runningAgain = makeStatus(146, 'open', {
+      checks: { total: 2, passed: 1, failed: 0, pending: 1, skipped: 0 },
+      observedAt: 3_000,
+    });
+    const failedAgain = makeStatus(146, 'open', {
+      checks: { total: 2, passed: 1, failed: 1, pending: 0, skipped: 0 },
+      observedAt: 4_000,
+    });
+
+    remoteResourceGet.mockResolvedValueOnce(makePrCardResource('s-conv', 'pr-146', 'r1', running));
+    let rev: string | undefined;
+    let triggerRevalidate: (() => void) | null = null;
+    function ConvProbe() {
+      const card = usePluginResultCard({
+        deviceId: 'mac',
+        sessionId: 's-conv',
+        callId: 'pr-146',
+        online: true,
+        visible: true,
+        store,
+      });
+      rev = card.revision;
+      triggerRevalidate = card.revalidate;
+      return null;
+    }
+
+    await act(async () => root.render(<ConvProbe />));
+    await advance(0);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+
+    remoteResourceGet.mockResolvedValueOnce(makePrCardResource('s-conv', 'pr-146', 'r2', failed));
+    await act(async () => {
+      applyDevicePrStatus('mac', failed, { source: 'push' });
+    });
+    await advance(250);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(2);
+    expect(rev).toBe('r2');
+
+    remoteResourceGet.mockResolvedValueOnce(
+      makePrCardResource('s-conv', 'pr-146', 'r3', runningAgain),
+    );
+    await act(async () => {
+      triggerRevalidate?.();
+      await Promise.resolve();
+    });
+    await advance(0);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(3);
+    expect(rev).toBe('r3');
+
+    await act(async () => {
+      applyDevicePrStatus('mac', runningAgain, { source: 'push' });
+    });
+    await advance(250);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(3);
+
+    remoteResourceGet.mockResolvedValueOnce(
+      makePrCardResource('s-conv', 'pr-146', 'r4', failedAgain),
+    );
+    await act(async () => {
+      applyDevicePrStatus('mac', failedAgain, { source: 'push' });
+    });
+    await advance(250);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(4);
+    expect(rev).toBe('r4');
+
+    act(() => {
+      root.unmount();
+      store.dispose();
+    });
+    root = createRoot(container);
+  });
+
+  it('prevents stale Ghost Cards without observedAt from reopening poll-established merged PRs', () => {
+    const mergedWithoutTimestamp = makeStatus(220, 'merged');
+    const staleOpenWithoutTimestamp = makeStatus(220, 'open');
+    threadPrCache.entries.set('mac::s-merged', {
+      entries: [{ ref: makeRef('s-merged', 220), status: mergedWithoutTimestamp }],
+      fetchedAt: Date.now(),
+    });
+    const invalidated = vi.fn();
+    const off = subscribeThreadPrRefsInvalidation('mac::s-merged', invalidated);
+
+    syncGhostCardPrStatuses(
+      'mac',
+      's-merged',
+      makePrCardResource('s-merged', 'pr-220', 'r1', staleOpenWithoutTimestamp).blocks,
+    );
+    expect(threadPrCache.entries.get('mac::s-merged')?.entries[0]?.status).toEqual(
+      mergedWithoutTimestamp,
+    );
+    expect(invalidated).not.toHaveBeenCalled();
+    off();
+  });
+
+  it('still emits missing-ref invalidation when a status push arrives during an in-flight card load', async () => {
+    const { store, remoteResourceGet } = makeCardHarness();
+    const open221 = makeStatus(221, 'open', { observedAt: 2_000 });
+    let resolveCard!: (value: RemoteResource | null) => void;
+    remoteResourceGet.mockImplementationOnce(() => new Promise((resolve) => (resolveCard = resolve)));
+
+    const invalidated = vi.fn();
+    const off = subscribeThreadPrRefsInvalidation('mac::s-missing', invalidated);
+
+    function MissingProbe() {
+      usePluginResultCard({
+        deviceId: 'mac',
+        sessionId: 's-missing',
+        callId: 'pr-221',
+        online: true,
+        visible: true,
+        store,
+      });
+      return null;
+    }
+
+    await act(async () => root.render(<MissingProbe />));
+    await advance(0);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      applyDevicePrStatus('mac', open221, { source: 'push' });
+    });
+
+    await act(async () => {
+      resolveCard(makePrCardResource('s-missing', 'pr-221', 'r1', open221));
+      await Promise.resolve();
+    });
+    await advance(250);
+    expect(remoteResourceGet).toHaveBeenCalledTimes(1);
+    expect(invalidated).toHaveBeenCalledTimes(1);
+
+    off();
+    act(() => {
+      root.unmount();
+      store.dispose();
+    });
+    root = createRoot(container);
+  });
+});
+
+describe('demoRuntime live PR status and refs pushes', () => {
+  beforeEach(() => {
+    clearThreadPrStatusCache();
+  });
+
+  it('applies demo git-context:pr-status-changed and pr-refs-changed via demo.emit and rejects invalid ownerStamp', async () => {
+    const demo = createDemoRuntime('default');
+    try {
+      await demo.bootstrap();
+      const ghostThreadId = `runner-studio::${DEMO_GHOST_CARDS_SESSION_ID}`;
+      const workFoldId = `runner-studio::${DEMO_WORK_FOLD_SESSION_ID}`;
+      const initialGhost = await demo.getThreadPrStatus(ghostThreadId);
+      expect(initialGhost).toHaveLength(1);
+      expect(initialGhost[0]?.ref.prNumber).toBe(482);
+      expect(initialGhost[0]?.status).toMatchObject({ status: 'open' });
+
+      const merged482: PrStatusResult = {
+        ok: true,
+        owner: 'makecindy',
+        repo: 'cindy',
+        prNumber: 482,
+        status: 'merged',
+        title: '#482 Native structured ghost tool cards',
+        htmlUrl: 'https://github.com/makecindy/cindy/pull/482',
+        branch: 'feat/nara-ghost-cards-core',
+        unresolvedCount: 0,
+        checks: { total: 4, passed: 4, failed: 0, pending: 0, skipped: 0 },
+        mergeState: 'CLEAN',
+        reviewDecision: 'APPROVED',
+        observedAt: Date.now() + 1_000,
+      };
+      demo.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'runner-studio',
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: merged482,
+          ownerStamp: { dataOwnerId: 'other-user', ownerGeneration: 1 },
+        },
+      });
+      expect(readLatestDevicePrStatus('runner-studio', 'github:github.com/makecindy/cindy#482')).toBeUndefined();
+
+      demo.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'runner-studio',
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: merged482,
+        },
+      });
+      expect(readLatestDevicePrStatus('runner-studio', 'github:github.com/makecindy/cindy#482')).toMatchObject({
+        status: 'merged',
+      });
+      const updatedCard = await demo.remoteResourceGet('runner-studio', {
+        ref: {
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify([DEMO_GHOST_CARDS_SESSION_ID, 'gh-pr-482']),
+        },
+        client: { protocolVersion: 1, primitives: ['plugin-card-actions'] },
+      });
+      const actionsBlock = updatedCard?.blocks?.find((b) => b.primitive === 'plugin-card-actions');
+      expect((actionsBlock?.data as { prStatus?: Array<{ status?: { status?: string } }> })?.prStatus?.[0]?.status?.status).toBe('merged');
+
+      const refsInvalidated = vi.fn();
+      const off = subscribeThreadPrRefsInvalidation(workFoldId, refsInvalidated);
+      demo.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'runner-studio',
+          channel: PR_REFS_CHANGED_CHANNEL,
+          payload: { sessionId: DEMO_WORK_FOLD_SESSION_ID },
+        },
+      });
+      expect(refsInvalidated).toHaveBeenCalledTimes(1);
+      off();
+
+      demo.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'runner-studio',
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: { ...merged482, status: 'merged', observedAt: Date.now() + 2_000 },
+          ownerStamp: { dataOwnerId: 'demo-user-01', ownerGeneration: 5 },
+        },
+      });
+      demo.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'runner-studio',
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: { ...merged482, status: 'closed', observedAt: Date.now() + 3_000 },
+          ownerStamp: { dataOwnerId: 'demo-user-01', ownerGeneration: 2 },
+        },
+      });
+      const afterLowerGen = await demo.getThreadPrStatus(ghostThreadId);
+      expect(afterLowerGen[0]?.status).toMatchObject({ status: 'merged' });
+      const cardAfterLowerGen = await demo.remoteResourceGet('runner-studio', {
+        ref: {
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify([DEMO_GHOST_CARDS_SESSION_ID, 'gh-pr-482']),
+        },
+        client: { protocolVersion: 1, primitives: ['plugin-card-actions'] },
+      });
+      const actionsAfterLowerGen = cardAfterLowerGen?.blocks?.find(
+        (b) => b.primitive === 'plugin-card-actions',
+      );
+      expect(
+        (actionsAfterLowerGen?.data as { prStatus?: Array<{ status?: { status?: string } }> })
+          ?.prStatus?.[0]?.status?.status,
+      ).toBe('merged');
+    } finally {
+      demo.dispose();
+    }
+  });
+});

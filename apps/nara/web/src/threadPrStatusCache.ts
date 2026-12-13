@@ -1,15 +1,38 @@
-import type { PrDetails } from '@cindy/maker-shared';
+import {
+  isScopedPeer,
+  PR_REFS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+  type RemoteResourceBlock,
+} from '@cindy/device-link';
+import {
+  cardPrLinkKey,
+  parsePrRefsChangedPayload,
+  parsePushedPrStatusResult,
+  prStatusContentDigest,
+  prStatusKey,
+  qualifiedCardPrKey,
+  type PrDetails,
+  type PrStatusKind,
+  type PrStatusResult,
+} from '@cindy/maker-shared';
 import { AsyncScope, SingleFlight } from './asyncPrimitives';
 import type { NaraRuntimeEvent } from './net/runtimeContract';
 import {
+  applyPrStatusToEntries,
   isPrReadUnsupportedError,
+  isStalePrStatusByObservedAt,
+  samePrStatus,
   type PrReadChannel,
   type PrReadKind,
   type ThreadPrEntry,
 } from './prStatus';
+import { makeThreadKey, parseThreadKey } from './threadKey';
 
 const MAX_TRACKED_PEERS = 256;
+const MAX_PUSH_SEQ_ENTRIES = 1_000;
+const MAX_CARD_SYNC_ENTRIES = 300;
 export const MAX_UNSUPPORTED_THREADS_PER_PEER = 64;
+const VALID_CARD_PR_STATES: ReadonlySet<string> = new Set(['open', 'draft', 'merged', 'closed']);
 const CHANNEL_BY_KIND: Record<PrReadKind, PrReadChannel> = {
   status: 'git-context:pr-refs:list',
   details: 'git-context:github-read',
@@ -23,9 +46,32 @@ interface PeerMeta {
   offer?: string;
 }
 
+interface LatestDeviceStatusEntry {
+  deviceId: string;
+  status: PrStatusResult;
+  fromPush: boolean;
+}
+
+interface PushObservedAtEntry {
+  deviceId: string;
+  observedAt: number;
+}
+
+interface CardSyncTriggerEntry {
+  deviceId: string;
+  state: string;
+}
+
+export interface PrPushObserveResult {
+  handled: boolean;
+  accepted: boolean;
+  invalidatedPrRefs?: { deviceId: string; sessionId: string };
+}
+
 export interface CachedThreadPrs {
   entries: ThreadPrEntry[];
   fetchedAt: number;
+  expired?: boolean;
 }
 
 export interface CachedPrDetails {
@@ -60,9 +106,589 @@ const peerMeta = new Map<string, PeerMeta>();
 const statusUnsupportedThreadsByPeer = new Map<string, Set<string>>();
 const recovering = new Set<string>();
 const resetListeners = new Set<(executorId: string) => void>();
+const entryListeners = new Map<string, Set<() => void>>();
+const refsInvalidationListeners = new Map<string, Set<() => void>>();
+const allRefsInvalidationListeners = new Set<(deviceId: string, sessionId: string) => void>();
+const deviceStatusListeners = new Map<string, Set<(status: PrStatusResult) => void>>();
+const allDeviceStatusListeners = new Set<(deviceId: string, status: PrStatusResult) => void>();
+const remotePrPushOwnerGen = new Map<string, { dataOwnerId: string; ownerGeneration: number }>();
+const lastPushSeq = new Map<string, number>();
+const lastPushObservedAt = new Map<string, PushObservedAtEntry>();
+const latestDeviceStatuses = new Map<string, LatestDeviceStatusEntry>();
+const lastCardSyncTrigger = new Map<string, CardSyncTriggerEntry>();
+const threadRefsInvalidationGen = new Map<string, number>();
+let pushSeq = 0;
+let refsInvalidationSeq = 0;
+let currentDataOwnerId: string | null = null;
+let currentAuthScope: string | null = null;
 let nextEpochSeq = 0;
 let evictionFloor = 0;
 let suppressedEvent: NaraRuntimeEvent | null = null;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) return;
+    map.delete(oldest);
+  }
+}
+
+function devicePrKey(deviceId: string, prKey: string): string {
+  return JSON.stringify([deviceId, prKey]);
+}
+
+function cardSyncKey(deviceId: string, sessionId: string, prKey: string): string {
+  return JSON.stringify([deviceId, sessionId, prKey]);
+}
+
+export function extractDataOwnerIdFromScope(scope: string | null | undefined): string | null {
+  if (typeof scope !== 'string' || !scope) return null;
+  const colon = scope.indexOf(':');
+  if (colon < 0) return null;
+  const id = scope.slice(colon + 1).trim();
+  return id || null;
+}
+
+function clearDevicePushState(deviceId?: string): void {
+  if (deviceId === undefined) {
+    lastPushObservedAt.clear();
+    latestDeviceStatuses.clear();
+    lastCardSyncTrigger.clear();
+    return;
+  }
+  for (const [key, entry] of lastPushObservedAt) {
+    if (entry.deviceId === deviceId) lastPushObservedAt.delete(key);
+  }
+  for (const [key, entry] of latestDeviceStatuses) {
+    if (entry.deviceId === deviceId) latestDeviceStatuses.delete(key);
+  }
+  for (const [key, entry] of lastCardSyncTrigger) {
+    if (entry.deviceId === deviceId) lastCardSyncTrigger.delete(key);
+  }
+}
+
+export function resetPrPushOwnerFence(deviceId?: string): void {
+  if (deviceId !== undefined) {
+    remotePrPushOwnerGen.delete(deviceId);
+    return;
+  }
+  remotePrPushOwnerGen.clear();
+}
+
+export function setPrPushAuthScope(scope: string | null): void {
+  const nextScope = typeof scope === 'string' && scope.trim() ? scope.trim() : null;
+  const nextOwnerId = extractDataOwnerIdFromScope(nextScope);
+  if (currentAuthScope !== null && currentAuthScope !== nextScope) {
+    resetPrPushOwnerFence();
+  }
+  currentAuthScope = nextScope;
+  currentDataOwnerId = nextOwnerId;
+}
+
+export function setPrPushDataOwnerId(dataOwnerId: string | null): void {
+  const nextOwnerId = typeof dataOwnerId === 'string' && dataOwnerId.trim() ? dataOwnerId.trim() : null;
+  if (currentDataOwnerId !== null && currentDataOwnerId !== nextOwnerId) {
+    resetPrPushOwnerFence();
+  }
+  currentDataOwnerId = nextOwnerId;
+}
+
+export function acceptPrPushOwnerStamp(
+  deviceId: string,
+  ownerStamp: unknown,
+  controllerDataOwnerId?: string | null,
+): boolean {
+  const expectedOwnerId =
+    controllerDataOwnerId !== undefined ? controllerDataOwnerId : currentDataOwnerId;
+  if (typeof expectedOwnerId !== 'string' || expectedOwnerId.length === 0) return false;
+  if (!isRecord(ownerStamp)) return false;
+  const dataOwnerId = ownerStamp.dataOwnerId;
+  const ownerGeneration = ownerStamp.ownerGeneration;
+  if (
+    typeof dataOwnerId !== 'string' ||
+    dataOwnerId.length === 0 ||
+    dataOwnerId !== expectedOwnerId ||
+    typeof ownerGeneration !== 'number' ||
+    !Number.isInteger(ownerGeneration) ||
+    ownerGeneration < 0
+  ) {
+    return false;
+  }
+  const previous = remotePrPushOwnerGen.get(deviceId);
+  if (
+    previous &&
+    previous.dataOwnerId === dataOwnerId &&
+    ownerGeneration < previous.ownerGeneration
+  ) {
+    return false;
+  }
+  setBoundedMap(remotePrPushOwnerGen, deviceId, { dataOwnerId, ownerGeneration }, MAX_TRACKED_PEERS);
+  return true;
+}
+
+export function getPrPushSeq(): number {
+  return pushSeq;
+}
+
+export function isPrStatusFencedByPush(
+  deviceId: string,
+  prKey: string,
+  startedPushSeq: number,
+): boolean {
+  return (lastPushSeq.get(devicePrKey(deviceId, prKey)) ?? 0) > startedPushSeq;
+}
+
+export function readLatestDevicePrStatus(deviceId: string, prKey: string): PrStatusResult | undefined {
+  return latestDeviceStatuses.get(devicePrKey(deviceId, prKey))?.status;
+}
+
+export function notifyThreadPrEntries(threadId: string): void {
+  const listeners = entryListeners.get(threadId);
+  if (!listeners) return;
+  for (const listener of [...listeners]) listener();
+}
+
+export function subscribeThreadPrEntries(threadId: string, listener: () => void): () => void {
+  let set = entryListeners.get(threadId);
+  if (!set) {
+    set = new Set();
+    entryListeners.set(threadId, set);
+  }
+  set.add(listener);
+  return () => {
+    set.delete(listener);
+    if (set.size === 0) entryListeners.delete(threadId);
+  };
+}
+
+export function subscribeThreadPrRefsInvalidation(
+  threadId: string,
+  listener: () => void,
+): () => void {
+  let set = refsInvalidationListeners.get(threadId);
+  if (!set) {
+    set = new Set();
+    refsInvalidationListeners.set(threadId, set);
+  }
+  set.add(listener);
+  return () => {
+    set.delete(listener);
+    if (set.size === 0) refsInvalidationListeners.delete(threadId);
+  };
+}
+
+export function subscribeDevicePrStatusChanges(
+  deviceId: string,
+  listener: (status: PrStatusResult) => void,
+): () => void {
+  let set = deviceStatusListeners.get(deviceId);
+  if (!set) {
+    set = new Set();
+    deviceStatusListeners.set(deviceId, set);
+  }
+  set.add(listener);
+  return () => {
+    set.delete(listener);
+    if (set.size === 0) deviceStatusListeners.delete(deviceId);
+  };
+}
+
+export function subscribeAllDevicePrStatusChanges(
+  listener: (deviceId: string, status: PrStatusResult) => void,
+): () => void {
+  allDeviceStatusListeners.add(listener);
+  return () => {
+    allDeviceStatusListeners.delete(listener);
+  };
+}
+
+function notifyDeviceStatusListeners(deviceId: string, status: PrStatusResult): void {
+  const scoped = deviceStatusListeners.get(deviceId);
+  if (scoped) {
+    for (const listener of [...scoped]) listener(status);
+  }
+  for (const listener of [...allDeviceStatusListeners]) listener(deviceId, status);
+}
+
+export function subscribeAllPrRefsInvalidations(
+  listener: (deviceId: string, sessionId: string) => void,
+): () => void {
+  allRefsInvalidationListeners.add(listener);
+  return () => {
+    allRefsInvalidationListeners.delete(listener);
+  };
+}
+
+export function getThreadPrRefsInvalidationGen(threadId: string): number {
+  return threadRefsInvalidationGen.get(threadId) ?? 0;
+}
+
+export function expireThreadPrStatus(threadId: string): void {
+  refsInvalidationSeq += 1;
+  setBoundedMap(threadRefsInvalidationGen, threadId, refsInvalidationSeq, MAX_PUSH_SEQ_ENTRIES);
+  const cached = threadPrCache.entries.get(threadId);
+  if (cached) cached.expired = true;
+}
+
+function expireDeviceThreadPrStatuses(deviceId: string): void {
+  const threadIds = new Set<string>();
+  for (const threadId of threadPrCache.entries.keys()) {
+    if (parseThreadKey(threadId)?.executorId === deviceId) threadIds.add(threadId);
+  }
+  for (const threadId of entryListeners.keys()) {
+    if (parseThreadKey(threadId)?.executorId === deviceId) threadIds.add(threadId);
+  }
+  for (const threadId of refsInvalidationListeners.keys()) {
+    if (parseThreadKey(threadId)?.executorId === deviceId) threadIds.add(threadId);
+  }
+  for (const threadId of threadIds) {
+    expireThreadPrStatus(threadId);
+  }
+}
+
+export function notifyPrRefsChanged(deviceId: string, sessionId: string): void {
+  const threadId = makeThreadKey(deviceId, sessionId);
+  expireThreadPrStatus(threadId);
+  for (const listener of [...allRefsInvalidationListeners]) {
+    listener(deviceId, sessionId);
+  }
+  const listeners = refsInvalidationListeners.get(threadId);
+  if (!listeners) return;
+  for (const listener of [...listeners]) listener();
+}
+
+function recordLatestDeviceStatus(
+  deviceId: string,
+  status: PrStatusResult,
+  fromPush = false,
+): boolean {
+  if (!status.ok && status.reason !== 'not-found') return false;
+  const seqKey = devicePrKey(deviceId, prStatusKey(status));
+  const existing = latestDeviceStatuses.get(seqKey);
+  if (!fromPush && isStalePrStatusByObservedAt(existing?.status, status)) return false;
+  const changed = !samePrStatus(existing?.status, status);
+  setBoundedMap(
+    latestDeviceStatuses,
+    seqKey,
+    {
+      deviceId,
+      status,
+      fromPush: fromPush || (existing?.fromPush === true && !changed),
+    },
+    MAX_PUSH_SEQ_ENTRIES,
+  );
+  return changed;
+}
+
+function isMergedAgainstTrackedEntries(deviceId: string, prKey: string): boolean {
+  const latest = latestDeviceStatuses.get(devicePrKey(deviceId, prKey))?.status;
+  if (latest?.ok && latest.status === 'merged') return true;
+  for (const [threadId, cached] of threadPrCache.entries) {
+    if (parseThreadKey(threadId)?.executorId !== deviceId) continue;
+    for (const row of cached.entries) {
+      if (prStatusKey(row.ref) !== prKey) continue;
+      if (row.status?.ok && row.status.status === 'merged') return true;
+    }
+  }
+  return false;
+}
+
+function isStaleAgainstTrackedEntries(
+  deviceId: string,
+  prKey: string,
+  status: PrStatusResult,
+): boolean {
+  if (!status.ok || typeof status.observedAt !== 'number') return false;
+  const latest = latestDeviceStatuses.get(devicePrKey(deviceId, prKey));
+  if (isStalePrStatusByObservedAt(latest?.status, status)) return true;
+  for (const [threadId, cached] of threadPrCache.entries) {
+    if (parseThreadKey(threadId)?.executorId !== deviceId) continue;
+    for (const row of cached.entries) {
+      if (prStatusKey(row.ref) !== prKey) continue;
+      if (isStalePrStatusByObservedAt(row.status, status)) return true;
+    }
+  }
+  return false;
+}
+
+function updateEntriesWithStatus(
+  deviceId: string,
+  status: PrStatusResult,
+  options?: {
+    excludeThreadId?: string;
+    fromPush?: boolean;
+    recordPush?: 'always' | 'if-changed' | false;
+    now?: number;
+  },
+): boolean {
+  if (!status.ok && status.reason !== 'not-found') return false;
+  const prKey = prStatusKey(status);
+  const now = options?.now ?? Date.now();
+  const latestChanged = recordLatestDeviceStatus(deviceId, status, options?.fromPush === true);
+  let anyChanged = false;
+  for (const [threadId, cached] of threadPrCache.entries) {
+    if (threadId === options?.excludeThreadId) continue;
+    if (parseThreadKey(threadId)?.executorId !== deviceId) continue;
+    const applied = applyPrStatusToEntries(cached.entries, status, now, {
+      fromPush: options?.fromPush === true,
+    });
+    if (!applied.changed) continue;
+    cached.entries = applied.entries;
+    notifyThreadPrEntries(threadId);
+    anyChanged = true;
+  }
+  if (
+    options?.recordPush === 'always' ||
+    (options?.recordPush === 'if-changed' && (anyChanged || latestChanged))
+  ) {
+    pushSeq += 1;
+    setBoundedMap(lastPushSeq, devicePrKey(deviceId, prKey), pushSeq, MAX_PUSH_SEQ_ENTRIES);
+  }
+  return anyChanged;
+}
+
+export function applyDevicePrStatus(
+  deviceId: string,
+  status: PrStatusResult,
+  options?: { notifyDeviceListeners?: boolean; source?: 'push' | 'card'; now?: number },
+): { accepted: boolean; changed: boolean } {
+  if (!status.ok && status.reason !== 'not-found') {
+    return { accepted: false, changed: false };
+  }
+  const prKey = prStatusKey(status);
+  const seqKey = devicePrKey(deviceId, prKey);
+  const fromPush = options?.source !== 'card';
+  if (fromPush) {
+    const prevPushObservedAt = lastPushObservedAt.get(seqKey)?.observedAt;
+    if (
+      status.ok &&
+      typeof status.observedAt === 'number' &&
+      prevPushObservedAt !== undefined &&
+      status.observedAt < prevPushObservedAt
+    ) {
+      return { accepted: false, changed: false };
+    }
+    if (status.ok && typeof status.observedAt === 'number') {
+      setBoundedMap(
+        lastPushObservedAt,
+        seqKey,
+        { deviceId, observedAt: status.observedAt },
+        MAX_PUSH_SEQ_ENTRIES,
+      );
+    }
+  } else {
+    if (latestDeviceStatuses.get(seqKey)?.fromPush) {
+      return { accepted: false, changed: false };
+    }
+    if (
+      status.ok &&
+      (status.status === 'open' || status.status === 'draft') &&
+      isMergedAgainstTrackedEntries(deviceId, prKey)
+    ) {
+      return { accepted: false, changed: false };
+    }
+    if (isStaleAgainstTrackedEntries(deviceId, prKey, status)) {
+      return { accepted: false, changed: false };
+    }
+  }
+  const changed = updateEntriesWithStatus(deviceId, status, {
+    fromPush,
+    recordPush: fromPush ? 'always' : false,
+    now: options?.now,
+  });
+  if (options?.notifyDeviceListeners !== false) {
+    notifyDeviceStatusListeners(deviceId, status);
+  }
+  return { accepted: true, changed };
+}
+
+export function recordPolledPrStatus(
+  deviceId: string,
+  sourceThreadId: string,
+  status: PrStatusResult,
+  prevThreadStatus: PrStatusResult | null,
+  now: number = Date.now(),
+): void {
+  if (!status.ok && status.reason !== 'not-found') return;
+  const prKey = prStatusKey(status);
+  if (isStaleAgainstTrackedEntries(deviceId, prKey, status)) return;
+  const latestBefore = latestDeviceStatuses.get(devicePrKey(deviceId, prKey))?.status;
+  recordLatestDeviceStatus(deviceId, status, false);
+  if (samePrStatus(prevThreadStatus, status) || samePrStatus(latestBefore, status)) return;
+  updateEntriesWithStatus(deviceId, status, {
+    excludeThreadId: sourceThreadId,
+    fromPush: false,
+    recordPush: false,
+    now,
+  });
+  notifyDeviceStatusListeners(deviceId, status);
+}
+
+export function syncGhostCardPrStatuses(
+  deviceId: string,
+  sessionId: string,
+  blocks: readonly RemoteResourceBlock[] | undefined,
+  skipPrKeys?: ReadonlySet<string>,
+): void {
+  if (!blocks || blocks.length === 0) return;
+  const threadId = makeThreadKey(deviceId, sessionId);
+  const threadTracked =
+    threadPrCache.entries.has(threadId) ||
+    (entryListeners.get(threadId)?.size ?? 0) > 0 ||
+    (refsInvalidationListeners.get(threadId)?.size ?? 0) > 0;
+  const getThreadRow = (prKey: string) =>
+    threadPrCache.entries.get(threadId)?.entries.find((row) => prStatusKey(row.ref) === prKey);
+  const agreedPrKeys = new Set<string>();
+  const refreshTriggers: Array<{ key: string; token: string }> = [];
+  const appliedKeys = new Set<string>();
+
+  for (const block of blocks) {
+    if (block.primitive !== 'plugin-card-actions' || !isRecord(block.data)) continue;
+    if (typeof block.data.supersededBy === 'string' && block.data.supersededBy.length > 0) continue;
+    if (Array.isArray(block.data.prStatus)) {
+      for (const slot of block.data.prStatus) {
+        if (!isRecord(slot) || !slot.status) continue;
+        const parsed = parsePushedPrStatusResult(slot.status);
+        if (!parsed) continue;
+        const prKey = prStatusKey(parsed);
+        appliedKeys.add(prKey);
+        const row = getThreadRow(prKey);
+        if (skipPrKeys?.has(prKey)) {
+          if (!row && threadTracked) {
+            refreshTriggers.push({
+              key: prKey,
+              token: `missing:${prStatusContentDigest(parsed)}`,
+            });
+          }
+          continue;
+        }
+        const outcome = applyDevicePrStatus(deviceId, parsed, { source: 'card' });
+        if (!row) {
+          if (threadTracked) {
+            refreshTriggers.push({
+              key: prKey,
+              token: `missing:${prStatusContentDigest(parsed)}`,
+            });
+          }
+          continue;
+        }
+        if (outcome.accepted) {
+          agreedPrKeys.add(prKey);
+          continue;
+        }
+        const currentStatus =
+          row.status ?? latestDeviceStatuses.get(devicePrKey(deviceId, prKey))?.status ?? null;
+        if (
+          currentStatus &&
+          prStatusContentDigest(currentStatus) === prStatusContentDigest(parsed)
+        ) {
+          agreedPrKeys.add(prKey);
+          continue;
+        }
+        if (isStaleAgainstTrackedEntries(deviceId, prKey, parsed)) {
+          continue;
+        }
+        const currentKind = currentStatus?.ok ? currentStatus.status : null;
+        const nextKind = parsed.ok ? parsed.status : null;
+        if (currentKind === 'merged' && (nextKind === 'open' || nextKind === 'draft')) {
+          continue;
+        }
+        refreshTriggers.push({
+          key: prKey,
+          token: `status:${prStatusContentDigest(parsed)}`,
+        });
+      }
+    }
+    if (Array.isArray(block.data.items)) {
+      for (const item of block.data.items) {
+        if (!isRecord(item) || typeof item.url !== 'string' || typeof item.prState !== 'string') {
+          continue;
+        }
+        if (!VALID_CARD_PR_STATES.has(item.prState)) continue;
+        const prKey = qualifiedCardPrKey(cardPrLinkKey(item.url) ?? null);
+        if (!prKey || appliedKeys.has(prKey)) continue;
+        const prState = item.prState as PrStatusKind;
+        const row = getThreadRow(prKey);
+        if (skipPrKeys?.has(prKey)) {
+          if (!row && threadTracked) {
+            refreshTriggers.push({ key: prKey, token: `missing:${prState}` });
+          }
+          continue;
+        }
+        if (row) {
+          const currentState = row.status?.ok ? row.status.status : null;
+          if (currentState === prState) {
+            agreedPrKeys.add(prKey);
+          } else if (!(currentState === 'merged' && (prState === 'open' || prState === 'draft'))) {
+            refreshTriggers.push({ key: prKey, token: `state:${prState}` });
+          }
+        } else if (threadTracked) {
+          refreshTriggers.push({ key: prKey, token: `missing:${prState}` });
+        }
+      }
+    }
+  }
+
+  const refreshTriggerKeys = new Set(refreshTriggers.map((trigger) => trigger.key));
+  for (const prKey of agreedPrKeys) {
+    if (!refreshTriggerKeys.has(prKey)) {
+      lastCardSyncTrigger.delete(cardSyncKey(deviceId, sessionId, prKey));
+    }
+  }
+  if (refreshTriggers.length === 0) return;
+  let anyNewTrigger = false;
+  for (const { key, token } of refreshTriggers) {
+    const triggerKey = cardSyncKey(deviceId, sessionId, key);
+    if (lastCardSyncTrigger.get(triggerKey)?.state === token) continue;
+    setBoundedMap(lastCardSyncTrigger, triggerKey, { deviceId, state: token }, MAX_CARD_SYNC_ENTRIES);
+    anyNewTrigger = true;
+  }
+  if (!anyNewTrigger) return;
+  notifyPrRefsChanged(deviceId, sessionId);
+}
+
+export function observePrPushRuntimeEvent(
+  event: NaraRuntimeEvent,
+  dataOwnerIdOverride?: string | null,
+): PrPushObserveResult {
+  if (event.type !== 'remote-push' || !isRecord(event.data)) {
+    return { handled: false, accepted: false };
+  }
+  const channel = typeof event.data.channel === 'string' ? event.data.channel : '';
+  if (channel !== PR_STATUS_CHANGED_CHANNEL && channel !== PR_REFS_CHANGED_CHANNEL) {
+    return { handled: false, accepted: false };
+  }
+  const deviceId = typeof event.data.deviceId === 'string' ? event.data.deviceId : '';
+  if (!deviceId || isScopedPeer(deviceId)) {
+    return { handled: true, accepted: false };
+  }
+  if (channel === PR_STATUS_CHANGED_CHANNEL) {
+    const parsed = parsePushedPrStatusResult(event.data.payload);
+    if (!parsed) return { handled: true, accepted: false };
+    if (!acceptPrPushOwnerStamp(deviceId, event.data.ownerStamp, dataOwnerIdOverride)) {
+      return { handled: true, accepted: false };
+    }
+    const outcome = applyDevicePrStatus(deviceId, parsed, { source: 'push' });
+    return { handled: true, accepted: outcome.accepted };
+  }
+  const parsed = parsePrRefsChangedPayload(event.data.payload);
+  if (!parsed) return { handled: true, accepted: false };
+  if (!acceptPrPushOwnerStamp(deviceId, event.data.ownerStamp, dataOwnerIdOverride)) {
+    return { handled: true, accepted: false };
+  }
+  notifyPrRefsChanged(deviceId, parsed.sessionId);
+  return {
+    handled: true,
+    accepted: true,
+    invalidatedPrRefs: { deviceId, sessionId: parsed.sessionId },
+  };
+}
 
 function currentEpoch(deviceId: string): string {
   return `${threadPrCache.scope.generation}:${linkEpochs.get(deviceId) ?? evictionFloor}`;
@@ -80,6 +706,8 @@ function bumpDeviceEpoch(deviceId: string): void {
       unsupported.delete(evictedId);
       statusUnsupportedThreadsByPeer.delete(evictedId);
       recovering.delete(evictedId);
+      resetPrPushOwnerFence(evictedId);
+      clearDevicePushState(evictedId);
       nextEpochSeq += 1;
       evictionFloor = nextEpochSeq;
     }
@@ -91,6 +719,8 @@ function bumpDeviceEpoch(deviceId: string): void {
 function invalidateDevice(deviceId: string): boolean {
   peerMeta.delete(deviceId);
   bumpDeviceEpoch(deviceId);
+  resetPrPushOwnerFence(deviceId);
+  clearDevicePushState(deviceId);
   const heldChannel = unsupported.delete(deviceId);
   const heldStatus = statusUnsupportedThreadsByPeer.delete(deviceId);
   return heldChannel || heldStatus;
@@ -123,6 +753,44 @@ function readVersion(value: unknown): string | undefined {
 }
 
 export function observePrReadRuntimeEvent(event: NaraRuntimeEvent): boolean {
+  if (event.type === 'auth') {
+    const region = typeof event.data.region === 'string' ? event.data.region.trim() : '';
+    const userId = typeof event.data.user?.id === 'string' ? event.data.user.id.trim() : '';
+    const nextScope = event.data.authenticated && region && userId ? `${region}:${userId}` : null;
+    const nextOwnerId = event.data.authenticated && userId ? userId : null;
+    if (!event.data.authenticated || (currentAuthScope !== null && currentAuthScope !== nextScope)) {
+      clearThreadPrStatusCache();
+    }
+    currentAuthScope = nextScope;
+    currentDataOwnerId = nextOwnerId;
+    return false;
+  }
+  if (event.type === 'status') {
+    const nextStatus =
+      event.data && typeof event.data === 'object'
+        ? (event.data as { status?: unknown }).status
+        : undefined;
+    if (nextStatus !== 'online') {
+      resetPrPushOwnerFence();
+      clearDevicePushState();
+    }
+    return false;
+  }
+  if (event.type === 'runner-removed') {
+    const deviceId =
+      event.data && typeof event.data === 'object'
+        ? (event.data as { deviceId?: unknown }).deviceId
+        : undefined;
+    if (typeof deviceId === 'string' && deviceId) {
+      resetPrPushOwnerFence(deviceId);
+      clearDevicePushState(deviceId);
+    }
+    return false;
+  }
+  if (event.type === 'remote-push') {
+    observePrPushRuntimeEvent(event);
+    return false;
+  }
   if (event.type !== 'link-accept' && event.type !== 'link-closed' && event.type !== 'presence') {
     return false;
   }
@@ -154,6 +822,8 @@ export function observePrReadRuntimeEvent(event: NaraRuntimeEvent): boolean {
       offer,
     };
     if (!bareAccept && !offerChanged && !versionChanged) {
+      resetPrPushOwnerFence(deviceId);
+      clearDevicePushState(deviceId);
       setPeerMeta(deviceId, nextMeta);
       return false;
     }
@@ -173,6 +843,7 @@ export function observePrReadRuntimeEvent(event: NaraRuntimeEvent): boolean {
   }
   const connectable = Boolean(data.online && data.remoteControlEnabled);
   if (!connectable) {
+    expireDeviceThreadPrStatuses(deviceId);
     const held = invalidateDevice(deviceId);
     if (held) recovering.add(deviceId);
     return true;
@@ -298,6 +969,7 @@ export function prReadRefusalError(channel: PrReadChannel): Error & { code: 'CHA
 }
 
 export function clearThreadPrStatusCache(): void {
+  const removedThreadIds = [...threadPrCache.entries.keys()];
   threadPrCache.entries.clear();
   threadPrCache.inflight.clear();
   threadPrCache.details.clear();
@@ -307,6 +979,18 @@ export function clearThreadPrStatusCache(): void {
   peerMeta.clear();
   statusUnsupportedThreadsByPeer.clear();
   recovering.clear();
+  remotePrPushOwnerGen.clear();
+  lastPushSeq.clear();
+  lastPushObservedAt.clear();
+  latestDeviceStatuses.clear();
+  lastCardSyncTrigger.clear();
+  threadRefsInvalidationGen.clear();
+  pushSeq = 0;
+  currentDataOwnerId = null;
+  currentAuthScope = null;
   evictionFloor = 0;
+  for (const threadId of removedThreadIds) {
+    notifyThreadPrEntries(threadId);
+  }
   threadPrCache.scope.reset();
 }

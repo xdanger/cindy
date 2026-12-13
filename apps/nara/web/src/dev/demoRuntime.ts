@@ -5,6 +5,8 @@ import {
   ORCA_EXECUTION_DEVICES_CHANNEL,
   PLUGIN_COLLECTION,
   PLUGIN_OAUTH_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_RESOURCE_CHANGED_CHANNEL,
@@ -26,8 +28,11 @@ import {
 } from '@cindy/device-link';
 import {
   TASK_TAG_PRESETS,
+  parsePushedPrStatusResult,
   prStatusKey,
   type PrIdentity,
+  type PrStatusResult,
+  type SessionPrRef,
   type TaskTag,
   type TaskTagRequest,
 } from '@cindy/maker-shared';
@@ -91,6 +96,7 @@ import { ORCA_WORKER_PROJECT_CONTEXT_CHANNEL } from '../orcaWorkerProject';
 import { REGION_PUBLIC_ENDPOINTS } from '../regionEndpoints';
 import { compareThreadsByRecency } from '../threadFilters';
 import { makeThreadKey } from '../threadKey';
+import { getPrPushSeq } from '../threadPrStatusCache';
 import type {
   AuthState,
   BuddyProfile,
@@ -118,7 +124,7 @@ import {
   demoFileText,
   demoMailBannerPng,
 } from './demoFiles';
-import { createDemoGhostCardController } from './demoGhostCards';
+import { DEMO_GHOST_CARDS_SESSION_ID, createDemoGhostCardController } from './demoGhostCards';
 import { createDemoMcpManagement } from './demoMcpManagement';
 import { createDemoMcpAppsHost } from './demoMcpApps';
 import { createDemoPluginsHost } from './demoPlugins';
@@ -614,6 +620,7 @@ function createDemoController(
   const tagsByRunner = new Map<string, TaskTag[]>();
   const sharedTasks = new Map<string, { sharedTaskId: string; title: string }>();
   const prReads = new Map<string, number>();
+  const prStatusOverrides = new Map<string, PrStatusResult>();
   const mcpManagement = createDemoMcpManagement();
   const ghostCards = createDemoGhostCardController((devId, ch, payload) =>
     pushRemote(devId, ch, payload),
@@ -730,8 +737,28 @@ function createDemoController(
   let currentOutgoing: BrowserControllerEvent | null = null;
   const emit = (event: BrowserControllerEvent) => {
     let outgoing = event;
+    let pendingDemoPrPush: { deviceId: string; status: PrStatusResult; seqBefore: number } | null =
+      null;
     if (event.type === 'remote-push' && event.data && typeof event.data === 'object') {
       const data = { ...(event.data as Record<string, unknown>) };
+      const channel = typeof data.channel === 'string' ? data.channel : '';
+      const deviceId = typeof data.deviceId === 'string' ? data.deviceId : '';
+      if (channel === PR_STATUS_CHANGED_CHANNEL || channel === PR_REFS_CHANGED_CHANNEL) {
+        const authState = auth.getState();
+        if (!('ownerStamp' in data) && authState.authenticated && authState.user?.id) {
+          data.ownerStamp = { dataOwnerId: authState.user.id, ownerGeneration: 1 };
+        }
+        if (channel === PR_STATUS_CHANGED_CHANNEL && deviceId) {
+          const parsedStatus = parsePushedPrStatusResult(data.payload);
+          if (parsedStatus) {
+            pendingDemoPrPush = {
+              deviceId,
+              status: parsedStatus,
+              seqBefore: getPrPushSeq(),
+            };
+          }
+        }
+      }
       outgoing = { ...event, data };
       const push = readRemotePush(data);
       if (push?.kind === 'input-projection') {
@@ -745,6 +772,13 @@ function createDemoController(
       for (const listener of [...listeners]) listener(outgoing);
     } finally {
       currentOutgoing = prev;
+    }
+    if (pendingDemoPrPush && getPrPushSeq() !== pendingDemoPrPush.seqBefore) {
+      prStatusOverrides.set(
+        `${pendingDemoPrPush.deviceId}\0${prStatusKey(pendingDemoPrPush.status)}`,
+        pendingDemoPrPush.status,
+      );
+      ghostCards.applyPrStatus(pendingDemoPrPush.status);
     }
   };
 
@@ -2182,24 +2216,62 @@ function createDemoController(
       }
       case 'git-context:pr-refs:list-all': {
         if (deviceId !== 'runner-studio') return [];
-        const key = makeThreadKey(deviceId, DEMO_WORK_FOLD_SESSION_ID);
-        const step = prReads.get(key) ?? 0;
-        prReads.set(key, step + 1);
-        return demoThreadPrEntries(DEMO_WORK_FOLD_SESSION_ID, step, Date.now()).map((entry) => entry.ref);
+        const now = Date.now();
+        const workFoldKey = makeThreadKey(deviceId, DEMO_WORK_FOLD_SESSION_ID);
+        const step = prReads.get(workFoldKey) ?? 0;
+        prReads.set(workFoldKey, step + 1);
+        const workFoldRefs = demoThreadPrEntries(DEMO_WORK_FOLD_SESSION_ID, step, now).map(
+          (entry) => entry.ref,
+        );
+        const ghostPrRef: SessionPrRef = {
+          id: `${DEMO_GHOST_CARDS_SESSION_ID}-pr-482`,
+          sessionId: DEMO_GHOST_CARDS_SESSION_ID,
+          owner: 'makecindy',
+          repo: 'cindy',
+          prNumber: 482,
+          url: 'https://github.com/makecindy/cindy/pull/482',
+          firstSeenAt: now - 2 * HOUR,
+          lastSeenAt: now - 5 * 60_000,
+        } as SessionPrRef;
+        return [...workFoldRefs, ghostPrRef];
       }
       case 'git-context:pr-refs:list': {
         const sessionId = String(args[0] ?? '');
+        const now = Date.now();
+        if (deviceId === 'runner-studio' && sessionId === DEMO_GHOST_CARDS_SESSION_ID) {
+          return [
+            {
+              id: `${DEMO_GHOST_CARDS_SESSION_ID}-pr-482`,
+              sessionId: DEMO_GHOST_CARDS_SESSION_ID,
+              owner: 'makecindy',
+              repo: 'cindy',
+              prNumber: 482,
+              url: 'https://github.com/makecindy/cindy/pull/482',
+              firstSeenAt: now - 2 * HOUR,
+              lastSeenAt: now - 5 * 60_000,
+            } as SessionPrRef,
+          ];
+        }
         const key = makeThreadKey(deviceId, sessionId);
         const step = prReads.get(key) ?? 0;
         prReads.set(key, step + 1);
-        return demoThreadPrEntries(sessionId, step, Date.now()).map((entry) => entry.ref);
+        return demoThreadPrEntries(sessionId, step, now).map((entry) => entry.ref);
       }
       case 'git-context:pr-status': {
         const req = (args[0] ?? {}) as { sessionId: string; queries: PrIdentity[] };
-        const step = Math.max(0, (prReads.get(makeThreadKey(deviceId, req.sessionId)) ?? 1) - 1);
-        const allStatuses = demoThreadPrEntries(req.sessionId, step, Date.now())
-          .map((entry) => entry.status)
-          .filter((status): status is NonNullable<typeof status> => Boolean(status));
+        const baseStatuses: PrStatusResult[] =
+          deviceId === 'runner-studio' && req.sessionId === DEMO_GHOST_CARDS_SESSION_ID
+            ? [ghostCards.getPrStatus()]
+            : demoThreadPrEntries(
+                req.sessionId,
+                Math.max(0, (prReads.get(makeThreadKey(deviceId, req.sessionId)) ?? 1) - 1),
+                Date.now(),
+              )
+                .map((entry) => entry.status)
+                .filter((status): status is NonNullable<typeof status> => Boolean(status));
+        const allStatuses = baseStatuses.map(
+          (status) => prStatusOverrides.get(`${deviceId}\0${prStatusKey(status)}`) ?? status,
+        );
         if (!Array.isArray(req.queries) || req.queries.length === 0) return allStatuses;
         const allowed = new Set(req.queries.slice(0, 10).map((q) => prStatusKey(q)));
         return allStatuses.filter((status) => allowed.has(prStatusKey(status)));

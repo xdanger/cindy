@@ -55,7 +55,7 @@ import type {
   ThreadsResponse,
 } from '../../types';
 import { shouldRefreshSchedulesForEvent } from '../../schedules';
-import { clearThreadPrStatusCache } from '../../threadPrStatusCache';
+import { clearThreadPrStatusCache, setPrPushAuthScope } from '../../threadPrStatusCache';
 
 export function clearMediaCaches(runtime: BrowserRuntimeContext): void {
   runtime.mediaScopeGeneration += 1;
@@ -349,6 +349,7 @@ export function activateScope(runtime: BrowserRuntimeContext, scope: string | nu
     runtime.scopeGeneration += 1;
     gen = runtime.scopeGeneration;
     runtime.activeScope = scope;
+    setPrPushAuthScope(scope);
     if (switchingFromPrev) {
       runtime.tabHub.clearAccountScopedSubscriptions();
     }

@@ -317,15 +317,21 @@ export function usePluginResultCard(params: UsePluginResultCardParams) {
       updatedAt > 0 &&
       now - updatedAt >= PLUGIN_RESOURCE_PR_REFRESH_MS;
     const refreshLivePr = (becameVisible || firstActiveMount) && prRefreshDue;
+    const prStatusOutdated =
+      (becameVisible || firstActiveMount) &&
+      snapshot.status === 'ready' &&
+      !snapshot.stale &&
+      store.checkResourcePrStatusStale(keyParts);
     if (
       snapshot.status === 'idle' ||
       snapshot.stale ||
       cameOnline ||
       recoverError ||
-      refreshLivePr
+      refreshLivePr ||
+      prStatusOutdated
     ) {
       revalidate({
-        force: snapshot.stale || cameOnline || recoverError || refreshLivePr,
+        force: snapshot.stale || cameOnline || recoverError || refreshLivePr || prStatusOutdated,
         coalesceInflight: true,
       });
     }

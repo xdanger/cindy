@@ -1,3 +1,4 @@
+import { PR_REFS_CHANGED_CHANNEL, PR_STATUS_CHANGED_CHANNEL } from '@cindy/device-link';
 import type { BrowserRuntimeContext } from './context';
 import { sanitizePendingCreationsForBroadcast } from './helpers';
 import { invalidateAccountStores } from '../../scopedStorage';
@@ -13,6 +14,8 @@ import { newThreadDraftStore } from '../../newThreadDraftStore';
 import { clearRichAnswerViewState } from '../../richAnswerStore';
 import {
   clearThreadPrStatusCache,
+  extractDataOwnerIdFromScope,
+  observePrPushRuntimeEvent,
   observePrReadRuntimeEvent,
   runWhileSuppressingPrReadEvent,
 } from '../../threadPrStatusCache';
@@ -975,6 +978,18 @@ export function handleRemoteHubEvent(
       runtime.cachedExecutorPrefs.set(ev.data.executorPrefs.deviceId, incoming);
     }
   } else if (ev.type === 'remote-push') {
+    const rawPush =
+      ev.data && typeof ev.data === 'object' ? (ev.data as Record<string, unknown>) : null;
+    const rawChannel = typeof rawPush?.channel === 'string' ? rawPush.channel : '';
+    if (rawChannel === PR_STATUS_CHANGED_CHANNEL || rawChannel === PR_REFS_CHANGED_CHANNEL) {
+      const ownerId = extractDataOwnerIdFromScope(
+        runtime.activeScope ?? runtime.getCurrentScope(),
+      );
+      const prPush = observePrPushRuntimeEvent(ev, ownerId);
+      if (!prPush.accepted) return;
+      runWhileSuppressingPrReadEvent(ev, () => runtime.emitLocal(ev));
+      return;
+    }
     const push = readRemotePush(ev.data);
     if (push) {
       const { snapshot: liveSnap, stale } = runtime.liveThreads.applyRemotePushResult(push);
@@ -1026,7 +1041,13 @@ export function handleRemoteHubEvent(
     runtime.aggregator.applyLocalThreadPatch(ev.data.threadId, { status: 'deleted' });
     runtime.purgeDeletedThreadCache(ev.data.threadId);
   }
-  if (ev.type === 'link-accept' || ev.type === 'link-closed' || ev.type === 'presence') {
+  if (
+    ev.type === 'link-accept' ||
+    ev.type === 'link-closed' ||
+    ev.type === 'presence' ||
+    ev.type === 'status' ||
+    ev.type === 'runner-removed'
+  ) {
     observePrReadRuntimeEvent(ev);
     runWhileSuppressingPrReadEvent(ev, () => runtime.emitLocal(ev));
     return;

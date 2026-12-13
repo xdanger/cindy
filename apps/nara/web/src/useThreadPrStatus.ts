@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { PR_STATUS_REFRESH_INTERVAL_MS } from '@cindy/maker-shared';
+import { PR_STATUS_REFRESH_INTERVAL_MS, prStatusKey } from '@cindy/maker-shared';
 import { api } from './api';
 import { isLivePrEntry, mergePrEntries, mergedPrKeys, sortPrEntries, type ThreadPrEntry } from './prStatus';
 import {
@@ -9,7 +9,19 @@ import {
   onPrReadSupportReset,
   prReadLinkEpoch,
 } from './prReadSupport';
-import { threadPrCache } from './threadPrStatusCache';
+import { parseThreadKey } from './threadKey';
+import {
+  expireThreadPrStatus,
+  getPrPushSeq,
+  getThreadPrRefsInvalidationGen,
+  isPrStatusFencedByPush,
+  notifyThreadPrEntries,
+  readLatestDevicePrStatus,
+  recordPolledPrStatus,
+  subscribeThreadPrEntries,
+  subscribeThreadPrRefsInvalidation,
+  threadPrCache,
+} from './threadPrStatusCache';
 
 /** The computer answers status reads from a cache of about a minute; asking sooner returns the same. */
 const MIN_REREAD_MS = 10_000;
@@ -48,14 +60,15 @@ function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean
     const token = threadPrCache.scope.token();
     const aborter = new AbortController();
     aborters.set(threadId, aborter);
+    const deviceId = parseThreadKey(threadId)?.executorId ?? '';
     const attempt = (skipMerged: boolean, retried: boolean): Promise<boolean> => {
       const linkEpoch = prReadLinkEpoch(threadId);
+      const startedPushSeq = getPrPushSeq();
+      const startedRefsGen = getThreadPrRefsInvalidationGen(threadId);
+      const skippedKeys = skipMerged ? mergedPrKeys(cache.get(threadId)?.entries ?? EMPTY) : [];
+      const skippedSet = new Set(skippedKeys);
       return api
-        .getThreadPrStatus(
-          threadId,
-          skipMerged ? mergedPrKeys(cache.get(threadId)?.entries ?? EMPTY) : [],
-          aborter.signal,
-        )
+        .getThreadPrStatus(threadId, skippedKeys, aborter.signal)
         .then((next) => {
           if (!token.isCurrent()) return false;
           const hasUnsupported = next.some(
@@ -70,9 +83,24 @@ function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean
             return false;
           }
           notePrStatusUnsupportedResult(threadId, hasUnsupported, linkEpoch);
-          const entries = sortPrEntries(mergePrEntries(cache.get(threadId)?.entries ?? EMPTY, next));
+          const previousEntries = cache.get(threadId)?.entries ?? EMPTY;
+          const now = Date.now();
+          const entries = sortPrEntries(
+            mergePrEntries(
+              previousEntries,
+              next,
+              now,
+              deviceId
+                ? {
+                    isFenced: (prKey) => isPrStatusFencedByPush(deviceId, prKey, startedPushSeq),
+                    latestStatusFor: (prKey) => readLatestDevicePrStatus(deviceId, prKey) ?? null,
+                  }
+                : undefined,
+            ),
+          );
+          const expiredDuringRead = getThreadPrRefsInvalidationGen(threadId) !== startedRefsGen;
           cache.delete(threadId);
-          cache.set(threadId, { entries, fetchedAt: Date.now() });
+          cache.set(threadId, { entries, fetchedAt: now, expired: expiredDuringRead });
           if (cache.size > MAX_CACHED_THREADS) {
             const oldest = cache.keys().next().value;
             if (oldest !== undefined) {
@@ -80,6 +108,25 @@ function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean
               if (!watchers.has(oldest)) {
                 notePrStatusUnsupportedResult(oldest, false, prReadLinkEpoch(oldest));
               }
+            }
+          }
+          notifyThreadPrEntries(threadId);
+          if (deviceId) {
+            const previousByKey = new Map(
+              previousEntries.map((entry) => [prStatusKey(entry.ref), entry.status] as const),
+            );
+            const polledByKey = new Map(
+              next.map((entry) => [prStatusKey(entry.ref), entry.status] as const),
+            );
+            for (const entry of entries) {
+              const key = prStatusKey(entry.ref);
+              if (skippedSet.has(key) || isPrStatusFencedByPush(deviceId, key, startedPushSeq)) {
+                continue;
+              }
+              const rawPolled = polledByKey.get(key);
+              if (!rawPolled || (!rawPolled.ok && rawPolled.reason !== 'not-found')) continue;
+              if (!entry.status) continue;
+              recordPolledPrStatus(deviceId, threadId, entry.status, previousByKey.get(key) ?? null, now);
             }
           }
           return true;
@@ -100,16 +147,6 @@ function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean
   });
 }
 
-/**
- * The pull and merge requests linked to a task, with live status.
- *
- * Reads when the task is opened, again shortly after `signal` changes (the transcript gained a
- * request link or a turn ended), and every 90 seconds while a request can still change. Nothing is
- * read while `enabled` is false or the page is hidden.
- *
- * The computer does not announce a request linked or reopened elsewhere, and nothing here polls
- * for one. Returning to the page is the cue instead: whoever changed it elsewhere comes back.
- */
 export function useThreadPrStatus({
   threadId,
   enabled,
@@ -125,12 +162,27 @@ export function useThreadPrStatus({
   }));
 
   useEffect(() => {
+    if (!threadId) return;
+    const sync = () => {
+      const nextEntries = cache.get(threadId)?.entries ?? EMPTY;
+      setShown((prev) =>
+        prev.threadId === threadId && prev.entries === nextEntries
+          ? prev
+          : { threadId, entries: nextEntries },
+      );
+    };
+    sync();
+    return subscribeThreadPrEntries(threadId, sync);
+  }, [threadId]);
+
+  useEffect(() => {
     if (!enabled || !threadId) return;
     let disposed = false;
     let timer: number | null = null;
+    let activeLoad = false;
+    let refsDirty = false;
     const scopeToken = threadPrCache.scope.token();
 
-    // `owed`: the pending read answers a cue, so it must still happen if the page is hidden first.
     let timerOwed = false;
     let cueWaiting = false;
     const clearTimer = () => {
@@ -148,49 +200,68 @@ export function useThreadPrStatus({
       timerOwed = owed;
       timer = window.setTimeout(() => void load(afterCue), Math.max(0, delayMs));
     };
-    // Reads in a row that taught nothing. Past the retries the hook waits for the next cue rather
-    // than keep asking a computer that does not answer.
     let failures = 0;
     const load = async (afterCue: boolean) => {
       timer = null;
-      // An answer already on its way may have been asked before the cue: let it land, then ask again.
-      if (afterCue) await inflight.get(threadId);
-      if (disposed || !scopeToken.isCurrent()) return;
-      if (arePrReadsUnsupported(threadId, 'status')) return;
-      if (document.hidden) {
-        cueWaiting = true;
+      if (activeLoad) {
+        if (afterCue) refsDirty = true;
         return;
       }
-      const learned = await readThreadPrStatus(threadId, !afterCue);
-      if (disposed || !scopeToken.isCurrent()) return;
-      if (arePrReadsUnsupported(threadId, 'status')) return;
-      if (document.hidden) {
-        // Cut short by the page being hidden, or answered into a hidden page: look again on return.
-        cueWaiting = true;
-        return;
+      activeLoad = true;
+      try {
+        if (afterCue) await inflight.get(threadId);
+        if (disposed || !scopeToken.isCurrent()) return;
+        if (arePrReadsUnsupported(threadId, 'status')) return;
+        if (document.hidden) {
+          cueWaiting = true;
+          return;
+        }
+        refsDirty = false;
+        const learned = await readThreadPrStatus(threadId, !afterCue);
+        if (disposed || !scopeToken.isCurrent()) return;
+        if (arePrReadsUnsupported(threadId, 'status')) return;
+        if (document.hidden) {
+          cueWaiting = true;
+          return;
+        }
+        const entries = cache.get(threadId)?.entries ?? EMPTY;
+        if (learned) setShown({ threadId, entries });
+        const answered = learned && !entries.some((entry) => entry.status === null);
+        failures = answered ? 0 : failures + 1;
+        if (!refsDirty) {
+          if (!answered) {
+            if (failures <= RETRY_DELAYS_MS.length) schedule(RETRY_DELAYS_MS[failures - 1]!);
+          } else if (entries.some(isLivePrEntry)) {
+            schedule(PR_STATUS_REFRESH_INTERVAL_MS);
+          } else if (afterCue) {
+            schedule(CONFIRM_MS, false, true);
+          }
+        }
+      } finally {
+        activeLoad = false;
       }
-      const entries = cache.get(threadId)?.entries ?? EMPTY;
-      if (learned) setShown({ threadId, entries });
-      // Links without any status are as good as no answer: the status calls failed.
-      const answered = learned && !entries.some((entry) => entry.status === null);
-      failures = answered ? 0 : failures + 1;
-      if (!answered) {
-        // A page that has just loaded may ask before its link to the computer is up.
-        if (failures <= RETRY_DELAYS_MS.length) schedule(RETRY_DELAYS_MS[failures - 1]!);
-      } else if (entries.some(isLivePrEntry)) {
-        schedule(PR_STATUS_REFRESH_INTERVAL_MS);
-      } else if (afterCue) {
-        schedule(CONFIRM_MS, false, true);
+      if (!disposed && scopeToken.isCurrent() && refsDirty) {
+        if (document.hidden) {
+          cueWaiting = true;
+          expireThreadPrStatus(threadId);
+        } else {
+          schedule(0, true);
+        }
       }
     };
     const start = () => {
       const cached = cache.get(threadId);
-      schedule(cached ? Math.max(SETTLE_MS, MIN_REREAD_MS - (Date.now() - cached.fetchedAt)) : 0, true);
+      schedule(
+        cached && !cached.expired
+          ? Math.max(SETTLE_MS, MIN_REREAD_MS - (Date.now() - cached.fetchedAt))
+          : 0,
+        true,
+      );
     };
     const resume = () => {
       if (document.hidden) return;
       const cached = cache.get(threadId);
-      if (!cached || cueWaiting) return start();
+      if (!cached || cached.expired || cueWaiting) return start();
       const age = Date.now() - cached.fetchedAt;
       if (age >= RETURN_REREAD_MS) schedule(0, true);
       else if (timer === null && cached.entries.some(isLivePrEntry)) schedule(PR_STATUS_REFRESH_INTERVAL_MS - age);
@@ -207,9 +278,37 @@ export function useThreadPrStatus({
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('focus', resume);
     const stopWatchingSupport = onPrReadSupportReset(threadId, start);
+    const stopWatchingEntries = subscribeThreadPrEntries(threadId, () => {
+      if (disposed || !scopeToken.isCurrent()) return;
+      const nextEntries = cache.get(threadId)?.entries ?? EMPTY;
+      if (
+        !document.hidden &&
+        !activeLoad &&
+        timer === null &&
+        nextEntries.some(isLivePrEntry) &&
+        !arePrReadsUnsupported(threadId, 'status')
+      ) {
+        schedule(PR_STATUS_REFRESH_INTERVAL_MS);
+      }
+    });
+    const stopWatchingRefs = subscribeThreadPrRefsInvalidation(threadId, () => {
+      if (disposed || !scopeToken.isCurrent()) return;
+      refsDirty = true;
+      failures = 0;
+      if (document.hidden) {
+        cueWaiting = true;
+        expireThreadPrStatus(threadId);
+        return;
+      }
+      if (!activeLoad) {
+        schedule(0, true);
+      }
+    });
     return () => {
       disposed = true;
       stopWatchingSupport();
+      stopWatchingEntries();
+      stopWatchingRefs();
       clearTimer();
       const left = (watchers.get(threadId) ?? 1) - 1;
       if (left > 0) {
