@@ -917,6 +917,20 @@ function createDemoController(
     });
   };
 
+  const restoreArchivedDemoThreadOnSend = (rec: DemoThreadRecord): boolean => {
+    if (
+      rec.thread.status !== 'archived' ||
+      rec.thread.orcaRole === 'worker' ||
+      rec.thread.isBuddyThread ||
+      rec.thread.orcaRemoteLead != null
+    ) {
+      return false;
+    }
+    rec.thread.status = 'active';
+    rec.thread.archivedAt = null;
+    return true;
+  };
+
   const handleEnqueue = (deviceId: string, sessionId: string, queued: QueuedMessagePayload, mode: 'enqueue' | 'steer') => {
     const threadId = makeThreadKey(deviceId, sessionId);
     const rec = records.get(threadId);
@@ -959,6 +973,7 @@ function createDemoController(
       createdAt: now,
     };
     rec.messages.push(userMsg);
+    const restoredFromArchive = restoreArchivedDemoThreadOnSend(rec);
     rec.thread.preview = (text || files.map((file) => file.name).join(', ')).slice(0, 140);
     rec.thread.updatedAt = now;
     rec.thread.running = true;
@@ -977,6 +992,7 @@ function createDemoController(
     pushRemote(deviceId, 'local-db:sessions:patched', {
       sessionId,
       patch: {
+        ...(restoredFromArchive ? { status: 'active', archivedAt: null } : {}),
         lastActivityAt: isoNow,
         userSendAt: isoNow,
         updatedAt: isoNow,
@@ -1740,11 +1756,24 @@ function createDemoController(
         }
         const rec = recOf(args[0]);
         if (!rec?.inputProjection) return null;
-        rec.inputProjection = applyDemoTailRecovery(
-          rec.inputProjection,
+        const prevProjection = rec.inputProjection;
+        const nextProjection = applyDemoTailRecovery(
+          prevProjection,
           channel === 'maker:input:retry-last-error' ? 'retry' : 'clear',
           expectedTailRecoveryId,
         );
+        rec.inputProjection = nextProjection;
+        if (
+          channel === 'maker:input:retry-last-error' &&
+          nextProjection !== prevProjection &&
+          restoreArchivedDemoThreadOnSend(rec)
+        ) {
+          const isoNow = new Date().toISOString();
+          pushRemote(deviceId, 'local-db:sessions:patched', {
+            sessionId: rec.thread.sessionId,
+            patch: { status: 'active', archivedAt: null, updatedAt: isoNow },
+          });
+        }
         return rec.inputProjection;
       }
       case 'maker:input:resume':

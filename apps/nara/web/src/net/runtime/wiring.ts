@@ -471,11 +471,13 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
       if (snap.deviceId) {
         const connectable = Boolean(snap.online && snap.remoteControlEnabled);
         const becameConnectable = Boolean(snap.becameConnectable);
+        const explicitControlOff = Boolean(snap.online) && snap.remoteControlEnabled === false;
         if (!connectable || becameConnectable) {
           runtime.clearConfirmedSubscriptionsForDevice(snap.deviceId);
         }
         runtime.aggregator.markExecutorOnline(snap.deviceId, connectable, {
           becameConnectable,
+          remoteControlDisabled: explicitControlOff,
         });
         runtime.deviceConfigs.handleDevicePresence(snap.deviceId, connectable, becameConnectable);
         if (!connectable || becameConnectable) runtime.invalidateUsageProviderList(snap.deviceId);

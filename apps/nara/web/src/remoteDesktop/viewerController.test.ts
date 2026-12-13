@@ -985,5 +985,162 @@ describe('NaraDesktopViewer', () => {
       expect(ignored.last().privacy).toBe('failed');
       ignored.viewer.dispose();
     });
+
+    it('re-establishes the link via capabilities before retrying stop when switching displays after link drop', async () => {
+      const TWO_DISPLAY_CAPS = {
+        ...SAFE_CAPS,
+        displays: [
+          CAPS.displays[0]!,
+          { id: 'd2', name: 'Studio Display', width: 1920, height: 1080 },
+        ],
+      };
+      let linkOpen = true;
+      let dropped = false;
+      const sent: RemoteDesktopRequest[] = [];
+      let leaseSeq = 0;
+      const root = document.createElement('div');
+      root.innerHTML = STAGE_HTML;
+      document.body.append(root);
+      const states: ViewerSnapshot[] = [];
+      const viewer = new NaraDesktopViewer(
+        {
+          request: async <T,>(request: RemoteDesktopRequest) => {
+            sent.push(request);
+            if (request.op === 'capabilities') {
+              linkOpen = true;
+              return TWO_DISPLAY_CAPS as T;
+            }
+            if (request.op === 'stop') {
+              if (!linkOpen) {
+                throw Object.assign(new Error('cleanup requires an existing link'), {
+                  code: 'LINK_NOT_OPEN',
+                });
+              }
+              return { ok: true } as T;
+            }
+            if (request.op === 'start') {
+              const display =
+                TWO_DISPLAY_CAPS.displays.find((d) => d.id === request.displayId) ??
+                TWO_DISPLAY_CAPS.displays[0]!;
+              return { lease: `lease-${++leaseSeq}`, display, controlling: true } as T;
+            }
+            if (request.op === 'heartbeat') {
+              if (dropped) throw deviceError('DESKTOP_VIDEO_UNAVAILABLE');
+              return { controlling: true } as T;
+            }
+            return { jpeg: null } as T;
+          },
+          ice: async () => ({ kind: 'stun' }),
+        },
+        root,
+        (state) => states.push(state),
+        { macKeyboard: false, linkDirect: false },
+      );
+
+      await vi.advanceTimersByTimeAsync(0);
+      (viewer as unknown as { message(message: Record<string, unknown>): void }).message({
+        type: 'framePresented',
+        epoch: 'lease-1',
+      });
+      dropped = true;
+      linkOpen = false;
+      await vi.advanceTimersByTimeAsync(3_000);
+      dropped = false;
+
+      sent.length = 0;
+      viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(sent.map((r) => r.op)).toEqual([
+        'stop',
+        'capabilities',
+        'stop',
+        'capabilities',
+        'start',
+        'privacyScreen',
+      ]);
+      expect(sent[2]).toEqual({ op: 'stop', lease: 'lease-1' });
+      expect(sent[4]).toMatchObject({ op: 'start', displayId: 'd2' });
+      expect(states[states.length - 1]?.error).toBeNull();
+
+      linkOpen = false;
+      viewer.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    it('releases an active lease via capabilities and stop retry when switching displays after link drop before heartbeat', async () => {
+      const TWO_DISPLAY_CAPS = {
+        ...SAFE_CAPS,
+        displays: [
+          CAPS.displays[0]!,
+          { id: 'd2', name: 'Studio Display', width: 1920, height: 1080 },
+        ],
+      };
+      let linkOpen = true;
+      let activeHostLease: string | null = null;
+      const sent: RemoteDesktopRequest[] = [];
+      let leaseSeq = 0;
+      const root = document.createElement('div');
+      root.innerHTML = STAGE_HTML;
+      document.body.append(root);
+      const states: ViewerSnapshot[] = [];
+      const viewer = new NaraDesktopViewer(
+        {
+          request: async <T,>(request: RemoteDesktopRequest) => {
+            sent.push(request);
+            if (request.op === 'capabilities') {
+              linkOpen = true;
+              return TWO_DISPLAY_CAPS as T;
+            }
+            if (request.op === 'stop') {
+              if (!linkOpen) {
+                throw Object.assign(new Error('cleanup requires an existing link'), {
+                  code: 'LINK_NOT_OPEN',
+                });
+              }
+              if (activeHostLease === request.lease) activeHostLease = null;
+              return { ok: true } as T;
+            }
+            if (request.op === 'start') {
+              if (activeHostLease !== null) throw deviceError('DESKTOP_BUSY');
+              const display =
+                TWO_DISPLAY_CAPS.displays.find((d) => d.id === request.displayId) ??
+                TWO_DISPLAY_CAPS.displays[0]!;
+              activeHostLease = `lease-${++leaseSeq}`;
+              return { lease: activeHostLease, display, controlling: true } as T;
+            }
+            return { controlling: true, jpeg: null } as T;
+          },
+          ice: async () => ({ kind: 'stun' }),
+        },
+        root,
+        (state) => states.push(state),
+        { macKeyboard: false, linkDirect: false },
+      );
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(activeHostLease).toBe('lease-1');
+
+      linkOpen = false;
+      sent.length = 0;
+      viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(sent.map((r) => r.op)).toEqual([
+        'stop',
+        'capabilities',
+        'stop',
+        'capabilities',
+        'start',
+        'privacyScreen',
+      ]);
+      expect(sent[2]).toEqual({ op: 'stop', lease: 'lease-1' });
+      expect(sent[4]).toMatchObject({ op: 'start', displayId: 'd2' });
+      expect(activeHostLease).toBe('lease-2');
+      expect(states[states.length - 1]?.error).toBeNull();
+
+      viewer.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+    });
   });
 });

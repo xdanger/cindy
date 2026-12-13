@@ -344,6 +344,12 @@ export interface RuntimeCoordinators {
   ): Promise<boolean | 'retained'>;
   purgeRunnerThreadCaches(deviceId: string, scopeOverride?: string | null): void;
   purgeDeletedThreadCache(threadId: string, scopeOverride?: string | null): void;
+  evictUnavailableThread(
+    threadId: string,
+    executorId: string,
+    startScope?: string | null,
+    startGen?: number,
+  ): void;
   rejoinDevice(
     expectedScope?: { region: AuthRegion; userId: string },
     opts?: { signal?: AbortSignal },

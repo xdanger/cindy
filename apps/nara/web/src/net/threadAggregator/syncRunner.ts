@@ -119,13 +119,15 @@ function handleRunnerSyncError(
     });
     return;
   }
+  const failedAt = ctx.nowFn();
   const prevFailures = ctx.runnerBackoff.get(runner.deviceId)?.failures ?? 0;
   const failures = prevFailures + 1;
-  const retryAt = ctx.nowFn() + computeBackoffDelayMs(failures);
+  const retryAt = failedAt + computeBackoffDelayMs(failures);
   ctx.runnerBackoff.set(runner.deviceId, {
     executorName: runner.name,
     failures,
     nextRetryAt: retryAt,
+    lastFailedAt: failedAt,
     lastError: message,
     ...(errorCode ? { lastErrorCode: errorCode } : {}),
   });

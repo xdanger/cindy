@@ -137,6 +137,7 @@ export interface RunnerBackoffEntry {
   executorName: string;
   failures: number;
   nextRetryAt: number;
+  lastFailedAt: number;
   lastError: string;
   lastErrorCode?: string;
 }

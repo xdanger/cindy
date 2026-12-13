@@ -375,9 +375,23 @@ export class NaraDesktopViewer {
     try {
       const kept = this.resuming ? null : this.keptLease;
       if (kept !== null) {
-        await this.request({ op: 'stop', lease: kept.lease }).catch((error: Error) => {
-          if (!LEASE_ENDED.test(error.message)) throw error;
-        });
+        try {
+          await this.request({ op: 'stop', lease: kept.lease });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '';
+          if (message === 'LINK_NOT_OPEN') {
+            await this.request({ op: 'capabilities' });
+            if (epoch !== this.epoch) return;
+            try {
+              await this.request({ op: 'stop', lease: kept.lease });
+            } catch (retryError) {
+              const retryMessage = retryError instanceof Error ? retryError.message : '';
+              if (!LEASE_ENDED.test(retryMessage)) throw retryError;
+            }
+          } else if (!LEASE_ENDED.test(message)) {
+            throw error;
+          }
+        }
         if (this.keptLease === kept) this.keptLease = null;
         if (epoch !== this.epoch) return;
       }
@@ -457,9 +471,16 @@ export class NaraDesktopViewer {
       this.state.error === 'connectionBusy' &&
       !this.options.handoff &&
       this.state.caps?.connectionTakeover === true;
-    this.cancel(true);
-    this.resuming = this.keptLease !== null;
-    if (this.keptLease) this.publish({ displayId: this.keptLease.displayId });
+    const activeLease = this.session.lease;
+    if (activeLease !== null) {
+      this.resuming = false;
+      this.keptLease = { lease: activeLease.lease, displayId: activeLease.display.id };
+      this.cancel(true, true);
+    } else {
+      this.cancel(true);
+      this.resuming = this.keptLease !== null;
+      if (this.keptLease) this.publish({ displayId: this.keptLease.displayId });
+    }
     this.retryDelay = 1000;
     void this.connect(takeover);
   }
@@ -549,7 +570,11 @@ export class NaraDesktopViewer {
       displayId === this.state.displayId
     )
       return;
-    this.cancel(true);
+    const activeLease = this.session.lease;
+    if (activeLease !== null) {
+      this.keptLease = { lease: activeLease.lease, displayId: activeLease.display.id };
+    }
+    this.cancel(true, activeLease !== null);
     this.resuming = false;
     this.directFailed = false;
     this.publish({ displayId, error: null });

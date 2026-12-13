@@ -597,4 +597,118 @@ describe('ThreadNotificationTracker', () => {
       Object.defineProperty(globalThis, 'Notification', { value: origNotification, configurable: true });
     }
   });
+
+  it('bounds tracked thread state map while retaining active threads over older idle entries', () => {
+    let clock = 10_000;
+    const tracker = new ThreadNotificationTracker({ now: () => clock, maxTrackedThreads: 4 });
+    tracker.seedThreads([
+      { id: 'd1::active-running', running: true, needsYou: false },
+      { id: 'd1::idle-1', running: false, needsYou: false },
+      { id: 'd1::active-needs', running: false, needsYou: true },
+      { id: 'd1::idle-2', running: false, needsYou: false },
+    ]);
+    expect(tracker.trackedThreadCount).toBe(4);
+    expect(tracker.hasTrackedThread('d1::idle-1')).toBe(true);
+
+    clock += 1_000;
+    tracker.recordActivityPhase({
+      threadId: 'd1::new-1',
+      phase: 'completed',
+      attention: false,
+      title: 'New 1',
+      completedBody: 'Done',
+      errorBody: 'Err',
+      interactionBody: 'Input',
+      url: '/threads/d1/new-1',
+      context: makeContext(),
+    });
+    expect(tracker.trackedThreadCount).toBe(4);
+    expect(tracker.hasTrackedThread('d1::idle-2')).toBe(false);
+    expect(tracker.hasTrackedThread('d1::idle-1')).toBe(true);
+    expect(tracker.hasTrackedThread('d1::active-running')).toBe(true);
+    expect(tracker.hasTrackedThread('d1::active-needs')).toBe(true);
+    expect(tracker.hasTrackedThread('d1::new-1')).toBe(true);
+
+    clock += 1_000;
+    tracker.markRunning('d1::new-2');
+    expect(tracker.trackedThreadCount).toBe(4);
+    expect(tracker.hasTrackedThread('d1::idle-1')).toBe(false);
+    expect(tracker.hasTrackedThread('d1::active-running')).toBe(true);
+    expect(tracker.hasTrackedThread('d1::active-needs')).toBe(true);
+    expect(tracker.hasTrackedThread('d1::new-2')).toBe(true);
+
+    clock += 1_000;
+    tracker.markRunning('d1::new-3');
+    tracker.markRunning('d1::new-4');
+    expect(tracker.trackedThreadCount).toBe(4);
+    expect(tracker.hasTrackedThread('d1::new-1')).toBe(false);
+    expect(tracker.hasTrackedThread('d1::new-3')).toBe(true);
+    expect(tracker.hasTrackedThread('d1::new-4')).toBe(true);
+  });
+
+  it('retains newest seeded threads and recent completion tokens when snapshot exceeds cap', () => {
+    let clock = 20_000;
+    const tracker = new ThreadNotificationTracker({ now: () => clock, maxTrackedThreads: 4 });
+    tracker.markRunning('d1::t0');
+    clock += 1_000;
+    const firstDone = tracker.recordActivityPhase({
+      threadId: 'd1::t0',
+      phase: 'completed',
+      attention: true,
+      completionToken: 'tok-1',
+      title: 'T0',
+      completedBody: 'Turn 1',
+      errorBody: 'Err',
+      interactionBody: 'Input',
+      url: '/threads/d1/t0',
+      context: makeContext(),
+    });
+    expect(firstDone.descriptor?.kind).toBe('completed');
+
+    tracker.seedThreads([
+      { id: 'd1::t0', running: false, needsYou: false },
+      { id: 'd1::t1', running: false, needsYou: false },
+      { id: 'd1::t2', running: false, needsYou: false },
+      { id: 'd1::t3', running: false, needsYou: false },
+      { id: 'd1::t4', running: false, needsYou: false },
+      { id: 'd1::t5', running: false, needsYou: false },
+    ]);
+    expect(tracker.trackedThreadCount).toBe(4);
+    expect(tracker.hasTrackedThread('d1::t0')).toBe(true);
+    expect(tracker.hasTrackedThread('d1::t1')).toBe(true);
+    expect(tracker.hasTrackedThread('d1::t2')).toBe(true);
+    expect(tracker.hasTrackedThread('d1::t3')).toBe(true);
+    expect(tracker.hasTrackedThread('d1::t4')).toBe(false);
+    expect(tracker.hasTrackedThread('d1::t5')).toBe(false);
+
+    clock += 1_000;
+    const followUp = tracker.recordActivityPhase({
+      threadId: 'd1::t0',
+      phase: 'completed',
+      attention: true,
+      completionToken: 'tok-2',
+      title: 'T0',
+      completedBody: 'Turn 2',
+      errorBody: 'Err',
+      interactionBody: 'Input',
+      url: '/threads/d1/t0',
+      context: makeContext(),
+    });
+    expect(followUp.descriptor?.kind).toBe('completed');
+    expect(followUp.descriptor?.body).toBe('Turn 2');
+
+    const repeated = new ThreadNotificationTracker({ now: () => clock, maxTrackedThreads: 2 });
+    const snapshot = [
+      { id: 'd1::newest', running: false, needsYou: false },
+      { id: 'd1::middle', running: false, needsYou: false },
+      { id: 'd1::oldest', running: false, needsYou: false },
+    ];
+    for (let round = 0; round < 4; round += 1) {
+      repeated.seedThreads(snapshot);
+      expect(repeated.trackedThreadCount).toBe(2);
+      expect(repeated.hasTrackedThread('d1::newest')).toBe(true);
+      expect(repeated.hasTrackedThread('d1::middle')).toBe(true);
+      expect(repeated.hasTrackedThread('d1::oldest')).toBe(false);
+    }
+  });
 });

@@ -85,6 +85,7 @@ const INTERACTION_DEDUPE_WINDOW_MS = 10_000;
 const COMPLETION_DEDUPE_WINDOW_MS = 5_000;
 const COMPLETION_TOKEN_TTL_MS = 60_000;
 const SW_READY_FALLBACK_TIMEOUT_MS = 1_500;
+const MAX_TRACKED_THREAD_STATES = 512;
 
 declare global {
   interface Window {
@@ -655,6 +656,7 @@ export interface TrackedThreadSnapshot {
 
 export interface ThreadNotificationTrackerOptions {
   now?: () => number;
+  maxTrackedThreads?: number;
 }
 
 interface TrackedThreadState {
@@ -673,6 +675,7 @@ interface TrackedThreadState {
  */
 export class ThreadNotificationTracker {
   private readonly now: () => number;
+  private readonly maxTrackedThreads: number;
   private readonly states = new Map<string, TrackedThreadState>();
   private readonly recentInteractionAt = new Map<string, number>();
   private readonly recentRequestIds = new Map<string, number>();
@@ -681,10 +684,57 @@ export class ThreadNotificationTracker {
 
   constructor(options: ThreadNotificationTrackerOptions = {}) {
     this.now = options.now ?? (() => Date.now());
+    const maxTracked = options.maxTrackedThreads;
+    this.maxTrackedThreads =
+      typeof maxTracked === 'number' && Number.isInteger(maxTracked) && maxTracked >= 1
+        ? maxTracked
+        : MAX_TRACKED_THREAD_STATES;
+  }
+
+  hasTrackedThread(threadId: string): boolean {
+    return this.states.has(threadId);
+  }
+
+  get trackedThreadCount(): number {
+    return this.states.size;
+  }
+
+  private setThreadState(threadId: string, state: TrackedThreadState): void {
+    this.states.delete(threadId);
+    this.states.set(threadId, state);
+    this.pruneTrackedStates();
+  }
+
+  private pruneTrackedStates(): void {
+    if (this.states.size <= this.maxTrackedThreads) return;
+    for (const [id, entry] of this.states) {
+      if (this.states.size <= this.maxTrackedThreads) return;
+      if (
+        !entry.running &&
+        !entry.needsYou &&
+        !entry.observedActive &&
+        !entry.pendingCompletion &&
+        entry.lastCompletionToken === null
+      ) {
+        this.states.delete(id);
+      }
+    }
+    for (const [id, entry] of this.states) {
+      if (this.states.size <= this.maxTrackedThreads) return;
+      if (!entry.running && !entry.needsYou && !entry.observedActive && !entry.pendingCompletion) {
+        this.states.delete(id);
+      }
+    }
+    while (this.states.size > this.maxTrackedThreads) {
+      const oldest = this.states.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.states.delete(oldest);
+    }
   }
 
   seedThreads(threads: readonly TrackedThreadSnapshot[]): void {
-    for (const thread of threads) {
+    for (let i = threads.length - 1; i >= 0; i -= 1) {
+      const thread = threads[i]!;
       const existing = this.states.get(thread.id);
       if (!existing) {
         this.states.set(thread.id, {
@@ -701,13 +751,18 @@ export class ThreadNotificationTracker {
           existing.observedActive = true;
           existing.pendingCompletion = false;
         }
+        if (existing.lastCompletionToken === null || existing.running) {
+          this.states.delete(thread.id);
+          this.states.set(thread.id, existing);
+        }
       }
     }
+    this.pruneTrackedStates();
   }
 
   markRunning(threadId: string): void {
     const prev = this.states.get(threadId);
-    this.states.set(threadId, {
+    this.setThreadState(threadId, {
       running: true,
       needsYou: false,
       observedActive: true,
@@ -736,10 +791,15 @@ export class ThreadNotificationTracker {
   }
 
   private pruneOldEntries(map: Map<string, number>, maxAgeMs: number): void {
-    if (map.size < 64) return;
+    if (map.size < 64 && map.size <= this.maxTrackedThreads) return;
     const cutoff = this.now() - maxAgeMs;
     for (const [key, ts] of map) {
       if (ts < cutoff) map.delete(key);
+    }
+    while (map.size > this.maxTrackedThreads) {
+      const oldest = map.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      map.delete(oldest);
     }
   }
 
@@ -754,7 +814,7 @@ export class ThreadNotificationTracker {
   }): NaraNotificationDescriptor | null {
     const t = this.now();
     const prev = this.states.get(params.threadId);
-    this.states.set(params.threadId, {
+    this.setThreadState(params.threadId, {
       running: prev?.running ?? false,
       needsYou: true,
       observedActive: true,
@@ -816,7 +876,7 @@ export class ThreadNotificationTracker {
     const classified = classifyActivityPhase(params.phase);
 
     if (classified === 'running') {
-      this.states.set(params.threadId, {
+      this.setThreadState(params.threadId, {
         running: true,
         needsYou: false,
         observedActive: true,
@@ -831,7 +891,7 @@ export class ThreadNotificationTracker {
     }
 
     if (classified === 'interaction') {
-      this.states.set(params.threadId, {
+      this.setThreadState(params.threadId, {
         running: false,
         needsYou: true,
         observedActive: true,
@@ -846,6 +906,7 @@ export class ThreadNotificationTracker {
         return { descriptor: null, shouldCloseExisting: false };
       }
       this.recentInteractionAt.set(params.threadId, t);
+      this.pruneOldEntries(this.recentInteractionAt, INTERACTION_DEDUPE_WINDOW_MS * 2);
       if (!shouldDispatchNotificationForThread(params.context, params.threadId)) {
         return { descriptor: null, shouldCloseExisting: false };
       }
@@ -868,9 +929,8 @@ export class ThreadNotificationTracker {
       this.recentInteractionAt.delete(params.threadId);
       const nextToken = params.completionToken ?? prev.lastCompletionToken;
 
-      // `attention === false` is a clear/read frame from sessionActivityRelay, never a new alert.
       if (params.attention === false) {
-        this.states.set(params.threadId, {
+        this.setThreadState(params.threadId, {
           running: false,
           needsYou: false,
           observedActive: false,
@@ -892,7 +952,7 @@ export class ThreadNotificationTracker {
       if (classified === 'completed') {
         const policy = params.completionNotification;
         if (policy === 'pending') {
-          this.states.set(params.threadId, {
+          this.setThreadState(params.threadId, {
             running: false,
             needsYou: false,
             observedActive: false,
@@ -906,7 +966,7 @@ export class ThreadNotificationTracker {
           };
         }
         if (policy === 'silent' || policy === 'teammate') {
-          this.states.set(params.threadId, {
+          this.setThreadState(params.threadId, {
             running: false,
             needsYou: false,
             observedActive: false,
@@ -922,7 +982,7 @@ export class ThreadNotificationTracker {
 
       const eligibleForTerminalAlert =
         prev.observedActive || prev.pendingCompletion || isDistinctFollowUpToken;
-      this.states.set(params.threadId, {
+      this.setThreadState(params.threadId, {
         running: false,
         needsYou: false,
         observedActive: false,

@@ -3,7 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1,
+  DL_REMOTE_TERMINAL_CHANNEL,
+  DL_UNSUBSCRIBE_CHANNEL,
+  DL_VOICE_CALL_CHANNEL,
+  FILE_PEER_CHANNEL,
   PROTOCOL_VERSION,
+  REMOTE_DESKTOP_CHANNEL,
   RoutedDeviceLinkClient,
 } from '@cindy/device-link';
 import type { PresenceSnapshot } from '@cindy/device-link-protocol';
@@ -4696,7 +4701,9 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         relayConnected: vi.fn(() => true),
         networkChanged: vi.fn(),
         relayStalled: vi.fn(),
+        directStalled: vi.fn(),
         replaceRelayConnection: vi.fn(),
+        resetSessionsAfterSuspend: vi.fn(),
         setDuplicateIdentityCooldown: vi.fn(),
         connectSession: vi.fn(async (peer: string) => fakeAnSocket.session(peer) != null),
         pathTo: vi.fn(() => 'direct' as const),
@@ -5001,7 +5008,9 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         relayConnected: vi.fn(() => true),
         networkChanged: vi.fn(),
         relayStalled: vi.fn(),
+        directStalled: vi.fn(),
         replaceRelayConnection: vi.fn(),
+        resetSessionsAfterSuspend: vi.fn(),
         close: vi.fn(),
       };
       const fakeLegacy = {
@@ -5028,28 +5037,25 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       env.setVisibility('visible');
       expect(fakeAnSocket.relayStalled).toHaveBeenCalledTimes(1);
       expect(fakeAnSocket.networkChanged).not.toHaveBeenCalled();
-      expect(fakeAnSocket.replaceRelayConnection).not.toHaveBeenCalled();
+      expect(fakeAnSocket.resetSessionsAfterSuspend).not.toHaveBeenCalled();
       expect(restartPrimarySpy).not.toHaveBeenCalled();
 
-      // Suspended return (wall clock jumps 25s) replaces only the Agent-Net relay uplink, keeps primary
-      // intact, and wakes a connecting legacy socket via cooldown-aware connectNow (not restartConnection)
       await vi.advanceTimersByTimeAsync(2_000);
       env.setVisibility('hidden');
       vi.setSystemTime(Date.now() + 25_000);
       env.setVisibility('visible');
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(1);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(1);
       expect(restartPrimarySpy).not.toHaveBeenCalled();
       expect(fakeAnSocket.close).not.toHaveBeenCalled();
       expect(fakeLegacy.restartConnection).not.toHaveBeenCalled();
       expect(fakeLegacy.connectNow).toHaveBeenCalledWith('foreground-resume', { keepInFlightAttempt: true });
 
-      // Confirmed offline -> online when legacy IS online restarts legacy while still preserving Agent-Net primary
       fakeLegacy.getStatus.mockReturnValue('online' as never);
       await vi.advanceTimersByTimeAsync(2_000);
       env.dispatchOffline();
       await vi.advanceTimersByTimeAsync(1_000);
       env.dispatchOnline();
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(2);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(2);
       expect(restartPrimarySpy).not.toHaveBeenCalled();
       expect(fakeAnSocket.close).not.toHaveBeenCalled();
       expect(fakeLegacy.restartConnection).toHaveBeenCalledWith('network-online');
@@ -5236,8 +5242,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       env.resetHostPeer('siena');
       env.setVisibility('visible');
 
-      // Primary Agent-Net socket stays online & unclosed; only relay uplink is replaced
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(1);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(1);
       expect(closeSpy).not.toHaveBeenCalled();
       expect(restartPrimarySpy).not.toHaveBeenCalled();
       expect(controller.getStatusSnapshot().status).toBe('online');
@@ -5270,7 +5275,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await vi.advanceTimersByTimeAsync(1_000);
       env.resetHostPeer('siena');
       env.dispatchOnline();
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(2);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(2);
 
       const pAfterOnline = controller.invoke<{ channel: string }>('siena', 'local-db:sessions:list', [], {
         timeoutMs: 2_000,
@@ -6904,58 +6909,45 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       expect(env.getHostLinkOpenCount('siena')).toBe(1);
       expect(env.getHostSubscribedTopics('siena')).toEqual(['sessions']);
 
-      // 1. Healthy visible tab ticking normally for 30s must NOT trigger suspend recovery.
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(fakeAnSocket.replaceRelayConnection).not.toHaveBeenCalled();
+      expect(fakeAnSocket.resetSessionsAfterSuspend).not.toHaveBeenCalled();
       expect(env.getHostLinkOpenCount('siena')).toBe(1);
 
-      // 2. OS sleep while tab stays 'visible' (no visibilitychange): 5s watch tick detects +30s
-      // jump, replaces the Agent-Net relay uplink, invalidates and proactively reopens 'siena',
-      // and rehydrates 'sessions'.
       env.resetHostPeer('siena');
       vi.setSystemTime(Date.now() + 30_000);
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(1);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(1);
       expect(env.getHostLinkOpenCount('siena')).toBe(2);
       expect(env.getHostSubscribedTopics('siena')).toEqual(['sessions']);
       const res1 = await controller.invoke<{ channel: string }>('siena', 'local-db:sessions:list', []);
       expect(res1).toMatchObject({ channel: 'local-db:sessions:list' });
 
-      // 3. OS sleep while tab stays 'visible' and a caller (`heartbeat:30s` / user click) calls
-      // `invoke()` on the wake tick BEFORE the 5s interval fires: synchronous wake check must
-      // replace the relay uplink and clear stale `linkedDevices` before sending the invoke, and
-      // the subsequent 5s tick must NOT double-recover.
       await vi.advanceTimersByTimeAsync(2_000);
       env.resetHostPeer('siena');
       vi.setSystemTime(Date.now() + 30_000);
       const res2 = await controller.invoke<{ channel: string }>('siena', 'local-db:sessions:list', []);
       expect(res2).toMatchObject({ channel: 'local-db:sessions:list' });
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(2);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(2);
       expect(env.getHostLinkOpenCount('siena')).toBe(3);
       expect(env.getHostSubscribedTopics('siena')).toEqual(['sessions']);
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(2);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(2);
 
-      // 4. `subscribe()` as the first operation on a visible wake tick must run wake recovery
-      // BEFORE registering pending subscribes / linkEpoch so it succeeds instead of rejecting
-      // with LINK_NOT_OPEN.
       await vi.advanceTimersByTimeAsync(2_000);
       env.resetHostPeer('siena');
       vi.setSystemTime(Date.now() + 30_000);
       await controller.subscribe('siena', ['session:wake-1']);
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(3);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(3);
       expect(env.getHostLinkOpenCount('siena')).toBe(4);
       expect(env.getHostSubscribedTopics('siena')).toEqual(['session:wake-1', 'sessions']);
 
-      // 5. Confirmed `offline` -> sleep -> `online` consumes the suspend gap so the subsequent 5s
-      // watchdog tick (>1s later) does NOT replace the freshly recovered relay uplink a second time.
       await vi.advanceTimersByTimeAsync(2_000);
       env.dispatchOffline();
       vi.setSystemTime(Date.now() + 30_000);
       env.dispatchOnline();
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(4);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(4);
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(4);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(4);
     } finally {
       await controller.stop();
       openBindingsSpy.mockRestore();
@@ -7220,64 +7212,48 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       env.setVisibility('hidden');
       vi.setSystemTime(Date.now() + 60_000);
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(fakeAnSocket.replaceRelayConnection).not.toHaveBeenCalled();
+      expect(fakeAnSocket.resetSessionsAfterSuspend).not.toHaveBeenCalled();
       expect(fakeAnSocket.relayStalled).not.toHaveBeenCalled();
       expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeHiddenGap);
 
-      // 2. First active invoke while hidden probes the Agent-Net relay uplink once
-      // (non-destructively) without tearing down the healthy shared relay, invalidating cached
-      // links, or putting DeviceLinkClient into a probe window that rejects background channels
-      // like `maker:schedule:list-sidebar-index-runs` with BACKPRESSURE.
       const res1 = await controller.invoke<{ channel: string }>(
         'siena',
         'maker:schedule:list-sidebar-index-runs',
         [],
       );
       expect(res1).toMatchObject({ channel: 'maker:schedule:list-sidebar-index-runs' });
-      expect(fakeAnSocket.replaceRelayConnection).not.toHaveBeenCalled();
+      expect(fakeAnSocket.resetSessionsAfterSuspend).not.toHaveBeenCalled();
       expect(fakeAnSocket.relayStalled).toHaveBeenCalledTimes(1);
       expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeHiddenGap);
       expect(env.getHostLinkOpenCount('siena')).toBe(1);
       expect(env.getHostLinkOpenCount('florence')).toBe(1);
 
-      // 3. Once timers resume ticking normally (>15s later without any new >=20s gap), subsequent
-      // hidden traffic must NOT re-probe repeatedly based on the old gap.
       await vi.advanceTimersByTimeAsync(20_000);
       await controller.invoke<{ channel: string }>('siena', 'local-db:sessions:list', []);
       expect(fakeAnSocket.relayStalled).toHaveBeenCalledTimes(1);
-      expect(fakeAnSocket.replaceRelayConnection).not.toHaveBeenCalled();
+      expect(fakeAnSocket.resetSessionsAfterSuspend).not.toHaveBeenCalled();
 
-      // 4. Returning to foreground triggers full recovery (`recoverStaleOnlineConnections`:
-      // `replaceRelayConnection` + `invalidateAllPeerLinks` + legacy restart) because
-      // `detectedSuspendWhileHidden` was preserved, and advances `suspendWakeEpoch` so any
-      // pre-resume in-flight sync aborted by this teardown settles as `interruptedBySuspend`
-      // instead of emitting false `SYNC_OFFLINE` errors and poisoning `runnerBackoff` for 15s.
       env.resetHostPeer('siena');
       env.setVisibility('visible');
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(1);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(1);
       expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeHiddenGap + 1);
       await controller.ensureLink('siena');
       expect(env.getHostLinkOpenCount('siena')).toBe(2);
 
-      // 4b. Visible-tab wall-clock jump checked synchronously via `checkSuspendWake()`:
-      // a 13s short sleep (below the 20s connection-restart threshold but above 10s / 12s invoke timeout)
-      // advances `suspendWakeEpoch` without tearing down healthy sockets, while a 30s sleep also recovers.
       await vi.advanceTimersByTimeAsync(2_000);
       const epochBeforeShortSleep = controller.getSuspendWakeEpoch();
-      const replaceBeforeShortSleep = fakeAnSocket.replaceRelayConnection.mock.calls.length;
+      const resetBeforeShortSleep = fakeAnSocket.resetSessionsAfterSuspend.mock.calls.length;
       vi.setSystemTime(Date.now() + 13_000);
       expect(controller.checkSuspendWake()).toBe(epochBeforeShortSleep + 1);
       expect(controller.checkSuspendWake()).toBe(epochBeforeShortSleep + 1);
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(replaceBeforeShortSleep);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(resetBeforeShortSleep);
 
-      // Cross-tab `notifyForegroundResume()` arriving on a still-visible online leader after a
-      // 13s sleep (10-20s) must also advance `suspendWakeEpoch` without restarting connections.
       await vi.advanceTimersByTimeAsync(2_000);
       const epochBeforeNotifyShortSleep = controller.getSuspendWakeEpoch();
       vi.setSystemTime(Date.now() + 13_000);
       controller.notifyForegroundResume();
       expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeNotifyShortSleep + 1);
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(replaceBeforeShortSleep);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(resetBeforeShortSleep);
 
       await vi.advanceTimersByTimeAsync(2_000);
       const epochBeforeVisibleSleep = controller.getSuspendWakeEpoch();
@@ -7285,9 +7261,6 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       expect(controller.checkSuspendWake()).toBe(epochBeforeVisibleSleep + 1);
       expect(controller.checkSuspendWake()).toBe(epochBeforeVisibleSleep + 1);
 
-      // 4c. If `online` fires after an OS sleep before the watchdog or `checkSuspendWake()` runs,
-      // `handleNetworkOnline()` MUST advance `suspendWakeEpoch` before resetting `lastSuspendTickAt`
-      // so pre-sleep in-flight syncs that reject during recovery still observe the epoch jump.
       await vi.advanceTimersByTimeAsync(2_000);
       const epochBeforeOnlineWake = controller.getSuspendWakeEpoch();
       env.dispatchOffline();
@@ -7296,43 +7269,33 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeOnlineWake + 1);
       expect(controller.checkSuspendWake()).toBe(epochBeforeOnlineWake + 1);
 
-      // 4d. While hidden, a genuine OS sleep (>= 90s, e.g. 115s iPhone Safari lock screen) advances
-      // `suspendWakeEpoch` via `checkSuspendWake()` without forcing a hidden reconnect, whereas a
-      // 60s Chrome hidden timer throttle does not.
       await vi.advanceTimersByTimeAsync(2_000);
       env.setVisibility('hidden');
       const epochBeforeHiddenThrottle = controller.getSuspendWakeEpoch();
-      const replaceCountBeforeHiddenSleep = fakeAnSocket.replaceRelayConnection.mock.calls.length;
+      const resetCountBeforeHiddenSleep = fakeAnSocket.resetSessionsAfterSuspend.mock.calls.length;
       vi.setSystemTime(Date.now() + 60_000);
       expect(controller.checkSuspendWake()).toBe(epochBeforeHiddenThrottle);
       vi.setSystemTime(Date.now() + 115_000);
       expect(controller.checkSuspendWake()).toBe(epochBeforeHiddenThrottle + 1);
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(replaceCountBeforeHiddenSleep);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(resetCountBeforeHiddenSleep);
       env.setVisibility('visible');
       await vi.advanceTimersByTimeAsync(2_000);
 
-      // 4e. Foreground return via `visibilitychange` before any watchdog tick:
-      // - A short <20s hidden gap does NOT tear down connections and does NOT advance `suspendWakeEpoch`.
-      // - A >=20s hidden gap while `status === 'online'` executes `recoverStaleOnlineConnections()`
-      //   and advances `suspendWakeEpoch` once (preventing self-inflicted teardown aborts from
-      //   emitting false `SYNC_OFFLINE`/`SYNC_LINK_CLOSED` errors).
-      // - A >=90s hidden sleep (production 2026-12-05 115.864s iPhone Safari SYNC_OFFLINE) advances
-      //   `suspendWakeEpoch` once (not twice) while recovering connections.
       env.setVisibility('hidden');
       const epochBeforeShortHiddenVis = controller.getSuspendWakeEpoch();
-      const replaceBeforeShortHiddenVis = fakeAnSocket.replaceRelayConnection.mock.calls.length;
+      const resetBeforeShortHiddenVis = fakeAnSocket.resetSessionsAfterSuspend.mock.calls.length;
       vi.setSystemTime(Date.now() + 15_000);
       env.setVisibility('visible');
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(replaceBeforeShortHiddenVis);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(resetBeforeShortHiddenVis);
       expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeShortHiddenVis);
       await vi.advanceTimersByTimeAsync(2_000);
 
       env.setVisibility('hidden');
       const epochBeforeDirectVisRecover = controller.getSuspendWakeEpoch();
-      const replaceBeforeDirectVisRecover = fakeAnSocket.replaceRelayConnection.mock.calls.length;
+      const resetBeforeDirectVisRecover = fakeAnSocket.resetSessionsAfterSuspend.mock.calls.length;
       vi.setSystemTime(Date.now() + 30_000);
       env.setVisibility('visible');
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(replaceBeforeDirectVisRecover + 1);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(resetBeforeDirectVisRecover + 1);
       expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeDirectVisRecover + 1);
       await vi.advanceTimersByTimeAsync(2_000);
 
@@ -7343,8 +7306,6 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeDirectVisSleep + 1);
       await vi.advanceTimersByTimeAsync(2_000);
 
-      // 5. Explicit `freeze` while hidden advances suspendWakeEpoch, and offline->online reconnect
-      // discards `wasFrozen` so later foreground return (>2s after reconnect) does not double-replace.
       await vi.advanceTimersByTimeAsync(2_000);
       const epochBeforeFreeze = controller.getSuspendWakeEpoch();
       env.setVisibility('hidden');
@@ -7352,10 +7313,10 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeFreeze + 1);
       env.dispatchOffline();
       env.dispatchOnline();
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(7);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(7);
       await vi.advanceTimersByTimeAsync(2_000);
       env.setVisibility('visible');
-      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(7);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(7);
     } finally {
       await controller.stop();
       openBindingsSpy.mockRestore();
@@ -10525,7 +10486,9 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           relayConnected: vi.fn(() => true),
           networkChanged: vi.fn(),
           relayStalled: vi.fn(),
+          directStalled: vi.fn(),
           replaceRelayConnection: vi.fn(),
+          resetSessionsAfterSuspend: vi.fn(),
           setDuplicateIdentityCooldown: vi.fn(),
           connectSession: vi.fn(async (peer: string) => socket.session(peer) != null),
           pathTo: vi.fn(() => 'relay' as const),
@@ -11513,7 +11476,9 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           relayConnected: vi.fn(() => true),
           networkChanged: vi.fn(),
           relayStalled: vi.fn(),
+          directStalled: vi.fn(),
           replaceRelayConnection: vi.fn(),
+          resetSessionsAfterSuspend: vi.fn(),
           setDuplicateIdentityCooldown: vi.fn(),
           connectSession: vi.fn(async () => true),
           pathTo: vi.fn(() => 'direct' as const),
@@ -12027,7 +11992,9 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           relayConnected: vi.fn(() => true),
           networkChanged: vi.fn(),
           relayStalled: vi.fn(),
+          directStalled: vi.fn(),
           replaceRelayConnection: vi.fn(),
+          resetSessionsAfterSuspend: vi.fn(),
           setDuplicateIdentityCooldown: vi.fn(),
           connectSession: vi.fn(async () => true),
           pathTo: vi.fn(() => 'direct' as const),
@@ -12873,6 +12840,245 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         remoteMediaCache.clear();
         URL.createObjectURL = origCreateObjectURL;
         URL.revokeObjectURL = origRevokeObjectURL;
+        vi.useRealTimers();
+      }
+    });
+
+    it('wires onDirectStall and deduplicated onSuspendWakeDetected from AgentNetSessionLinks to AgentNetSocket', async () => {
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'Date', 'performance'],
+      });
+      const env = installInMemoryRelayEnv('visible', {
+        requireLinkReadyForInvoke: true,
+        enableCoreWasm: true,
+      });
+      const controller = makeLiveController();
+      const { fakeAnSocket, openBindingsSpy } = installFakeAgentNetPrimary(env, controller);
+      let perfOffsetMs = 0;
+      const origPerfNow = performance.now.bind(performance);
+      const perfNowSpy = vi.spyOn(performance, 'now').mockImplementation(() => origPerfNow() + perfOffsetMs);
+      try {
+        vi.setSystemTime(new Date('2026-12-13T10:00:00.000Z'));
+        await controller.start();
+        await env.flushMicrotasks();
+
+        let resolveStalled!: (res: unknown) => void;
+        const fakeSession = {
+          closedReason: null as string | null,
+          bufferedAmount: 0,
+          open: vi.fn(async () => ({ appVersion: '0.1.155', allowlistHash: 'hash-155', capabilities: [] })),
+          request: vi.fn(
+            (channel: string, _args: unknown[], opts?: { timeoutMs?: number }) =>
+              new Promise((resolve) => {
+                if (channel === 'local-db:sessions:stall-probe') {
+                  resolveStalled = resolve;
+                  return;
+                }
+                setTimeout(
+                  () =>
+                    resolve({
+                      ok: false,
+                      error: { code: 'INVOKE_TIMEOUT', message: 'timeout' },
+                    }),
+                  opts?.timeoutMs ?? 5_000,
+                );
+              }),
+          ),
+          cancelRequest: vi.fn(),
+          push: vi.fn(),
+          close: vi.fn(),
+        };
+        fakeAnSocket.pathTo.mockReturnValue('direct');
+        fakeAnSocket.peerSnapshot.mockReturnValue({ rttMs: null } as never);
+        fakeAnSocket.canConnectSession.mockReturnValue(true);
+        fakeAnSocket.session.mockImplementation((peer: string) => (peer === 'siena' ? (fakeSession as never) : null));
+
+        await controller.ensureLink('siena');
+        const stalledInvoke = controller.invoke('siena', 'local-db:sessions:stall-probe', [], { maxTimeoutMs: 20_000 });
+        stalledInvoke.catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(3_050);
+        expect(fakeAnSocket.directStalled).toHaveBeenCalledTimes(1);
+        expect(fakeAnSocket.directStalled).toHaveBeenCalledWith('siena');
+        resolveStalled({ ok: true, result: { ok: true, result: [] } });
+        await stalledInvoke;
+
+        const wakeA = controller.invoke('siena', 'local-db:sessions:list', [], { maxTimeoutMs: 1_500 });
+        const wakeB = controller.invoke('siena', 'local-db:messages:list', ['t-1'], { maxTimeoutMs: 1_500 });
+        wakeA.catch(() => undefined);
+        wakeB.catch(() => undefined);
+        await env.flushMicrotasks();
+        vi.setSystemTime(Date.now() + 30_000);
+        perfOffsetMs += 65_000;
+        await vi.advanceTimersByTimeAsync(1_550);
+        await expect(wakeA).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+        await expect(wakeB).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+        expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(1);
+
+        controller.checkSuspendWake();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(1);
+
+        const wakeC = controller.invoke('siena', 'local-db:sessions:list', [], { maxTimeoutMs: 5_000 });
+        wakeC.catch(() => undefined);
+        await env.flushMicrotasks();
+        perfOffsetMs += 65_000;
+        await vi.advanceTimersByTimeAsync(5_050);
+        await expect(wakeC).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+        expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(2);
+
+        await vi.advanceTimersByTimeAsync(2_100);
+        env.setVisibility('hidden');
+        const hiddenWake = controller.invoke('siena', 'local-db:sessions:list', [], { maxTimeoutMs: 5_000 });
+        hiddenWake.catch(() => undefined);
+        await env.flushMicrotasks();
+        perfOffsetMs += 65_000;
+        await vi.advanceTimersByTimeAsync(5_050);
+        await expect(hiddenWake).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+        expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(2);
+        expect(fakeAnSocket.relayStalled).toHaveBeenCalledTimes(1);
+
+        env.setVisibility('visible');
+        expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(3);
+      } finally {
+        perfNowSpy.mockRestore();
+        await controller.stop();
+        openBindingsSpy.mockRestore();
+        env.restore();
+        vi.useRealTimers();
+      }
+    });
+
+    it('waits 4s on cold-start null path and relay path vs 3s on direct path in openOnPrimaryWithSessionGrace', async () => {
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'Date', 'performance'],
+      });
+      const env = installInMemoryRelayEnv('visible', {
+        requireLinkReadyForInvoke: true,
+        enableCoreWasm: true,
+      });
+      const controller = makeLiveController();
+      const { fakeAnSocket, openBindingsSpy } = installFakeAgentNetPrimary(env, controller);
+      const primaryOpens: string[] = [];
+      const origSend = fakeAnSocket.send.bind(fakeAnSocket);
+      fakeAnSocket.send = (text: string) => {
+        if (text.includes('"link-open"')) {
+          primaryOpens.push(text);
+        }
+        origSend(text);
+      };
+      try {
+        vi.setSystemTime(new Date('2026-12-13T10:10:00.000Z'));
+        await controller.start();
+        await env.flushMicrotasks();
+
+        fakeAnSocket.session.mockReturnValue(null);
+        fakeAnSocket.knowsPeer.mockReturnValue(false);
+        fakeAnSocket.supports.mockReturnValue(false);
+
+        env.setHostExtraAcceptCapabilities('cold-null-peer', ['agent-net-node-v2']);
+        fakeAnSocket.pathTo.mockReturnValue(null as never);
+        const coldOpen = controller.ensureLink('cold-null-peer');
+        await vi.advanceTimersByTimeAsync(3_500);
+        expect(primaryOpens.filter((t) => t.includes('"cold-null-peer"'))).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(600);
+        await expect(coldOpen).resolves.toMatchObject({ appVersion: '0.1.151' });
+        expect(primaryOpens.filter((t) => t.includes('"cold-null-peer"'))).toHaveLength(1);
+
+        env.setHostExtraAcceptCapabilities('relay-peer', ['agent-net-node-v2']);
+        fakeAnSocket.pathTo.mockReturnValue('relay' as never);
+        const relayOpen = controller.ensureLink('relay-peer');
+        await vi.advanceTimersByTimeAsync(3_500);
+        expect(primaryOpens.filter((t) => t.includes('"relay-peer"'))).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(600);
+        await expect(relayOpen).resolves.toMatchObject({ appVersion: '0.1.151' });
+        expect(primaryOpens.filter((t) => t.includes('"relay-peer"'))).toHaveLength(1);
+
+        env.setHostExtraAcceptCapabilities('direct-peer', ['agent-net-node-v2']);
+        fakeAnSocket.pathTo.mockReturnValue('direct');
+        const directOpen = controller.ensureLink('direct-peer');
+        await vi.advanceTimersByTimeAsync(2_900);
+        expect(primaryOpens.filter((t) => t.includes('"direct-peer"'))).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(200);
+        await expect(directOpen).resolves.toMatchObject({ appVersion: '0.1.151' });
+        expect(primaryOpens.filter((t) => t.includes('"direct-peer"'))).toHaveLength(1);
+      } finally {
+        fakeAnSocket.send = origSend;
+        await controller.stop();
+        openBindingsSpy.mockRestore();
+        env.restore();
+        vi.useRealTimers();
+      }
+    });
+
+    it('fails fast on best-effort teardown invokes without reopening unlinked, closed, or recovery-needed peer links', async () => {
+      vi.useFakeTimers();
+      const env = installInMemoryRelayEnv('visible', {
+        requireLinkReadyForInvoke: true,
+      });
+      const controller = makeLiveController();
+      try {
+        await controller.start();
+        await env.flushMicrotasks();
+
+        const teardownCases: Array<[string, unknown[]]> = [
+          [FILE_PEER_CHANNEL, [{ action: 'close', ticket: 'ticket-1' }]],
+          [DL_UNSUBSCRIBE_CHANNEL, [{ topics: ['sessions'] }]],
+          [REMOTE_DESKTOP_CHANNEL, [{ op: 'stop', lease: 'lease-1' }]],
+          [DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'close', terminalId: 'term-1' }]],
+          [DL_VOICE_CALL_CHANNEL, [{ op: 'end', callId: 'call-1' }]],
+        ];
+
+        for (const [channel, args] of teardownCases) {
+          await expect(controller.invoke('siena', channel, args)).rejects.toMatchObject({
+            code: 'LINK_NOT_OPEN',
+          });
+        }
+        await expect(controller.unsubscribe('siena', ['sessions'])).rejects.toMatchObject({
+          code: 'LINK_NOT_OPEN',
+        });
+        expect(env.getHostLinkOpenCount('siena')).toBe(0);
+
+        await expect(
+          controller.invoke<{ channel: string }>('siena', REMOTE_DESKTOP_CHANNEL, [{ op: 'capabilities' }]),
+        ).resolves.toMatchObject({ channel: REMOTE_DESKTOP_CHANNEL });
+        expect(env.getHostLinkOpenCount('siena')).toBe(1);
+
+        await controller.subscribe('siena', ['sessions']);
+        for (const [channel, args] of teardownCases) {
+          await expect(controller.invoke('siena', channel, args)).resolves.toBeDefined();
+        }
+        expect(env.getHostLinkOpenCount('siena')).toBe(1);
+
+        await controller.closeDevice('siena');
+        for (const [channel, args] of teardownCases) {
+          await expect(controller.invoke('siena', channel, args)).rejects.toMatchObject({
+            code: 'LINK_NOT_OPEN',
+          });
+        }
+        await expect(controller.unsubscribe('siena', ['sessions'])).rejects.toMatchObject({
+          code: 'LINK_NOT_OPEN',
+        });
+        expect(env.getHostLinkOpenCount('siena')).toBe(1);
+
+        await controller.ensureLink('siena');
+        await controller.subscribe('siena', ['sessions']);
+        expect(env.getHostLinkOpenCount('siena')).toBe(2);
+        expect(env.getHostSubscribedTopics('siena')).toEqual(['sessions']);
+
+        controller.state.invalidatePeerLink('siena', { preserveTopics: true });
+        await expect(controller.unsubscribe('siena', ['sessions'])).rejects.toMatchObject({
+          code: 'LINK_NOT_OPEN',
+        });
+        expect(env.getHostLinkOpenCount('siena')).toBe(2);
+
+        env.resetHostPeer('siena');
+        await controller.ensureLink('siena');
+        await env.flushMicrotasks();
+        expect(env.getHostLinkOpenCount('siena')).toBe(3);
+        expect(env.getHostSubscribedTopics('siena')).toEqual([]);
+      } finally {
+        await controller.stop();
+        env.restore();
         vi.useRealTimers();
       }
     });

@@ -21,6 +21,7 @@ import {
   clearLiveInteractionsForRunner,
   clearRunnerCachedInteractionMeta,
   clearThreadInteractionTracking,
+  expediteRunnerBackoffOnRecovery,
   invalidateRunnerMeta,
 } from './state';
 import type {
@@ -228,13 +229,19 @@ export function markExecutorOnline(
   ctx: ThreadAggregatorContext,
   deviceId: string,
   online: boolean,
-  opts?: { becameConnectable?: boolean },
+  opts?: { becameConnectable?: boolean; remoteControlDisabled?: boolean },
 ): void {
   const prevOnline = ctx.lastConnectable.get(deviceId);
   ctx.lastConnectable.set(deviceId, online);
   if (!online || opts?.becameConnectable === true || (prevOnline === false && online)) {
     ctx.runnerPresenceEpoch.set(deviceId, (ctx.runnerPresenceEpoch.get(deviceId) ?? 0) + 1);
-    ctx.runnerBackoff.delete(deviceId);
+    if (!online) {
+      if (opts?.remoteControlDisabled === true) {
+        ctx.runnerBackoff.delete(deviceId);
+      }
+    } else {
+      expediteRunnerBackoffOnRecovery(ctx, deviceId);
+    }
     invalidateRunnerMeta(ctx, deviceId);
     clearLivePatchesForRunner(ctx, deviceId);
     clearLiveInteractionsForRunner(ctx, deviceId);

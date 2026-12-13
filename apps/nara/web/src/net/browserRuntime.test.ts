@@ -9428,4 +9428,63 @@ describe('Orca Worker project capability re-read', () => {
       dialogue: false,
     });
   });
+
+  it('evicts unavailable threads from runtime aggregator cache when getThreadSession confirms missing or deleted', async () => {
+    const runtime = new BrowserNaraRuntime();
+    let listShouldFail = false;
+    const events: unknown[] = [];
+    const unsub = runtime.onEvent((ev) => {
+      if (ev.type === 'threads-changed') events.push(ev.data);
+    });
+    try {
+      vi.spyOn(runtime.controller, 'listDevices').mockResolvedValue([
+        {
+          deviceId: 'dev-1',
+          name: 'Studio',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          platform: 'darwin',
+          appVersion: '0.1.155',
+          lastSeenAt: Date.now(),
+          transport: 'agent-net',
+          path: 'direct',
+          rttMs: 12,
+          linked: true,
+          isSelf: false,
+        },
+      ]);
+      vi.spyOn(runtime.controller, 'ensureLink').mockResolvedValue({} as never);
+      vi.spyOn(runtime.controller, 'subscribe').mockResolvedValue(undefined);
+      vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+        if (channel === 'local-db:sessions:list') {
+          if (listShouldFail) throw new Error('no invoke-result within 12000ms');
+          return [
+            { id: 's-keep', title: 'Keep', status: 'archived', updatedAt: 2000, createdAt: 1000 },
+            { id: 's-gone', title: 'Gone', status: 'archived', updatedAt: 1500, createdAt: 1000 },
+          ];
+        }
+        if (channel === 'local-db:sessions:get') {
+          const sid = Array.isArray(args) ? args[0] : undefined;
+          if (sid === 's-gone') return null;
+          return { id: sid, status: 'active' };
+        }
+        return [];
+      });
+
+      const before = await runtime.listThreads('archived');
+      expect(before.threads.map((t) => t.id)).toEqual(['dev-1::s-keep', 'dev-1::s-gone']);
+
+      const lookup = await runtime.getThreadSession('dev-1::s-gone');
+      expect(lookup).toEqual({ status: 'missing' });
+      expect(events).toContainEqual({ reason: 'missing', threadId: 'dev-1::s-gone' });
+
+      listShouldFail = true;
+      const afterFail = await runtime.listThreads('archived');
+      expect(afterFail.threads.map((t) => t.id)).toEqual(['dev-1::s-keep']);
+    } finally {
+      unsub();
+      runtime.dispose();
+    }
+  });
 });

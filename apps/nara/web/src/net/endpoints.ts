@@ -172,6 +172,14 @@ export interface EndpointHost {
     getSnapshot(threadId: string): ThreadLiveSnapshot | null;
     applyInputProjection(threadId: string, projection: ThreadInputProjection): ThreadLiveSnapshot | null;
   };
+  readonly activeScope?: string | null;
+  readonly scopeGeneration?: number;
+  evictUnavailableThread?(
+    threadId: string,
+    executorId: string,
+    startScope?: string | null,
+    startGen?: number,
+  ): void;
   emit(event: EndpointEmittedEvent): void;
   runOrProxy<T>(
     method: string,
@@ -640,15 +648,30 @@ export const HOST_ENDPOINTS = {
     timeout: 'listSchedules',
     parse: (raw) => parseNaraOrcaTeamWorkers(raw),
   }),
-  getThreadSession: threadEndpoint<[threadId: string], ThreadSessionLookupResult, unknown>({
-    channel: 'local-db:sessions:get',
-    invalidKey: () => ({ status: 'missing' }),
+  getThreadSession: proxyEndpoint<[threadId: string], ThreadSessionLookupResult>({
     retryOnFailover: true,
     timeout: 'listSchedules',
-    parse: (raw) => classifyThreadSessionLookup(raw),
-    onError: (err) => ({
-      status: isAuthoritativeSessionNotFoundError(err) ? 'missing' : 'unknown',
-    }),
+    local: async (host, threadId) => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) return { status: 'missing' };
+      const startScope = host.activeScope ?? null;
+      const startGen = host.scopeGeneration;
+      let result: ThreadSessionLookupResult;
+      try {
+        const raw = await host.controller.invoke(parsed.executorId, 'local-db:sessions:get', [
+          parsed.sessionId,
+        ]);
+        result = classifyThreadSessionLookup(raw);
+      } catch (err) {
+        result = {
+          status: isAuthoritativeSessionNotFoundError(err) ? 'missing' : 'unknown',
+        };
+      }
+      if (result.status === 'missing' || result.status === 'deleted') {
+        host.evictUnavailableThread?.(threadId, parsed.executorId, startScope, startGen);
+      }
+      return result;
+    },
   }),
   getOrcaLeadByWorkerThread: threadEndpoint<[workerThreadId: string], string | null, unknown>({
     channel: 'local-db:orca-workflows:get-by-worker-session',

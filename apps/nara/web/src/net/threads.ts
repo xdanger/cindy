@@ -143,7 +143,7 @@ export class BrowserThreadAggregator {
   markExecutorOnline(
     deviceId: string,
     online: boolean,
-    opts?: { becameConnectable?: boolean },
+    opts?: { becameConnectable?: boolean; remoteControlDisabled?: boolean },
   ): void {
     markExecutorOnline(this.ctx, deviceId, online, opts);
   }

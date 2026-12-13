@@ -147,6 +147,24 @@ function evictUnavailableThread(
   runtime.emit({ type: 'threads-changed', data: { reason: 'missing', threadId } });
 }
 
+export function evictUnavailableThreadFromLookup(
+  runtime: BrowserRuntimeContext,
+  threadId: string,
+  executorId: string,
+  startScope: string | null = runtime.activeScope,
+  startGen: number = runtime.scopeGeneration,
+): void {
+  if (runtime.scopeGeneration !== startGen || runtime.activeScope !== startScope) return;
+  evictUnavailableThread(
+    runtime,
+    threadId,
+    executorId,
+    startScope,
+    startGen,
+    !runtime.isFollowerProxy(),
+  );
+}
+
 export async function getThreadMessages(runtime: BrowserRuntimeContext, threadId: string, limit = 80): Promise<ThreadMessagesResponse> {
   if (runtime.isFollowerProxy()) {
     const startGen = runtime.scopeGeneration;

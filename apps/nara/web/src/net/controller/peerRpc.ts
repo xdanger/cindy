@@ -4,8 +4,11 @@ import {
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
   DeviceLinkError,
+  REMOTE_DESKTOP_CHANNEL,
+  isBestEffortTeardownInvoke,
   resolveRemoteInvokeTimeoutMs,
   type InvokeResultPayload,
+  type LinkAcceptPayload,
   type Topic,
 } from '@cindy/device-link';
 import type { PeerLinks } from '@cindy/agent-net/portable';
@@ -35,6 +38,20 @@ export function flushRehydrateTopics(ctx: ControllerContext, deviceId: string): 
 }
 
 
+function isBestEffortTeardown(channel: string, args: readonly unknown[]): boolean {
+  if (isBestEffortTeardownInvoke(channel, args) || channel === DL_UNSUBSCRIBE_CHANNEL) return true;
+  if (channel === REMOTE_DESKTOP_CHANNEL) {
+    const request = args[0];
+    return Boolean(
+      request &&
+        typeof request === 'object' &&
+        !Array.isArray(request) &&
+        (request as { op?: unknown }).op === 'stop',
+    );
+  }
+  return false;
+}
+
 export async function invokeController<T = unknown>(
   ctx: ControllerContext,
   deviceId: string,
@@ -43,7 +60,20 @@ export async function invokeController<T = unknown>(
   opts?: ControllerInvokeOptions,
 ): Promise<T> {
   const client = ctx.requireClient();
-  const accepted = await ctx.ensureLink(deviceId);
+  let accepted: LinkAcceptPayload;
+  if (isBestEffortTeardown(channel, args)) {
+    const existing = ctx.linkedDevices.get(deviceId);
+    if (
+      !existing ||
+      ctx.isPeerOutboundExplicitlyClosed(deviceId) ||
+      client.needsLinkRecovery(deviceId)
+    ) {
+      throw new DeviceLinkError('LINK_NOT_OPEN', 'cleanup requires an existing link');
+    }
+    accepted = existing.accepted;
+  } else {
+    accepted = await ctx.ensureLink(deviceId);
+  }
   if (
     HISTORY_VIEW_CHANNELS.has(channel) &&
     (!Array.isArray(accepted.capabilities) ||
