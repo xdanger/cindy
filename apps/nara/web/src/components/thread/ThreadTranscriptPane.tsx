@@ -89,6 +89,7 @@ export interface ThreadTranscriptPaneProps {
   workDetailsInvalidationRev?: number;
   trailingTurnRow: 'retrying' | 'pulse' | null;
   recoveryLabel: string | null;
+  onChooseAnotherModelForTailError?: () => void;
   modelQueue: ReturnType<typeof useThreadModelSwitchQueue>;
   queueEditor: ReturnType<typeof useQueuedItemEditor>;
   helpers: ReturnType<typeof useThreadTranscriptHelpers>;
@@ -224,6 +225,7 @@ export function ThreadTranscriptPane({
   workDetailsInvalidationRev,
   trailingTurnRow,
   recoveryLabel,
+  onChooseAnotherModelForTailError,
   modelQueue,
   queueEditor,
   helpers,
@@ -257,6 +259,15 @@ export function ThreadTranscriptPane({
   } = scroll;
   const { t } = useI18n();
   const messageOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const lastDisplayRow = displayRows[displayRows.length - 1];
+  const tailErrorKey =
+    onChooseAnotherModelForTailError &&
+    tailPendingSends.length === 0 &&
+    lastDisplayRow &&
+    lastDisplayRow.kind === 'item' &&
+    lastDisplayRow.item.kind === 'error'
+      ? lastDisplayRow.item.key
+      : null;
 
   const renderTranscriptItem = (
     item: TranscriptItem,
@@ -318,6 +329,12 @@ export function ThreadTranscriptPane({
         onEnableOrcaTeam={onEnableOrcaTeam}
         onLoadWorkDetails={onLoadWorkDetails}
         workDetailsInvalidationRev={workDetailsInvalidationRev}
+        onChooseAnotherModel={
+          !inFold && item.kind === 'error' && item.key === tailErrorKey
+            ? onChooseAnotherModelForTailError
+            : undefined
+        }
+        switchingModel={item.kind === 'error' ? switchingModel : undefined}
       />
     );
   };

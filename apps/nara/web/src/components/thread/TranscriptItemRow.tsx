@@ -1,5 +1,5 @@
 import { memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowUpRight, Check, ChevronRight, CircleSlash, Clock, RefreshCw, X } from 'lucide-react';
+import { ArrowRightLeft, ArrowUpRight, Check, ChevronRight, CircleSlash, Clock, RefreshCw, X } from 'lucide-react';
 import { sameMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import {
@@ -8,7 +8,7 @@ import {
   sameAutoResumeInfo,
   type AutoResumeCardInfo,
 } from '../../autoResume';
-import { localizeCodedError } from '../../codedError';
+import { isTurnPermissionPolicyUnsupportedReason, localizeCodedError } from '../../codedError';
 import { resolveFilePreviewTarget, type FilePreviewTarget } from '../../filePreview';
 import {
   filterGhostCardActivitySteps,
@@ -137,6 +137,8 @@ export interface TranscriptItemRowProps {
     opts?: { signal?: AbortSignal; after?: string },
   ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
   workDetailsInvalidationRev?: number;
+  onChooseAnotherModel?: () => void;
+  switchingModel?: boolean;
 }
 
 function areTranscriptItemRowPropsEqual(
@@ -183,6 +185,9 @@ function areTranscriptItemRowPropsEqual(
       (prev.canEnableOrcaTeam !== next.canEnableOrcaTeam ||
         prev.orcaTeamActive !== next.orcaTeamActive ||
         prev.onEnableOrcaTeam !== next.onEnableOrcaTeam)) ||
+    ((prev.item.kind === 'error' || next.item.kind === 'error') &&
+      (prev.onChooseAnotherModel !== next.onChooseAnotherModel ||
+        prev.switchingModel !== next.switchingModel)) ||
     prev.onLoadWorkDetails !== next.onLoadWorkDetails ||
     prev.workDetailsInvalidationRev !== next.workDetailsInvalidationRev
   ) {
@@ -680,6 +685,8 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
   onEnableOrcaTeam,
   onLoadWorkDetails,
   workDetailsInvalidationRev,
+  onChooseAnotherModel,
+  switchingModel = false,
 }: TranscriptItemRowProps) {
   const { locale, t } = useI18n();
   const activityGhostCardIds = useMemo(() => {
@@ -960,9 +967,31 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
     );
   }
   if (item.kind === 'error') {
+    const text = localizeCodedError(item.text, t, { locale, reason: item.reason });
+    if (!isTurnPermissionPolicyUnsupportedReason(item.reason) || !onChooseAnotherModel) {
+      return (
+        <div className="nara-msg-error" data-transcript-key={item.key}>
+          {text}
+        </div>
+      );
+    }
     return (
-      <div className="nara-msg-error" data-transcript-key={item.key}>
-        {localizeCodedError(item.text, t, { locale, reason: item.reason })}
+      <div
+        className="nara-msg-error nara-transcript-error-bar has-pill-action"
+        data-transcript-key={item.key}
+      >
+        <span className="nara-input-error-text">{text}</span>
+        <span className="nara-input-error-actions">
+          <button
+            type="button"
+            className={`nara-input-error-pill${switchingModel ? ' is-busy' : ''}`}
+            disabled={switchingModel}
+            onClick={onChooseAnotherModel}
+          >
+            <ArrowRightLeft size={12} aria-hidden="true" />
+            <span>{t('thread.chooseAnotherModel')}</span>
+          </button>
+        </span>
       </div>
     );
   }

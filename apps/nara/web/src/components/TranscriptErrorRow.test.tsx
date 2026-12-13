@@ -18,6 +18,10 @@ vi.hoisted(() => {
   Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
 });
 
+import {
+  ACP_MODEL_NOT_OFFERED_MESSAGE,
+  formatUnavailableModelGroup,
+} from '@cindy/maker-shared/error-redaction';
 import { I18nProvider, LOCALE_STORAGE_KEY } from '../i18n';
 import { en } from '../i18n/en';
 import { TranscriptItemRow } from './thread/TranscriptItemRow';
@@ -39,7 +43,11 @@ describe('TranscriptItemRow error rows', () => {
     host.remove();
   });
 
-  function renderError(text: string, reason?: string) {
+  function renderError(
+    text: string,
+    reason?: string,
+    opts?: { onChooseAnotherModel?: () => void; switchingModel?: boolean },
+  ) {
     act(() => {
       root.render(
         <I18nProvider>
@@ -50,6 +58,8 @@ describe('TranscriptItemRow error rows', () => {
             workingDir="/work"
             visible
             onPreviewImage={() => {}}
+            onChooseAnotherModel={opts?.onChooseAnotherModel}
+            switchingModel={opts?.switchingModel}
           />
         </I18nProvider>,
       );
@@ -76,5 +86,47 @@ describe('TranscriptItemRow error rows', () => {
   it('localizes coded agent errors in transcript rows', () => {
     renderError('[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] unknown window');
     expect(host.textContent).toBe(en['thread.error.modelWindowTargetContextUnknown']);
+  });
+
+  it('localizes ACP model-not-offered and route-unavailable reserve errors in transcript rows', () => {
+    renderError(`LAZY_CREATE_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE}`);
+    expect(host.textContent).toBe(en['thread.error.acpModelNotOffered']);
+
+    renderError(`[MODEL_SELECTION_UNAVAILABLE] ${formatUnavailableModelGroup('Daily', ['belowReserve'])}`);
+    expect(host.textContent).toBe(
+      `“Daily” has no source this task can use right now. The model was not changed. ${en['thread.error.routeWhyBelowReserve']}`,
+    );
+  });
+
+  it('offers Choose another model on persisted turn-policy-unsupported rows only when callback is provided', () => {
+    const onChoose = vi.fn();
+    renderError('raw engine error', 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask');
+    expect(host.textContent).toBe(en['thread.error.turnPolicyUnsupported']);
+    expect(host.querySelector('.nara-input-error-pill')).toBeNull();
+
+    renderError('raw engine error', 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask', {
+      onChooseAnotherModel: onChoose,
+    });
+    const pill = host.querySelector<HTMLButtonElement>('.nara-input-error-pill');
+    expect(pill?.textContent).toContain(en['thread.chooseAnotherModel']);
+    expect(pill?.disabled).toBe(false);
+    act(() => {
+      pill!.click();
+    });
+    expect(onChoose).toHaveBeenCalledOnce();
+
+    renderError('raw engine error', 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask', {
+      onChooseAnotherModel: onChoose,
+      switchingModel: true,
+    });
+    const busyPill = host.querySelector<HTMLButtonElement>('.nara-input-error-pill');
+    expect(busyPill?.disabled).toBe(true);
+    expect(busyPill?.classList.contains('is-busy')).toBe(true);
+
+    renderError('mode error', 'TURN_PERMISSION_POLICY_UNSUPPORTED:mode:bypassPermissions', {
+      onChooseAnotherModel: onChoose,
+    });
+    expect(host.textContent).toBe('mode error');
+    expect(host.querySelector('.nara-input-error-pill')).toBeNull();
   });
 });

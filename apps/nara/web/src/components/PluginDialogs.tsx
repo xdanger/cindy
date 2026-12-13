@@ -6,6 +6,7 @@ import {
   type PluginModelPickerRequest,
   type PluginModelSelection,
 } from '@cindy/device-link';
+import { formatEffortLabel } from '../effortLabel';
 import { useI18n, type MessageKey } from '../i18n';
 import {
   filterModelItems,
@@ -190,30 +191,6 @@ function harnessToPluginAgentKind(harness: PickerHarnessId): PluginModelSelectio
   if (harness === 'codex') return 'codex';
   if (harness === 'pi') return 'pi';
   return 'acp';
-}
-
-function formatPluginModelEffortLabel(
-  effort: string,
-  t: (key: MessageKey) => string,
-): string {
-  switch (effort) {
-    case 'minimal':
-      return t('newThread.effort.minimal');
-    case 'low':
-      return t('newThread.effort.low');
-    case 'medium':
-      return t('newThread.effort.medium');
-    case 'high':
-      return t('newThread.effort.high');
-    case 'xhigh':
-      return t('newThread.effort.xhigh');
-    case 'max':
-      return t('newThread.effort.max');
-    case 'ultra':
-      return t('newThread.effort.ultra');
-    default:
-      return effort ? effort[0]!.toUpperCase() + effort.slice(1) : '';
-  }
 }
 
 function formatPluginModelSpeedLabel(
@@ -439,7 +416,7 @@ export function PluginModelPickerModal({
                   {[
                     item.providerName,
                     getHarnessLabel(harness.id),
-                    route.effort ? formatPluginModelEffortLabel(route.effort, t) : null,
+                    route.effort ? formatEffortLabel(route.effort, t) : null,
                     route.fastMode !== false || showStandardSpeed
                       ? formatPluginModelSpeedLabel(route.fastMode, t)
                       : null,
