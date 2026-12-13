@@ -333,6 +333,7 @@ export interface RejoinDeviceResult {
 export interface NaraRuntime extends Omit<EndpointClient<HostEndpointMap>, 'remoteDesktopRequest'> {
   remoteDesktopRequest<T = unknown>(deviceId: string, request: RemoteDesktopRequest): Promise<T>;
   bootstrap(): Promise<AppStateResponse>;
+  getStateSnapshot(): AppStateResponse;
   setRegion(region: AuthRegion, opts?: { skipSessionRestore?: boolean }): Promise<AppStateResponse>;
   logout(): Promise<void>;
   listThreads(

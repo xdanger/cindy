@@ -233,6 +233,7 @@ const DIRECT_API_KEYS: readonly DirectApiKey[] = Object.keys({
   setThreadPermissionMode: 1,
   getTabLeadership: 1,
   getLeaderBuildVersion: 1,
+  getStateSnapshot: 1,
   claimTabLeadership: 1,
   getCloudAuthContext: 1,
   peekThreadLiveState: 1,

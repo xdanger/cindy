@@ -41,6 +41,7 @@ import {
   resetModelSwitchCoordinatorForTests,
 } from './modelSwitchCoordinator';
 import { useQueuedItemEditor } from './useQueuedItemEditor';
+import { useSafetyRefusalRecovery } from './useSafetyRefusalRecovery';
 import { useThreadModelSwitchQueue } from './useThreadModelSwitchQueue';
 import { useThreadSubmit } from './useThreadSubmit';
 
@@ -1003,5 +1004,517 @@ describe('MU-1 model-switch race hardening (queue, submit, retry, commands, work
       await secondCall;
     });
     expect(latestSession.modelSwitchIntent).toBeNull();
+  });
+
+  it('guards authoritativeState fields against newer host sessions:patched pushes in both useActiveThreadCommands and useWorkerThreadSession', async () => {
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    const thread = makeThread();
+    const activeThreadRef = { current: thread };
+    const threadsRef = { current: [thread] };
+    const appliedFields: Array<Record<string, unknown>> = [];
+    const fieldRevs = new Map<string, number>();
+    const bumpField = (field: string) => fieldRevs.set(field, (fieldRevs.get(field) ?? 0) + 1);
+    const modelSwitchIntentsByThreadRef = {
+      current: new Map<string, ThreadModelSwitchIntent | null>(),
+    };
+    const modelIntentRevisionRef = { current: 0 };
+    const threadIntentRevs = new Map<string, number>();
+
+    const supersededDeferred = createDeferred<SwitchThreadModelResult>();
+    const immediateDeferred = createDeferred<SwitchThreadModelResult>();
+    vi.spyOn(api, 'switchThreadModel')
+      .mockReturnValueOnce(supersededDeferred.promise)
+      .mockReturnValueOnce(immediateDeferred.promise);
+
+    let commands!: ReturnType<typeof useActiveThreadCommands>;
+    function CommandsHarness() {
+      commands = useActiveThreadCommands({
+        activeThread: thread,
+        store,
+        shared: {
+          activeThreadRef,
+          threadsRef,
+          deepLinkThreadRef: { current: null },
+          statusModeRef: { current: 'active' },
+          setDeepLinkThread: vi.fn(),
+          setThreads: vi.fn(),
+          setActiveThread: vi.fn(),
+        } as unknown as import('../../app/types').AppSharedState,
+        session: {
+          getSessionModelPatchRev: () => [...fieldRevs.values()].reduce((a, b) => a + b, 0),
+          getSessionModelFieldRev: (_targetId: string, field: string) => fieldRevs.get(field) ?? 0,
+          applySessionModelFieldsToThread: (
+            _targetId: string,
+            fields: Record<string, unknown>,
+          ) => {
+            appliedFields.push(fields);
+          },
+          modelSwitchIntentsByThreadRef,
+          modelIntentRevisionRef,
+          getThreadModelIntentRev: (targetId: string) => threadIntentRevs.get(targetId) ?? 0,
+          bumpThreadModelIntentRev: (targetId: string) => {
+            const next = (threadIntentRevs.get(targetId) ?? 0) + 1;
+            threadIntentRevs.set(targetId, next);
+            return next;
+          },
+          clearAwaitingTurnStart: vi.fn(),
+          armAwaitingTurnStart: vi.fn(),
+          loadMessagesForThread: vi.fn(),
+        } as unknown as ReturnType<typeof import('../../app/useActiveThreadSession').useActiveThreadSession>,
+        sync: {
+          scheduleThreadsSync: vi.fn(),
+        } as unknown as ReturnType<typeof import('../../app/useThreadsAndSchedulesSync').useThreadsAndSchedulesSync>,
+        pendingState: {
+          pendingCreationsRef: { current: {} },
+        } as unknown as ReturnType<typeof import('../../app/usePendingThreadCreations').usePendingThreadCreationsState>,
+        actions: {
+          unarchiveAfterSend: vi.fn(),
+          findLatestThread: () => activeThreadRef.current,
+        } as unknown as ReturnType<typeof import('../../app/useThreadActions').useThreadActions>,
+        notificationTrackerRef: { current: {} as never },
+        unsentRetryTracker: createUnsentRetryTracker(),
+      });
+      return null;
+    }
+
+    mount(<CommandsHarness />);
+
+    const supersededCall = commands.handleSwitchModel('dev-1::s-1', {
+      targetAgentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      providerId: 'anthropic',
+    });
+    bumpField('model');
+    bumpField('effort');
+    activeThreadRef.current = { ...thread, model: 'claude-haiku-4-5', effort: 'low' };
+    threadsRef.current = [activeThreadRef.current];
+
+    let supersededResult!: SwitchThreadModelResult;
+    await act(async () => {
+      supersededDeferred.resolve({
+        deferred: false,
+        superseded: true,
+        kind: 'set-model',
+        intent: null,
+        intentReconciled: true,
+        authoritativeRoute: {
+          agentKind: 'cc',
+          model: 'stale-leader-model',
+          providerId: 'anthropic',
+          agentDeviceId: null,
+        },
+        authoritativeState: {
+          agentKind: 'cc',
+          model: 'stale-leader-model',
+          providerId: 'anthropic',
+          agentDeviceId: null,
+          effort: 'high',
+          fastMode: true,
+        },
+      });
+      supersededResult = await supersededCall;
+    });
+
+    expect(appliedFields).toEqual([
+      {
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        agentDeviceId: null,
+        fastMode: true,
+      },
+    ]);
+    expect(supersededResult.authoritativeRoute?.model).toBe('claude-haiku-4-5');
+    expect(supersededResult.authoritativeState).toEqual({
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+      fastMode: true,
+    });
+
+    appliedFields.length = 0;
+    const immediateCall = commands.handleSwitchModel('dev-1::s-1', {
+      targetAgentKind: 'codex',
+      model: 'gpt-6.3-astra',
+      providerId: 'openai',
+      effort: 'max',
+      fastMode: true,
+    });
+    for (const f of ['agentKind', 'model', 'providerId', 'agentDeviceId', 'effort', 'fastMode']) {
+      bumpField(f);
+    }
+    activeThreadRef.current = {
+      ...thread,
+      agentKind: 'codex',
+      model: 'newer-pushed-model',
+      providerId: 'openai',
+      agentDeviceId: null,
+      effort: 'low',
+      fastMode: false,
+    };
+    threadsRef.current = [activeThreadRef.current];
+
+    let immediateResult!: SwitchThreadModelResult;
+    await act(async () => {
+      immediateDeferred.resolve({
+        deferred: false,
+        superseded: false,
+        kind: 'switch-agent',
+        intent: null,
+        intentReconciled: true,
+        authoritativeState: {
+          agentKind: 'codex',
+          model: 'stale-rpc-model',
+          providerId: 'openai',
+          agentDeviceId: null,
+          effort: 'medium',
+          fastMode: true,
+        },
+      });
+      immediateResult = await immediateCall;
+    });
+
+    expect(appliedFields).toEqual([]);
+    expect(immediateResult.authoritativeState).toBeUndefined();
+    expect(immediateResult.authoritativeRoute?.model).toBe('newer-pushed-model');
+
+    let workerListener: ((event: NaraRuntimeEvent) => void) | null = null;
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((cb) => {
+      workerListener = cb;
+      return () => {
+        workerListener = null;
+      };
+    });
+    vi.spyOn(api, 'peekCachedThreadMessages').mockReturnValue(null);
+    vi.spyOn(api, 'peekThreadLiveState').mockReturnValue(null);
+    vi.spyOn(api, 'getThreadMessages').mockResolvedValue({
+      threadId: 'dev-1::w-2',
+      messages: [],
+      pendingInteractions: [],
+      inTurn: false,
+      hasMoreOlder: false,
+    });
+    vi.spyOn(api, 'getThreadModelSwitchIntent').mockResolvedValue(null);
+    vi.spyOn(api, 'subscribeThread').mockResolvedValue(undefined);
+    vi.spyOn(api, 'unsubscribeThread').mockResolvedValue(undefined);
+
+    const workerDeferred = createDeferred<SwitchThreadModelResult>();
+    vi.spyOn(api, 'switchThreadModel').mockReturnValueOnce(workerDeferred.promise);
+    const workerThread = makeThread({ id: 'dev-1::w-2', sessionId: 'w-2', orcaRole: 'worker' });
+    let workerSession!: ReturnType<typeof useWorkerThreadSession>;
+    function WorkerHarness() {
+      workerSession = useWorkerThreadSession({
+        workerThread,
+        enabled: true,
+        covered: false,
+      });
+      return null;
+    }
+
+    mount(<WorkerHarness />);
+    await flushMicrotasks();
+
+    const workerCall = workerSession.onSwitchModel('dev-1::w-2', {
+      targetAgentKind: 'codex',
+      model: 'gpt-6.3-astra',
+      providerId: 'openai',
+    });
+    act(() => {
+      workerListener?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:patched',
+          payload: {
+            sessionId: 'w-2',
+            patch: { model: 'worker-pushed-model', effort: 'low' },
+          },
+        },
+      });
+    });
+
+    let workerRes!: SwitchThreadModelResult;
+    await act(async () => {
+      workerDeferred.resolve({
+        deferred: false,
+        superseded: true,
+        kind: 'set-model',
+        intent: null,
+        intentReconciled: true,
+        authoritativeRoute: {
+          agentKind: 'cc',
+          model: 'stale-worker-model',
+          providerId: 'anthropic',
+          agentDeviceId: null,
+        },
+        authoritativeState: {
+          agentKind: 'cc',
+          model: 'stale-worker-model',
+          providerId: 'anthropic',
+          agentDeviceId: null,
+          effort: 'high',
+          fastMode: true,
+        },
+      });
+      workerRes = await workerCall;
+    });
+
+    expect(workerRes.authoritativeRoute?.model).toBe('worker-pushed-model');
+    expect(workerRes.authoritativeState).toEqual({
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+      fastMode: true,
+    });
+    expect(workerSession.workerThread).toMatchObject({
+      model: 'worker-pushed-model',
+      effort: 'low',
+      fastMode: true,
+    });
+  });
+
+  it('fences model switches behind in-flight input-error retries in useSafetyRefusalRecovery and preserves retry failures', async () => {
+    const scope = 'global:u1';
+    const tid = 'dev-1::s-1';
+    const retryDeferred = createDeferred<void>();
+    const retryRejectDeferred = createDeferred<void>();
+    const onRetryInputError = vi
+      .fn<() => Promise<void>>()
+      .mockReturnValueOnce(retryDeferred.promise)
+      .mockReturnValueOnce(retryRejectDeferred.promise);
+    const onSwitchModel = vi.fn(
+      async (): Promise<SwitchThreadModelResult> => ({
+        deferred: false,
+        superseded: false,
+        kind: 'set-model',
+        intent: null,
+      }),
+    );
+
+    let latestQueue!: ReturnType<typeof useThreadModelSwitchQueue>;
+    let latestRecovery!: ReturnType<typeof useSafetyRefusalRecovery>;
+    let latestSendError: string | null = null;
+    const t = (key: MessageKey) => `i18n:${key}`;
+
+    function Harness() {
+      const thread = makeThread();
+      const [sendError, setSendError] = useState<string | null>(null);
+      latestSendError = sendError;
+      const activeThreadIdRef = useRef(thread.id);
+      const mountedRef = useRef(true);
+      const tRef = useRef(t);
+      const begin = (id: string) => beginScopedSendDispatch(scope, id);
+      const end = (id: string) => endScopedSendDispatch(scope, id);
+      latestQueue = useThreadModelSwitchQueue({
+        accountScope: scope,
+        activeThread: thread,
+        activeThreadIdRef,
+        mountedRef,
+        acceptsInput: true,
+        creationPending: false,
+        covered: false,
+        isChatTabActive: true,
+        defaultPermissionMode: 'ask',
+        modelSwitchIntent: null,
+        onSwitchModel,
+        isSendDispatchInFlight: (id) => isScopedSendDispatchInFlight(scope, id),
+        setSendError,
+        tRef,
+      });
+      latestRecovery = useSafetyRefusalRecovery({
+        accountScope: scope,
+        activeThread: thread,
+        mountedRef,
+        inputProjection: {
+          pendingQueue: [],
+          queuePaused: false,
+          turnInProgress: false,
+          error: 'Temporary error',
+          errorRetryText: 'hello',
+          recoveryClientId: 'r-1',
+        },
+        modelSwitchIntent: null,
+        isStreaming: false,
+        inTurn: false,
+        awaitingTurnStart: false,
+        autoContinueWaitActive: false,
+        acceptsInput: true,
+        canSwitchModel: latestQueue.canSwitchModel,
+        catalogItems: latestQueue.modelCatalog.allItems,
+        catalogSources: latestQueue.modelCatalog.sources,
+        hideComposerForInteraction: false,
+        modelPickerOpen: false,
+        setModelPickerOpen: vi.fn(),
+        setPermissionPickerOpen: vi.fn(),
+        optimisticModelSelection: latestQueue.optimisticModelSelection,
+        hasPendingModelSwitch: latestQueue.hasPendingModelSwitch,
+        onRetryInputError,
+        beginSendDispatch: begin,
+        endSendDispatch: end,
+        setSendError,
+        tRef,
+      });
+      return null;
+    }
+
+    mount(<Harness />);
+    const codexSelection: ModelSelectionState = {
+      itemId: 'model:openai:gpt-6.3-astra',
+      harness: 'codex',
+      effort: 'high',
+      speed: false,
+    };
+
+    act(() => {
+      latestRecovery.onRetryInputError('r-1');
+    });
+    expect(isScopedSendDispatchInFlight(scope, tid)).toBe(true);
+
+    act(() => {
+      latestQueue.handleSelectModel(codexSelection);
+    });
+    await flushMicrotasks();
+    expect(onSwitchModel).not.toHaveBeenCalled();
+
+    await act(async () => {
+      retryDeferred.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flushMicrotasks();
+    expect(isScopedSendDispatchInFlight(scope, tid)).toBe(false);
+    expect(onSwitchModel).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      latestRecovery.onRetryInputError('r-1');
+    });
+    act(() => {
+      latestQueue.handleSelectModel(codexSelection);
+    });
+    expect(onSwitchModel).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      retryRejectDeferred.reject(new Error('retry transport failed'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flushMicrotasks();
+    expect(isScopedSendDispatchInFlight(scope, tid)).toBe(false);
+    expect(onSwitchModel).toHaveBeenCalledTimes(2);
+    expect(latestSendError).toBe('retry transport failed');
+  });
+
+  it('exposes coordinated pending state to remounted composers and aborts delayed switches when live runtime auth scope changes', async () => {
+    const scopeA = 'global:u1';
+    const tid = 'dev-1::s-1';
+    let liveAuthUserId: string | null = 'u1';
+    vi.spyOn(api, 'getStateSnapshot').mockImplementation(
+      () =>
+        ({
+          auth: {
+            authenticated: liveAuthUserId !== null,
+            region: 'global',
+            user: liveAuthUserId ? { id: liveAuthUserId } : null,
+          },
+        }) as unknown as ReturnType<typeof api.getStateSnapshot>,
+    );
+
+    const switchDeferred = createDeferred<SwitchThreadModelResult>();
+    const onSwitchModel = vi
+      .fn<(threadId: string, payload: SwitchThreadModelPayload) => Promise<SwitchThreadModelResult>>()
+      .mockReturnValueOnce(switchDeferred.promise)
+      .mockResolvedValue({
+        deferred: false,
+        superseded: false,
+        kind: 'set-model',
+        intent: null,
+      });
+    const onSetPermissionMode = vi.fn(async () => undefined);
+
+    let latestQueue!: ReturnType<typeof useThreadModelSwitchQueue>;
+    const t = (key: MessageKey) => `i18n:${key}`;
+    function Harness(props: { accountScope: string }) {
+      const thread = makeThread();
+      const [, setSendError] = useState<string | null>(null);
+      const activeThreadIdRef = useRef(thread.id);
+      const mountedRef = useRef(true);
+      const tRef = useRef(t);
+      latestQueue = useThreadModelSwitchQueue({
+        accountScope: props.accountScope,
+        activeThread: thread,
+        activeThreadIdRef,
+        mountedRef,
+        acceptsInput: true,
+        creationPending: false,
+        covered: false,
+        isChatTabActive: true,
+        defaultPermissionMode: 'ask',
+        modelSwitchIntent: null,
+        onSwitchModel,
+        onSetPermissionMode,
+        isSendDispatchInFlight: (id) => isScopedSendDispatchInFlight(props.accountScope, id),
+        setSendError,
+        tRef,
+      });
+      return null;
+    }
+
+    const opusSelection: ModelSelectionState = {
+      itemId: 'model:anthropic:claude-opus-5-5',
+      harness: 'claude-code',
+      effort: 'high',
+      speed: false,
+    };
+
+    mount(<Harness accountScope={scopeA} />);
+    beginScopedSendDispatch(scopeA, tid);
+    act(() => {
+      latestQueue.handleSelectModel(opusSelection);
+    });
+    const firstRoot = roots.pop()!;
+    act(() => firstRoot.unmount());
+
+    mount(<Harness accountScope={scopeA} />);
+    expect(latestQueue.switchingModel).toBe(true);
+    expect(latestQueue.canSwitchPermission).toBe(false);
+    expect(latestQueue.optimisticModelSelection).toEqual(opusSelection);
+
+    act(() => {
+      endScopedSendDispatch(scopeA, tid);
+    });
+    await flushMicrotasks();
+    expect(onSwitchModel).toHaveBeenCalledTimes(1);
+    expect(latestQueue.switchingModel).toBe(true);
+    expect(latestQueue.optimisticModelSelection).toEqual(opusSelection);
+
+    await act(async () => {
+      switchDeferred.resolve({
+        deferred: false,
+        superseded: false,
+        kind: 'set-model',
+        intent: null,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flushMicrotasks();
+    expect(latestQueue.switchingModel).toBe(false);
+    expect(latestQueue.canSwitchPermission).toBe(true);
+    expect(latestQueue.optimisticModelSelection).toBeNull();
+
+    beginScopedSendDispatch(scopeA, tid);
+    act(() => {
+      latestQueue.handleSelectModel(opusSelection);
+    });
+    const secondRoot = roots.pop()!;
+    act(() => secondRoot.unmount());
+
+    liveAuthUserId = 'u2';
+    await act(async () => {
+      endScopedSendDispatch(scopeA, tid);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onSwitchModel).toHaveBeenCalledTimes(1);
   });
 });

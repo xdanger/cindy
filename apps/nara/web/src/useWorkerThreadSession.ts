@@ -11,6 +11,7 @@ import {
   parseMessageTimestamp,
   unwrapMessages,
 } from './messageOrder';
+import { normalizeModelSpeed } from './modelPickerPure';
 import type { ModelRetryProgress } from './modelRetry';
 import { resolveSessionPatchModelSwitchIntent } from './net/browserRuntime';
 import { readRemotePush } from './net/remoteEvents';
@@ -33,6 +34,7 @@ import {
 } from './threadSessionStore';
 import type {
   AuthoritativeThreadModelRoute,
+  AuthoritativeThreadModelState,
   PendingInteractionEntry,
   QueuedInputItem,
   RawMessage,
@@ -44,6 +46,7 @@ import type {
 } from './types';
 
 type WorkerModelRouteField = 'model' | 'providerId' | 'agentDeviceId' | 'agentKind';
+type WorkerModelStateField = WorkerModelRouteField | 'effort' | 'fastMode';
 
 const WORKER_MODEL_ROUTE_FIELDS: readonly WorkerModelRouteField[] = [
   'model',
@@ -52,11 +55,21 @@ const WORKER_MODEL_ROUTE_FIELDS: readonly WorkerModelRouteField[] = [
   'agentKind',
 ];
 
+const WORKER_MODEL_STATE_FIELDS: readonly WorkerModelStateField[] = [
+  'model',
+  'providerId',
+  'agentDeviceId',
+  'agentKind',
+  'effort',
+  'fastMode',
+];
+
 function readTrimmedStringOrNull(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
 export interface UseWorkerThreadSessionResult {
+  workerThread: UnifiedThread | null;
   messages: RawMessage[];
   streaming: StreamingState;
   pendingInteractions: PendingInteractionEntry[];
@@ -146,8 +159,34 @@ export function useWorkerThreadSession({
   store.setTargetThreadIdSilently(threadId);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
 
-  const threadRef = useRef<UnifiedThread | null>(workerThread);
-  threadRef.current = workerThread;
+  const [reconciledModelOverrides, setReconciledModelOverrides] = useState<
+    Record<string, AuthoritativeThreadModelState>
+  >({});
+  const applyWorkerModelOverrides = useCallback(
+    (targetId: string, patch: AuthoritativeThreadModelState) => {
+      if (Object.keys(patch).length === 0) return;
+      setReconciledModelOverrides((prev) => {
+        const current = prev[targetId];
+        const nextForThread: AuthoritativeThreadModelState = { ...(current ?? {}), ...patch };
+        if (
+          current &&
+          WORKER_MODEL_STATE_FIELDS.every((field) => current[field] === nextForThread[field])
+        ) {
+          return prev;
+        }
+        return { ...prev, [targetId]: nextForThread };
+      });
+    },
+    [],
+  );
+  const displayedWorkerThread = useMemo(() => {
+    if (!workerThread) return null;
+    const overrides = reconciledModelOverrides[workerThread.id];
+    if (!overrides) return workerThread;
+    return { ...workerThread, ...overrides };
+  }, [workerThread, reconciledModelOverrides]);
+  const threadRef = useRef<UnifiedThread | null>(displayedWorkerThread);
+  threadRef.current = displayedWorkerThread;
   const coveredRef = useRef(covered);
   const modelSwitchIntentsByThreadRef = useRef<Map<string, ThreadModelSwitchIntent | null>>(
     new Map(),
@@ -157,7 +196,15 @@ export function useWorkerThreadSession({
   const hostModelFieldsByThreadRef = useRef<
     Map<string, Map<WorkerModelRouteField, { rev: number; value: string | null }>>
   >(new Map());
+  const hostModelFieldRevsByThreadRef = useRef<Map<string, Map<WorkerModelStateField, number>>>(
+    new Map(),
+  );
   const hostModelPatchRevByThreadRef = useRef<Map<string, number>>(new Map());
+  const getWorkerModelFieldRev = useCallback(
+    (targetId: string, field: WorkerModelStateField) =>
+      hostModelFieldRevsByThreadRef.current.get(targetId)?.get(field) ?? 0,
+    [],
+  );
   const getWorkerThreadIntentRev = useCallback(
     (targetId: string) => modelIntentUpdateRevByThreadRef.current.get(targetId) ?? 0,
     [],
@@ -609,6 +656,27 @@ export function useWorkerThreadSession({
       if (!push) return;
       if (push.kind === 'session-patched' && push.threadId && push.patch) {
         const patch = push.patch;
+        let fieldRevs = hostModelFieldRevsByThreadRef.current.get(push.threadId);
+        const pushedModelState: AuthoritativeThreadModelState = {};
+        let hasPushedModelState = false;
+        for (const field of WORKER_MODEL_STATE_FIELDS) {
+          if (field in patch && patch[field] !== undefined) {
+            if (!fieldRevs) {
+              fieldRevs = new Map();
+              hostModelFieldRevsByThreadRef.current.set(push.threadId, fieldRevs);
+            }
+            fieldRevs.set(field, (fieldRevs.get(field) ?? 0) + 1);
+            hasPushedModelState = true;
+            if (field === 'fastMode') {
+              pushedModelState.fastMode = normalizeModelSpeed(patch.fastMode);
+            } else {
+              pushedModelState[field] = readTrimmedStringOrNull(patch[field]);
+            }
+          }
+        }
+        if (hasPushedModelState && push.threadId === store.getTargetThreadId()) {
+          applyWorkerModelOverrides(push.threadId, pushedModelState);
+        }
         const hasModelField = WORKER_MODEL_ROUTE_FIELDS.some(
           (field) => field in patch && patch[field] !== undefined,
         );
@@ -668,6 +736,7 @@ export function useWorkerThreadSession({
       );
     });
   }, [
+    applyWorkerModelOverrides,
     bumpWorkerThreadIntentRev,
     loadMessages,
     scheduleCoalescedHistoryRefresh,
@@ -835,6 +904,14 @@ export function useWorkerThreadSession({
     async (targetThreadId: string, payload: SwitchThreadModelPayload) => {
       const isActiveAtStart = store.getTargetThreadId() === targetThreadId;
       const startModelPatchRev = getWorkerModelPatchRev(targetThreadId);
+      const startFieldRevs = {
+        model: getWorkerModelFieldRev(targetThreadId, 'model'),
+        providerId: getWorkerModelFieldRev(targetThreadId, 'providerId'),
+        agentDeviceId: getWorkerModelFieldRev(targetThreadId, 'agentDeviceId'),
+        agentKind: getWorkerModelFieldRev(targetThreadId, 'agentKind'),
+        effort: getWorkerModelFieldRev(targetThreadId, 'effort'),
+        fastMode: getWorkerModelFieldRev(targetThreadId, 'fastMode'),
+      };
       const startThreadIntentRev = bumpWorkerThreadIntentRev(targetThreadId);
       if (isActiveAtStart) {
         modelIntentReadRevRef.current += 1;
@@ -848,23 +925,6 @@ export function useWorkerThreadSession({
       const activeTarget = store.getTargetThreadId() === targetThreadId;
       const newerIntentForTarget =
         getWorkerThreadIntentRev(targetThreadId) !== startThreadIntentRev;
-      if (res.superseded) {
-        if (res.intentReconciled && !newerIntentForTarget) {
-          modelSwitchIntentsByThreadRef.current.set(targetThreadId, res.intent ?? null);
-          if (activeTarget) {
-            modelIntentReadRevRef.current += 1;
-            store.patch({ modelSwitchIntent: res.intent ?? null });
-          }
-        }
-        return res;
-      }
-      if (!newerIntentForTarget) {
-        modelSwitchIntentsByThreadRef.current.set(targetThreadId, res.intent ?? null);
-        if (activeTarget) {
-          modelIntentReadRevRef.current += 1;
-          store.patch({ modelSwitchIntent: res.intent ?? null });
-        }
-      }
       const latestThread = threadRef.current?.id === targetThreadId ? threadRef.current : null;
       const localModelPatchChanged = getWorkerModelPatchRev(targetThreadId) !== startModelPatchRev;
       const patchedFields = hostModelFieldsByThreadRef.current.get(targetThreadId);
@@ -893,15 +953,104 @@ export function useWorkerThreadSession({
           agentKind: readRouteField('agentKind'),
         };
       };
+      const filterUnchangedAuthoritativeState = (
+        state: AuthoritativeThreadModelState,
+      ): AuthoritativeThreadModelState | undefined => {
+        const filtered: AuthoritativeThreadModelState = {};
+        let hasAny = false;
+        for (const field of WORKER_MODEL_STATE_FIELDS) {
+          if (!(field in state) || state[field] === undefined) continue;
+          if (getWorkerModelFieldRev(targetThreadId, field) !== startFieldRevs[field]) {
+            continue;
+          }
+          hasAny = true;
+          if (field === 'fastMode') {
+            filtered.fastMode = state.fastMode;
+          } else {
+            filtered[field] = state[field];
+          }
+        }
+        return hasAny ? filtered : undefined;
+      };
+      const sanitizedRes = res.authoritativeState
+        ? {
+            ...res,
+            authoritativeState: filterUnchangedAuthoritativeState(res.authoritativeState),
+          }
+        : res;
+      if (sanitizedRes.superseded) {
+        if (sanitizedRes.intentReconciled && !newerIntentForTarget) {
+          modelSwitchIntentsByThreadRef.current.set(targetThreadId, sanitizedRes.intent ?? null);
+          if (activeTarget) {
+            modelIntentReadRevRef.current += 1;
+            store.patch({ modelSwitchIntent: sanitizedRes.intent ?? null });
+          }
+        }
+        if (sanitizedRes.authoritativeState) {
+          applyWorkerModelOverrides(targetThreadId, sanitizedRes.authoritativeState);
+        }
+        if (localModelPatchChanged) {
+          return {
+            ...sanitizedRes,
+            hostPatchedDuringSwitch: true,
+            authoritativeRoute: readPatchedAuthoritativeRoute(),
+          };
+        }
+        return sanitizedRes;
+      }
+      if (!newerIntentForTarget) {
+        modelSwitchIntentsByThreadRef.current.set(targetThreadId, sanitizedRes.intent ?? null);
+        if (activeTarget) {
+          modelIntentReadRevRef.current += 1;
+          store.patch({ modelSwitchIntent: sanitizedRes.intent ?? null });
+        }
+      }
+      if (!sanitizedRes.deferred && sanitizedRes.kind !== 'noop') {
+        if (sanitizedRes.authoritativeState) {
+          applyWorkerModelOverrides(targetThreadId, sanitizedRes.authoritativeState);
+        } else if (!res.authoritativeState && sanitizedRes.hostPatchedDuringSwitch !== true) {
+          const isModelOrAgent =
+            sanitizedRes.kind === 'set-model' || sanitizedRes.kind === 'switch-agent';
+          const fallbackPatch: AuthoritativeThreadModelState =
+            sanitizedRes.kind === 'set-effort'
+              ? getWorkerModelFieldRev(targetThreadId, 'effort') === startFieldRevs.effort
+                ? { effort: payload.effort ?? null }
+                : {}
+              : sanitizedRes.kind === 'set-fast-mode'
+                ? getWorkerModelFieldRev(targetThreadId, 'fastMode') === startFieldRevs.fastMode
+                  ? { fastMode: payload.fastMode ?? false }
+                  : {}
+                : isModelOrAgent && !localModelPatchChanged
+                  ? {
+                      agentKind:
+                        payload.targetAgentKind === 'claude-code' ? 'cc' : payload.targetAgentKind,
+                      model: payload.model,
+                      providerId: payload.providerId ?? null,
+                      ...(sanitizedRes.kind === 'switch-agent' && payload.agentDeviceId !== undefined
+                        ? { agentDeviceId: payload.agentDeviceId }
+                        : {}),
+                      ...(getWorkerModelFieldRev(targetThreadId, 'effort') === startFieldRevs.effort
+                        ? { effort: payload.effort ?? null }
+                        : {}),
+                      ...(getWorkerModelFieldRev(targetThreadId, 'fastMode') ===
+                      startFieldRevs.fastMode
+                        ? { fastMode: payload.fastMode ?? false }
+                        : {}),
+                    }
+                  : {};
+          applyWorkerModelOverrides(targetThreadId, fallbackPatch);
+        }
+      }
       const resolveFallbackAgentDeviceId = (): string | null => {
         const patchedDevice = readPatchedField('agentDeviceId');
         if (patchedDevice.present) return patchedDevice.value;
-        if (res.authoritativeRoute?.agentDeviceId !== undefined) {
-          return res.authoritativeRoute.agentDeviceId ?? null;
+        if (sanitizedRes.authoritativeRoute?.agentDeviceId !== undefined) {
+          return sanitizedRes.authoritativeRoute.agentDeviceId ?? null;
         }
         return latestThread?.agentDeviceId ?? null;
       };
-      const isModelOrAgentSwitch = res.kind === 'set-model' || res.kind === 'switch-agent';
+      const isModelOrAgentSwitch =
+        sanitizedRes.kind === 'set-model' || sanitizedRes.kind === 'switch-agent';
       if (isModelOrAgentSwitch && newerIntentForTarget) {
         const latestIntent =
           (activeTarget ? store.getSnapshot().modelSwitchIntent : null) ??
@@ -909,11 +1058,11 @@ export function useWorkerThreadSession({
             ? (modelSwitchIntentsByThreadRef.current.get(targetThreadId) ?? null)
             : null);
         if (latestIntent?.preparation === 'failed') {
-          return { ...res, superseded: true, intent: latestIntent };
+          return { ...sanitizedRes, superseded: true, intent: latestIntent };
         }
         if (latestIntent) {
           return {
-            ...res,
+            ...sanitizedRes,
             hostPatchedDuringSwitch: true,
             authoritativeRoute: {
               model: latestIntent.model,
@@ -926,49 +1075,61 @@ export function useWorkerThreadSession({
             },
           };
         }
-        if (res.deferred) {
+        if (sanitizedRes.deferred) {
           const authoritativeRoute = localModelPatchChanged
             ? readPatchedAuthoritativeRoute()
-            : res.authoritativeRoute;
+            : sanitizedRes.authoritativeRoute;
           return {
-            ...res,
+            ...sanitizedRes,
             hostPatchedDuringSwitch: true,
             ...(authoritativeRoute ? { authoritativeRoute } : {}),
           };
         }
       }
-      if (res.deferred && isModelOrAgentSwitch) {
-        if (res.hostPatchedDuringSwitch && res.intent && res.intent.preparation !== 'failed') {
+      if (sanitizedRes.deferred && isModelOrAgentSwitch) {
+        if (
+          sanitizedRes.hostPatchedDuringSwitch &&
+          sanitizedRes.intent &&
+          sanitizedRes.intent.preparation !== 'failed'
+        ) {
           return {
-            ...res,
+            ...sanitizedRes,
             authoritativeRoute: {
-              model: res.intent.model,
-              providerId: res.intent.providerId ?? null,
+              model: sanitizedRes.intent.model,
+              providerId: sanitizedRes.intent.providerId ?? null,
               agentDeviceId:
-                res.intent.agentDeviceId !== undefined
-                  ? res.intent.agentDeviceId
+                sanitizedRes.intent.agentDeviceId !== undefined
+                  ? sanitizedRes.intent.agentDeviceId
                   : resolveFallbackAgentDeviceId(),
-              agentKind: res.intent.targetAgentKind,
+              agentKind: sanitizedRes.intent.targetAgentKind,
             },
           };
         }
-        return res;
+        return sanitizedRes;
       }
       if (isModelOrAgentSwitch && localModelPatchChanged) {
         return {
-          ...res,
+          ...sanitizedRes,
           hostPatchedDuringSwitch: true,
           authoritativeRoute: readPatchedAuthoritativeRoute(),
         };
       }
-      return res;
+      return sanitizedRes;
     },
-    [bumpWorkerThreadIntentRev, getWorkerModelPatchRev, getWorkerThreadIntentRev, store],
+    [
+      applyWorkerModelOverrides,
+      bumpWorkerThreadIntentRev,
+      getWorkerModelFieldRev,
+      getWorkerModelPatchRev,
+      getWorkerThreadIntentRev,
+      store,
+    ],
   );
 
   const snapshotMatchesThread = Boolean(threadId && snapshot.threadId === threadId);
 
   return {
+    workerThread: displayedWorkerThread,
     messages: snapshot.messages,
     streaming: snapshot.streaming,
     pendingInteractions: snapshot.pendingInteractions,

@@ -56,6 +56,7 @@ vi.hoisted(() => {
 });
 
 import { createDemoRuntime } from '../../dev/demoRuntime';
+import { attachDeviceListSnapshotMeta } from '../browserController';
 import { BrowserNaraRuntime } from '../browserRuntime';
 import { NaraLocalCache } from '../localCache';
 import { TabConnectionLeader } from '../tabLeader';
@@ -372,6 +373,95 @@ describe('autoRefreshRunnerModels', () => {
     });
     expect(rt.state.cachedRunners[0]?.online).toBe(false);
 
+    await rt.autoRefreshRunnerModels('dev-1', 'model-selector-open');
+    expect(invokeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('prefers observed appVersion over stale cachedRunners when caching CHANNEL_NOT_ALLOWED', async () => {
+    const { rt, emitControllerEvent } = makeRuntime();
+    rt.state.cachedRunners = [makeRunner('dev-1', { appVersion: '1.0.0' })];
+
+    emitControllerEvent({
+      type: 'devices',
+      data: {
+        directoryConfirmed: true,
+        directoryComplete: true,
+        runners: [makeRunner('dev-1', { appVersion: '1.1.0' })],
+      },
+    });
+    expect(rt.state.cachedRunners[0]?.appVersion).toBe('1.0.0');
+
+    const invokeSpy = vi
+      .spyOn(rt.controller, 'invoke')
+      .mockRejectedValueOnce(new Error('[CHANNEL_NOT_ALLOWED] unsupported on 1.1.0'))
+      .mockResolvedValueOnce({ ok: true });
+
+    await rt.autoRefreshRunnerModels('dev-1', 'model-selector-open');
+    expect(invokeSpy).toHaveBeenCalledTimes(1);
+
+    emitControllerEvent({
+      type: 'devices',
+      data: {
+        directoryConfirmed: true,
+        directoryComplete: true,
+        runners: [makeRunner('dev-1', { appVersion: '1.1.0' })],
+      },
+    });
+    await rt.autoRefreshRunnerModels('dev-1', 'model-selector-open');
+    expect(invokeSpy).toHaveBeenCalledTimes(1);
+
+    emitControllerEvent({
+      type: 'devices',
+      data: {
+        directoryConfirmed: true,
+        directoryComplete: true,
+        runners: [makeRunner('dev-1', { appVersion: '1.2.0' })],
+      },
+    });
+    await rt.autoRefreshRunnerModels('dev-1', 'model-selector-open');
+    expect(invokeSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores superseded or suspend-interrupted listRunners results when updating refresh connectivity', async () => {
+    const { rt, emitControllerEvent } = makeRuntime();
+    rt.state.cachedRunners = [makeRunner('dev-1', { online: false, remoteControlEnabled: true })];
+
+    emitControllerEvent({
+      type: 'devices',
+      data: {
+        directoryConfirmed: true,
+        directoryComplete: true,
+        runners: [makeRunner('dev-1', { online: true, remoteControlEnabled: true })],
+      },
+    });
+
+    vi.spyOn(rt.controller, 'getLatestDirectorySnapshot').mockReturnValue({
+      seq: 2,
+      presenceEpoch: 2,
+      directoryConfirmed: true,
+      directoryComplete: true,
+      runners: [makeRunner('dev-1', { online: true, remoteControlEnabled: true })],
+    });
+    vi.spyOn(rt.controller, 'listDevices')
+      .mockResolvedValueOnce(
+        attachDeviceListSnapshotMeta(
+          [makeRunner('dev-1', { online: false, remoteControlEnabled: true })],
+          { seq: 1, directoryConfirmed: true, allDirectoriesConfirmed: true, presenceEpoch: 1 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        attachDeviceListSnapshotMeta([], {
+          seq: 3,
+          directoryConfirmed: false,
+          allDirectoriesConfirmed: false,
+          interruptedBySuspend: true,
+        }),
+      );
+
+    await rt.listRunners();
+    await rt.listRunners();
+
+    const invokeSpy = vi.spyOn(rt.controller, 'invoke').mockResolvedValue({ ok: true });
     await rt.autoRefreshRunnerModels('dev-1', 'model-selector-open');
     expect(invokeSpy).toHaveBeenCalledTimes(1);
   });

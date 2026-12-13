@@ -1479,6 +1479,8 @@ export function ThreadView({
     optimisticModelSelection: modelQueue.optimisticModelSelection,
     hasPendingModelSwitch: modelQueue.hasPendingModelSwitch,
     onRetryInputError,
+    beginSendDispatch,
+    endSendDispatch,
     setSendError,
     tRef,
   });

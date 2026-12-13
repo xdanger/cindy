@@ -168,7 +168,19 @@ export async function listRunners(runtime: BrowserRuntimeContext): Promise<{
               const nextName = overrides.get(r.deviceId);
               return nextName ? { ...r, name: nextName } : r;
             });
-      observeRunnerVersionsForModelAutoRefresh(runtime, runners);
+      const latestDirSnap = runtime.controller.getLatestDirectorySnapshot?.();
+      const isCurrentConfirmedDirectory =
+        directoryConfirmed &&
+        !interruptedBySuspend &&
+        (listMeta?.seq === undefined ||
+          latestDirSnap?.seq === undefined ||
+          listMeta.seq >= latestDirSnap.seq) &&
+        (listMeta?.presenceEpoch === undefined ||
+          latestDirSnap?.presenceEpoch === undefined ||
+          listMeta.presenceEpoch >= latestDirSnap.presenceEpoch);
+      if (isCurrentConfirmedDirectory) {
+        observeRunnerVersionsForModelAutoRefresh(runtime, runners);
+      }
       return {
         runners,
         directoryConfirmed: interruptedBySuspend ? false : directoryConfirmed,
@@ -789,10 +801,15 @@ function isUnsupportedModelAutoRefreshError(error: unknown): boolean {
 }
 
 function resolveRunnerObservedVersion(runtime: BrowserRuntimeContext, deviceId: string): string | null {
+  const observed = runtime.modelAutoRefreshObservedVersion?.get(deviceId)?.trim();
+  if (observed) return observed;
+  const fromDirectory = runtime.controller
+    .getLatestDirectorySnapshot?.()
+    ?.runners.find((r) => r.deviceId === deviceId)
+    ?.appVersion?.trim();
+  if (fromDirectory) return fromDirectory;
   const fromCached = runtime.cachedRunners.find((r) => r.deviceId === deviceId)?.appVersion?.trim();
-  if (fromCached) return fromCached;
-  const observed = runtime.modelAutoRefreshObservedVersion.get(deviceId)?.trim();
-  return observed || null;
+  return fromCached || null;
 }
 
 export function resetRunnerModelAutoRefresh(runtime: BrowserRuntimeContext): void {

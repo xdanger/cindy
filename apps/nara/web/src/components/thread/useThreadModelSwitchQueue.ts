@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type Dispatch,
   type MutableRefObject,
   type SetStateAction,
@@ -50,10 +51,13 @@ import { useRecordRunnerModelNames } from '../useRecordRunnerModelNames';
 import {
   enqueueCoordinatedModelSwitch,
   flushCoordinatedModelSwitch,
+  getCoordinatedModelSwitchVersion,
+  getCoordinatedOptimisticSelection,
   hasCoordinatedPendingModelSwitch,
   hasCoordinatedQueuedModelSwitch,
   isScopedSendDispatchInFlight,
   observeModelSwitchAccountScope,
+  subscribeCoordinatedModelSwitch,
 } from './modelSwitchCoordinator';
 import { formatErrorMessage } from './types';
 
@@ -196,6 +200,11 @@ export function useThreadModelSwitchQueue({
   const accountScopeRef = useRef(accountScope);
   accountScopeRef.current = accountScope;
   observeModelSwitchAccountScope(accountScope);
+  const coordinatedVersion = useSyncExternalStore(
+    subscribeCoordinatedModelSwitch,
+    getCoordinatedModelSwitchVersion,
+  );
+  void coordinatedVersion;
 
   const [switchingModelThreads, setSwitchingModelThreads] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -219,7 +228,9 @@ export function useThreadModelSwitchQueue({
   const isSshCodexThread =
     Boolean(activeThread.remoteHostId) &&
     normalizeAgentKindToHarness(activeThread.agentKind) === 'codex';
-  const switchingModel = switchingModelThreads.has(activeThread.id);
+  const switchingModel =
+    switchingModelThreads.has(activeThread.id) ||
+    hasCoordinatedPendingModelSwitch(accountScope, activeThread.id);
   const switchingPermission = switchingPermissionThreads.has(activeThread.id);
   const canSwitchModel =
     Boolean(onSwitchModel) &&
@@ -337,7 +348,9 @@ export function useThreadModelSwitchQueue({
   }, [accountScope]);
   useRecordRunnerModelNames(accountScope, activeThread.executorId, threadRunnerMeta);
 
-  const optimisticModelSelection = optimisticModelByThread[activeThread.id] ?? null;
+  const optimisticModelSelection =
+    optimisticModelByThread[activeThread.id] ??
+    getCoordinatedOptimisticSelection(accountScope, activeThread.id);
   const matchedModelSelection = useMemo(
     () =>
       matchThreadModelSelection(effectiveModelRoute, modelCatalog, {
@@ -657,6 +670,7 @@ export function useThreadModelSwitchQueue({
         accountScope: scopeAtSelect,
         threadId: targetThreadId,
         delayedBehindSend,
+        optimisticSelection: next,
         execute: (meta) =>
           runSwitchesRef.current.executeModel(targetThreadId, queuedEntry, meta),
         onDiscard: () => {
