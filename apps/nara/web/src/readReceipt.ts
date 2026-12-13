@@ -101,6 +101,7 @@ export class ReadReceiptGate {
     if (opts?.holdId !== undefined && this.manualUnreadHold.id !== opts.holdId) return false;
     this.manualUnreadHold = null;
     if (opts?.oweIfAttention && this.attention) {
+      this.resetRetries();
       return this.owe(threadId);
     }
     return false;

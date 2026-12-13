@@ -629,8 +629,10 @@ export function useWorkerThreadSession({
         undefined;
       api.clearThreadAttention(targetId, stillReading, expectedCompletionToken).then(
         (result) => {
+          const stillActiveVisit =
+            gate.isCurrent(targetId) && store.getTargetThreadId() === targetId;
           if (result === 'stale-token') {
-            if (unconfirmedClearTimerRef.current !== null) {
+            if (stillActiveVisit && unconfirmedClearTimerRef.current !== null) {
               clearTimeout(unconfirmedClearTimerRef.current);
               unconfirmedClearTimerRef.current = null;
             }
@@ -646,14 +648,14 @@ export function useWorkerThreadSession({
               setReadReceiptTick((n) => n + 1);
               return;
             }
-            if (threadRef.current?.executorId) {
+            if (stillActiveVisit && threadRef.current?.executorId) {
               onStaleReceiptRef.current?.(threadRef.current.executorId);
             }
             settle(false);
             return;
           }
           settle(true);
-          if (result === true && expectedCompletionToken) {
+          if (stillActiveVisit && result === true && expectedCompletionToken) {
             const reconcileKey = `${targetId}\0${expectedCompletionToken}`;
             if (reconciledUnconfirmedKeyRef.current !== reconcileKey) {
               if (unconfirmedClearTimerRef.current !== null) {

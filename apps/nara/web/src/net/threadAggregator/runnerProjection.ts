@@ -45,6 +45,7 @@ import {
   clearThreadCachedInteractionMeta,
   resolveMonotonicErrorAttentionDeadline,
   scheduleErrorAttentionExpiryTimer,
+  setConfirmedManualUnread,
 } from './state';
 import type {
   ActiveSessionMeta,
@@ -572,7 +573,7 @@ function buildUnifiedThread(
         effectiveUnreadAttention === true &&
         effectiveCompletionToken?.startsWith('manual:')
       ) {
-        ctx.confirmedManualUnreadByThread.set(key, effectiveCompletionToken);
+        setConfirmedManualUnread(ctx, key, effectiveCompletionToken);
       } else {
         ctx.confirmedManualUnreadByThread.delete(key);
       }
@@ -587,6 +588,7 @@ function buildUnifiedThread(
   ) {
     const preservedManualToken = ctx.confirmedManualUnreadByThread.get(key);
     if (preservedManualToken !== undefined) {
+      setConfirmedManualUnread(ctx, key, preservedManualToken);
       effectiveUnreadAttention = true;
       effectiveCompletionToken = preservedManualToken || undefined;
       effectiveNeedsYou = true;
@@ -726,9 +728,11 @@ function pruneRunnerCachedThreads(
         ctx.threadWriteSeq.set(key, params.myRunnerSyncSeq);
       }
     } else if (cached.status === params.status && (canPruneOrdinaryRows || cached.pinned)) {
+      const paginatedOut = !cached.pinned && params.rawSessionCount >= params.effectiveLimit;
       ctx.cache.delete(key);
       clearThreadCachedInteractionMeta(ctx, key, {
-        preserveErrorReplay: !cached.pinned && params.rawSessionCount >= params.effectiveLimit,
+        preserveErrorReplay: paginatedOut,
+        preserveManualUnread: paginatedOut && params.status === 'active',
       });
       ctx.threadWriteSeq.set(key, params.myRunnerSyncSeq);
     }
@@ -758,7 +762,10 @@ function pruneRunnerCachedThreads(
         if ((ctx.threadWriteSeq.get(evict.id) ?? 0) > params.myRunnerSyncSeq) continue;
         if (preserveRow(evict.id)) continue;
         ctx.cache.delete(evict.id);
-        clearThreadCachedInteractionMeta(ctx, evict.id, { preserveErrorReplay: true });
+        clearThreadCachedInteractionMeta(ctx, evict.id, {
+          preserveErrorReplay: true,
+          preserveManualUnread: params.status === 'active',
+        });
       }
     }
   }

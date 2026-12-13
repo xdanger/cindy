@@ -246,6 +246,85 @@ export function isMarkUnreadConfirmationCurrent(
   return entriesSinceStart.length === 0;
 }
 
+export const MAX_ACTIVITY_JOURNAL_THREADS = 64;
+export const MAX_ACTIVITY_JOURNAL_ENTRIES_PER_THREAD = 16;
+
+export class BoundedActivityJournal {
+  private seq = 0;
+  private readonly watchers = new Map<string, number>();
+  private readonly entries = new Map<string, ThreadActivityJournalEntry[]>();
+
+  constructor(
+    private readonly maxThreads = MAX_ACTIVITY_JOURNAL_THREADS,
+    private readonly maxEntriesPerThread = MAX_ACTIVITY_JOURNAL_ENTRIES_PER_THREAD,
+  ) {}
+
+  currentSeq(): number {
+    return this.seq;
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  get watchedSize(): number {
+    return this.watchers.size;
+  }
+
+  beginWatch(threadId: string): void {
+    this.watchers.set(threadId, (this.watchers.get(threadId) ?? 0) + 1);
+  }
+
+  endWatch(threadId: string): void {
+    const next = (this.watchers.get(threadId) ?? 0) - 1;
+    if (next <= 0) {
+      this.watchers.delete(threadId);
+      this.entries.delete(threadId);
+    } else {
+      this.watchers.set(threadId, next);
+    }
+  }
+
+  append(
+    threadId: string,
+    entry:
+      | {
+          kind: 'session-activity';
+          classified: ClassifiedActivityPhase;
+          attention: boolean | undefined;
+          completionToken: string | undefined;
+        }
+      | { kind: 'interaction-request' }
+      | { kind: 'error-expired' },
+  ): void {
+    if (!this.watchers.has(threadId)) return;
+    const stamped: ThreadActivityJournalEntry = { ...entry, seq: ++this.seq };
+    const prev = this.entries.get(threadId) ?? [];
+    const next =
+      prev.length >= this.maxEntriesPerThread
+        ? [...prev.slice(-(this.maxEntriesPerThread - 1)), stamped]
+        : [...prev, stamped];
+    this.entries.delete(threadId);
+    this.entries.set(threadId, next);
+    while (this.entries.size > this.maxThreads) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+
+  readSince(threadId: string, sinceSeq: number): ThreadActivityJournalEntry[] {
+    const list = this.entries.get(threadId);
+    if (!list || list.length === 0) return [];
+    return list.filter((entry) => entry.seq > sinceSeq);
+  }
+
+  clear(): void {
+    this.watchers.clear();
+    this.entries.clear();
+  }
+}
+
 export class LiveInteractionIds {
   private readonly byThread = new Map<string, Set<string | null>>();
 

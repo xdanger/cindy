@@ -14,8 +14,8 @@ import {
 } from '../readReceipt';
 import { buildThreadScheduleIndex } from '../schedules';
 import { canMarkThreadRead, canMarkThreadUnread } from '../threadMarkRead';
-import { observeActivityReadReceipt } from '../threadSessionStore';
-import type { RunnerDevice, UnifiedThread } from '../types';
+import { observeActivityReadReceipt, ThreadSessionStore } from '../threadSessionStore';
+import type { RunnerDevice, ThreadInputProjection, UnifiedThread } from '../types';
 
 const apiMocks = vi.hoisted(() => {
   const listeners = new Set<(event: NaraRuntimeEvent) => void>();
@@ -29,6 +29,15 @@ const apiMocks = vi.hoisted(() => {
       ) => Promise<ClearThreadAttentionResult>
     >(),
     markThreadUnread: vi.fn<(threadId: string) => Promise<MarkThreadUnreadResult>>(),
+    sendMessage: vi.fn<
+      (
+        threadId: string,
+        text: string,
+        mode?: string,
+        attachments?: unknown[],
+        opts?: unknown,
+      ) => Promise<{ ok: boolean; inputProjection: ThreadInputProjection | null }>
+    >(),
     subscribeEvents: vi.fn((listener: (event: NaraRuntimeEvent) => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -43,6 +52,7 @@ vi.mock('../api', () => ({
   api: apiMocks,
 }));
 
+import { useActiveThreadCommands } from './useActiveThreadCommands';
 import { usePrimaryReadReceiptsAndBadge } from './useAppNotifications';
 import { useThreadActions, type UseThreadActionsParams } from './useThreadActions';
 
@@ -106,6 +116,7 @@ describe('manual unread hold-while-viewed, completion tokens, and unsupported fa
     apiMocks.listeners.clear();
     apiMocks.clearThreadAttention.mockReset();
     apiMocks.markThreadUnread.mockReset();
+    apiMocks.sendMessage.mockReset();
     Object.defineProperty(document, 'visibilityState', {
       value: 'visible',
       configurable: true,
@@ -149,6 +160,8 @@ describe('manual unread hold-while-viewed, completion tokens, and unsupported fa
     let setViewedIdExternal!: (id: string | null) => void;
     let setRunnersExternal!: (next: RunnerDevice[]) => void;
     let setAuthScopeExternal!: (scope: string) => void;
+    let setOrcaWorkerViewOpenExternal!: (open: boolean) => void;
+    let setChatCoveredExternal!: (covered: boolean) => void;
     let bumpReadReceiptTickExternal!: () => void;
 
     function Harness() {
@@ -158,6 +171,8 @@ describe('manual unread hold-while-viewed, completion tokens, and unsupported fa
         initial.viewedThreadId ?? initial.threads[0]?.id ?? null,
       );
       const [authScopeKey, setAuthScopeKey] = useState(initial.authScopeKey ?? 'scope-1');
+      const [orcaWorkerViewOpen, setOrcaWorkerViewOpen] = useState(false);
+      const [chatCovered, setChatCovered] = useState(false);
       const [readReceiptTick, setReadReceiptTick] = useState(0);
 
       const authScopeKeyRef = useRef(authScopeKey);
@@ -167,7 +182,9 @@ describe('manual unread hold-while-viewed, completion tokens, and unsupported fa
       latestThreads = threads;
       const deepLinkThreadRef = useRef<UnifiedThread | null>(null);
       const leadPaneHiddenByCollabRef = useRef(false);
+      leadPaneHiddenByCollabRef.current = orcaWorkerViewOpen;
       const chatCoveredRef = useRef(false);
+      chatCoveredRef.current = chatCovered;
       const readReceiptGateRef = useRef(primaryGate);
       const workerReadReceiptGateRef = useRef(workerGate);
       const setThreads = (updater: UnifiedThread[] | ((prev: UnifiedThread[]) => UnifiedThread[])) => {
@@ -183,6 +200,8 @@ describe('manual unread hold-while-viewed, completion tokens, and unsupported fa
       setViewedIdExternal = setViewedThreadId;
       setRunnersExternal = setRunners;
       setAuthScopeExternal = setAuthScopeKey;
+      setOrcaWorkerViewOpenExternal = setOrcaWorkerViewOpen;
+      setChatCoveredExternal = setChatCovered;
       bumpReadReceiptTickExternal = () => setReadReceiptTick((n) => n + 1);
 
       const shared = {
@@ -234,8 +253,9 @@ describe('manual unread hold-while-viewed, completion tokens, and unsupported fa
         bootstrapped: true,
         tabLeadership: 'leader',
         authenticated: true,
-        chatCovered: false,
+        chatCovered,
         chatCoveredRef,
+        orcaWorkerViewOpen,
         onStaleReceipt,
       });
 
@@ -297,6 +317,8 @@ describe('manual unread hold-while-viewed, completion tokens, and unsupported fa
       setViewedId: (id: string | null) => act(() => setViewedIdExternal(id)),
       setRunners: (next: RunnerDevice[]) => act(() => setRunnersExternal(next)),
       setAuthScope: (scope: string) => act(() => setAuthScopeExternal(scope)),
+      setOrcaWorkerViewOpen: (open: boolean) => act(() => setOrcaWorkerViewOpenExternal(open)),
+      setChatCovered: (covered: boolean) => act(() => setChatCoveredExternal(covered)),
       bumpTick: () => act(() => bumpReadReceiptTickExternal()),
     };
   }
@@ -809,5 +831,280 @@ describe('manual unread hold-while-viewed, completion tokens, and unsupported fa
     });
     expect(h.getThreads()[0]?.unreadAttention).toBe(false);
     expect(h.getThreads()[0]?.activityCompletionToken).toBeNull();
+  });
+
+  it('resets the primary read-receipt visit when switching to an Orca worker while keeping holds intact across modal overlays', async () => {
+    const leadThread = makeThread({ id: 'dev-1::lead-1', sessionId: 'lead-1', title: 'Lead task' });
+    apiMocks.clearThreadAttention.mockResolvedValue(true);
+    apiMocks.markThreadUnread
+      .mockResolvedValueOnce({ marked: true, completionToken: 'manual:lead-1' })
+      .mockResolvedValueOnce({ marked: true, completionToken: 'manual:lead-2' });
+
+    const h = mountHarness({ threads: [leadThread], viewedThreadId: leadThread.id });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+    });
+    apiMocks.clearThreadAttention.mockClear();
+
+    await act(async () => {
+      await h.getActions().handleMarkThreadUnread(leadThread);
+    });
+    expect(h.primaryGate.isManualUnreadHeld(leadThread.id)).toBe(true);
+
+    h.setChatCovered(true);
+    h.setChatCovered(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 100);
+    });
+    expect(h.primaryGate.isManualUnreadHeld(leadThread.id)).toBe(true);
+    expect(apiMocks.clearThreadAttention).not.toHaveBeenCalled();
+
+    h.setOrcaWorkerViewOpen(true);
+    expect(h.primaryGate.isManualUnreadHeld(leadThread.id)).toBe(false);
+
+    h.setOrcaWorkerViewOpen(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+    });
+    expect(apiMocks.clearThreadAttention).toHaveBeenCalledTimes(1);
+    expect(apiMocks.clearThreadAttention).toHaveBeenLastCalledWith(
+      leadThread.id,
+      expect.any(Function),
+      'manual:lead-1',
+    );
+    apiMocks.clearThreadAttention.mockClear();
+
+    h.setThreads([makeThread({ id: 'dev-1::lead-1', sessionId: 'lead-1', title: 'Lead task' })]);
+    h.setOrcaWorkerViewOpen(true);
+    await act(async () => {
+      await h.getActions().handleMarkThreadUnread(h.getThreads()[0]!);
+    });
+    expect(h.primaryGate.isManualUnreadHeld(leadThread.id)).toBe(false);
+
+    h.setOrcaWorkerViewOpen(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+    });
+    expect(apiMocks.clearThreadAttention).toHaveBeenCalledTimes(1);
+    expect(apiMocks.clearThreadAttention).toHaveBeenLastCalledWith(
+      leadThread.id,
+      expect.any(Function),
+      'manual:lead-2',
+    );
+  });
+
+  it('preserves push-confirmed hold on RPC timeout, releases hold on superseding error, protects newer token while awaiting priorMark, and isolates late reconciliation timers', async () => {
+    const threadA = makeThread({ id: 'dev-1::s1', sessionId: 's1', title: 'Task A' });
+    const threadB = makeThread({
+      id: 'dev-1::s2',
+      sessionId: 's2',
+      title: 'Task B',
+      unreadAttention: true,
+      needsYou: true,
+      waitingOn: 'user',
+      activityCompletionToken: 'tok-b',
+    });
+    apiMocks.clearThreadAttention.mockResolvedValue(true);
+
+    const h = mountHarness({ threads: [threadA, threadB], viewedThreadId: threadA.id });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+    });
+    apiMocks.clearThreadAttention.mockClear();
+
+    let rejectMark!: (err: Error) => void;
+    apiMocks.markThreadUnread.mockImplementationOnce(
+      () =>
+        new Promise<MarkThreadUnreadResult>((_resolve, reject) => {
+          rejectMark = reject;
+        }),
+    );
+    const timedOutMark = h.getActions().handleMarkThreadUnread(threadA);
+    act(() => {
+      apiMocks.emitEvent({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:activity',
+          payload: {
+            sessionId: 's1',
+            phase: 'completed',
+            attention: true,
+            completionToken: 'manual:timeout-ok',
+            completionNotification: 'silent',
+          },
+        },
+      });
+      observeActivityReadReceipt(h.primaryGate, threadA.id, 'completed', true, 'manual:timeout-ok');
+    });
+    await act(async () => {
+      rejectMark(new Error('INVOKE_TIMEOUT'));
+      await timedOutMark;
+    });
+    expect(h.primaryGate.isManualUnreadHeld(threadA.id)).toBe(true);
+    expect(h.getActions().toastNotice).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 100);
+    });
+    expect(apiMocks.clearThreadAttention).not.toHaveBeenCalled();
+
+    expect(
+      observeActivityReadReceipt(h.primaryGate, threadA.id, 'error', true, undefined),
+    ).toBe(true);
+    expect(h.primaryGate.isManualUnreadHeld(threadA.id)).toBe(false);
+    h.bumpTick();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+    });
+    expect(apiMocks.clearThreadAttention).toHaveBeenCalledTimes(1);
+    apiMocks.clearThreadAttention.mockClear();
+
+    let resolvePriorMark!: (res: MarkThreadUnreadResult) => void;
+    apiMocks.markThreadUnread.mockImplementationOnce(
+      () =>
+        new Promise<MarkThreadUnreadResult>((resolve) => {
+          resolvePriorMark = resolve;
+        }),
+    );
+    const priorMark = h.getActions().handleMarkThreadUnread(threadA);
+    const clearAfterPrior = h.getActions().handleMarkThreadRead(threadA);
+    h.setThreads((prev) =>
+      prev.map((t) =>
+        t.id === threadA.id
+          ? { ...t, unreadAttention: true, needsYou: true, activityCompletionToken: 'turn:newer' }
+          : t,
+      ),
+    );
+    await act(async () => {
+      resolvePriorMark({ marked: true, completionToken: 'manual:old-mark' });
+      await Promise.all([priorMark, clearAfterPrior]);
+    });
+    expect(apiMocks.clearThreadAttention).not.toHaveBeenCalled();
+    expect(h.getThreads()[0]?.activityCompletionToken).toBe('turn:newer');
+
+    let resolveSlowA!: (res: ClearThreadAttentionResult) => void;
+    apiMocks.clearThreadAttention
+      .mockImplementationOnce(
+        () =>
+          new Promise<ClearThreadAttentionResult>((resolve) => {
+            resolveSlowA = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(true);
+    h.setViewedId(null);
+    h.setViewedId(threadA.id);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+    });
+    expect(apiMocks.clearThreadAttention).toHaveBeenCalledTimes(1);
+
+    h.setViewedId(threadB.id);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+    });
+    expect(apiMocks.clearThreadAttention).toHaveBeenCalledTimes(2);
+    expect(h.onStaleReceipt).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveSlowA(true);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(UNCONFIRMED_CLEAR_RECONCILE_MS + 50);
+    });
+    expect(h.onStaleReceipt).toHaveBeenCalledWith('dev-1');
+  });
+
+  it('releases the primary manual-unread hold on send even when an identical input projection sequence was already applied', async () => {
+    const threadA = makeThread({
+      id: 'dev-1::s1',
+      sessionId: 's1',
+      unreadAttention: true,
+      needsYou: true,
+      activityCompletionToken: 'manual:send-dup',
+    });
+    const store = new ThreadSessionStore();
+    store.setTargetThreadIdSilently(threadA.id);
+    const dupProjection: ThreadInputProjection = {
+      sessionId: 's1',
+      sequence: 7,
+      inTurn: false,
+      autoContinue: null,
+      queued: [],
+      error: null,
+    };
+    expect(store.applyInputProjection(threadA.id, dupProjection)).toBe(true);
+
+    const gate = new ReadReceiptGate();
+    expect(
+      gate.next({
+        threadId: threadA.id,
+        visible: true,
+        focused: true,
+        contentReady: true,
+        needsAttention: true,
+        completionToken: 'manual:send-dup',
+      }),
+    ).toBe(threadA.id);
+    gate.begin(threadA.id);
+    gate.settle(threadA.id, true);
+    const holdId = gate.holdManualUnread(threadA.id);
+    gate.confirmManualUnread(threadA.id, 'manual:send-dup', holdId!);
+    expect(gate.isManualUnreadHeld(threadA.id)).toBe(true);
+
+    apiMocks.sendMessage.mockResolvedValueOnce({ ok: true, inputProjection: dupProjection });
+    const setReadReceiptTick = vi.fn();
+    let handleSend!: (text: string, mode: 'send' | 'steer' | 'enqueue') => Promise<void>;
+
+    function SendHarness() {
+      const cmds = useActiveThreadCommands({
+        shared: {
+          authScopeKeyRef: { current: 'scope-1' },
+          authSessionGenRef: { current: 1 },
+          statusModeRef: { current: 'active' },
+          threadsRef: { current: [threadA] },
+          activeThreadRef: { current: threadA },
+          setThreads: vi.fn(),
+        } as never,
+        store,
+        session: {
+          loadMessagesForThread: vi.fn(async () => undefined),
+          armAwaitingTurnStart: vi.fn(),
+          clearAwaitingTurnStart: vi.fn(),
+        } as never,
+        sync: {
+          scheduleThreadsSync: vi.fn(),
+        } as never,
+        pendingState: {
+          pendingCreationsRef: { current: {} },
+        } as never,
+        actions: {
+          showToast: vi.fn(),
+          findLatestThread: () => threadA,
+          unarchiveAfterSend: {
+            revisionOf: () => 0,
+            afterSendAccepted: vi.fn(async () => undefined),
+          },
+        } as never,
+        notificationTrackerRef: { current: { markRunning: vi.fn() } } as never,
+        unsentRetryTracker: {
+          recordRetried: vi.fn(),
+          settle: vi.fn(),
+        } as never,
+        readReceiptGateRef: { current: gate },
+        setReadReceiptTick,
+        activeThread: threadA,
+        t: (k) => k,
+      });
+      handleSend = cmds.handleSend;
+      return null;
+    }
+
+    act(() => root.render(<SendHarness />));
+    await act(async () => {
+      await handleSend('queued follow-up', 'enqueue');
+    });
+    expect(gate.isManualUnreadHeld(threadA.id)).toBe(false);
+    expect(setReadReceiptTick).toHaveBeenCalled();
   });
 });

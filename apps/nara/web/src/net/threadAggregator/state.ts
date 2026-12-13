@@ -302,16 +302,54 @@ export function expireStaleErrorAttention(ctx: ThreadAggregatorContext): string[
   return expiredIds;
 }
 
+export const MAX_CONFIRMED_MANUAL_UNREAD_ENTRIES = 256;
+const MAX_LAST_ACTIVITY_PUSH_SEQ_ENTRIES = 512;
+
+export function setConfirmedManualUnread(
+  ctx: ThreadAggregatorContext,
+  key: string,
+  token: string,
+): void {
+  ctx.confirmedManualUnreadByThread.delete(key);
+  ctx.confirmedManualUnreadByThread.set(key, token);
+  while (ctx.confirmedManualUnreadByThread.size > MAX_CONFIRMED_MANUAL_UNREAD_ENTRIES) {
+    const oldest = ctx.confirmedManualUnreadByThread.keys().next().value;
+    if (oldest === undefined) break;
+    ctx.confirmedManualUnreadByThread.delete(oldest);
+  }
+}
+
+export function setLastActivityPushSeq(
+  ctx: ThreadAggregatorContext,
+  key: string,
+  seq: number,
+): void {
+  ctx.lastActivityPushSeqByThread.delete(key);
+  ctx.lastActivityPushSeqByThread.set(key, seq);
+  while (ctx.lastActivityPushSeqByThread.size > MAX_LAST_ACTIVITY_PUSH_SEQ_ENTRIES) {
+    const oldest = ctx.lastActivityPushSeqByThread.keys().next().value;
+    if (oldest === undefined) break;
+    ctx.lastActivityPushSeqByThread.delete(oldest);
+  }
+}
+
 export function clearThreadCachedInteractionMeta(
   ctx: ThreadAggregatorContext,
   key: string,
-  options?: { preserveErrorReplay?: boolean },
+  options?: { preserveErrorReplay?: boolean; preserveManualUnread?: boolean },
 ): void {
   ctx.pendingCountKind.delete(key);
   ctx.failedWorktreeThreads.delete(key);
   ctx.lastKnownInteractionIds.delete(key);
   ctx.lastRunningProgressFingerprint.delete(key);
-  ctx.confirmedManualUnreadByThread.delete(key);
+  const retainedManualUnread = options?.preserveManualUnread
+    ? ctx.confirmedManualUnreadByThread.get(key)
+    : undefined;
+  if (retainedManualUnread !== undefined) {
+    setConfirmedManualUnread(ctx, key, retainedManualUnread);
+  } else {
+    ctx.confirmedManualUnreadByThread.delete(key);
+  }
   ctx.lastActivityPushSeqByThread.delete(key);
   const retainedDeadline = options?.preserveErrorReplay
     ? ctx.errorAttentionDeadlines.get(key)
@@ -355,7 +393,7 @@ export function recordConfirmedManualUnread(
       return;
     }
   }
-  ctx.confirmedManualUnreadByThread.set(threadKey, token);
+  setConfirmedManualUnread(ctx, threadKey, token);
   const cached = ctx.cache.get(threadKey);
   if (
     cached &&

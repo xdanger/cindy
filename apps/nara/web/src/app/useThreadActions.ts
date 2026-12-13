@@ -67,12 +67,12 @@ import {
 } from '../threadContextMenuModel';
 import { makeThreadKey } from '../threadKey';
 import {
+  BoundedActivityJournal,
   canApplyLocalMarkReadClear,
   hasBlockingPendingInteraction,
   isMarkUnreadConfirmationCurrent,
   markReadSupportKey,
   pruneUnsupportedKeysForDevice,
-  type ThreadActivityJournalEntry,
 } from '../threadMarkRead';
 import { resolveThreadWaitingOn } from '../net/threadAggregator/normalize';
 import { parseRowKey, pickThreadAfterRemoval } from '../threadRemovalNavigation';
@@ -527,8 +527,7 @@ export function useThreadActions({
   const unreadActionSeqByThreadRef = useRef<Map<string, number>>(new Map());
   const inflightMarkUnreadByThreadRef = useRef<Map<string, Promise<string | undefined>>>(new Map());
   const inflightClearByThreadRef = useRef<Map<string, Promise<void>>>(new Map());
-  const activityJournalSeqRef = useRef(0);
-  const activityJournalByThreadRef = useRef<Map<string, ThreadActivityJournalEntry[]>>(new Map());
+  const activityJournalRef = useRef<BoundedActivityJournal>(new BoundedActivityJournal());
   const findThreadByIdRef = useRef(findThreadById);
   findThreadByIdRef.current = findThreadById;
 
@@ -538,15 +537,6 @@ export function useThreadActions({
       (shared.deepLinkThreadRef?.current?.id === threadId ? shared.deepLinkThreadRef.current : null) ??
       findThreadByIdRef.current(threadId),
     [shared],
-  );
-
-  const readActivityJournalSince = useCallback(
-    (threadId: string, sinceSeq: number): ThreadActivityJournalEntry[] => {
-      const entries = activityJournalByThreadRef.current.get(threadId);
-      if (!entries || entries.length === 0) return [];
-      return entries.filter((entry) => entry.seq > sinceSeq);
-    },
-    [],
   );
 
   const resetUnsupportedForDevice = useCallback((deviceId: string) => {
@@ -566,7 +556,7 @@ export function useThreadActions({
     unreadActionSeqByThreadRef.current.clear();
     inflightMarkUnreadByThreadRef.current.clear();
     inflightClearByThreadRef.current.clear();
-    activityJournalByThreadRef.current.clear();
+    activityJournalRef.current.clear();
     setMarkReadUnsupportedKeys(new Set());
     setMarkUnreadUnsupportedKeys(new Set());
   }, [authScopeKey]);
@@ -597,25 +587,18 @@ export function useThreadActions({
 
   useEffect(() => {
     if (typeof api.subscribeEvents !== 'function') return;
-    const appendJournal = (threadId: string, entry: ThreadActivityJournalEntry) => {
-      const prev = activityJournalByThreadRef.current.get(threadId) ?? [];
-      const next = prev.length >= 16 ? [...prev.slice(-15), entry] : [...prev, entry];
-      activityJournalByThreadRef.current.set(threadId, next);
-    };
     return api.subscribeEvents((event) => {
       if (event.type === 'remote-push') {
         const push = readRemotePush(event.data);
         if (push?.kind === 'session-activity') {
-          appendJournal(push.threadId, {
-            seq: ++activityJournalSeqRef.current,
+          activityJournalRef.current.append(push.threadId, {
             kind: 'session-activity',
             classified: push.classified,
             attention: push.attention,
             completionToken: push.completionToken,
           });
         } else if (push?.kind === 'interaction-request') {
-          appendJournal(push.threadId, {
-            seq: ++activityJournalSeqRef.current,
+          activityJournalRef.current.append(push.threadId, {
             kind: 'interaction-request',
           });
         }
@@ -629,8 +612,7 @@ export function useThreadActions({
         if (Array.isArray(payload?.threadIds)) {
           for (const threadId of payload.threadIds) {
             if (typeof threadId === 'string' && threadId) {
-              appendJournal(threadId, {
-                seq: ++activityJournalSeqRef.current,
+              activityJournalRef.current.append(threadId, {
                 kind: 'error-expired',
               });
             }
@@ -698,21 +680,51 @@ export function useThreadActions({
       unreadActionSeqByThreadRef.current.set(thread.id, actionSeq);
       const priorMark = inflightMarkUnreadByThreadRef.current.get(thread.id);
       const run = (async () => {
+        let watchingJournal = false;
         try {
+          const initialThread = findLiveThreadById(thread.id);
+          const startUiToken = initialThread?.activityCompletionToken ?? null;
           let expectedCompletionToken =
-            findLiveThreadById(thread.id)?.activityCompletionToken ??
+            initialThread?.activityCompletionToken ??
             thread.activityCompletionToken ??
             undefined;
+          activityJournalRef.current.beginWatch(thread.id);
+          watchingJournal = true;
+          const watchStartSeq = activityJournalRef.current.currentSeq();
+          let rpcStartSeq = watchStartSeq;
           if (priorMark) {
             const confirmedToken = await priorMark.catch(() => undefined);
             if (shared.authScopeKeyRef.current !== scope) return;
             if (unreadActionSeqByThreadRef.current.get(thread.id) !== actionSeq) return;
             const latestThread = findLiveThreadById(thread.id);
+            const entriesDuringPrior = activityJournalRef.current.readSince(
+              thread.id,
+              watchStartSeq,
+            );
+            const latestToken = latestThread?.activityCompletionToken ?? null;
+            const hasConflictingToken =
+              latestToken !== null &&
+              latestToken !== startUiToken &&
+              latestToken !== (confirmedToken ?? null);
+            const priorStillCurrent = isMarkUnreadConfirmationCurrent(
+              entriesDuringPrior,
+              latestThread
+                ? {
+                    ...latestThread,
+                    activityCompletionToken:
+                      latestToken === startUiToken ? null : latestThread.activityCompletionToken,
+                  }
+                : null,
+              confirmedToken,
+            );
+            if (hasConflictingToken || !priorStillCurrent) {
+              scheduleThreadsSync('mark-read', true, [thread.executorId]);
+              return;
+            }
             expectedCompletionToken =
               confirmedToken ?? latestThread?.activityCompletionToken ?? expectedCompletionToken;
+            rpcStartSeq = activityJournalRef.current.currentSeq();
           }
-          const startUiToken = findLiveThreadById(thread.id)?.activityCompletionToken ?? null;
-          const rpcStartSeq = activityJournalSeqRef.current;
           const cleared = await api.clearThreadAttention(
             thread.id,
             undefined,
@@ -731,7 +743,7 @@ export function useThreadActions({
             return;
           }
           if (unreadActionSeqByThreadRef.current.get(thread.id) === actionSeq) {
-            const entriesSinceStart = readActivityJournalSince(thread.id, rpcStartSeq);
+            const entriesSinceStart = activityJournalRef.current.readSince(thread.id, rpcStartSeq);
             const liveThread = findLiveThreadById(thread.id);
             const expectedToken = expectedCompletionToken ?? null;
             if (
@@ -771,6 +783,10 @@ export function useThreadActions({
           if (shared.authScopeKeyRef.current === scope) {
             showToast(t('threadMenu.toast.markReadFailed'), 'error');
           }
+        } finally {
+          if (watchingJournal && shared.authScopeKeyRef.current === scope) {
+            activityJournalRef.current.endWatch(thread.id);
+          }
         }
       })();
       inflightClearByThreadRef.current.set(thread.id, run);
@@ -785,7 +801,6 @@ export function useThreadActions({
       findLiveThreadById,
       notifications,
       patchThreadInUiState,
-      readActivityJournalSince,
       runners,
       scheduleThreadsSync,
       shared.authScopeKeyRef,
@@ -832,6 +847,8 @@ export function useThreadActions({
         }
       };
       const run = (async (): Promise<string | undefined> => {
+        let watchingJournal = false;
+        let rpcStartSeq = activityJournalRef.current.currentSeq();
         try {
           if (priorClear) {
             await priorClear.catch(() => undefined);
@@ -843,7 +860,9 @@ export function useThreadActions({
               return undefined;
             }
           }
-          const rpcStartSeq = activityJournalSeqRef.current;
+          activityJournalRef.current.beginWatch(thread.id);
+          watchingJournal = true;
+          rpcStartSeq = activityJournalRef.current.currentSeq();
           const result = await api.markThreadUnread(thread.id);
           if (shared.authScopeKeyRef.current !== scope) return undefined;
           if (!result.marked) {
@@ -864,7 +883,7 @@ export function useThreadActions({
             releaseHolds();
             return confirmedToken;
           }
-          const entriesSinceStart = readActivityJournalSince(thread.id, rpcStartSeq);
+          const entriesSinceStart = activityJournalRef.current.readSince(thread.id, rpcStartSeq);
           const liveThread = findLiveThreadById(thread.id);
           if (!isMarkUnreadConfirmationCurrent(entriesSinceStart, liveThread, confirmedToken)) {
             releaseHolds(true);
@@ -903,11 +922,27 @@ export function useThreadActions({
           scheduleThreadsSync('mark-unread', true, [thread.executorId]);
           return confirmedToken;
         } catch {
+          const entriesSinceStart = watchingJournal
+            ? activityJournalRef.current.readSince(thread.id, rpcStartSeq)
+            : [];
+          const liveThread = findLiveThreadById(thread.id);
+          const pushConfirmedUnread =
+            entriesSinceStart.length > 0 &&
+            shared.authScopeKeyRef.current === scope &&
+            unreadActionSeqByThreadRef.current.get(thread.id) === actionSeq &&
+            isMarkUnreadConfirmationCurrent(entriesSinceStart, liveThread, undefined);
+          if (pushConfirmedUnread) {
+            return undefined;
+          }
           releaseHolds(true);
           if (shared.authScopeKeyRef.current === scope) {
             showToast(t('threadMenu.toast.markUnreadFailed'), 'error');
           }
           return undefined;
+        } finally {
+          if (watchingJournal && shared.authScopeKeyRef.current === scope) {
+            activityJournalRef.current.endWatch(thread.id);
+          }
         }
       })();
       inflightMarkUnreadByThreadRef.current.set(thread.id, run);
@@ -922,7 +957,6 @@ export function useThreadActions({
       findLiveThreadById,
       notifications,
       patchThreadInUiState,
-      readActivityJournalSince,
       runners,
       scheduleThreadsSync,
       shared.authScopeKeyRef,

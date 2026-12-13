@@ -2,6 +2,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { describe, expect, it } from 'vitest';
 import {
+  BoundedActivityJournal,
   canApplyLocalMarkReadClear,
   canMarkThreadRead,
   canMarkThreadUnread,
@@ -353,5 +354,57 @@ describe('mark-read and mark-unread confirmation currency guards', () => {
         'manual:1',
       ),
     ).toBe(false);
+  });
+});
+
+describe('BoundedActivityJournal', () => {
+  it('ignores unwatched threads, cleans up when ref-counted watches end, and caps concurrent thread storage', () => {
+    const journal = new BoundedActivityJournal(3, 2);
+    for (let i = 0; i < 50; i += 1) {
+      journal.append(`unwatched-${i}`, {
+        kind: 'session-activity',
+        classified: 'completed',
+        attention: true,
+        completionToken: `tok-${i}`,
+      });
+    }
+    expect(journal.size).toBe(0);
+    expect(journal.watchedSize).toBe(0);
+
+    journal.beginWatch('t-1');
+    journal.beginWatch('t-1');
+    const seq0 = journal.currentSeq();
+    journal.append('t-1', {
+      kind: 'session-activity',
+      classified: 'completed',
+      attention: false,
+      completionToken: undefined,
+    });
+    journal.append('t-1', { kind: 'interaction-request' });
+    journal.append('t-1', { kind: 'error-expired' });
+    expect(journal.size).toBe(1);
+    expect(journal.readSince('t-1', seq0)).toHaveLength(2);
+    expect(journal.readSince('t-1', seq0).map((entry) => entry.kind)).toEqual([
+      'interaction-request',
+      'error-expired',
+    ]);
+
+    journal.endWatch('t-1');
+    expect(journal.size).toBe(1);
+    expect(journal.watchedSize).toBe(1);
+    journal.endWatch('t-1');
+    expect(journal.size).toBe(0);
+    expect(journal.watchedSize).toBe(0);
+
+    for (const id of ['a', 'b', 'c', 'd']) {
+      journal.beginWatch(id);
+      journal.append(id, { kind: 'error-expired' });
+    }
+    expect(journal.size).toBe(3);
+    expect(journal.readSince('a', 0)).toEqual([]);
+    expect(journal.readSince('d', 0)).toHaveLength(1);
+    journal.clear();
+    expect(journal.size).toBe(0);
+    expect(journal.watchedSize).toBe(0);
   });
 });

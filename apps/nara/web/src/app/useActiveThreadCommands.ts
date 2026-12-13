@@ -314,18 +314,23 @@ export function useActiveThreadCommands({
       const accepted = res.inputProjection
         ? store.applyInputProjection(targetId, res.inputProjection)
         : store.getTargetThreadId() === targetId;
+      const effectiveProjection =
+        res.inputProjection ??
+        (store.getTargetThreadId() === targetId ? store.getSnapshot().inputProjection : null);
+      const rejectedOrPaused = Boolean(
+        effectiveProjection &&
+          (isQueueEffectivelyPaused(effectiveProjection) || effectiveProjection.error),
+      );
+      if (store.getTargetThreadId() === targetId && !rejectedOrPaused) {
+        if (readReceiptGateRef?.current.releaseManualUnreadHold(targetId, { oweIfAttention: true })) {
+          setReadReceiptTick?.((n) => n + 1);
+        }
+      }
       if (accepted) {
-        const rejectedOrPaused = Boolean(
-          res.inputProjection &&
-            (isQueueEffectivelyPaused(res.inputProjection) || res.inputProjection.error),
-        );
         if (rejectedOrPaused) {
           clearAwaitingTurnStart();
         } else {
           notificationTrackerRef.current.markRunning(targetId);
-          if (readReceiptGateRef?.current.releaseManualUnreadHold(targetId, { oweIfAttention: true })) {
-            setReadReceiptTick?.((n) => n + 1);
-          }
           if (!wasInTurn && !store.getSnapshot().inTurn && !liveEventArrivedDuringSend) {
             armAwaitingTurnStart(targetId);
           }

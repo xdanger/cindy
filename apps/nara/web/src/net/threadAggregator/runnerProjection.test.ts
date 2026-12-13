@@ -6,8 +6,12 @@ import { applyRemotePush } from './remotePush';
 import { indexActiveSessions, reconcileRunnerThreads } from './runnerProjection';
 import {
   clearConfirmedManualUnread,
+  clearRunnerCachedInteractionMeta,
+  clearThreadAggregatorContext,
   createThreadAggregatorContext,
+  MAX_CONFIRMED_MANUAL_UNREAD_ENTRIES,
   recordConfirmedManualUnread,
+  setConfirmedManualUnread,
 } from './state';
 import type { ThreadControllerPort } from './types';
 
@@ -334,5 +338,85 @@ describe('reconcileRunnerThreads', () => {
     ]);
     expect(ctx.cache.get('dev-a::old-1')?.unreadAttention).toBeUndefined();
     expect(ctx.cache.get('dev-a::old-1')?.needsYou).toBe(false);
+  });
+
+  it('retains confirmed manual unread across pagination eviction with LRU bound, while clearing on deletion, runner removal, and reset', () => {
+    const ctx = createThreadAggregatorContext(controller, () => 20_000);
+    const syncRows = (
+      seq: number,
+      rows: Array<{ id: string; title: string; updatedAt: number }>,
+      effectiveLimit: number,
+      opts?: { hasWiderConcurrentRead?: boolean },
+    ) => {
+      reconcileRunnerThreads(ctx, {
+        runner,
+        status: 'active',
+        syncKey: 'dev-a::active',
+        sessionRows: rows.map((r) => ({ ...r, createdAt: 1_000 })),
+        rawSessionCount: rows.length,
+        activeBySession: new Map(),
+        activeFetchOk: true,
+        parsedAliases: parseHostProjectAliases({ platform: 'darwin', aliases: [] }),
+        persistentDirs: [],
+        botIdBySession: new Map(),
+        fetchedBuddyRows: false,
+        myRunnerSyncSeq: seq,
+        effectiveLimit,
+        hasWiderConcurrentRead: opts?.hasWiderConcurrentRead ?? false,
+        patchSeqBeforeFetch: 0,
+        activitySeqBeforeFetch: ctx.activityPushSeq,
+        hadPriorInFlightSync: false,
+        reconcileNow: 20_000 + seq * 1_000,
+        isSoleRunnerSync: true,
+      });
+    };
+
+    const rowNew1 = { id: 'new-1', title: 'Newest 1', updatedAt: 6_000 };
+    const rowNew2 = { id: 'new-2', title: 'Newest 2', updatedAt: 5_000 };
+    const rowNew3 = { id: 'new-3', title: 'Newest 3', updatedAt: 4_000 };
+    const rowNew4 = { id: 'new-4', title: 'Newest 4', updatedAt: 7_000 };
+    const rowOld = { id: 'old-page', title: 'Older page item', updatedAt: 2_000 };
+
+    syncRows(1, [rowNew1, rowNew2, rowOld], 3);
+    recordConfirmedManualUnread(ctx, 'dev-a::old-page', 'manual:paged-1', ctx.activityPushSeq);
+    expect(ctx.cache.get('dev-a::old-page')?.activityCompletionToken).toBe('manual:paged-1');
+
+    syncRows(2, [rowNew1, rowNew2, rowNew3], 3);
+    expect(ctx.cache.has('dev-a::old-page')).toBe(false);
+    expect(ctx.confirmedManualUnreadByThread.get('dev-a::old-page')).toBe('manual:paged-1');
+
+    syncRows(3, [rowNew1, rowNew2, rowNew3, rowOld], 4);
+    expect(ctx.cache.get('dev-a::old-page')).toMatchObject({
+      unreadAttention: true,
+      needsYou: true,
+      waitingOn: 'user',
+      activityCompletionToken: 'manual:paged-1',
+    });
+
+    syncRows(4, [rowNew4, rowNew1], 2, { hasWiderConcurrentRead: true });
+    expect(ctx.cache.has('dev-a::old-page')).toBe(false);
+    expect(ctx.confirmedManualUnreadByThread.get('dev-a::old-page')).toBe('manual:paged-1');
+
+    syncRows(5, [rowNew4, rowNew1, rowNew2, rowNew3, rowOld], 5);
+    expect(ctx.cache.get('dev-a::old-page')?.activityCompletionToken).toBe('manual:paged-1');
+
+    syncRows(6, [rowNew4], 5);
+    expect(ctx.cache.has('dev-a::old-page')).toBe(false);
+    expect(ctx.confirmedManualUnreadByThread.has('dev-a::old-page')).toBe(false);
+
+    for (let i = 0; i < MAX_CONFIRMED_MANUAL_UNREAD_ENTRIES + 4; i += 1) {
+      setConfirmedManualUnread(ctx, `dev-a::cap-${i}`, `manual:cap-${i}`);
+    }
+    expect(ctx.confirmedManualUnreadByThread.size).toBe(MAX_CONFIRMED_MANUAL_UNREAD_ENTRIES);
+    expect(ctx.confirmedManualUnreadByThread.has('dev-a::cap-0')).toBe(false);
+    expect(ctx.confirmedManualUnreadByThread.has('dev-a::cap-3')).toBe(false);
+    expect(ctx.confirmedManualUnreadByThread.has('dev-a::cap-4')).toBe(true);
+
+    clearRunnerCachedInteractionMeta(ctx, 'dev-a');
+    expect(ctx.confirmedManualUnreadByThread.size).toBe(0);
+
+    setConfirmedManualUnread(ctx, 'dev-b::keep', 'manual:keep');
+    clearThreadAggregatorContext(ctx);
+    expect(ctx.confirmedManualUnreadByThread.size).toBe(0);
   });
 });

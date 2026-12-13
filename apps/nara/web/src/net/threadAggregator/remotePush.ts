@@ -31,7 +31,9 @@ import {
   deleteErrorAttentionDeadline,
   invalidateRunnerMeta,
   resolveMonotonicErrorAttentionDeadline,
+  setConfirmedManualUnread,
   setErrorAttentionDeadline,
+  setLastActivityPushSeq,
 } from './state';
 import type {
   InFlightThreadActivity,
@@ -265,7 +267,7 @@ function applySessionActivityPush(
   const nextPending = needsInteraction ? Math.max(1, currentPending, liveCount) : liveCount;
   const nextNeedsYou = needsInteraction ? true : liveCount > 0;
   const seq = ++ctx.activityPushSeq;
-  ctx.lastActivityPushSeqByThread.set(key, seq);
+  setLastActivityPushSeq(ctx, key, seq);
   if (
     push.classified === 'completed' &&
     push.attention === true &&
@@ -273,7 +275,7 @@ function applySessionActivityPush(
     typeof push.completionToken === 'string' &&
     push.completionToken.startsWith('manual:')
   ) {
-    ctx.confirmedManualUnreadByThread.set(key, push.completionToken);
+    setConfirmedManualUnread(ctx, key, push.completionToken);
   } else if (
     push.attention === false ||
     running ||
@@ -461,7 +463,7 @@ function applyInteractionRequestPush(
     (ctx.lastKnownInteractionIds.get(key)?.has(reqId) ?? false);
   const isNewRequest = reqId ? addTrackedInteraction(ctx.liveInteractions, key, reqId) : true;
   ctx.confirmedManualUnreadByThread.delete(key);
-  ctx.lastActivityPushSeqByThread.set(key, ++ctx.activityPushSeq);
+  setLastActivityPushSeq(ctx, key, ++ctx.activityPushSeq);
   if (reqId) {
     addTrackedInteraction(ctx.lastKnownInteractionIds, key, reqId);
     ctx.recentDismissedInteractions.delete(interactionDismissKey(key, reqId));

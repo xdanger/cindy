@@ -1121,6 +1121,7 @@ export function App() {
     authenticated: Boolean(auth?.authenticated),
     chatCovered,
     chatCoveredRef,
+    orcaWorkerViewOpen: orca.orcaWorkerViewOpen,
     readyPluginPageThreadId,
     readyPluginPageThreadIdRef,
     onStaleReceipt: (executorId) =>

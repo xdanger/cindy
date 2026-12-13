@@ -366,6 +366,7 @@ export interface UsePrimaryReadReceiptsAndBadgeParams {
   authenticated: boolean;
   chatCovered: boolean;
   chatCoveredRef: MutableRefObject<boolean>;
+  orcaWorkerViewOpen?: boolean;
   readyPluginPageThreadId?: string | null;
   readyPluginPageThreadIdRef?: MutableRefObject<string | null>;
   onStaleReceipt?: (executorId: string) => void;
@@ -382,6 +383,7 @@ export function usePrimaryReadReceiptsAndBadge({
   authenticated,
   chatCovered,
   chatCoveredRef,
+  orcaWorkerViewOpen = false,
   readyPluginPageThreadId = null,
   readyPluginPageThreadIdRef,
   onStaleReceipt,
@@ -431,6 +433,8 @@ export function usePrimaryReadReceiptsAndBadge({
 
   const onStaleReceiptRef = useRef(onStaleReceipt);
   onStaleReceiptRef.current = onStaleReceipt;
+  const orcaWorkerViewOpenRef = useRef(orcaWorkerViewOpen);
+  orcaWorkerViewOpenRef.current = orcaWorkerViewOpen;
   const unconfirmedClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconciledUnconfirmedKeyRef = useRef<string | null>(null);
   useEffect(
@@ -442,7 +446,7 @@ export function usePrimaryReadReceiptsAndBadge({
     },
     [],
   );
-  const renderedViewedId = getRouteChatThreadId();
+  const renderedViewedId = orcaWorkerViewOpen ? null : getRouteChatThreadId();
   const renderedViewedThread = renderedViewedId
     ? (threadsRef.current.find((t) => t.id === renderedViewedId) ??
       (deepLinkThreadRef?.current?.id === renderedViewedId ? deepLinkThreadRef.current : undefined))
@@ -461,7 +465,7 @@ export function usePrimaryReadReceiptsAndBadge({
 
   useEffect(() => {
     const gate = readReceiptGateRef.current;
-    const viewedId = getRouteChatThreadId();
+    const viewedId = orcaWorkerViewOpen ? null : getRouteChatThreadId();
     const viewedThread = viewedId
       ? (threadsRef.current.find((t) => t.id === viewedId) ??
         (deepLinkThreadRef?.current?.id === viewedId ? deepLinkThreadRef.current : undefined))
@@ -549,8 +553,12 @@ export function usePrimaryReadReceiptsAndBadge({
       const expectedCompletionToken = latestViewedThread?.activityCompletionToken ?? undefined;
       api.clearThreadAttention(threadId, stillReading, expectedCompletionToken).then(
         (result) => {
+          const stillActiveVisit =
+            gate.isCurrent(threadId) &&
+            !orcaWorkerViewOpenRef.current &&
+            getRouteChatThreadId() === threadId;
           if (result === 'stale-token') {
-            if (unconfirmedClearTimerRef.current !== null) {
+            if (stillActiveVisit && unconfirmedClearTimerRef.current !== null) {
               clearTimeout(unconfirmedClearTimerRef.current);
               unconfirmedClearTimerRef.current = null;
             }
@@ -564,14 +572,14 @@ export function usePrimaryReadReceiptsAndBadge({
               setReadReceiptTick((n) => n + 1);
               return;
             }
-            if (refreshedThread?.executorId) {
+            if (stillActiveVisit && refreshedThread?.executorId) {
               onStaleReceiptRef.current?.(refreshedThread.executorId);
             }
             settle(false);
             return;
           }
           settle(true);
-          if (result === true && expectedCompletionToken) {
+          if (stillActiveVisit && result === true && expectedCompletionToken) {
             const reconcileKey = `${threadId}\0${expectedCompletionToken}`;
             if (reconciledUnconfirmedKeyRef.current !== reconcileKey) {
               if (unconfirmedClearTimerRef.current !== null) {
@@ -580,7 +588,7 @@ export function usePrimaryReadReceiptsAndBadge({
               unconfirmedClearTimerRef.current = setTimeout(() => {
                 unconfirmedClearTimerRef.current = null;
                 if (gate.isManualUnreadHeld(threadId)) return;
-                if (getRouteChatThreadId() !== threadId) return;
+                if (orcaWorkerViewOpenRef.current || getRouteChatThreadId() !== threadId) return;
                 const currentThread =
                   threadsRef.current.find((t) => t.id === threadId) ??
                   (deepLinkThreadRef?.current?.id === threadId
@@ -619,6 +627,7 @@ export function usePrimaryReadReceiptsAndBadge({
     readyPluginPageThreadIdRef,
     chatCovered,
     chatCoveredRef,
+    orcaWorkerViewOpen,
     leadPaneHiddenByCollabRef,
     threadsRef,
     readReceiptGateRef,
