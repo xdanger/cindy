@@ -113,4 +113,89 @@ describe('ReadReceiptGate', () => {
     gate.resetRetries();
     expect(gate.next(view(), now)).toBe(A);
   });
+
+  it('holds manual unread on the current visit across manual pushes and clears on revisit, mark read, or send', () => {
+    const gate = new ReadReceiptGate();
+    expect(gate.next(view())).toBe(A);
+    gate.begin(A);
+    expect(gate.settle(A, true)).toBeNull();
+
+    const holdId = gate.holdManualUnread(A);
+    expect(holdId).not.toBeNull();
+    expect(gate.isManualUnreadHeld(A)).toBe(true);
+    expect(gate.next(view())).toBeNull();
+
+    expect(gate.observeAttention(A, false)).toBe(false);
+    expect(gate.isManualUnreadHeld(A)).toBe(true);
+
+    expect(gate.observeAttention(A, true)).toBe(false);
+    expect(gate.observeResult(A, 'manual:tok-1')).toBe(false);
+    expect(gate.confirmManualUnread(A, 'manual:tok-1', holdId!)).toBe(true);
+    expect(gate.isManualUnreadHeld(A)).toBe(true);
+    expect(gate.next(view())).toBeNull();
+
+    gate.resetRetries();
+    expect(gate.next(view())).toBeNull();
+
+    expect(gate.next(view({ threadId: B }))).toBe(B);
+    expect(gate.isManualUnreadHeld(A)).toBe(false);
+    expect(gate.next(view({ threadId: A, needsAttention: true }))).toBe(A);
+
+    gate.begin(A);
+    gate.settle(A, true);
+    const secondHold = gate.holdManualUnread(A);
+    gate.confirmManualUnread(A, 'manual:tok-2', secondHold!);
+    expect(gate.releaseManualUnreadHold(A, { oweIfAttention: true })).toBe(true);
+    expect(gate.isManualUnreadHeld(A)).toBe(false);
+    expect(gate.next(view())).toBe(A);
+  });
+
+  it('cancels an in-flight read receipt when marked unread and releases hold on newer completion or cross-device clear', () => {
+    const gate = new ReadReceiptGate();
+    expect(gate.next(view({ needsAttention: true }))).toBe(A);
+    gate.begin(A);
+    expect(gate.isCurrent(A)).toBe(true);
+
+    const holdId = gate.holdManualUnread(A);
+    expect(gate.isCurrent(A)).toBe(false);
+    expect(gate.settle(A, false)).toBeNull();
+    expect(gate.next(view())).toBeNull();
+
+    gate.confirmManualUnread(A, 'manual:tok-3', holdId!);
+    expect(gate.observeResult(A, 'epoch:next-turn')).toBe(true);
+    expect(gate.isManualUnreadHeld(A)).toBe(false);
+    expect(gate.next(view())).toBe(A);
+
+    gate.begin(A);
+    gate.settle(A, true);
+    const holdA = gate.holdManualUnread(A);
+    const holdB = gate.holdManualUnread(A);
+    expect(gate.releaseManualUnreadHold(A, { holdId: holdA! })).toBe(false);
+    expect(gate.isManualUnreadHeld(A)).toBe(true);
+    gate.confirmManualUnread(A, 'manual:tok-4', holdB!);
+    expect(gate.observeAttention(A, false)).toBe(false);
+    expect(gate.isManualUnreadHeld(A)).toBe(false);
+  });
+
+  it('re-owes a receipt when a non-null completion token clears to null while attention remains active without a manual hold', () => {
+    const gate = new ReadReceiptGate();
+    expect(gate.next(view({ needsAttention: true, completionToken: 'manual:tok-1' }))).toBe(A);
+    gate.begin(A);
+    gate.settle(A, true);
+    expect(gate.next(view({ needsAttention: true, completionToken: 'manual:tok-1' }))).toBeNull();
+
+    expect(gate.next(view({ needsAttention: true, completionToken: null }))).toBe(A);
+    gate.begin(A);
+    gate.settle(A, true);
+    expect(gate.next(view({ needsAttention: true, completionToken: null }))).toBeNull();
+
+    expect(gate.next(view({ needsAttention: true, completionToken: 'manual:tok-2' }))).toBe(A);
+    gate.begin(A);
+    gate.settle(A, true);
+    expect(gate.next(view({ needsAttention: false, completionToken: null }))).toBeNull();
+
+    const holdId = gate.holdManualUnread(A);
+    gate.confirmManualUnread(A, 'manual:tok-3', holdId!);
+    expect(gate.next(view({ needsAttention: true, completionToken: null }))).toBeNull();
+  });
 });

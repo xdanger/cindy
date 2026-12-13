@@ -180,10 +180,23 @@ export function filterWorkFoldRowForGhostCards(
   }
   if (!changed) return row;
   if (nextChildren.length === 0) return null;
+  const nextOpenTail = Math.min(nextChildren.length, survivingTail);
+  const nextFoldedCount = nextChildren.length - nextOpenTail;
+  const nextHasRunningTools =
+    Boolean(row.hasRunningTools) &&
+    nextChildren
+      .slice(0, nextFoldedCount)
+      .some(
+        (child) =>
+          child.item.kind === 'activity' &&
+          (child.item.hasRunningTools ||
+            child.item.steps.some((step) => step.running === true && step.category !== 'thinking')),
+      );
   return {
     ...row,
     children: nextChildren,
-    openTail: Math.min(nextChildren.length, survivingTail),
+    openTail: nextOpenTail,
+    ...(nextHasRunningTools ? { hasRunningTools: true } : { hasRunningTools: undefined }),
   };
 }
 

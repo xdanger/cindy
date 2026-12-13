@@ -10,6 +10,47 @@ import type { RawMessage } from '../types';
 import { parseContent, readNonNegativeInt, readString } from './contentParsing';
 import type { ParsedTurnCostPush, TranscriptTurnUsage } from './types';
 
+export type VideoSettlementDisplay =
+  | {
+      model: string;
+      currency: 'CNY' | 'USD';
+      state: 'pending';
+    }
+  | {
+      model: string;
+      currency: 'CNY' | 'USD';
+      state: 'complete';
+      chargedAmount: string;
+    };
+
+export function normalizeVideoSettlementDisplays(value: unknown): VideoSettlementDisplay[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const result: VideoSettlementDisplay[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const { model, currency, state, chargedAmount } = item as Record<string, unknown>;
+    if (
+      typeof model !== 'string' ||
+      !model ||
+      model.length > 256 ||
+      (currency !== 'USD' && currency !== 'CNY')
+    ) {
+      continue;
+    }
+    if (state === 'pending') {
+      result.push({ model, currency, state });
+    } else if (
+      state === 'complete' &&
+      typeof chargedAmount === 'string' &&
+      chargedAmount.length <= 128 &&
+      /^\d+(?:\.\d+)?$/.test(chargedAmount)
+    ) {
+      result.push({ model, currency, state, chargedAmount });
+    }
+  }
+  return result.length ? result : undefined;
+}
+
 function resolveUsageMoney(rawMoney: unknown, rawCostUsd: unknown, isEstimate: boolean): UsageCostMoney | undefined {
   return (
     normalizeUsageCostMoney(rawMoney) ??
@@ -67,8 +108,9 @@ export function extractTurnUsage(agentMeta: unknown): TranscriptTurnUsage | unde
   const outputTokens = readNonNegativeInt(detailsObj?.outputTokens);
   const cacheReadTokens = readNonNegativeInt(detailsObj?.cacheReadTokens);
   const cacheCreateTokens = readNonNegativeInt(detailsObj?.cacheCreateTokens);
+  const videoSettlements = normalizeVideoSettlementDisplays(detailsObj?.videoSettlements);
 
-  if (!money && (!totalTokens || totalTokens <= 0)) return undefined;
+  if (!money && (!totalTokens || totalTokens <= 0) && !videoSettlements) return undefined;
   return {
     ...(money && money.amount > 0 ? { money } : {}),
     ...(isEstimate ? { isEstimate: true } : {}),
@@ -196,6 +238,18 @@ export function isUserTurnBoundaryMessage(msg: RawMessage): boolean {
   return true;
 }
 
+export function extractFallbackVideoSettlementUsage(
+  segments: readonly TranscriptTurnUsage[],
+): TranscriptTurnUsage | undefined {
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const valid = normalizeVideoSettlementDisplays(segments[i]?.rawDetails?.videoSettlements);
+    if (valid) {
+      return { rawDetails: { videoSettlements: valid } };
+    }
+  }
+  return undefined;
+}
+
 export function aggregateRoundTurnUsage(
   segments: readonly TranscriptTurnUsage[],
   latest: TranscriptTurnUsage,
@@ -235,6 +289,17 @@ export function aggregateRoundTurnUsage(
     }
   }
 
+  const latestVideoSettlements = normalizeVideoSettlementDisplays(latest.rawDetails?.videoSettlements);
+  const fallbackVideoSettlements = latestVideoSettlements
+    ? undefined
+    : [...segments]
+        .reverse()
+        .map((seg) => normalizeVideoSettlementDisplays(seg.rawDetails?.videoSettlements))
+        .find((entry) => entry !== undefined);
+  const mergedRawDetails = fallbackVideoSettlements
+    ? { ...(latest.rawDetails ?? {}), videoSettlements: fallbackVideoSettlements }
+    : latest.rawDetails;
+
   return {
     ...latest,
     aggregated: true,
@@ -243,5 +308,6 @@ export function aggregateRoundTurnUsage(
     ...(hasOutput ? { outputTokens } : {}),
     ...(hasCacheRead ? { cacheReadTokens } : {}),
     ...(hasCacheCreate ? { cacheCreateTokens } : {}),
+    ...(mergedRawDetails ? { rawDetails: mergedRawDetails } : {}),
   };
 }

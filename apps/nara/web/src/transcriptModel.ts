@@ -39,6 +39,8 @@ export {
   applyTurnCostPatchToMessages,
   buildModelMismatchAgentMetaPatch,
   buildTurnCostAgentMetaPatch,
+  normalizeVideoSettlementDisplays,
+  type VideoSettlementDisplay,
 } from './transcript/turnUsage';
 export {
   MAX_LIVE_ACTIVITY_STEPS,

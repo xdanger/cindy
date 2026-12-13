@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
 import type { NaraSerializedAttachment } from '../../attachments';
+import type { BackgroundToolWaitStatus } from '../../backgroundToolWait';
 import type { StashedComposerDraft } from '../../composerState';
 import type { HistoryWorkReference } from '../../historyView';
 import type { MessageKey } from '../../i18n';
@@ -49,6 +50,7 @@ export interface ThreadViewProps {
   pendingCreation?: PendingThreadCreation | null;
   inTurn: boolean;
   modelRetry?: ModelRetryProgress | null;
+  backgroundToolWait?: BackgroundToolWaitStatus | null;
   liveGeneration?: LiveGeneration | null;
   telemetrySource?: ThreadLiveTelemetrySource | null;
   sessionUsage?: ThreadSessionUsageSnapshot | null;

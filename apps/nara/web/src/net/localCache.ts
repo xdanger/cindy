@@ -1,5 +1,6 @@
 import { SingleFlight } from '../asyncPrimitives';
 import { openBroadcastChannel } from '../browserUtils';
+import { HISTORY_WORK_ROLE } from '../historyView';
 import { parseMessageTimestamp, unwrapMessages } from '../messageOrder';
 import { hasOwn, isRecord, ownGet } from '../record';
 import {
@@ -380,6 +381,57 @@ export const resolveAuthCacheScope = (
   auth: Pick<AuthState, 'authenticated' | 'region' | 'user'> | null | undefined,
 ): string | null => (auth?.authenticated ? makeCacheScope(auth.region, auth.user?.id) : null);
 
+function sanitizeHistoryWorkSummaryForOfflineCache(summary: unknown): unknown {
+  if (!isRecord(summary)) return summary;
+  const nextPreview = isRecord(summary.preview)
+    ? sanitizeHistoryWorkSummaryForOfflineCache(summary.preview)
+    : summary.preview;
+  const hasStreaming = summary.isStreaming === true;
+  const hasRunning = 'hasRunningTools' in summary;
+  const previewChanged = nextPreview !== summary.preview;
+  if (!hasStreaming && !hasRunning && !previewChanged) return summary;
+  const next: Record<string, unknown> = { ...summary };
+  if (hasStreaming) next.isStreaming = false;
+  if (hasRunning) delete next.hasRunningTools;
+  if (previewChanged) next.preview = nextPreview;
+  return next;
+}
+
+function sanitizeMessageForOfflineCache(msg: RawMessage): RawMessage {
+  if (msg.role !== HISTORY_WORK_ROLE || !isRecord(msg.content) || msg.content.kind !== 'history_work') {
+    return msg;
+  }
+  const nextSummary = sanitizeHistoryWorkSummaryForOfflineCache(msg.content.summary);
+  if (nextSummary === msg.content.summary) return msg;
+  return {
+    ...msg,
+    content: {
+      ...msg.content,
+      summary: nextSummary,
+    },
+  };
+}
+
+function sanitizeMessagesForOfflineCache(messages: readonly RawMessage[]): RawMessage[] {
+  let changed = false;
+  const next = messages.map((msg) => {
+    const sanitized = sanitizeMessageForOfflineCache(msg);
+    if (sanitized !== msg) changed = true;
+    return sanitized;
+  });
+  return changed ? next : (messages as RawMessage[]);
+}
+
+function sanitizeThreadMessagesForOfflineCache(
+  data: ThreadMessagesResponse,
+  maxMessages: number,
+): ThreadMessagesResponse {
+  const bounded = boundThreadMessagesResponse(data, maxMessages);
+  const rawMessages = unwrapMessages(bounded.messages);
+  const messages = sanitizeMessagesForOfflineCache(rawMessages);
+  return messages === rawMessages ? bounded : { ...bounded, messages };
+}
+
 export function boundThreadMessagesResponse(
   data: ThreadMessagesResponse,
   maxMessages = DEFAULT_MAX_MESSAGES_PER_THREAD,
@@ -436,7 +488,7 @@ function buildHistoryPageEntry(
   savedAt: number,
 ): CachedThreadHistoryPageEntry {
   const scopeThread = scopedKey(scope, threadKey);
-  const messages = unwrapMessages(page.messages);
+  const messages = sanitizeMessagesForOfflineCache(unwrapMessages(page.messages));
   let newestTs = -Number.MAX_SAFE_INTEGER;
   const scopedMsgIds = new Set<string>();
   for (const msg of messages) {
@@ -812,7 +864,7 @@ export class NaraLocalCache {
     if (!entry || !isRecord(entry.data)) return null;
     let data: ThreadMessagesResponse;
     try {
-      data = boundThreadMessagesResponse(entry.data, this.maxMessagesPerThread);
+      data = sanitizeThreadMessagesForOfflineCache(entry.data, this.maxMessagesPerThread);
     } catch {
       return null;
     }
@@ -841,7 +893,7 @@ export class NaraLocalCache {
       {
         scope,
         threadKey,
-        data: boundThreadMessagesResponse(data, this.maxMessagesPerThread),
+        data: sanitizeThreadMessagesForOfflineCache(data, this.maxMessagesPerThread),
         savedAt: now,
         lastAccessedAt: now,
         token: this.captureEpoch(scope),
@@ -898,7 +950,7 @@ export class NaraLocalCache {
           if (!entry || entry.scope !== scope || entry.scopeThread !== scopeThread || entry.clearedAt !== clearedAt) {
             return done(null);
           }
-          const msgs = unwrapMessages(entry.messages);
+          const msgs = sanitizeMessagesForOfflineCache(unwrapMessages(entry.messages));
           const idx = msgs.findIndex((msg) => msg.id === beforeId);
           if (idx < 0) return done(null);
           if (idx === 0) return done(entry.reachedStart ? { messages: [], hasMoreOlder: false } : null);
@@ -915,7 +967,7 @@ export class NaraLocalCache {
             else done(null);
             return;
           }
-          consume(unwrapMessages(entry.messages), entry.reachedStart, false);
+          consume(sanitizeMessagesForOfflineCache(unwrapMessages(entry.messages)), entry.reachedStart, false);
         }, () => (matchedAny ? finish(false) : done(null)));
       };
 
@@ -1065,7 +1117,9 @@ export class NaraLocalCache {
         key,
         scope,
         threadKey,
-        data: alreadyBounded ? data : boundThreadMessagesResponse(data, this.maxMessagesPerThread),
+        data: alreadyBounded
+          ? data
+          : sanitizeThreadMessagesForOfflineCache(data, this.maxMessagesPerThread),
         savedAt: now,
         lastAccessedAt: now,
       } satisfies CachedThreadMessagesEntry);

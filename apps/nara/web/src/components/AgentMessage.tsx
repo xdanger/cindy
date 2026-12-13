@@ -24,6 +24,7 @@ export function AgentMessage({
   clientId,
   sender,
   text,
+  followUpEvent = false,
   mediaContext,
   attachments,
   onOpen,
@@ -33,15 +34,25 @@ export function AgentMessage({
   clientId?: string;
   sender: MessageSender;
   text: string;
+  followUpEvent?: boolean;
   mediaContext?: MarkdownMediaContext;
   attachments?: ReactNode;
-  /** Opens the sender's own thread; absent when there is nowhere to go. */
   onOpen?: () => void;
-  /** The message's action bar. */
   children?: ReactNode;
 }) {
   const { t } = useI18n();
   const display = useMemo(() => messageSenderDisplay(sender, text), [sender, text]);
+  const splitAt = followUpEvent ? display.text.indexOf('\n\n') : -1;
+  const followUpSummary = followUpEvent
+    ? splitAt < 0
+      ? display.text
+      : display.text.slice(0, splitAt)
+    : '';
+  const markdownBody = followUpEvent
+    ? splitAt < 0
+      ? ''
+      : display.text.slice(splitAt + 2)
+    : display.text;
   const [expanded, setExpanded] = useState(false);
   const [overflowing, setOverflowing] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -139,8 +150,15 @@ export function AgentMessage({
         >
           <div ref={contentRef} className="nara-msg-agent-content">
             {attachments}
-            {display.text && (
-              <MarkdownProse text={assistantPlainText(display.text)} mediaContext={mediaContext} />
+            {followUpSummary && (
+              <p className="nara-msg-agent-followup-summary">{followUpSummary}</p>
+            )}
+            {markdownBody && (
+              <MarkdownProse
+                text={assistantPlainText(markdownBody)}
+                mediaContext={mediaContext}
+                allowPrivilegedLinks={!followUpEvent}
+              />
             )}
           </div>
         </div>

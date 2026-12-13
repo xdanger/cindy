@@ -13,7 +13,7 @@ import { projectDeviceId } from '../projects';
 import type { resolveInstallHintKind } from '../pwa';
 import { resolveBuddyFromRoute } from '../router';
 import { INITIAL_SYNC_DIAGNOSTICS, type SyncDiagnosticsState } from '../syncDiagnostics';
-import { canMarkThreadRead } from '../threadMarkRead';
+import { canMarkThreadRead, canMarkThreadUnread } from '../threadMarkRead';
 import type {
   AuthState,
   BuddyProfile,
@@ -68,6 +68,7 @@ export interface AppModalsProps {
   auth: AuthState;
   authScopeKey: string;
   activeThread: UnifiedThread | null;
+  activeThreadBusyOrError?: boolean;
   buddies: BuddyProfile[];
   runners: RunnerDevice[];
   threads: UnifiedThread[];
@@ -128,7 +129,16 @@ export function AppModals(props: AppModalsProps) {
     showToast,
   } = actions;
 
-  const contextMenuTarget = threadContextMenu ? findThreadById(threadContextMenu.threadId) : null;
+  const rawContextMenuTarget = threadContextMenu
+    ? findThreadById(threadContextMenu.threadId)
+    : null;
+  const contextMenuSidebarTarget = threadContextMenu
+    ? orca.sidebarThreads.find((th) => th.id === threadContextMenu.threadId)
+    : undefined;
+  const contextMenuTarget =
+    rawContextMenuTarget && contextMenuSidebarTarget?.orcaWorkers
+      ? { ...rawContextMenuTarget, orcaWorkers: contextMenuSidebarTarget.orcaWorkers }
+      : rawContextMenuTarget;
   const modalTarget = threadModal
     ? (findThreadById(threadModal.threadId) ??
       (threadModal.kind === 'archive' ? threadModal.thread : null))
@@ -375,6 +385,15 @@ export function AppModals(props: AppModalsProps) {
           onMarkRead={
             canMarkThreadRead(contextMenuTarget, runners, actions.markReadUnsupportedKeys)
               ? (th) => void actions.handleMarkThreadRead(th)
+              : undefined
+          }
+          onMarkUnread={
+            canMarkThreadUnread(contextMenuTarget, runners, actions.markUnreadUnsupportedKeys, {
+              isBusyOrError: Boolean(
+                props.activeThreadBusyOrError && contextMenuTarget.id === activeThread?.id,
+              ),
+            })
+              ? (th) => void actions.handleMarkThreadUnread(th)
               : undefined
           }
           onTogglePin={(th) => void actions.handleTogglePinThread(th)}

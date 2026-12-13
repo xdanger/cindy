@@ -845,7 +845,7 @@ export function useScrollFollowTail({
   messagesRef: MutableRefObject<RawMessage[]>;
   isChatTabActive: boolean;
   newestTailPendingSendId: string | null;
-  trailingTurnRow: 'retrying' | 'pulse' | null;
+  trailingTurnRow: 'retrying' | 'waiting' | 'pulse' | null;
 }) {
   const {
     scrollRef,

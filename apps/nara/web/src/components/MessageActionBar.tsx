@@ -20,7 +20,10 @@ import {
   copyTextToClipboard,
   type Point,
 } from '../threadContextMenuModel';
-import type { TranscriptTurnUsage } from '../transcriptModel';
+import {
+  normalizeVideoSettlementDisplays,
+  type TranscriptTurnUsage,
+} from '../transcriptModel';
 import { turnOutputRate } from '../liveGeneration';
 import { useMinuteClock } from '../useMinuteClock';
 import { Spinner } from './Spinner';
@@ -147,6 +150,30 @@ export function buildUsageDisplay(
   }
 
   return null;
+}
+
+export function buildVideoSettlementDisplay(
+  usage: TranscriptTurnUsage | undefined,
+  t: (key: MessageKey, params?: Record<string, string | number>) => string,
+): { label: string; tooltip: string; isPending: boolean } | null {
+  const settlements = normalizeVideoSettlementDisplays(usage?.rawDetails?.videoSettlements);
+  if (!settlements) return null;
+  const isPending = settlements.some((item) => item.state === 'pending');
+  const lines = settlements.map((item) =>
+    item.state === 'pending'
+      ? t('messageActionBar.videoSettlementPending')
+      : t('messageActionBar.videoSettlementCharged', {
+          cost: `${item.currency === 'CNY' ? '¥' : '$'}${item.chargedAmount}`,
+        }),
+  );
+  const label =
+    settlements.length === 1
+      ? lines[0]!
+      : isPending
+        ? t('messageActionBar.videoSettlementPending')
+        : t('messageActionBar.videoSettlementComplete');
+  const tooltip = settlements.map((item, index) => `${item.model}: ${lines[index]}`).join('\n');
+  return { label, tooltip, isPending };
 }
 
 export interface MessageActionBarProps {
@@ -307,6 +334,10 @@ export function MessageActionBar({
     () => (align === 'left' ? buildUsageDisplay(usage, t) : null),
     [align, usage, t],
   );
+  const videoSettlementDisplay = useMemo(
+    () => (align === 'left' ? buildVideoSettlementDisplay(usage, t) : null),
+    [align, usage, t],
+  );
 
   const hasMoreItems = Boolean(copyLinkText || onDelete);
 
@@ -377,6 +408,20 @@ export function MessageActionBar({
     </span>
   ) : null;
 
+  const videoSettlementEl = videoSettlementDisplay ? (
+    <span
+      key="video-settlement"
+      className={`nara-msg-action-meta is-usage${videoSettlementDisplay.isPending ? ' is-settlement-pending' : ''}`}
+      data-video-settlement={videoSettlementDisplay.isPending ? 'pending' : 'complete'}
+      title={videoSettlementDisplay.tooltip}
+    >
+      {videoSettlementDisplay.isPending && (
+        <span className="nara-video-settlement-dot" aria-hidden="true" />
+      )}
+      {videoSettlementDisplay.label}
+    </span>
+  ) : null;
+
   return (
     <div
       className={`nara-msg-action-bar align-${align} ${alwaysVisible ? 'always-visible' : ''} ${menuOpen || forking ? 'is-active' : ''}`}
@@ -389,6 +434,7 @@ export function MessageActionBar({
           {moreBtn}
           {timeEl}
           {usageEl}
+          {videoSettlementEl}
         </>
       ) : (
         <>

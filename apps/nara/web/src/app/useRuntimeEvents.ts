@@ -60,7 +60,11 @@ import {
   type HeartbeatBackoffState,
 } from '../syncDiagnostics';
 import { parseThreadKey } from '../threadKey';
-import { nextUnreadAttention, type LiveInteractionIds } from '../threadMarkRead';
+import {
+  nextActivityCompletionToken,
+  nextUnreadAttention,
+  type LiveInteractionIds,
+} from '../threadMarkRead';
 import {
   observeActivityReadReceipt,
   type ThreadSessionRemotePushCallbacks,
@@ -91,6 +95,7 @@ interface SessionActivityThreadUpdate {
   lastActivityAtMs: number | undefined;
   listNeedsAttention: boolean;
   effectiveAttention: boolean | undefined;
+  completionToken: string | undefined;
   clearsPhase: boolean;
   clearsWaitingOn: boolean;
   hasKnownPendingInteraction: boolean;
@@ -117,6 +122,16 @@ function computeNextActivityThread(
   const resolvedUnreadAttention = u.hasKnownPendingInteraction
     ? false
     : nextUnreadAttention(t.unreadAttention, u.phase, u.effectiveAttention);
+  const nextCompletionToken = u.hasKnownPendingInteraction
+    ? null
+    : nextActivityCompletionToken(
+        t.activityCompletionToken,
+        u.phase,
+        u.effectiveAttention,
+        u.completionToken,
+      );
+  const resolvedCompletionToken =
+    nextCompletionToken !== undefined ? nextCompletionToken : t.activityCompletionToken;
   const nextWaitingOn = u.listNeedsAttention
     ? 'user'
     : u.clearsWaitingOn && t.waitingOn === 'user'
@@ -133,6 +148,7 @@ function computeNextActivityThread(
     t.runningActivityAt === nextRunningActivityAt &&
     t.needsYou === nextNeedsYou &&
     Boolean(t.unreadAttention) === Boolean(resolvedUnreadAttention) &&
+    (t.activityCompletionToken ?? null) === (resolvedCompletionToken ?? null) &&
     t.waitingOn === nextWaitingOn &&
     t.pendingInteractionCount === nextPendingInteractionCount
   ) {
@@ -147,6 +163,9 @@ function computeNextActivityThread(
       : {}),
     needsYou: nextNeedsYou,
     unreadAttention: resolvedUnreadAttention,
+    ...(nextCompletionToken !== undefined
+      ? { activityCompletionToken: nextCompletionToken }
+      : {}),
     waitingOn: nextWaitingOn,
     pendingInteractionCount: nextPendingInteractionCount,
   };
@@ -543,6 +562,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           lastActivityAtMs: item.lastActivityAtMs,
           listNeedsAttention,
           effectiveAttention,
+          completionToken,
           clearsPhase,
           clearsWaitingOn,
           hasKnownPendingInteraction,
@@ -625,6 +645,21 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         curShared.setThreads((prev) =>
           prev === currentThreads ? prev : applyThreadActivityUpdates(prev),
         );
+      }
+
+      const currentDeep = curShared.deepLinkThreadRef?.current;
+      if (currentDeep) {
+        const deepUpdates = threadUpdates.get(currentDeep.id);
+        if (deepUpdates) {
+          let nextDeep = currentDeep;
+          for (const u of deepUpdates) {
+            nextDeep = computeNextActivityThread(nextDeep, u);
+          }
+          if (nextDeep !== currentDeep) {
+            curShared.deepLinkThreadRef.current = nextDeep;
+            curShared.setDeepLinkThread?.(nextDeep);
+          }
+        }
       }
 
       if (curShared.buddiesRef.current.length > 0) {
@@ -783,6 +818,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               ...t,
               needsYou: false,
               unreadAttention: false,
+              activityCompletionToken: null,
               pendingInteractionCount: 0,
               waitingOn: nextWaitingOn,
             };
@@ -927,6 +963,9 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
                   inTurn: Boolean(recoveredSnap?.inTurn),
                   modelRetry: recoveredSnap?.modelRetry
                     ? { threadId: curId, progress: recoveredSnap.modelRetry }
+                    : null,
+                  backgroundToolWait: recoveredSnap?.backgroundToolWait
+                    ? { threadId: curId, status: recoveredSnap.backgroundToolWait }
                     : null,
                   liveGeneration: recoveredSnap?.generation
                     ? { threadId: curId, generation: recoveredSnap.generation }
@@ -1708,6 +1747,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               ...t,
               needsYou: true,
               unreadAttention: false,
+              activityCompletionToken: null,
               waitingOn: 'user' as const,
               pendingInteractionCount: t.pendingInteractionCount + 1,
             };
@@ -1797,17 +1837,22 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           }
           sync.scheduleThreadsSync('pending-reconciled-push', true, [deviceId]);
         }
-        if (preview) {
-          updateThreads((prev) => {
-            let changed = false;
-            const next = prev.map((t) => {
-              if (t.id !== threadKey) return t;
-              changed = true;
-              return { ...t, preview };
-            });
-            return changed ? next : prev;
+        updateThreads((prev) => {
+          let changed = false;
+          const next = prev.map((t) => {
+            if (t.id !== threadKey) return t;
+            const nextMessageCount =
+              typeof t.messageCount === 'number' ? t.messageCount + 1 : undefined;
+            if (!preview && nextMessageCount === undefined) return t;
+            changed = true;
+            return {
+              ...t,
+              ...(preview ? { preview } : {}),
+              ...(nextMessageCount !== undefined ? { messageCount: nextMessageCount } : {}),
+            };
           });
-        }
+          return changed ? next : prev;
+        });
       }
 
       store.applyRemotePush(push, pushCallbacks);

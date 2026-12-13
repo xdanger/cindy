@@ -2,6 +2,7 @@ import { taskTagNameKey, type TaskTag } from '@cindy/maker-shared';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import type { MessageKey } from './i18n';
 import { formatNaraUrl } from './router';
+import { isThreadEligibleForMarkUnread } from './threadMarkRead';
 import type { UnifiedThread, WorktreeRemovalPreflight } from './types';
 
 export interface MenuRect {
@@ -110,6 +111,7 @@ export function buildMessageShareUrl(
 
 export interface ThreadMenuCapabilities {
   writesBlocked: boolean;
+  canMarkUnread: boolean;
   canPin: boolean;
   canSnooze: boolean;
   canRename: boolean;
@@ -140,6 +142,7 @@ export function resolveThreadMenuCapabilities(
 
   return {
     writesBlocked: !thread.executorOnline,
+    canMarkUnread: isThreadEligibleForMarkUnread(thread),
     canPin: !isMainBuddy && (!archived || thread.pinned),
     canSnooze: !archived && !isBuddy,
     canRename: !isMainBuddy,

@@ -161,6 +161,7 @@ export interface ActiveSessionMeta {
   runningRecencyEligible: boolean;
   needsYou: boolean;
   unreadAttention: boolean;
+  activityCompletionToken?: string;
   pendingCount: number;
   pendingCountKind: PendingCountKind | null;
   worktreeProvisioningFailed: boolean;
@@ -193,6 +194,8 @@ export interface InFlightThreadActivity {
   clearAttentionOnlySeq: number;
   unreadAttention?: boolean;
   unreadAttentionSeq: number;
+  activityCompletionToken?: string | null;
+  activityCompletionTokenSeq: number;
   lastUnreadPhase?: string;
   ordinaryErrorSeq: number;
   hasOrdinaryErrorAttention: boolean;
@@ -267,6 +270,8 @@ export interface ThreadAggregatorContext {
   readonly liveTouchedThreads: Set<string>;
   readonly liveSessionPatches: Map<string, LiveSessionPatch>;
   readonly inFlightThreadActivity: Map<string, InFlightThreadActivity>;
+  readonly confirmedManualUnreadByThread: Map<string, string>;
+  readonly lastActivityPushSeqByThread: Map<string, number>;
   readonly inFlightRunnerSyncCounts: Map<string, number>;
   readonly runnerAppliedSeqByLimit: Map<string, Map<number, number>>;
   readonly inFlightRunnerLimits: Map<string, Map<number, number>>;

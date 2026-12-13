@@ -207,6 +207,8 @@ function resolveTimelineSlots(
           step,
           rawToolName: entry.tool.name,
           rawInput: parsedInput,
+          ephemeralLive: true,
+          ...(entry.tool.name === 'update_plan' ? { snapshotOnly: true as const } : {}),
           ...(entry.tool.mcpToolName ? { mcpToolName: entry.tool.mcpToolName } : {}),
           ...(atMs !== undefined ? { timestampMs: atMs, clock: 'local' as const } : {}),
         },
@@ -383,6 +385,8 @@ function appendLegacyStreaming(
         step,
         rawToolName: tool.name,
         rawInput: parsedInput,
+        ephemeralLive: true,
+        ...(tool.name === 'update_plan' ? { snapshotOnly: true as const } : {}),
         ...(tool.mcpToolName ? { mcpToolName: tool.mcpToolName } : {}),
         ...(ts !== undefined ? { timestampMs: ts, clock: 'local' as const } : {}),
       });

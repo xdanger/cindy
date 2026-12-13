@@ -330,6 +330,12 @@ export interface RejoinDeviceResult {
   agentNet: 'rejoined' | 'requires-approval' | 'unavailable';
 }
 
+export type ClearThreadAttentionResult = boolean | 'stale-token' | 'unconfirmed';
+
+export type MarkThreadUnreadResult =
+  | { marked: true; completionToken?: string }
+  | { marked: false; unsupported?: true };
+
 export interface NaraRuntime extends Omit<EndpointClient<HostEndpointMap>, 'remoteDesktopRequest'> {
   remoteDesktopRequest<T = unknown>(deviceId: string, request: RemoteDesktopRequest): Promise<T>;
   bootstrap(): Promise<AppStateResponse>;
@@ -470,7 +476,12 @@ export interface NaraRuntime extends Omit<EndpointClient<HostEndpointMap>, 'remo
   runScheduleNow(scheduleKey: string): Promise<RunScheduleNowResult>;
   deleteSchedule(scheduleKey: string, target?: ScheduleDeleteTarget): Promise<void>;
   markScheduleRunsRead(scheduleKey: string): Promise<void>;
-  clearThreadAttention(threadKey: string, stillViewing?: () => boolean): Promise<boolean>;
+  clearThreadAttention(
+    threadKey: string,
+    stillViewing?: () => boolean,
+    expectedCompletionToken?: string | null,
+  ): Promise<ClearThreadAttentionResult>;
+  markThreadUnread(threadKey: string): Promise<MarkThreadUnreadResult>;
   listRunners(): Promise<RunnersListResponse>;
   autoRefreshRunnerModels(executorId: string, reason?: 'model-selector-open'): Promise<void>;
   renameRunner(deviceId: string, name: string): Promise<{ deviceId: string; name: string }>;

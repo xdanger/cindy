@@ -98,6 +98,7 @@ describe('threadContextMenuModel', () => {
     expect(active).toEqual({
       writesBlocked: false,
       canPin: true,
+      canMarkUnread: true,
       canSnooze: true,
       canRename: true,
       canFork: true,
@@ -109,6 +110,15 @@ describe('threadContextMenuModel', () => {
       canDelete: true,
       isSnoozed: false,
     });
+    expect(
+      resolveThreadMenuCapabilities(makeThread({ unreadAttention: true }), { nowMs }).canMarkUnread,
+    ).toBe(false);
+    expect(
+      resolveThreadMenuCapabilities(makeThread({ running: true }), { nowMs }).canMarkUnread,
+    ).toBe(false);
+    expect(
+      resolveThreadMenuCapabilities(makeThread({ source: 'plugin-page' }), { nowMs }).canMarkUnread,
+    ).toBe(false);
 
     // Archived unpinned thread hides Pin, Snooze, Share, Move; keeps Fork + Unarchive + Delete.
     const archived = resolveThreadMenuCapabilities(

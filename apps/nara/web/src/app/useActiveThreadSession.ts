@@ -953,6 +953,9 @@ export function useActiveThreadSession({
           modelRetry: liveSnapshot?.modelRetry
             ? { threadId: thread.id, progress: liveSnapshot.modelRetry }
             : null,
+          backgroundToolWait: liveSnapshot?.backgroundToolWait
+            ? { threadId: thread.id, status: liveSnapshot.backgroundToolWait }
+            : null,
           liveGeneration: liveSnapshot?.generation
             ? { threadId: thread.id, generation: liveSnapshot.generation }
             : null,

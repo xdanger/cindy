@@ -1998,3 +1998,127 @@ describe('ThreadLiveStateStore host turn identity', () => {
     expect(afterWindowOnly.sessionUsage?.contextTokens).toBe(95_000);
   });
 });
+
+describe('ThreadLiveStateStore background tool wait status', () => {
+  it('parses single, multiple, and generic background tool wait statuses, propagates across tabs, and clears on activity or settle', () => {
+    const store = new ThreadLiveStateStore();
+    const first = pushEvent(store, {
+      type: 'status',
+      data: { isRunning: true, status: 'Waiting for background tool: Bash' },
+    });
+    expect(first?.inTurn).toBe(true);
+    expect(first?.backgroundToolWait).toEqual({ count: 1, tool: 'Bash' });
+
+    const multi = pushEvent(store, {
+      type: 'status',
+      data: { isRunning: true, status: 'Waiting for 3 background tools: Bash' },
+    });
+    expect(multi?.backgroundToolWait).toEqual({ count: 3, tool: 'Bash' });
+
+    const follower = new ThreadLiveStateStore();
+    follower.hydrateAll(store.exportAll());
+    expect(follower.getSnapshot('device-1::session-1')?.backgroundToolWait).toEqual({
+      count: 3,
+      tool: 'Bash',
+    });
+
+    const generic = pushEvent(store, {
+      type: 'status',
+      data: { isRunning: true, status: 'Waiting for background tool' },
+    });
+    expect(generic?.backgroundToolWait).toEqual({ count: 1, tool: null });
+
+    const ignoredBg = pushEvent(store, {
+      type: 'status',
+      turnScope: 'background',
+      data: { isRunning: false, status: 'Idle' },
+    });
+    expect(ignoredBg).toBeNull();
+    expect(store.getSnapshot('device-1::session-1')?.backgroundToolWait).toEqual({
+      count: 1,
+      tool: null,
+    });
+
+    const clearedByText = pushText(store, { text: 'Resumed output', isFinal: false });
+    expect(clearedByText?.backgroundToolWait).toBeNull();
+
+    pushEvent(store, {
+      type: 'status',
+      data: { isRunning: true, status: 'Waiting for background tool: Grep' },
+    });
+    const clearedByStatus = pushEvent(store, {
+      type: 'status',
+      data: { isRunning: true, status: 'Generating...' },
+    });
+    expect(clearedByStatus?.backgroundToolWait).toBeNull();
+
+    pushEvent(store, {
+      type: 'status',
+      data: { isRunning: true, status: 'Waiting for background tool: Grep' },
+    });
+    const clearedByDone = pushEvent(store, { type: 'done', data: {} });
+    expect(clearedByDone?.inTurn).toBe(false);
+    expect(clearedByDone?.backgroundToolWait).toBeNull();
+
+    pushText(store, { text: 'Initial', isFinal: false }, 'reply-sync');
+    pushEvent(store, {
+      type: 'status',
+      data: { isRunning: true, status: 'Waiting for background tool: Bash' },
+    });
+    const replayedSync = store.applyRemotePush('device-1', SESSION_SYNC_CHANNEL, {
+      sessionId: 'session-1',
+      persistId: 'reply-sync',
+      event: { type: 'text', data: { text: 'Initial', isFinal: false } },
+    });
+    expect(replayedSync?.backgroundToolWait).toEqual({ count: 1, tool: 'Bash' });
+
+    const resumedSync = store.applyRemotePush('device-1', SESSION_SYNC_CHANNEL, {
+      sessionId: 'session-1',
+      persistId: 'reply-sync',
+      event: { type: 'text', data: { text: 'Initial and resumed', isFinal: false } },
+    });
+    expect(resumedSync?.backgroundToolWait).toBeNull();
+
+    pushEvent(store, {
+      type: 'status',
+      data: { isRunning: true, status: 'Waiting for background tool: Grep' },
+    });
+    const stopped = store.applyRemotePush('device-1', 'maker:running-status-changed', {
+      sessionId: 'session-1',
+      isRunning: false,
+    });
+    expect(stopped?.inTurn).toBe(false);
+    expect(stopped?.backgroundToolWait).toBeNull();
+    const restarted = store.applyRemotePush('device-1', 'maker:running-status-changed', {
+      sessionId: 'session-1',
+      isRunning: true,
+    });
+    expect(restarted?.inTurn).toBe(true);
+    expect(restarted?.backgroundToolWait).toBeNull();
+
+    pushEvent(store, {
+      type: 'status',
+      data: { isRunning: true, status: 'Waiting for background tool: Bash' },
+    });
+    const patchedTool = pushEvent(store, {
+      type: 'tool_use',
+      data: {
+        toolUseId: 'bg-1',
+        name: 'Bash',
+        input: { command: 'pnpm build' },
+        acpInputPatch: true,
+      },
+    });
+    expect(patchedTool?.backgroundToolWait).toEqual({ count: 1, tool: 'Bash' });
+
+    const newTool = pushEvent(store, {
+      type: 'tool_use',
+      data: {
+        toolUseId: 'bg-2',
+        name: 'Read',
+        input: { file_path: 'README.md' },
+      },
+    });
+    expect(newTool?.backgroundToolWait).toBeNull();
+  });
+});

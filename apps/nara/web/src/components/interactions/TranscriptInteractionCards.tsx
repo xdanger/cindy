@@ -59,8 +59,18 @@ export function TranscriptAskUserCard({
   mediaContext?: MarkdownMediaContext;
 }) {
   const { t } = useI18n();
-  const isAnswered =
-    classification.kind === 'answered' || classification.kind === 'partial';
+  const hasAttachments = Boolean(attachments);
+  const lastIndex = classification.items.length - 1;
+  const lastAnsweredByAttachments =
+    hasAttachments &&
+    lastIndex >= 0 &&
+    classification.items[lastIndex]?.status === 'unanswered';
+  const effectiveKind: AskUserCardClassification['kind'] = lastAnsweredByAttachments
+    ? classification.unansweredCount <= 1 && classification.skippedCount === 0
+      ? 'answered'
+      : 'partial'
+    : classification.kind;
+  const isAnswered = effectiveKind === 'answered' || effectiveKind === 'partial';
 
   return (
     <div className="nara-tcard">
@@ -70,12 +80,13 @@ export function TranscriptAskUserCard({
           <span>{t('thread.interaction.questionTitle')}</span>
         </span>
         <span className={`nara-tcard-status ${isAnswered ? 'is-positive' : ''}`}>
-          {t(askStatusKey(classification.kind))}
+          {t(askStatusKey(effectiveKind))}
         </span>
       </div>
       <div className="nara-tcard-list">
         {classification.items.map((item, idx) => {
           const questionText = stripRedundantQuestionPrefix(item.question.question);
+          const answeredByImageOnly = lastAnsweredByAttachments && idx === lastIndex;
           return (
             <div key={item.key || `ask-${idx}`} className="nara-tcard-qa">
               {questionText && (
@@ -101,7 +112,7 @@ export function TranscriptAskUserCard({
                     );
                   })}
                 </div>
-              ) : (
+              ) : answeredByImageOnly ? null : (
                 <div className="nara-tcard-muted">
                   {item.status === 'skipped'
                     ? t('thread.interaction.status.skipped')
