@@ -281,6 +281,8 @@ const RUNTIME_COORDINATORS = {
   listThreadsForCaller: threadOps.listThreadsForCaller,
   purgeRunnerThreadCaches: threadOps.purgeRunnerThreadCaches,
   purgeDeletedThreadCache: threadOps.purgeDeletedThreadCache,
+  evictUnavailableThread: threadHistory.evictUnavailableThreadFromLookup,
+  reconcileActiveThread: threadHistory.reconcileActiveThreadFromLookup,
   recordSessionModelFields: modelSwitch.recordSessionModelFields,
   syncSessionModelFieldsFromRead: modelSwitch.syncSessionModelFieldsFromRead,
   mergeNewerModelFieldsIntoThread: modelSwitch.mergeNewerModelFieldsIntoThread,
@@ -416,7 +418,7 @@ export class BrowserNaraRuntime implements NaraRuntime {
     bindWindowFlushAndAuthRetry(state);
     bindTabLeadershipEvents(state);
     bindAuthEvents(state);
-    bindControllerEvents(state);
+    state.prRefsInvalidationUnsub = bindControllerEvents(state);
   }
 
   dispose(): void {
@@ -428,6 +430,8 @@ export class BrowserNaraRuntime implements NaraRuntime {
     leaderProxy.releaseAllLeaderConfigRetainers(s);
     s.cacheInvalidationUnsub?.();
     s.cacheInvalidationUnsub = null;
+    s.prRefsInvalidationUnsub?.();
+    s.prRefsInvalidationUnsub = null;
     s.pendingLeaderSyncTabId = null;
     s.deferredLeaderConfirm = null;
     s.overflowRecoveryLeaderTabId = null;

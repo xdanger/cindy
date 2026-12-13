@@ -410,6 +410,7 @@ export async function setRegion(
     runtime.aggregator.clear();
     runtime.controller.clearLogs();
     runtime.clearMemoryCaches();
+    clearThreadPrStatusCache();
     await runtime.controller.stop();
     await runtime.auth.setRegion(region, opts);
     if (runtime.auth.getState().authenticated) {

@@ -9,10 +9,12 @@ import { describe, expect, it } from 'vitest';
 import type { PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
 import {
   PR_REFS_LIST_ALL_LIMIT,
+  applyPrStatusToEntries,
   derivePrSignal,
   groupSessionPrRefsBySession,
   isLivePrEntry,
   isPrReadUnsupportedError,
+  isStalePrStatusByObservedAt,
   mergePrEntries,
   mergedPrKeys,
   prActivityAt,
@@ -117,6 +119,79 @@ describe('mergePrEntries', () => {
     const counted = mergePrEntries(first, [{ ref: ref(1), status: ok(1, { commentCount: 4 }) }], 2_000);
     expect(counted[0]!.changedAt).toBeUndefined();
     expect(mergePrEntries(counted, [{ ref: ref(1), status: ok(1, { commentCount: 5 }) }], 3_000)[0]!.changedAt).toBeUndefined();
+  });
+
+  it('fences stale polls by push sequence and observedAt, including cold entries', () => {
+    const pushedMerged = ok(1, { status: 'merged', observedAt: 1_800 });
+    const lateOpen = ok(1, { status: 'open', observedAt: 2_500 });
+    const fenced = mergePrEntries(
+      [{ ref: ref(1), status: pushedMerged }],
+      [{ ref: ref(1), status: lateOpen }],
+      3_000,
+      {
+        isFenced: () => true,
+        latestStatusFor: () => pushedMerged,
+      },
+    );
+    expect(fenced[0]!.status).toEqual(pushedMerged);
+
+    const coldFenced = mergePrEntries(
+      [],
+      [{ ref: ref(1), status: ok(1, { status: 'open', observedAt: 1_000 }) }],
+      3_000,
+      {
+        latestStatusFor: () => ok(1, { status: 'merged', observedAt: 2_000 }),
+      },
+    );
+    expect(coldFenced[0]!.status).toMatchObject({ status: 'merged', observedAt: 2_000 });
+
+    const staleByObservedAt = mergePrEntries(
+      [{ ref: ref(1), status: ok(1, { status: 'merged', observedAt: 2_000 }) }],
+      [{ ref: ref(1), status: ok(1, { status: 'open', observedAt: 1_500 }) }],
+      3_000,
+    );
+    expect(staleByObservedAt[0]!.status).toMatchObject({ status: 'merged', observedAt: 2_000 });
+    expect(isStalePrStatusByObservedAt(ok(1, { observedAt: 2_000 }), ok(1, { observedAt: 1_500 }))).toBe(true);
+    expect(isStalePrStatusByObservedAt(ok(1, { observedAt: 2_000 }), ok(1, { observedAt: 2_000 }))).toBe(false);
+  });
+});
+
+describe('applyPrStatusToEntries', () => {
+  it('updates matching entries, resorts settled PRs below live PRs, and isolates push vs non-push fencing', () => {
+    const initial: ThreadPrEntry[] = [
+      { ref: ref(2, { lastSeenAt: 20 }), status: ok(2, { status: 'open', observedAt: 2_000 }) },
+      { ref: ref(1, { lastSeenAt: 10 }), status: ok(1, { status: 'open', observedAt: 1_000 }) },
+    ];
+    const staleCard = applyPrStatusToEntries(
+      initial,
+      ok(2, { status: 'merged', observedAt: 1_500 }),
+      5_000,
+      { fromPush: false },
+    );
+    expect(staleCard.changed).toBe(false);
+
+    const pushed = applyPrStatusToEntries(
+      initial,
+      ok(2, { status: 'merged', observedAt: 1_800 }),
+      5_000,
+      { fromPush: true },
+    );
+    expect(pushed.changed).toBe(true);
+    expect(pushed.entries.map((item) => item.ref.prNumber)).toEqual([1, 2]);
+    expect(pushed.entries[1]!.status).toMatchObject({ status: 'merged', observedAt: 1_800 });
+    expect(pushed.entries[1]!.changedAt).toBe(5_000);
+
+    const partial: ThreadPrEntry[] = [{ ref: ref(3, { lastSeenAt: 30 }), status: null }];
+    const filled = applyPrStatusToEntries(partial, ok(3, { status: 'open' }), 6_000, { fromPush: true });
+    expect(filled.changed).toBe(true);
+    expect(filled.entries[0]!.status).toMatchObject({ status: 'open' });
+    expect(filled.entries[0]!.changedAt).toBeUndefined();
+
+    const unsupported: ThreadPrEntry[] = [
+      { ref: ref(4, { lastSeenAt: 40 }), status: { ok: false, owner: 'acme', repo: 'app', prNumber: 4, reason: 'unsupported' } },
+    ];
+    expect(applyPrStatusToEntries(unsupported, ok(4, { status: 'open' }), 7_000, { fromPush: false }).changed).toBe(false);
+    expect(applyPrStatusToEntries(unsupported, ok(4, { status: 'open' }), 7_000, { fromPush: true }).changed).toBe(true);
   });
 });
 

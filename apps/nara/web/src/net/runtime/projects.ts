@@ -150,6 +150,15 @@ export function clearDevicePrRefsPrewarm(runtime: BrowserRuntimeContext, deviceI
   runtime.inFlightPrRefsPrewarm.delete(deviceId);
 }
 
+export function invalidateSessionPrRefsPrewarm(
+  runtime: BrowserRuntimeContext,
+  deviceId: string,
+  sessionId: string,
+): void {
+  if (!deviceId || !sessionId) return;
+  markSessionDirectPrRead(runtime, deviceId, sessionId, devicePrReadLinkEpoch(deviceId));
+}
+
 export function prewarmPrRefsForDevice(runtime: BrowserRuntimeContext, deviceId: string): Promise<boolean> {
   if (!deviceId || runtime.disposed || runtime.isFollowerProxy()) return Promise.resolve(false);
   if (!isRunnerConnectable(runtime, deviceId)) return Promise.resolve(false);
@@ -279,10 +288,17 @@ export async function getThreadPrStatus(
   threadId: string,
   skipStatusFor: readonly string[] = [],
   signal?: AbortSignal,
+  options?: { bypassPrewarm?: boolean },
 ): Promise<ThreadPrEntry[]> {
   const parsed = parseThreadKey(threadId);
   if (!parsed) return [];
-  return runtime.runOrProxy('getThreadPrStatus', [threadId, skipStatusFor], async () => {
+  const bypassPrewarm = options?.bypassPrewarm === true;
+  const rpcArgs:
+    | [string, readonly string[]]
+    | [string, readonly string[], { bypassPrewarm?: boolean }] = bypassPrewarm
+    ? [threadId, skipStatusFor, { bypassPrewarm: true }]
+    : [threadId, skipStatusFor];
+  return runtime.runOrProxy('getThreadPrStatus', rpcArgs, async () => {
     const startGen = runtime.scopeGeneration;
     const startScope = runtime.activeScope;
     const startTerm = runtime.leadershipTerm;
@@ -295,7 +311,12 @@ export async function getThreadPrStatus(
     if (signal?.aborted || !isSameScope()) throw abortedRuntimeError();
     const listEpoch = devicePrReadLinkEpoch(parsed.executorId);
     const invoke = runtime.usageInvoke(signal);
-    let refs = takePrewarmedPrRefs(runtime, parsed.executorId, parsed.sessionId, listEpoch);
+    if (bypassPrewarm) {
+      invalidateSessionPrRefsPrewarm(runtime, parsed.executorId, parsed.sessionId);
+    }
+    let refs = bypassPrewarm
+      ? null
+      : takePrewarmedPrRefs(runtime, parsed.executorId, parsed.sessionId, listEpoch);
     if (refs === null) {
       if (isDevicePrReadUnsupported(parsed.executorId, 'status')) {
         throw prReadRefusalError('git-context:pr-refs:list');

@@ -11,6 +11,7 @@ import {
   type RemoteResource,
   type RemoteResourceGetRequest,
 } from '@cindy/device-link';
+import { prStatusKey, type PrStatusResult } from '@cindy/maker-shared';
 import type { RawMessage } from '../types';
 import { DEMO_MAIL_BANNER_URL } from './demoFiles';
 
@@ -239,6 +240,7 @@ interface DemoCardState {
     settingsOpen: boolean;
     autoArchive: boolean;
     reviewers: string[];
+    status: PrStatusResult;
   };
   releaseForm: {
     rev: number;
@@ -325,6 +327,20 @@ export function createDemoGhostCardController(
       settingsOpen: false,
       autoArchive: false,
       reviewers: ['xdanger'],
+      status: {
+        ok: true,
+        owner: 'makecindy',
+        repo: 'cindy',
+        prNumber: 482,
+        title: '#482 Native structured ghost tool cards',
+        htmlUrl: 'https://github.com/makecindy/cindy/pull/482',
+        branch: 'feat/nara-ghost-cards-core',
+        status: 'open',
+        unresolvedCount: 1,
+        checks: { total: 4, passed: 4, failed: 0, pending: 0, skipped: 0 },
+        mergeState: 'CLEAN',
+        reviewDecision: 'APPROVED',
+      },
     },
     releaseForm: {
       rev: 1,
@@ -726,20 +742,7 @@ export function createDemoGhostCardController(
               {
                 key: 'makecindy/cindy#482',
                 fallback: ['Checks passed', 'Approved'],
-                status: {
-                  ok: true,
-                  owner: 'makecindy',
-                  repo: 'cindy',
-                  prNumber: 482,
-                  title: '#482 Native structured ghost tool cards',
-                  htmlUrl: 'https://github.com/makecindy/cindy/pull/482',
-                  branch: 'feat/nara-ghost-cards-core',
-                  status: 'open',
-                  unresolvedCount: 1,
-                  checks: { total: 4, passed: 4, failed: 0, pending: 0, skipped: 0 },
-                  mergeState: 'CLEAN',
-                  reviewDecision: 'APPROVED',
-                },
+                status: p.status,
               },
             ],
             ...(p.settingsOpen
@@ -757,7 +760,7 @@ export function createDemoGhostCardController(
                 label: '#482 Native structured ghost tool cards',
                 url: 'https://github.com/makecindy/cindy/pull/482',
                 disabled: false,
-                prState: 'open',
+                ...(p.status.ok ? { prState: p.status.status } : {}),
               },
               {
                 id: 'prui:settings',
@@ -1452,9 +1455,19 @@ export function createDemoGhostCardController(
     return { effects: [] };
   };
 
+  const applyPrStatus = (status: PrStatusResult): void => {
+    if (prStatusKey(status) !== 'github:github.com/makecindy/cindy#482') return;
+    state.pr.status = status;
+    state.pr.rev += 1;
+  };
+
+  const getPrStatus = (): PrStatusResult => state.pr.status;
+
   return {
     handleGet,
     handleList,
     handleInvoke,
+    applyPrStatus,
+    getPrStatus,
   };
 }

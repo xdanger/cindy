@@ -90,6 +90,8 @@ export interface SyncAllOptions {
 
 export interface LocalThreadPatch {
   status?: ThreadStatus | 'deleted';
+  archivedAt?: string | null;
+  updatedAt?: number;
   title?: string;
   pinnedAt?: string | null;
   snoozedUntil?: string | null;
@@ -137,6 +139,7 @@ export interface RunnerBackoffEntry {
   executorName: string;
   failures: number;
   nextRetryAt: number;
+  lastFailedAt: number;
   lastError: string;
   lastErrorCode?: string;
 }
@@ -253,6 +256,7 @@ export interface ThreadAggregatorContext {
   readonly runnerMetaVersion: Map<string, number>;
   readonly lastConnectable: Map<string, boolean>;
   readonly runnerPresenceEpoch: Map<string, number>;
+  readonly runnerControlDisabledEpoch: Map<string, number>;
   readonly runnerBaselineEpoch: Map<string, number>;
   readonly runnerBaselineWriteSeq: Map<string, number>;
   readonly runnerSyncedPresenceEpoch: Map<string, number>;

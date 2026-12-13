@@ -285,6 +285,7 @@ export interface UnifiedThread {
   isAutomationThread?: boolean;
   hasActiveBoundSchedule?: boolean;
   status: 'active' | 'archived';
+  archivedAt?: string | null;
   pinned: boolean;
   pinnedAt?: string | null;
   snoozedUntil?: string | null;

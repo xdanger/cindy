@@ -151,6 +151,7 @@ export function directRouteFailed(route: RemoteDesktopConnectionRoute | null, re
 
 const SETTINGS: RemoteDesktopVideoSettings = { fps: 30, quality: 'auto', audio: false };
 const LEASE_ENDED = /DESKTOP_(LEASE_EXPIRED|STOPPED|IDLE_TIMEOUT)/;
+const LEASE_SESSION_CLOSED = /\bdesktop lease session closed\b/i;
 const RESUME_ENDED = /DESKTOP_(LEASE_EXPIRED|STOPPED|IDLE_TIMEOUT)|CHANNEL_NOT_ALLOWED/;
 const CONNECTION_LOST = /DESKTOP_(CONNECTION_TIMEOUT|INPUT_(BUSY|UNAVAILABLE|TIMEOUT))/;
 const HIDDEN_VIDEO_PAUSE_MS = 1500;
@@ -169,6 +170,27 @@ export function remoteDesktopErrorCode(error: unknown): string {
   if (named) return named[0];
   const plain = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/.exec(message.replace(/\[(?:IPC|REMOTE)_ERROR\]/g, ''));
   return plain ? plain[0] : 'DESKTOP_UNAVAILABLE';
+}
+
+function rawErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  const record = error && typeof error === 'object' ? (error as { message?: unknown }) : null;
+  return typeof record?.message === 'string' ? record.message : '';
+}
+
+function wrapRequestError(error: unknown, code: string): Error {
+  const wrapped = new Error(code);
+  if (code === 'LINK_NOT_OPEN' && LEASE_SESSION_CLOSED.test(rawErrorMessage(error))) {
+    return Object.assign(wrapped, { leaseSessionClosed: true });
+  }
+  return wrapped;
+}
+
+function isLeaseSessionClosedError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as { leaseSessionClosed?: unknown }).leaseSessionClosed === true
+  );
 }
 
 function failureOf(code: string): ViewerFailure | null {
@@ -326,10 +348,10 @@ export class NaraDesktopViewer {
       return await this.transport.request<T>(request);
     } catch (error) {
       const code = remoteDesktopErrorCode(error);
-      if (request.op !== 'offer') throw new Error(code);
+      if (request.op !== 'offer') throw wrapRequestError(error, code);
       const resend = directOfferResendable(this.route, error, Date.now() - sentAt);
       this.logOfferRefusal(code, resend);
-      if (!resend) throw new Error(code);
+      if (!resend) throw wrapRequestError(error, code);
     }
     await new Promise((resolve) => setTimeout(resolve, DIRECT_OFFER_RESEND_MS));
     beforeSend?.();
@@ -339,7 +361,7 @@ export class NaraDesktopViewer {
     } catch (error) {
       const code = remoteDesktopErrorCode(error);
       this.logOfferRefusal(code, false);
-      throw new Error(code);
+      throw wrapRequestError(error, code);
     }
   };
 
@@ -375,9 +397,24 @@ export class NaraDesktopViewer {
     try {
       const kept = this.resuming ? null : this.keptLease;
       if (kept !== null) {
-        await this.request({ op: 'stop', lease: kept.lease }).catch((error: Error) => {
-          if (!LEASE_ENDED.test(error.message)) throw error;
-        });
+        try {
+          await this.request({ op: 'stop', lease: kept.lease });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '';
+          if (!isLeaseSessionClosedError(error) && !LEASE_ENDED.test(message)) {
+            if (message !== 'LINK_NOT_OPEN') throw error;
+            await this.request({ op: 'capabilities' });
+            if (epoch !== this.epoch) return;
+            try {
+              await this.request({ op: 'stop', lease: kept.lease });
+            } catch (retryError) {
+              const retryMessage = retryError instanceof Error ? retryError.message : '';
+              if (!isLeaseSessionClosedError(retryError) && !LEASE_ENDED.test(retryMessage)) {
+                throw retryError;
+              }
+            }
+          }
+        }
         if (this.keptLease === kept) this.keptLease = null;
         if (epoch !== this.epoch) return;
       }
@@ -457,9 +494,16 @@ export class NaraDesktopViewer {
       this.state.error === 'connectionBusy' &&
       !this.options.handoff &&
       this.state.caps?.connectionTakeover === true;
-    this.cancel(true);
-    this.resuming = this.keptLease !== null;
-    if (this.keptLease) this.publish({ displayId: this.keptLease.displayId });
+    const activeLease = this.session.lease;
+    if (activeLease !== null) {
+      this.resuming = false;
+      this.keptLease = { lease: activeLease.lease, displayId: activeLease.display.id };
+      this.cancel(true, true);
+    } else {
+      this.cancel(true);
+      this.resuming = this.resuming && this.keptLease !== null;
+      if (this.resuming && this.keptLease) this.publish({ displayId: this.keptLease.displayId });
+    }
     this.retryDelay = 1000;
     void this.connect(takeover);
   }
@@ -549,7 +593,11 @@ export class NaraDesktopViewer {
       displayId === this.state.displayId
     )
       return;
-    this.cancel(true);
+    const activeLease = this.session.lease;
+    if (activeLease !== null) {
+      this.keptLease = { lease: activeLease.lease, displayId: activeLease.display.id };
+    }
+    this.cancel(true, activeLease !== null);
     this.resuming = false;
     this.directFailed = false;
     this.publish({ displayId, error: null });

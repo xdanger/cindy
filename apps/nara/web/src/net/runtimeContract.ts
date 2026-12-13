@@ -441,6 +441,7 @@ export interface NaraRuntime extends Omit<EndpointClient<HostEndpointMap>, 'remo
     threadId: string,
     skipStatusFor?: readonly string[],
     signal?: AbortSignal,
+    options?: { bypassPrewarm?: boolean },
   ): Promise<ThreadPrEntry[]>;
   getPrDetails(
     threadId: string,

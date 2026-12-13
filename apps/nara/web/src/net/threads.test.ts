@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SESSION_ERROR_ATTENTION_TTL_MS } from '@cindy/maker-shared/session-activity';
 import { DEFAULT_THREAD_FILTERS, filterThreads, getThreadRecencyTimestamp } from '../threadFilters';
 import type { RunnerDevice } from '../types';
 import { attachDeviceListSnapshotMeta } from './browserController';
 import { resolveRemotePush } from './remoteEvents';
+import { bindControllerEvents } from './runtime/wiring';
+import type { BrowserControllerEvent } from './runtimeContract';
 import { applyLocalThreadPatch, markExecutorOnline, removeRunner } from './threadAggregator/hydration';
 import { applyRemotePush } from './threadAggregator/remotePush';
 import { cancelInFlightSyncs, clearThreadAggregatorContext, createThreadAggregatorContext } from './threadAggregator/state';
@@ -303,22 +306,24 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     const r4 = await agg.syncAll({ status: 'active' });
     expect(r4.buddies).toEqual([]);
 
-    // Runner failure backoff is preserved across busy-only presence updates, cleared on becameConnectable
     sessionsShouldFail = true;
     now = 210_000;
     await agg.syncAll({ status: 'active' });
     const callsAfterFail = sessionCalls;
 
-    // Busy-only update (already online, becameConnectable: false) must NOT clear backoff
     agg.markExecutorOnline('dev-1', true, { becameConnectable: false });
     now = 212_000;
     await agg.syncAll({ status: 'active' });
     expect(sessionCalls).toBe(callsAfterFail);
 
-    // True reconnect (becameConnectable: true) clears backoff immediately
-    sessionsShouldFail = false;
     agg.markExecutorOnline('dev-1', true, { becameConnectable: true });
     now = 213_000;
+    await agg.syncAll({ status: 'active' });
+    expect(sessionCalls).toBe(callsAfterFail);
+
+    sessionsShouldFail = false;
+    now = 240_000;
+    agg.markExecutorOnline('dev-1', true, { becameConnectable: true });
     await agg.syncAll({ status: 'active' });
     expect(sessionCalls).toBe(callsAfterFail + 1);
   });
@@ -4235,17 +4240,18 @@ describe('BrowserThreadAggregator in-flight maker:list-active activity race', ()
     await vi.waitFor(() => {
       expect(h.pendingActive).toHaveLength(1);
     });
-    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+    const idleChanged = h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
       sessionId: 's1',
       phase: 'idle',
       attention: false,
     });
+    expect(idleChanged).toBe(false);
     expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
       needsYou: true,
       pendingInteractionCount: 2,
-      unreadAttention: false,
       waitingOn: 'user',
     });
+    expect(h.agg.getCachedThread('dev-1::s1')?.unreadAttention).not.toBe(true);
 
     h.pendingActive.shift()!.resolve([
       {
@@ -4654,7 +4660,7 @@ describe('BrowserThreadAggregator in-flight maker:list-active activity race', ()
       phase: 'completed',
       attention: false,
     });
-    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+    const idleChanged = h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
       sessionId: 's-wt-idle',
       phase: 'idle',
       attention: false,
@@ -4664,6 +4670,7 @@ describe('BrowserThreadAggregator in-flight maker:list-active activity race', ()
       phase: 'running',
     });
 
+    expect(idleChanged).toBe(false);
     expect(h.agg.getCachedThread('dev-1::s-wt-done')).toMatchObject({
       running: false,
       needsYou: true,
@@ -4675,9 +4682,9 @@ describe('BrowserThreadAggregator in-flight maker:list-active activity race', ()
       running: false,
       needsYou: true,
       pendingInteractionCount: 1,
-      unreadAttention: false,
       waitingOn: 'user',
     });
+    expect(h.agg.getCachedThread('dev-1::s-wt-idle')?.unreadAttention).not.toBe(true);
     expect(h.agg.getCachedThread('dev-1::s-wt-retry')).toMatchObject({
       running: true,
       needsYou: false,
@@ -6160,5 +6167,290 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
       attention: false,
     });
     expect(agg.getCachedThread('dev-1::s-fence')?.runningActivityAt).toBe(NOW + 10_000);
+  });
+
+  it('short-circuits no-op session activity pushes without allocating a new thread object', async () => {
+    const now = SESSION_ERROR_ATTENTION_TTL_MS + 500_000;
+    const runners = [makeRunner('dev-1', 'Siena', true)];
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [{ id: 's-idle', title: 'Idle Task', updatedAt: now - 60_000, createdAt: now - 120_000 }];
+        }
+        return [];
+      }),
+    };
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    await agg.syncAll({ status: 'active' });
+
+    const initialRef = agg.getCachedThread('dev-1::s-idle');
+    expect(initialRef).toBeDefined();
+
+    expect(
+      agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+        sessionId: 's-idle',
+        phase: 'completed',
+        attention: false,
+      }),
+    ).toBe(false);
+    expect(agg.getCachedThread('dev-1::s-idle')).toBe(initialRef);
+
+    expect(
+      agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+        sessionId: 's-idle',
+        phase: 'error',
+        attention: true,
+        lastActivityAtMs: now - SESSION_ERROR_ATTENTION_TTL_MS - 1_000,
+      }),
+    ).toBe(false);
+    expect(agg.getCachedThread('dev-1::s-idle')).toBe(initialRef);
+
+    expect(
+      agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+        sessionId: 's-idle',
+        phase: 'running',
+        lastActivityAtMs: now,
+        attention: false,
+      }),
+    ).toBe(true);
+    const runningRef = agg.getCachedThread('dev-1::s-idle');
+    expect(runningRef).not.toBe(initialRef);
+    expect(runningRef?.running).toBe(true);
+
+    expect(
+      agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+        sessionId: 's-idle',
+        phase: 'running',
+        lastActivityAtMs: now,
+        attention: false,
+      }),
+    ).toBe(false);
+    expect(agg.getCachedThread('dev-1::s-idle')).toBe(runningRef);
+  });
+
+  it('preserves exponential backoff across transient presence flaps while clearing on explicit remoteControlDisabled or success', async () => {
+    let now = 100_000;
+    let runners = [makeRunner('dev-1', 'Siena', true)];
+    let shouldFail = true;
+    let sessionCalls = 0;
+
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          sessionCalls += 1;
+          if (shouldFail) throw new Error('no invoke-result within 12000ms');
+          return [{ id: 's-1', title: 'Task', updatedAt: now, createdAt: now }];
+        }
+        return [];
+      }),
+    };
+    const agg = new BrowserThreadAggregator(controller, () => now);
+
+    await agg.syncAll({ status: 'active' });
+    expect(sessionCalls).toBe(1);
+    now = 116_000;
+    await agg.syncAll({ status: 'active' });
+    expect(sessionCalls).toBe(2);
+    now = 147_000;
+    const thirdFail = await agg.syncAll({ status: 'active' });
+    expect(sessionCalls).toBe(3);
+    expect(thirdFail.unhealthyRunners?.[0]?.retryAt).toBe(207_000);
+
+    agg.markExecutorOnline('dev-1', false);
+    now = 150_000;
+    runners = [makeRunner('dev-1', 'Siena', false)];
+    const offlineSnap = await agg.syncAll({ status: 'active' });
+    expect(offlineSnap.unhealthyRunners).toEqual([]);
+    expect(sessionCalls).toBe(3);
+
+    now = 152_000;
+    runners = [makeRunner('dev-1', 'Siena', true)];
+    agg.markExecutorOnline('dev-1', true, { becameConnectable: true });
+    await agg.syncAll({ status: 'active' });
+    expect(sessionCalls).toBe(3);
+
+    now = 178_000;
+    agg.markExecutorOnline('dev-1', true, { becameConnectable: true });
+    const expeditedFail = await agg.syncAll({ status: 'active' });
+    expect(sessionCalls).toBe(4);
+    expect(expeditedFail.unhealthyRunners?.[0]?.retryAt).toBe(298_000);
+
+    now = 180_000;
+    let controllerListener: ((ev: BrowserControllerEvent) => void) | null = null;
+    bindControllerEvents({
+      controller: {
+        onEvent: (listener: (ev: BrowserControllerEvent) => void) => {
+          controllerListener = listener;
+        },
+      },
+      aggregator: agg,
+      applyRemotePushToLocalCache: vi.fn(),
+      clearConfirmedSubscriptionsForDevice: vi.fn(),
+      clearValidatedAnchorsForDevice: vi.fn(),
+      dropLiveGenerations: vi.fn(),
+      flushPendingOfflineRevalidationsForDevice: vi.fn(),
+      prewarmedPrRefs: new Set(),
+      inFlightPrRefsPrewarm: new Set(),
+      cachedRunners: runners,
+      deviceConfigs: { handleRemotePush: vi.fn(), handleDevicePresence: vi.fn(), handleLinkClosed: vi.fn() },
+      invalidateUsageProviderList: vi.fn(),
+      liveThreads: { applyRemotePushResult: () => ({ snapshot: null, stale: false }) },
+      emitLocal: vi.fn(),
+      emit: vi.fn(),
+    } as never);
+
+    controllerListener?.({
+      type: 'presence',
+      data: { deviceId: 'dev-1', online: false, remoteControlEnabled: false },
+    });
+    now = 181_000;
+    controllerListener?.({
+      type: 'presence',
+      data: { deviceId: 'dev-1', online: true, remoteControlEnabled: true, becameConnectable: true },
+    });
+    await agg.syncAll({ status: 'active' });
+    expect(sessionCalls).toBe(4);
+
+    now = 182_000;
+    controllerListener?.({
+      type: 'presence',
+      data: { deviceId: 'dev-1', online: true, remoteControlEnabled: false },
+    });
+    shouldFail = false;
+    now = 183_000;
+    controllerListener?.({
+      type: 'presence',
+      data: { deviceId: 'dev-1', online: true, remoteControlEnabled: true, becameConnectable: true },
+    });
+    const recovered = await agg.syncAll({ status: 'active' });
+    expect(sessionCalls).toBe(5);
+    expect(recovered.unhealthyRunners).toEqual([]);
+
+    shouldFail = true;
+    now = 200_000;
+    await agg.syncAll({ status: 'active' });
+    expect(sessionCalls).toBe(6);
+
+    runners = [{ ...makeRunner('dev-1', 'Siena', true), remoteControlEnabled: false }];
+    now = 201_000;
+    await agg.syncAll({ status: 'active' });
+    runners = [makeRunner('dev-1', 'Siena', true)];
+    shouldFail = false;
+    now = 202_000;
+    const afterControlReenable = await agg.syncAll({ status: 'active' });
+    expect(sessionCalls).toBe(7);
+    expect(afterControlReenable.unhealthyRunners).toEqual([]);
+  });
+
+  it('prevents an in-flight sync rejection from reinstating backoff after remote control is disabled', async () => {
+    let now = 500_000;
+    let rejectInFlightLink: ((err: Error) => void) | null = null;
+    let ensureLinkCalls = 0;
+    const runners = [makeRunner('dev-1', 'Siena', true)];
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => {
+        ensureLinkCalls += 1;
+        if (ensureLinkCalls === 1) {
+          await new Promise<void>((_resolve, reject) => {
+            rejectInFlightLink = reject;
+          });
+        }
+      }),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [{ id: 's-1', title: 'Task', updatedAt: now, createdAt: now - 1000 }];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    const inFlightSync = agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(rejectInFlightLink).not.toBeNull();
+    });
+
+    agg.markExecutorOnline('dev-1', false, { remoteControlDisabled: true });
+    rejectInFlightLink!(new Error('[REMOTE_DISABLED] remote control disabled'));
+    const failedResult = await inFlightSync;
+    expect(failedResult.unhealthyRunners).toEqual([]);
+
+    now += 5_000;
+    agg.markExecutorOnline('dev-1', true, { becameConnectable: true });
+    const recovered = await agg.syncAll({ status: 'active' });
+    expect(ensureLinkCalls).toBe(2);
+    expect(recovered.unhealthyRunners).toEqual([]);
+    expect(recovered.threads.map((t) => t.id)).toEqual(['dev-1::s-1']);
+  });
+
+  it('preserves confirmed active updatedAt in live patch against an in-flight stale sessions list', async () => {
+    const now = 600_000;
+    let holdActiveList = false;
+    let resolveActiveList: ((rows: unknown[]) => void) | null = null;
+    const runners = [makeRunner('dev-1', 'Siena', true)];
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel, args) => {
+        if (channel === 'local-db:sessions:list') {
+          const status = Array.isArray(args) ? args[1] : undefined;
+          if (status === 'archived') {
+            return [
+              {
+                id: 's-restored',
+                title: 'Restored',
+                status: 'archived',
+                archivedAt: '2026-01-01T00:00:00.000Z',
+                updatedAt: 2000,
+                createdAt: 1000,
+              },
+            ];
+          }
+          if (holdActiveList) {
+            return new Promise<unknown[]>((resolve) => {
+              resolveActiveList = resolve;
+            });
+          }
+          return [
+            { id: 's-other', title: 'Other', status: 'active', updatedAt: 3500, createdAt: 1000 },
+          ];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    await agg.syncAll({ status: 'archived' });
+    await agg.syncAll({ status: 'active' });
+
+    holdActiveList = true;
+    const inFlightActiveSync = agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(resolveActiveList).not.toBeNull();
+    });
+
+    agg.applyLocalThreadPatch('dev-1::s-restored', {
+      status: 'active',
+      archivedAt: null,
+      updatedAt: 5000,
+    });
+
+    resolveActiveList!([
+      { id: 's-restored', title: 'Restored', status: 'active', updatedAt: 2000, createdAt: 1000 },
+      { id: 's-other', title: 'Other', status: 'active', updatedAt: 3500, createdAt: 1000 },
+    ]);
+
+    const synced = await inFlightActiveSync;
+    expect(agg.getCachedThread('dev-1::s-restored')?.updatedAt).toBe(5000);
+    expect(synced.threads.map((t) => t.id)).toEqual(['dev-1::s-restored', 'dev-1::s-other']);
   });
 });

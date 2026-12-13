@@ -7,7 +7,20 @@ import type {
   RemoteResourceRef,
   RemoteText,
 } from '@cindy/device-link';
-import { cardPrLinkKey } from '@cindy/maker-shared';
+import {
+  cardPrLinkKey,
+  parsePushedPrStatusResult,
+  prStatusContentDigest,
+  prStatusKey,
+  qualifiedCardPrKey,
+  type PrStatusResult,
+} from '@cindy/maker-shared';
+import {
+  readLatestAuthoritativeDevicePrStatus,
+  subscribeAllDevicePrStatusChanges,
+  syncGhostCardPrStatuses,
+  threadPrCache,
+} from '../threadPrStatusCache';
 import {
   PLUGIN_CARD_PENDING_PRIMITIVE,
   isGhostCardPendingLocking,
@@ -59,6 +72,7 @@ function notifyCardUnavailable(deviceId: string, sessionId: string, callId: stri
 }
 
 export const PLUGIN_RESOURCE_PR_REFRESH_MS = 60_000;
+export const PLUGIN_RESOURCE_PR_STATUS_RELOAD_DEBOUNCE_MS = 200;
 export const PLUGIN_PENDING_RECONCILE_MS = 15_000;
 export const MAX_PENDING_RECONCILE_ATTEMPTS = 24;
 export const GHOST_RESOURCE_RETRY_DELAYS_MS = [2_000, 6_000, 15_000, 45_000] as const;
@@ -114,6 +128,20 @@ export interface GhostSpawnSnapshot {
   nextRetryAt: number | null;
 }
 
+export interface GhostCardPrStatusBridge {
+  syncCardPrStatuses: (
+    deviceId: string,
+    sessionId: string,
+    blocks: readonly RemoteResourceBlock[] | undefined,
+    skipPrKeys?: ReadonlySet<string>,
+  ) => void;
+  readLatestDevicePrStatus: (deviceId: string, prKey: string) => PrStatusResult | undefined;
+  subscribeAllDevicePrStatusChanges: (
+    listener: (deviceId: string, status: PrStatusResult) => void,
+  ) => () => void;
+  getScopeToken?: () => { isCurrent(): boolean };
+}
+
 export interface GhostCardTransport {
   remoteResourceGet: (
     deviceId: string,
@@ -124,11 +152,14 @@ export interface GhostCardTransport {
     request: RemoteCollectionListRequest,
   ) => Promise<RemoteCollectionListResponse | null>;
   subscribeEvents: (listener: (event: NaraRuntimeEvent) => void) => () => void;
+  prStatus?: GhostCardPrStatusBridge;
 }
 
 interface InternalResourceEntry {
+  accountScope: string;
   deviceId: string;
   collectionId: GhostResourceCollection;
+  kind: GhostResourceKind;
   sessionId: string;
   resourceId: string;
   resolvedResourceId?: string;
@@ -142,6 +173,9 @@ interface InternalResourceEntry {
   dirtyWhileInflight: boolean;
   consecutiveErrors: number;
   lastLocale?: string;
+  activeInFlightPrPushes?: Map<string, PrStatusResult>;
+  lastPrStatusReloadDigest: Map<string, string>;
+  prReloadTimer?: ReturnType<typeof setTimeout>;
 }
 
 interface InternalSpawnEntry {
@@ -301,6 +335,112 @@ export function hasLivePrStatus(blocks: readonly RemoteResourceBlock[] | undefin
   });
 }
 
+export function cardNeedsReloadForPrStatus(
+  blocks: readonly RemoteResourceBlock[] | undefined,
+  incoming: PrStatusResult,
+  options?: { ignoreObservedAt?: boolean },
+): boolean {
+  if (!blocks || blocks.length === 0) return false;
+  const targetKey = prStatusKey(incoming);
+  const incomingState = incoming.ok ? incoming.status : null;
+  const incomingDigest = prStatusContentDigest(incoming);
+  for (const block of blocks) {
+    if (block.primitive !== 'plugin-card-actions' || !block.data || typeof block.data !== 'object') {
+      continue;
+    }
+    const data = block.data as { prStatus?: unknown; items?: unknown; supersededBy?: unknown };
+    if (typeof data.supersededBy === 'string' && data.supersededBy.length > 0) continue;
+    let staleForTarget = false;
+    if (Array.isArray(data.prStatus)) {
+      for (const slot of data.prStatus) {
+        if (!slot || typeof slot !== 'object') continue;
+        const record = slot as { key?: unknown; status?: unknown };
+        if (typeof record.key !== 'string') continue;
+        if (qualifiedCardPrKey(record.key) !== targetKey) continue;
+        if (!record.status) {
+          if (incoming.ok) return true;
+          continue;
+        }
+        const current = parsePushedPrStatusResult(record.status);
+        if (!current) return true;
+        if (
+          incoming.ok &&
+          incoming.status === 'merged' &&
+          (!current.ok || current.status !== 'merged')
+        ) {
+          return true;
+        }
+        if (
+          !options?.ignoreObservedAt &&
+          current.ok &&
+          incoming.ok &&
+          typeof current.observedAt === 'number' &&
+          typeof incoming.observedAt === 'number' &&
+          incoming.observedAt < current.observedAt
+        ) {
+          staleForTarget = true;
+          continue;
+        }
+        if (prStatusContentDigest(current) !== incomingDigest) return true;
+      }
+    }
+    if (!staleForTarget && Array.isArray(data.items)) {
+      for (const item of data.items) {
+        if (!item || typeof item !== 'object') continue;
+        const record = item as { url?: unknown; prState?: unknown };
+        if (typeof record.url !== 'string') continue;
+        if (qualifiedCardPrKey(cardPrLinkKey(record.url) ?? null) !== targetKey) continue;
+        const currentState = typeof record.prState === 'string' ? record.prState : null;
+        if (currentState !== incomingState) return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function collectOutdatedTrackedPrStatuses(
+  deviceId: string,
+  blocks: readonly RemoteResourceBlock[] | undefined,
+  readLatestStatus: (
+    deviceId: string,
+    prKey: string,
+  ) => PrStatusResult | undefined = readLatestAuthoritativeDevicePrStatus,
+): PrStatusResult[] {
+  if (!blocks || blocks.length === 0) return [];
+  const checked = new Set<string>();
+  const outdated: PrStatusResult[] = [];
+  const checkKey = (key: string | null): void => {
+    if (!key || checked.has(key)) return;
+    checked.add(key);
+    const tracked = readLatestStatus(deviceId, key);
+    if (tracked !== undefined && cardNeedsReloadForPrStatus(blocks, tracked)) {
+      outdated.push(tracked);
+    }
+  };
+  for (const block of blocks) {
+    if (block.primitive !== 'plugin-card-actions' || !block.data || typeof block.data !== 'object') {
+      continue;
+    }
+    const data = block.data as { prStatus?: unknown; items?: unknown; supersededBy?: unknown };
+    if (typeof data.supersededBy === 'string' && data.supersededBy.length > 0) continue;
+    if (Array.isArray(data.prStatus)) {
+      for (const slot of data.prStatus) {
+        if (!slot || typeof slot !== 'object') continue;
+        const key = (slot as { key?: unknown }).key;
+        if (typeof key === 'string') checkKey(qualifiedCardPrKey(key));
+      }
+    }
+    if (Array.isArray(data.items)) {
+      for (const item of data.items) {
+        if (!item || typeof item !== 'object') continue;
+        const url = (item as { url?: unknown }).url;
+        if (typeof url === 'string') checkKey(qualifiedCardPrKey(cardPrLinkKey(url) ?? null));
+      }
+    }
+  }
+  return outdated;
+}
+
 export function hasLockingPendingAction(
   blocks: readonly RemoteResourceBlock[] | undefined,
 ): boolean {
@@ -411,13 +551,37 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     resolve: (granted: boolean) => void;
   }
 
+  const prStatusBridge: GhostCardPrStatusBridge = transport.prStatus ?? {
+    syncCardPrStatuses: syncGhostCardPrStatuses,
+    readLatestDevicePrStatus: readLatestAuthoritativeDevicePrStatus,
+    subscribeAllDevicePrStatusChanges,
+    getScopeToken: () => threadPrCache.scope.token(),
+  };
   const deviceEpochs = new Map<string, number>();
   const deviceQueues = new Map<string, { active: number; waiting: Set<DeviceReadWaiter> }>();
   const waitersByKey = new Map<string, Set<DeviceReadWaiter>>();
   let clearEpoch = 0;
   let globalSeq = 0;
   let unsubscribeEvents: (() => void) | null = null;
+  let unsubscribePrStatus: (() => void) | null = null;
   let activeAccountKey: string | null = null;
+
+  const clearPrReloadTimer = (entry: InternalResourceEntry): void => {
+    if (entry.prReloadTimer !== undefined) {
+      clearTimeout(entry.prReloadTimer);
+      entry.prReloadTimer = undefined;
+    }
+  };
+
+  const partsOfEntry = (entry: InternalResourceEntry): GhostResourceKeyParts => ({
+    accountScope: entry.accountScope,
+    deviceId: entry.deviceId,
+    sessionId: entry.sessionId,
+    resourceId: entry.resourceId,
+    collectionId: entry.collectionId,
+    kind: entry.kind,
+    ...(entry.followMailReplacement ? { followMailReplacement: true } : {}),
+  });
 
   const getDeviceEpoch = (deviceId: string): number => deviceEpochs.get(deviceId) ?? 0;
 
@@ -618,8 +782,9 @@ export function createGhostCardStore(transport: GhostCardTransport) {
   const evictOverflow = (): void => {
     while (resources.size > MAX_GHOST_CACHE_ENTRIES) {
       let evicted = false;
-      for (const [key] of resources) {
+      for (const [key, entry] of resources) {
         if (!resourceListeners.get(key)?.size) {
+          clearPrReloadTimer(entry);
           resources.delete(key);
           evicted = true;
           break;
@@ -655,6 +820,9 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     wakeQueuedReads(deviceId);
     for (const [key, entry] of resources) {
       if (entry.deviceId !== deviceId) continue;
+      clearPrReloadTimer(entry);
+      entry.activeInFlightPrPushes = undefined;
+      entry.lastPrStatusReloadDigest.clear();
       entry.inflight = undefined;
       entry.pendingResolvedResourceId = undefined;
       entry.dirtyWhileInflight = false;
@@ -741,6 +909,8 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             ),
         );
       if (!matches) continue;
+      clearPrReloadTimer(entry);
+      entry.lastPrStatusReloadDigest.clear();
       entry.invalidationVersion += 1;
       entry.consecutiveErrors = 0;
       if (entry.inflight) {
@@ -788,6 +958,10 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     clearEpoch += 1;
     wakeQueuedReads();
     deviceEpochs.clear();
+    for (const entry of resources.values()) {
+      clearPrReloadTimer(entry);
+      entry.activeInFlightPrPushes = undefined;
+    }
     const resKeys = [...resources.keys(), ...resourceListeners.keys()];
     const spawnKeys = [...spawns.keys(), ...spawnListeners.keys()];
     resources.clear();
@@ -797,14 +971,127 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     for (const listener of [...storeResetListeners]) listener();
   };
 
+  const schedulePrStatusReload = (
+    key: string,
+    entry: InternalResourceEntry,
+    statuses: readonly PrStatusResult[],
+  ): void => {
+    let shouldReload = false;
+    for (const nextStatus of statuses) {
+      const prKey = prStatusKey(nextStatus);
+      const digest = prStatusContentDigest(nextStatus);
+      if (entry.lastPrStatusReloadDigest.get(prKey) === digest) continue;
+      entry.lastPrStatusReloadDigest.set(prKey, digest);
+      shouldReload = true;
+    }
+    if (!shouldReload) return;
+    if (!hasActiveResourceConsumer(key)) {
+      clearPrReloadTimer(entry);
+      entry.invalidationVersion += 1;
+      entry.consecutiveErrors = 0;
+      if (!entry.snapshot.stale) {
+        entry.snapshot = {
+          ...entry.snapshot,
+          stale: true,
+          invalidationEpoch: entry.invalidationVersion,
+          refreshFailed: false,
+          nextRetryAt: null,
+        };
+        notifyResource(key);
+      }
+      return;
+    }
+    if (entry.prReloadTimer !== undefined) return;
+    const expectedClearEpoch = clearEpoch;
+    const expectedDeviceEpoch = getDeviceEpoch(entry.deviceId);
+    entry.prReloadTimer = setTimeout(() => {
+      entry.prReloadTimer = undefined;
+      if (
+        clearEpoch !== expectedClearEpoch ||
+        getDeviceEpoch(entry.deviceId) !== expectedDeviceEpoch
+      ) {
+        return;
+      }
+      const current = resources.get(key);
+      if (current !== entry) return;
+      if (!hasActiveResourceConsumer(key)) {
+        current.invalidationVersion += 1;
+        current.consecutiveErrors = 0;
+        if (!current.snapshot.stale) {
+          current.snapshot = {
+            ...current.snapshot,
+            stale: true,
+            invalidationEpoch: current.invalidationVersion,
+            refreshFailed: false,
+            nextRetryAt: null,
+          };
+          notifyResource(key);
+        }
+        return;
+      }
+      void fetchResource(partsOfEntry(current), {
+        force: true,
+        coalesceInflight: true,
+        locale: current.lastLocale,
+      });
+    }, PLUGIN_RESOURCE_PR_STATUS_RELOAD_DEBOUNCE_MS);
+  };
+
+  const handleDevicePrStatus = (deviceId: string, nextStatus: PrStatusResult): void => {
+    const prKey = prStatusKey(nextStatus);
+    for (const [key, entry] of resources) {
+      if (
+        entry.deviceId !== deviceId ||
+        entry.collectionId !== 'plugin-results' ||
+        entry.kind !== 'card'
+      ) {
+        continue;
+      }
+      if (entry.activeInFlightPrPushes) {
+        entry.activeInFlightPrPushes.set(prKey, nextStatus);
+        continue;
+      }
+      if (entry.snapshot.superseded) continue;
+      if (
+        !cardNeedsReloadForPrStatus(entry.snapshot.blocks, nextStatus, { ignoreObservedAt: true })
+      ) {
+        entry.lastPrStatusReloadDigest.delete(prKey);
+        continue;
+      }
+      schedulePrStatusReload(key, entry, [nextStatus]);
+    }
+  };
+
   const ensureEventSubscription = (): void => {
+    if (!unsubscribePrStatus) {
+      unsubscribePrStatus = prStatusBridge.subscribeAllDevicePrStatusChanges(handleDevicePrStatus);
+    }
     if (unsubscribeEvents) return;
     unsubscribeEvents = transport.subscribeEvents((event) => {
       if (event.type === 'auth') {
         const nextKey = event.data.authenticated
           ? `${event.data.region}:${event.data.user?.id ?? ''}`
           : null;
-        if (!event.data.authenticated || (activeAccountKey !== null && activeAccountKey !== nextKey)) {
+        const hasCrossScopeEntry =
+          activeAccountKey === null &&
+          nextKey !== null &&
+          ([...resources.values()].some(
+            (entry) => entry.accountScope !== 'default' && entry.accountScope !== nextKey,
+          ) ||
+            [...spawns.keys()].some((spawnKey) => {
+              try {
+                const parsed = JSON.parse(spawnKey) as unknown;
+                const scope = Array.isArray(parsed) && typeof parsed[0] === 'string' ? parsed[0] : 'default';
+                return scope !== 'default' && scope !== nextKey;
+              } catch {
+                return false;
+              }
+            }));
+        if (
+          !event.data.authenticated ||
+          (activeAccountKey !== null && activeAccountKey !== nextKey) ||
+          hasCrossScopeEntry
+        ) {
           clearAll();
         }
         activeAccountKey = nextKey;
@@ -888,6 +1175,19 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     }
     if (!hasActiveResourceConsumer(key)) {
       cancelWaitersForKey(`r:${key}`);
+      const entry = resources.get(key);
+      if (entry && entry.prReloadTimer !== undefined) {
+        clearPrReloadTimer(entry);
+        entry.invalidationVersion += 1;
+        if (!entry.snapshot.stale) {
+          entry.snapshot = {
+            ...entry.snapshot,
+            stale: true,
+            invalidationEpoch: entry.invalidationVersion,
+          };
+          notifyResource(key);
+        }
+      }
     }
   };
 
@@ -976,8 +1276,10 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     let entry = resources.get(key);
     if (!entry) {
       entry = {
+        accountScope: parts.accountScope,
         deviceId: parts.deviceId,
         collectionId: parts.collectionId,
+        kind: parts.kind,
         sessionId: parts.sessionId,
         resourceId: parts.resourceId,
         followMailReplacement: parts.followMailReplacement === true,
@@ -986,6 +1288,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
         readSeq: 0,
         dirtyWhileInflight: false,
         consecutiveErrors: 0,
+        lastPrStatusReloadDigest: new Map(),
       };
       resources.set(key, entry);
       evictOverflow();
@@ -1026,6 +1329,16 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     }
     const expectedInvalidationVersion = entry.invalidationVersion;
     const readSeq = ++globalSeq;
+    clearPrReloadTimer(entry);
+    const prScopeToken =
+      parts.collectionId === 'plugin-results' && parts.kind === 'card'
+        ? (prStatusBridge.getScopeToken?.() ?? null)
+        : null;
+    const inFlightPrPushes =
+      parts.collectionId === 'plugin-results' && parts.kind === 'card'
+        ? new Map<string, PrStatusResult>()
+        : undefined;
+    entry.activeInFlightPrPushes = inFlightPrPushes;
     entry.readSeq = readSeq;
     entry.dirtyWhileInflight = false;
     entry.lastLocale = opts?.locale;
@@ -1338,6 +1651,17 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           aborted = true;
           const current = resources.get(key);
           if (current && current.readSeq === readSeq) {
+            if (current.activeInFlightPrPushes === inFlightPrPushes) {
+              current.activeInFlightPrPushes = undefined;
+            }
+            const pushedOutdated =
+              inFlightPrPushes && inFlightPrPushes.size > 0 && !current.snapshot.superseded
+                ? [...inFlightPrPushes.values()].some((pushed) =>
+                    cardNeedsReloadForPrStatus(current.snapshot.blocks, pushed, {
+                      ignoreObservedAt: true,
+                    }),
+                  )
+                : false;
             const nextStatus =
               current.snapshot.status === 'loading'
                 ? current.snapshot.blocks?.length
@@ -1346,7 +1670,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
                     ? 'error'
                     : 'idle'
                 : current.snapshot.status;
-            const nextStale = current.snapshot.stale || preserveStaleOnAbort;
+            const nextStale = current.snapshot.stale || preserveStaleOnAbort || pushedOutdated;
             const nextRetryAt =
               current.snapshot.nextRetryAt ??
               (opts?.retry && !preserveStaleOnAbort ? (prevNextRetryAt ?? Date.now()) : null);
@@ -1381,6 +1705,9 @@ export function createGhostCardStore(transport: GhostCardTransport) {
         }
         const current = resources.get(key);
         if (!current || current.readSeq !== readSeq) return;
+        if (current.activeInFlightPrPushes === inFlightPrPushes) {
+          current.activeInFlightPrPushes = undefined;
+        }
         const invalidatedDuringFlight =
           current.invalidationVersion !== expectedInvalidationVersion || current.dirtyWhileInflight;
         current.consecutiveErrors = 0;
@@ -1399,7 +1726,11 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             replacementPending: false,
             nextRetryAt: null,
           };
-          if (parts.collectionId === 'plugin-results' && parts.kind === 'card') {
+          if (
+          parts.collectionId === 'plugin-results' &&
+          parts.kind === 'card' &&
+          (!prScopeToken || prScopeToken.isCurrent())
+        ) {
             const retiredIds = new Set<string>([parts.resourceId]);
             if (unavailableCallId) retiredIds.add(unavailableCallId);
             for (const supersededId of supersededCallIds) {
@@ -1419,7 +1750,11 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           !(parts.collectionId === 'plugin-results' && isSupersededMailCardBlocks(resource.blocks));
         current.resolvedResourceId = resolvedCallId;
         current.resolvedMailIdentity = resolvedMailIdentity;
-        if (parts.collectionId === 'plugin-results' && parts.kind === 'card') {
+        if (
+          parts.collectionId === 'plugin-results' &&
+          parts.kind === 'card' &&
+          (!prScopeToken || prScopeToken.isCurrent())
+        ) {
           if (superseded) {
             notifyCardUnavailable(parts.deviceId, parts.sessionId, parts.resourceId);
             if (resolvedCallId && resolvedCallId !== parts.resourceId) {
@@ -1450,6 +1785,54 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           nextRetryAt: null,
         };
         notifyResource(key);
+        if (
+          parts.collectionId === 'plugin-results' &&
+          parts.kind === 'card' &&
+          (!prScopeToken || prScopeToken.isCurrent())
+        ) {
+          const skipPrKeys =
+            inFlightPrPushes && inFlightPrPushes.size > 0
+              ? new Set(inFlightPrPushes.keys())
+              : undefined;
+          prStatusBridge.syncCardPrStatuses(
+            parts.deviceId,
+            parts.sessionId,
+            resource.blocks,
+            skipPrKeys,
+          );
+          if (!superseded) {
+            const outdated: PrStatusResult[] = [];
+            const seenOutdated = new Set<string>();
+            if (inFlightPrPushes) {
+              for (const [prKey, pushed] of inFlightPrPushes) {
+                if (cardNeedsReloadForPrStatus(resource.blocks, pushed, { ignoreObservedAt: true })) {
+                  seenOutdated.add(prKey);
+                  outdated.push(pushed);
+                }
+              }
+            }
+            for (const tracked of collectOutdatedTrackedPrStatuses(
+              parts.deviceId,
+              resource.blocks,
+              prStatusBridge.readLatestDevicePrStatus,
+            )) {
+              const prKey = prStatusKey(tracked);
+              if (seenOutdated.has(prKey)) continue;
+              seenOutdated.add(prKey);
+              outdated.push(tracked);
+            }
+            for (const prKey of [...current.lastPrStatusReloadDigest.keys()]) {
+              if (!seenOutdated.has(prKey)) {
+                current.lastPrStatusReloadDigest.delete(prKey);
+              }
+            }
+            if (outdated.length > 0) {
+              schedulePrStatusReload(key, current, outdated);
+            }
+          } else {
+            current.lastPrStatusReloadDigest.clear();
+          }
+        }
       })
       .catch((error) => {
         if (
@@ -1460,6 +1843,9 @@ export function createGhostCardStore(transport: GhostCardTransport) {
         }
         const current = resources.get(key);
         if (!current || current.readSeq !== readSeq) return;
+        if (current.activeInFlightPrPushes === inFlightPrPushes) {
+          current.activeInFlightPrPushes = undefined;
+        }
         const invalidatedDuringFlight =
           current.invalidationVersion !== expectedInvalidationVersion || current.dirtyWhileInflight;
         const readMeta = error instanceof GhostResourceReadError ? error.meta : null;
@@ -1479,7 +1865,11 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             replacementPending: false,
             nextRetryAt: null,
           };
-          if (parts.collectionId === 'plugin-results' && parts.kind === 'card') {
+          if (
+          parts.collectionId === 'plugin-results' &&
+          parts.kind === 'card' &&
+          (!prScopeToken || prScopeToken.isCurrent())
+        ) {
             const retiredIds = new Set<string>([parts.resourceId]);
             if (readMeta?.unavailableCallId) {
               retiredIds.add(readMeta.unavailableCallId);
@@ -1530,10 +1920,27 @@ export function createGhostCardStore(transport: GhostCardTransport) {
               nextRetryAt,
             };
         notifyResource(key);
+        if (
+          parts.collectionId === 'plugin-results' &&
+          parts.kind === 'card' &&
+          inFlightPrPushes &&
+          inFlightPrPushes.size > 0 &&
+          !current.snapshot.superseded
+        ) {
+          const outdated = [...inFlightPrPushes.values()].filter((pushed) =>
+            cardNeedsReloadForPrStatus(current.snapshot.blocks, pushed, { ignoreObservedAt: true }),
+          );
+          if (outdated.length > 0) {
+            schedulePrStatusReload(key, current, outdated);
+          }
+        }
       })
       .finally(() => {
         const current = resources.get(key);
         if (!current || current.inflight !== run) return;
+        if (current.activeInFlightPrPushes === inFlightPrPushes) {
+          current.activeInFlightPrPushes = undefined;
+        }
         current.inflight = undefined;
         current.pendingResolvedResourceId = undefined;
         const invalidated =
@@ -1896,6 +2303,8 @@ export function createGhostCardStore(transport: GhostCardTransport) {
       return;
     }
     entry.readSeq += 1;
+    clearPrReloadTimer(entry);
+    entry.activeInFlightPrPushes = undefined;
     entry.inflight = undefined;
     entry.dirtyWhileInflight = false;
     entry.consecutiveErrors = 0;
@@ -1921,6 +2330,8 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     const key = buildGhostResourceCacheKey(parts);
     const entry = resources.get(key);
     if (!entry || entry.inflight) return;
+    clearPrReloadTimer(entry);
+    entry.lastPrStatusReloadDigest.clear();
     if (entry.snapshot.stale && !entry.snapshot.unavailable) return;
     entry.invalidationVersion += 1;
     entry.consecutiveErrors = 0;
@@ -2002,6 +2413,42 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     notifySpawn(key);
   };
 
+  const checkResourcePrStatusStale = (parts: GhostResourceKeyParts): boolean => {
+    if (parts.collectionId !== 'plugin-results' || parts.kind !== 'card') return false;
+    const key = buildGhostResourceCacheKey(parts);
+    const entry = resources.get(key);
+    if (
+      !entry ||
+      entry.inflight ||
+      entry.snapshot.status !== 'ready' ||
+      entry.snapshot.superseded ||
+      entry.snapshot.stale
+    ) {
+      return false;
+    }
+    const outdated = collectOutdatedTrackedPrStatuses(
+      parts.deviceId,
+      entry.snapshot.blocks,
+      prStatusBridge.readLatestDevicePrStatus,
+    );
+    const outdatedKeys = new Set(outdated.map((nextStatus) => prStatusKey(nextStatus)));
+    for (const prKey of [...entry.lastPrStatusReloadDigest.keys()]) {
+      if (!outdatedKeys.has(prKey)) {
+        entry.lastPrStatusReloadDigest.delete(prKey);
+      }
+    }
+    if (outdated.length === 0) return false;
+    let shouldReload = false;
+    for (const nextStatus of outdated) {
+      const prKey = prStatusKey(nextStatus);
+      const digest = prStatusContentDigest(nextStatus);
+      if (entry.lastPrStatusReloadDigest.get(prKey) === digest) continue;
+      entry.lastPrStatusReloadDigest.set(prKey, digest);
+      shouldReload = true;
+    }
+    return shouldReload;
+  };
+
   const invalidateCard = (deviceId: string, sessionId: string, callId: string): void => {
     handleRemoteResourcesChanged(deviceId, 'plugin-results', [
       {
@@ -2016,6 +2463,10 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     if (unsubscribeEvents) {
       unsubscribeEvents();
       unsubscribeEvents = null;
+    }
+    if (unsubscribePrStatus) {
+      unsubscribePrStatus();
+      unsubscribePrStatus = null;
     }
     clearAll();
   };
@@ -2035,6 +2486,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     markResourceReconnect,
     markSpawnOffline,
     markSpawnReconnect,
+    checkResourcePrStatusStale,
     invalidateCard,
     handleRemoteResourcesChanged,
     markDeviceStale,

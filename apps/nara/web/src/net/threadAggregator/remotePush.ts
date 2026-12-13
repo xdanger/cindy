@@ -381,6 +381,19 @@ function applySessionActivityPush(
   if (errorDeadline && errorDeadline.expiresAtMs <= now) {
     ctx.lastKnownInteractionIds.delete(key);
     ctx.pendingCountKind.delete(key);
+    const nextWaitingOn =
+      thread.waitingOn === 'user' ? resolveThreadWaitingOn(thread, false, now) : thread.waitingOn;
+    if (
+      thread.running === false &&
+      thread.runningActivityAt === undefined &&
+      Boolean(thread.unreadAttention) === false &&
+      (thread.activityCompletionToken ?? null) === null &&
+      thread.pendingInteractionCount === 0 &&
+      thread.needsYou === false &&
+      thread.waitingOn === nextWaitingOn
+    ) {
+      return false;
+    }
     const { runningActivityAt: _runningActivityAt, ...rest } = thread;
     ctx.cache.set(key, {
       ...rest,
@@ -389,7 +402,7 @@ function applySessionActivityPush(
       activityCompletionToken: null,
       pendingInteractionCount: 0,
       needsYou: false,
-      waitingOn: thread.waitingOn === 'user' ? resolveThreadWaitingOn(thread, false, now) : thread.waitingOn,
+      waitingOn: nextWaitingOn,
     });
     ctx.liveTouchedThreads.add(key);
     return true;
@@ -400,7 +413,9 @@ function applySessionActivityPush(
     explicitPushRunningAt,
     fallbackRunningAt,
   );
-  const { runningActivityAt: _runningActivityAt, ...rest } = thread;
+  const nextUnread = hasPendingInteraction
+    ? false
+    : nextUnreadAttention(thread.unreadAttention, push.phase, push.attention);
   const nextCompletionToken = hasPendingInteraction
     ? null
     : nextActivityCompletionToken(
@@ -409,20 +424,16 @@ function applySessionActivityPush(
         push.attention,
         push.completionToken,
       );
-  const nextThread: UnifiedThread = {
-    ...rest,
-    running,
-    ...(nextRunningActivityAt !== undefined ? { runningActivityAt: nextRunningActivityAt } : {}),
-    unreadAttention: hasPendingInteraction
-      ? false
-      : nextUnreadAttention(thread.unreadAttention, push.phase, push.attention),
-    ...(nextCompletionToken !== undefined ? { activityCompletionToken: nextCompletionToken } : {}),
-  };
+  const resolvedCompletionToken =
+    nextCompletionToken !== undefined ? nextCompletionToken : thread.activityCompletionToken;
+  let resolvedNeedsYou = thread.needsYou;
+  let nextWaitingOn = thread.waitingOn;
+  let nextPendingCount = thread.pendingInteractionCount;
   if (needsInteraction) {
     setPendingCountKind(ctx, key, nextKind);
-    nextThread.needsYou = true;
-    nextThread.waitingOn = 'user';
-    nextThread.pendingInteractionCount = nextPending;
+    resolvedNeedsYou = true;
+    nextWaitingOn = 'user';
+    nextPendingCount = nextPending;
   } else if (clearsTrackedWaiting) {
     if (clearsPhase && !isCompletedClear) {
       ctx.failedWorktreeThreads.delete(key);
@@ -432,18 +443,40 @@ function applySessionActivityPush(
     }
     if ((isCompletedClear || clearsAttentionOnly) && ctx.failedWorktreeThreads.has(key)) {
       setPendingCountKind(ctx, key, liveCount > 0 ? null : 'attention');
-      nextThread.pendingInteractionCount = Math.max(1, liveCount);
-      nextThread.needsYou = true;
-      nextThread.waitingOn = 'user';
+      nextPendingCount = Math.max(1, liveCount);
+      resolvedNeedsYou = true;
+      nextWaitingOn = 'user';
     } else {
       ctx.pendingCountKind.delete(key);
-      nextThread.pendingInteractionCount = liveCount;
-      nextThread.needsYou = liveCount > 0;
-      if (!nextThread.needsYou && nextThread.waitingOn === 'user') {
-        nextThread.waitingOn = resolveThreadWaitingOn(nextThread, false, now);
+      nextPendingCount = liveCount;
+      resolvedNeedsYou = liveCount > 0;
+      if (!resolvedNeedsYou && nextWaitingOn === 'user') {
+        nextWaitingOn = resolveThreadWaitingOn(thread, false, now);
       }
     }
   }
+  if (
+    thread.running === running &&
+    thread.runningActivityAt === nextRunningActivityAt &&
+    Boolean(thread.unreadAttention) === Boolean(nextUnread) &&
+    (thread.activityCompletionToken ?? null) === (resolvedCompletionToken ?? null) &&
+    thread.needsYou === resolvedNeedsYou &&
+    thread.waitingOn === nextWaitingOn &&
+    thread.pendingInteractionCount === nextPendingCount
+  ) {
+    return false;
+  }
+  const { runningActivityAt: _runningActivityAt, ...rest } = thread;
+  const nextThread: UnifiedThread = {
+    ...rest,
+    running,
+    ...(nextRunningActivityAt !== undefined ? { runningActivityAt: nextRunningActivityAt } : {}),
+    unreadAttention: nextUnread,
+    ...(nextCompletionToken !== undefined ? { activityCompletionToken: nextCompletionToken } : {}),
+    needsYou: resolvedNeedsYou,
+    waitingOn: nextWaitingOn,
+    pendingInteractionCount: nextPendingCount,
+  };
   ctx.cache.set(key, nextThread);
   ctx.liveTouchedThreads.add(key);
   return true;

@@ -310,6 +310,42 @@ export function handleForegroundResume(
   });
 }
 
+export function handleSessionSuspendWakeDetected(ctx: ControllerContext): void {
+  const client = ctx.client;
+  if (!client || client.getStatus() === 'stopped') return;
+  const now = Date.now();
+  const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  if (isHidden) {
+    const gap = ctx.lastSuspendTickAt !== null ? Math.max(0, now - ctx.lastSuspendTickAt) : 0;
+    ctx.detectedSuspendWhileHidden = true;
+    ctx.pendingHiddenRelayProbe = true;
+    if (gap >= HIDDEN_SUSPEND_EPOCH_THRESHOLD_MS) {
+      ctx.suspendWakeEpoch += 1;
+      if (ctx.suspendWatchTimer !== null) {
+        ctx.lastSuspendTickAt = now;
+      }
+    }
+    if (
+      client.getStatus() === 'online' &&
+      now - ctx.lastHiddenProbeAt >= HIDDEN_RELAY_PROBE_DEDUP_MS
+    ) {
+      ctx.pendingHiddenRelayProbe = false;
+      ctx.lastHiddenProbeAt = now;
+      nudgeAgentNetSocket(ctx, {
+        wakeDisconnectedRelay: false,
+        networkChanged: false,
+        probeRelay: true,
+      });
+    }
+    return;
+  }
+  const gap = ctx.lastSuspendTickAt !== null ? Math.max(0, now - ctx.lastSuspendTickAt) : 0;
+  if (ctx.suspendWatchTimer !== null) {
+    ctx.lastSuspendTickAt = now;
+  }
+  handleVisibleSuspendWake(ctx, Math.max(gap, FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS));
+}
+
 export function consumePendingSuspendEvidence(ctx: ControllerContext, now: number): boolean {
   const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
   const gap = ctx.lastSuspendTickAt !== null ? Math.max(0, now - ctx.lastSuspendTickAt) : 0;

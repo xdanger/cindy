@@ -139,7 +139,7 @@ type CustomWireRpcSchema<TFullSync> = {
   readProviderUsage: RpcEndpoint<[deviceId: string], ProviderUsageDeviceRead>;
   readUsageOverview: RpcEndpoint<[deviceId: string], UsageOverview | null>;
   getThreadPrStatus: RpcEndpoint<
-    [threadId: string, skipStatusFor?: readonly string[]],
+    [threadId: string, skipStatusFor?: readonly string[], options?: { bypassPrewarm?: boolean }],
     ThreadPrEntry[]
   >;
   getPrDetails: RpcEndpoint<
@@ -292,12 +292,19 @@ export function createSharedNaraRpcHandlers(
     fetchRemoteMediaBlobBounded: fetchBlob,
     readProviderUsage: ([deviceId], ctx) => runtime.readProviderUsage(deviceId, ctx?.signal),
     readUsageOverview: ([deviceId], ctx) => runtime.readUsageOverview(deviceId, ctx?.signal),
-    getThreadPrStatus: ([threadId, skipStatusFor], ctx) =>
-      runtime.getThreadPrStatus(
-        threadId,
-        Array.isArray(skipStatusFor) ? skipStatusFor : [],
-        ctx?.signal,
-      ),
+    getThreadPrStatus: ([threadId, skipStatusFor, options], ctx) =>
+      options && typeof options === 'object' && options.bypassPrewarm === true
+        ? runtime.getThreadPrStatus(
+            threadId,
+            Array.isArray(skipStatusFor) ? skipStatusFor : [],
+            ctx?.signal,
+            { bypassPrewarm: true },
+          )
+        : runtime.getThreadPrStatus(
+            threadId,
+            Array.isArray(skipStatusFor) ? skipStatusFor : [],
+            ctx?.signal,
+          ),
     getPrDetails: ([threadId, ref, kinds, refresh, headSha]) =>
       runtime.getPrDetails(
         threadId,

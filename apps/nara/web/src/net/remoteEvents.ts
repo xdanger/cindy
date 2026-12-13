@@ -117,7 +117,13 @@ export type DecodedRemotePush =
 
 export type RemotePushInput =
   | DecodedRemotePush
-  | { deviceId?: string; channel?: string; payload?: unknown; orcaWorkerActivityHost?: true };
+  | {
+      deviceId?: string;
+      channel?: string;
+      payload?: unknown;
+      orcaWorkerActivityHost?: true;
+      ownerStamp?: unknown;
+    };
 
 const DECODED_PUSH = Symbol.for('nara.decodedRemotePush');
 const HOST_TURN_PUSH_ACCEPTED = Symbol.for('nara.hostTurnPushAccepted');

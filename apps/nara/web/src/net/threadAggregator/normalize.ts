@@ -10,6 +10,7 @@ import type { ParsedProjectAliases, ThreadControllerPort } from './types';
 
 export const RUNNER_BACKOFF_BASE_MS = 15_000;
 export const RUNNER_BACKOFF_MAX_MS = 120_000;
+export const PRESENCE_RECOVERY_PROBE_COOLDOWN_MS = 30_000;
 export const META_CACHE_TTL_MS = 120_000;
 export const MAX_LIVE_PATCH_ENTRIES = 256;
 export const LIVE_PATCH_TTL_MS = 60_000;

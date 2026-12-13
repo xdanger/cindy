@@ -8,6 +8,7 @@ import {
   computeThreadCounts,
   isExemptErrorAttentionThread,
   MAX_LIVE_PATCH_ENTRIES,
+  PRESENCE_RECOVERY_PROBE_COOLDOWN_MS,
   readPositiveTimeMs,
   resolveThreadWaitingOn,
   sortUnifiedThreads,
@@ -48,6 +49,7 @@ export function createThreadAggregatorContext(
     runnerMetaVersion: new Map(),
     lastConnectable: new Map(),
     runnerPresenceEpoch: new Map(),
+    runnerControlDisabledEpoch: new Map(),
     runnerBaselineEpoch: new Map(),
     runnerBaselineWriteSeq: new Map(),
     runnerSyncedPresenceEpoch: new Map(),
@@ -529,6 +531,7 @@ export function clearThreadAggregatorContext(ctx: ThreadAggregatorContext): void
   ctx.runnerMetaVersion.clear();
   ctx.lastConnectable.clear();
   ctx.runnerPresenceEpoch.clear();
+  ctx.runnerControlDisabledEpoch.clear();
   ctx.runnerBaselineEpoch.clear();
   ctx.runnerBaselineWriteSeq.clear();
   ctx.runnerSyncedPresenceEpoch.clear();
@@ -616,6 +619,24 @@ export function buildSupersededSyncResult(
   };
 }
 
+export function expediteRunnerBackoffOnRecovery(
+  ctx: ThreadAggregatorContext,
+  deviceId: string,
+): boolean {
+  const entry = ctx.runnerBackoff.get(deviceId);
+  if (!entry) return false;
+  const now = ctx.nowFn();
+  if (now - entry.lastFailedAt < PRESENCE_RECOVERY_PROBE_COOLDOWN_MS) {
+    return false;
+  }
+  if (entry.nextRetryAt > now) {
+    entry.nextRetryAt = 0;
+    ctx.runnerCooldownOverrideEpoch += 1;
+    return true;
+  }
+  return false;
+}
+
 export function clearOfflineRunnerState(
   ctx: ThreadAggregatorContext,
   runnerById: ReadonlyMap<string, RunnerDevice>,
@@ -625,8 +646,23 @@ export function clearOfflineRunnerState(
     const runner = runnerById.get(id);
     return (!runner && isAbsentOffline(id)) || Boolean(runner && (!runner.online || !runner.remoteControlEnabled));
   };
+  for (const runner of runnerById.values()) {
+    if (runner.online && !runner.remoteControlEnabled) {
+      ctx.runnerControlDisabledEpoch.set(
+        runner.deviceId,
+        (ctx.runnerControlDisabledEpoch.get(runner.deviceId) ?? 0) + 1,
+      );
+    }
+  }
+  const shouldClearBackoff = (id: string): boolean => {
+    const runner = runnerById.get(id);
+    return (
+      (!runner && isAbsentOffline(id)) ||
+      Boolean(runner && runner.online && !runner.remoteControlEnabled)
+    );
+  };
   for (const id of [...ctx.runnerBackoff.keys()]) {
-    if (isOfflineOrRemoved(id)) {
+    if (shouldClearBackoff(id)) {
       ctx.runnerBackoff.delete(id);
     }
   }
@@ -690,6 +726,7 @@ export function syncDirectoryRunnerConnectability(
           ctx.runnerSyncedPresenceEpoch.delete(deviceId);
         } else if (prevConnectable === false) {
           ctx.runnerPresenceEpoch.set(deviceId, (ctx.runnerPresenceEpoch.get(deviceId) ?? 0) + 1);
+          expediteRunnerBackoffOnRecovery(ctx, deviceId);
         }
       }
     } else if (isAbsentOffline(deviceId) && prevConnectable !== false) {
@@ -760,6 +797,13 @@ export function collectUnhealthyRunners(
     if (params.excludeRunnerIds?.has(id)) continue;
     if (params.targetExecutorId && id !== params.targetExecutorId) continue;
     const runner = params.runnerById.get(id);
+    if (
+      runner
+        ? !runner.online || !runner.remoteControlEnabled
+        : ctx.lastConnectable.get(id) === false
+    ) {
+      continue;
+    }
     unhealthyRunners.push({
       executorId: id,
       executorName: runner?.name ?? existingBackoff.executorName,

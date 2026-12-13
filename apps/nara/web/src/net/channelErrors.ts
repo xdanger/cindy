@@ -75,13 +75,27 @@ export function isAuthoritativeSessionNotFoundError(error: unknown): boolean {
   );
 }
 
-export function classifyThreadSessionLookup(raw: unknown): ThreadSessionLookupResult {
+export function classifyThreadSessionLookup(
+  raw: unknown,
+  expectedSessionId?: string,
+): ThreadSessionLookupResult {
   if (raw === null) return { status: 'missing' };
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     const session = raw as Record<string, unknown>;
-    return session.status === 'deleted'
-      ? { status: 'deleted', session }
-      : { status: 'found', session };
+    if (
+      expectedSessionId !== undefined &&
+      typeof session.id === 'string' &&
+      session.id !== expectedSessionId
+    ) {
+      return { status: 'unknown' };
+    }
+    if (session.status === 'deleted') {
+      if (expectedSessionId !== undefined && session.id !== expectedSessionId) {
+        return { status: 'unknown' };
+      }
+      return { status: 'deleted', session };
+    }
+    return { status: 'found', session };
   }
   return { status: 'unknown' };
 }

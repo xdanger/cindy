@@ -65,7 +65,7 @@ import {
   copyTextToClipboard,
   isDirtyWorktreePreflight,
 } from '../threadContextMenuModel';
-import { makeThreadKey } from '../threadKey';
+import { makeThreadKey, parseThreadKey } from '../threadKey';
 import {
   BoundedActivityJournal,
   canApplyLocalMarkReadClear,
@@ -1541,13 +1541,84 @@ export function useThreadActions({
 
   const scheduleThreadsSyncRef = useRef(scheduleThreadsSync);
   scheduleThreadsSyncRef.current = scheduleThreadsSync;
+  const leaveActiveThreadRef = useRef(leaveActiveThread);
+  leaveActiveThreadRef.current = leaveActiveThread;
+  const activeBuddyRef = useRef(activeBuddy);
+  activeBuddyRef.current = activeBuddy;
 
   const [unarchiveAfterSend] = useState(() =>
     createUnarchiveAfterSend({
       readThread: (threadId) => findLatestThread(threadId),
-      writeActive: (threadId) => api.archiveThread(threadId, 'active').then(() => undefined),
-      onActive: (threadId) => patchThreadInUiState(threadId, (th) => ({ ...th, status: 'active' })),
-      onSettled: (thread) =>
+      readRemoteSession: (threadId) => api.getThreadSession(threadId),
+      onActive: (threadId, patch) => {
+        const applyPatch = (th: UnifiedThread): UnifiedThread => ({
+          ...th,
+          status: patch.status,
+          archivedAt: patch.archivedAt,
+          ...(patch.updatedAt !== undefined
+            ? { updatedAt: Math.max(th.updatedAt, patch.updatedAt) }
+            : {}),
+        });
+        if (shared.statusModeRef.current === 'archived') {
+          shared.setThreads((prev) => {
+            const filtered = prev.filter((item) => item.id !== threadId);
+            if (filtered.length === prev.length) return prev;
+            shared.threadsRef.current = filtered;
+            return filtered;
+          });
+          shared.setDeepLinkThread((prev) => {
+            if (prev?.id !== threadId) return prev;
+            const updated = applyPatch(prev);
+            shared.deepLinkThreadRef.current = updated;
+            return updated;
+          });
+          const parsed = parseThreadKey(threadId);
+          if (parsed) {
+            scheduleThreadsSyncRef.current('unarchive-after-send', false, [parsed.executorId]);
+          }
+          return;
+        }
+        patchThreadInUiState(threadId, applyPatch);
+        if (shared.deepLinkThreadRef.current?.id === threadId) {
+          shared.deepLinkThreadRef.current = applyPatch(shared.deepLinkThreadRef.current);
+        }
+      },
+      onDeleted: (thread) => {
+        shared.setThreads((prev) => {
+          const filtered = prev.filter((item) => item.id !== thread.id);
+          if (filtered.length === prev.length) return prev;
+          shared.threadsRef.current = filtered;
+          return filtered;
+        });
+        if (shared.deepLinkThreadRef.current?.id === thread.id) {
+          shared.deepLinkThreadRef.current = null;
+        }
+        shared.setDeepLinkThread((prev) => (prev?.id === thread.id ? null : prev));
+        shared.setBuddies((prev) => {
+          const updated = stripThreadFromBuddies(prev, thread.id);
+          shared.buddiesRef.current = updated;
+          return updated;
+        });
+        const curBuddy =
+          routeRef.current.kind === 'buddy'
+            ? (activeBuddyRef.current ??
+                (shared.activeBuddyIdRef.current
+                  ? (shared.buddiesRef.current.find(
+                      (b) => b.id === shared.activeBuddyIdRef.current,
+                    ) ?? null)
+                  : null))
+            : null;
+        const buddyFallback = curBuddy
+          ? (listThreadsForBuddy(
+              shared.threadsRef.current.filter(
+                (item) => item.id !== thread.id && item.status !== 'archived',
+              ),
+              curBuddy,
+            )[0] ?? null)
+          : null;
+        leaveActiveThreadRef.current(thread.id, buddyFallback, { replace: true });
+      },
+      onReseed: (thread) =>
         scheduleThreadsSyncRef.current('unarchive-after-send', true, [thread.executorId]),
     }),
   );
@@ -1783,6 +1854,7 @@ export function useThreadActions({
   const executeDeleteThread = useCallback(
     async (thread: UnifiedThread) => {
       const targetId = thread.id;
+      void unarchiveAfterSend.noteUserArchiveChange(targetId);
       const orderBefore = sidebarThreadOrderRef.current;
       const deleteTarget = thread.sideChatPromoted ? ('task' as const) : undefined;
       await api.deleteThread(targetId, deleteTarget ? { deleteTarget } : undefined);
@@ -1822,6 +1894,7 @@ export function useThreadActions({
       showToast,
       store,
       t,
+      unarchiveAfterSend,
     ],
   );
 

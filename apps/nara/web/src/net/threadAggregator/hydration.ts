@@ -21,6 +21,7 @@ import {
   clearLiveInteractionsForRunner,
   clearRunnerCachedInteractionMeta,
   clearThreadInteractionTracking,
+  expediteRunnerBackoffOnRecovery,
   invalidateRunnerMeta,
 } from './state';
 import type {
@@ -232,13 +233,23 @@ export function markExecutorOnline(
   ctx: ThreadAggregatorContext,
   deviceId: string,
   online: boolean,
-  opts?: { becameConnectable?: boolean },
+  opts?: { becameConnectable?: boolean; remoteControlDisabled?: boolean },
 ): void {
   const prevOnline = ctx.lastConnectable.get(deviceId);
   ctx.lastConnectable.set(deviceId, online);
   if (!online || opts?.becameConnectable === true || (prevOnline === false && online)) {
     ctx.runnerPresenceEpoch.set(deviceId, (ctx.runnerPresenceEpoch.get(deviceId) ?? 0) + 1);
-    ctx.runnerBackoff.delete(deviceId);
+    if (!online) {
+      if (opts?.remoteControlDisabled === true) {
+        ctx.runnerControlDisabledEpoch.set(
+          deviceId,
+          (ctx.runnerControlDisabledEpoch.get(deviceId) ?? 0) + 1,
+        );
+        ctx.runnerBackoff.delete(deviceId);
+      }
+    } else {
+      expediteRunnerBackoffOnRecovery(ctx, deviceId);
+    }
     invalidateRunnerMeta(ctx, deviceId);
     clearLivePatchesForRunner(ctx, deviceId);
     clearLiveInteractionsForRunner(ctx, deviceId);
@@ -297,6 +308,10 @@ export function renameRunner(ctx: ThreadAggregatorContext, deviceId: string, nam
 
 export function removeRunner(ctx: ThreadAggregatorContext, deviceId: string): void {
   ctx.runnerPresenceEpoch.set(deviceId, (ctx.runnerPresenceEpoch.get(deviceId) ?? 0) + 1);
+  ctx.runnerControlDisabledEpoch.set(
+    deviceId,
+    (ctx.runnerControlDisabledEpoch.get(deviceId) ?? 0) + 1,
+  );
   if (ctx.lastDirectorySnapshot) {
     ctx.lastDirectorySnapshot.runners = ctx.lastDirectorySnapshot.runners.filter(
       (runner) => runner.deviceId !== deviceId,
@@ -391,9 +406,17 @@ export function applyLocalThreadPatch(
   const thread = ctx.cache.get(threadId);
   const liveFields = buildLocalLiveFieldPatch(ctx, patch, thread);
   const hasLiveFields = Object.keys(liveFields).length > 0;
-  if (patch.status !== undefined || hasLiveFields) {
+  const activityAt =
+    patch.status === 'active' &&
+    typeof patch.updatedAt === 'number' &&
+    Number.isFinite(patch.updatedAt) &&
+    patch.updatedAt > 0
+      ? patch.updatedAt
+      : undefined;
+  if (patch.status !== undefined || hasLiveFields || activityAt !== undefined) {
     recordLivePatch(ctx, parsed.executorId, threadId, {
       ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(activityAt !== undefined ? { activityAt } : {}),
       ...(hasLiveFields ? { fields: liveFields } : {}),
     });
   }
@@ -424,6 +447,12 @@ export function applyLocalThreadPatch(
   if (!thread) return null;
   if (patch.status === 'active' || patch.status === 'archived') {
     thread.status = patch.status;
+    if (patch.status === 'active') {
+      thread.archivedAt = 'archivedAt' in patch ? (patch.archivedAt ?? null) : null;
+      if (typeof patch.updatedAt === 'number' && patch.updatedAt > thread.updatedAt) {
+        thread.updatedAt = patch.updatedAt;
+      }
+    }
     if (patch.status === 'archived') {
       delete thread.runningActivityAt;
       ctx.lastRunningProgressFingerprint.delete(threadId);
