@@ -56,6 +56,8 @@ export interface UseThreadSubmitParams {
   }>;
   onSend: ThreadViewProps['onSend'];
   onAbort: () => Promise<void>;
+  beginSendDispatch?: (threadId: string) => void;
+  endSendDispatch?: (threadId: string) => void;
   t: (key: MessageKey) => string;
 }
 
@@ -80,6 +82,8 @@ export function useThreadSubmit({
   resolveSendPayload,
   onSend,
   onAbort,
+  beginSendDispatch,
+  endSendDispatch,
   t,
 }: UseThreadSubmitParams) {
   const { nearBottomRef, scrollToBottom } = scroll;
@@ -87,6 +91,8 @@ export function useThreadSubmit({
     switchingModel,
     switchingPermission,
     inFlightModelSwitchThreadsRef,
+    queuedModelSwitchesRef,
+    hasPendingModelSwitch,
     inFlightPermissionSwitchThreadsRef,
     queuedPermissionSwitchesRef,
   } = modelQueue;
@@ -111,6 +117,8 @@ export function useThreadSubmit({
       switchingModel ||
       switchingPermission ||
       inFlightModelSwitchThreadsRef.current.has(activeThread.id) ||
+      queuedModelSwitchesRef.current.has(activeThread.id) ||
+      hasPendingModelSwitch?.(activeThread.id) ||
       inFlightPermissionSwitchThreadsRef.current.has(activeThread.id) ||
       queuedPermissionSwitchesRef.current.has(activeThread.id)
     ) {
@@ -272,6 +280,7 @@ export function useThreadSubmit({
     };
     setSending(true);
     sendingRef.current = true;
+    beginSendDispatch?.(targetThreadId);
     setSendError(null);
     nearBottomRef.current = true;
     attachments.beginSubmission(ready);
@@ -370,6 +379,7 @@ export function useThreadSubmit({
       historyConfirmedSendsRef.current.delete(`${pendingKey}\u0000${clientId}`);
       sendingRef.current = false;
       setSending(false);
+      endSendDispatch?.(targetThreadId);
     }
   };
 

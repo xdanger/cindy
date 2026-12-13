@@ -14,6 +14,7 @@ import {
   type ThreadSessionStore,
 } from '../threadSessionStore';
 import type {
+  AuthoritativeThreadModelState,
   SwitchThreadModelPayload,
   ThreadInputProjection,
   UnifiedThread,
@@ -24,6 +25,15 @@ import type { useActiveThreadSession } from './useActiveThreadSession';
 import type { usePendingCreationsState } from './usePendingThreadCreations';
 import type { useThreadActions } from './useThreadActions';
 import type { useThreadsAndSchedulesSync } from './useThreadsAndSchedulesSync';
+
+const AUTHORITATIVE_MODEL_STATE_FIELDS = [
+  'agentKind',
+  'model',
+  'providerId',
+  'agentDeviceId',
+  'effort',
+  'fastMode',
+] as const;
 
 export interface UseActiveThreadCommandsParams {
   activeThread: UnifiedThread | null;
@@ -117,14 +127,14 @@ export function useActiveThreadCommands({
           : null) ??
         (activeThread?.id === targetId ? activeThread : undefined);
       const startPatchRev = getSessionModelPatchRev(targetId);
-      const startRouteRevs = {
+      const startFieldRevs = {
+        agentKind: getSessionModelFieldRev(targetId, 'agentKind'),
         model: getSessionModelFieldRev(targetId, 'model'),
         providerId: getSessionModelFieldRev(targetId, 'providerId'),
         agentDeviceId: getSessionModelFieldRev(targetId, 'agentDeviceId'),
-        agentKind: getSessionModelFieldRev(targetId, 'agentKind'),
+        effort: getSessionModelFieldRev(targetId, 'effort'),
+        fastMode: getSessionModelFieldRev(targetId, 'fastMode'),
       };
-      const startEffortRev = getSessionModelFieldRev(targetId, 'effort');
-      const startFastModeRev = getSessionModelFieldRev(targetId, 'fastMode');
       const isActiveAtStart = store.getTargetThreadId() === targetId;
       const startThreadIntentRev = bumpThreadModelIntentRev(targetId);
       if (isActiveAtStart) {
@@ -137,61 +147,126 @@ export function useActiveThreadCommands({
         current: currentSnapshot,
         pendingIntent,
       });
-      if (res.superseded) {
-        return res;
-      }
       const activeTarget = store.getTargetThreadId() === targetId;
       const newerIntentForTarget = getThreadModelIntentRev(targetId) !== startThreadIntentRev;
-      if (!newerIntentForTarget) {
-        modelSwitchIntentsByThreadRef.current.set(targetId, res.intent);
-        if (activeTarget) {
-          modelIntentRevisionRef.current += 1;
-          store.patch({ modelSwitchIntent: res.intent });
+      const filterUnchangedAuthoritativeState = (
+        state: AuthoritativeThreadModelState,
+      ): AuthoritativeThreadModelState | null => {
+        const filtered: AuthoritativeThreadModelState = {};
+        let hasAny = false;
+        for (const field of AUTHORITATIVE_MODEL_STATE_FIELDS) {
+          if (!(field in state) || state[field] === undefined) continue;
+          if (getSessionModelFieldRev(targetId, field) !== startFieldRevs[field]) {
+            continue;
+          }
+          hasAny = true;
+          if (field === 'fastMode') {
+            filtered.fastMode = state.fastMode;
+          } else {
+            filtered[field] = state[field];
+          }
         }
-      }
-      const localPatchChanged = getSessionModelPatchRev(targetId) !== startPatchRev;
+        return hasAny ? filtered : null;
+      };
       const localRoutePatchChanged =
-        getSessionModelFieldRev(targetId, 'model') !== startRouteRevs.model ||
-        getSessionModelFieldRev(targetId, 'providerId') !== startRouteRevs.providerId ||
-        getSessionModelFieldRev(targetId, 'agentDeviceId') !== startRouteRevs.agentDeviceId ||
-        getSessionModelFieldRev(targetId, 'agentKind') !== startRouteRevs.agentKind;
-      const isModelOrAgentSwitch = res.kind === 'set-model' || res.kind === 'switch-agent';
-      const hostAlreadyPatched =
-        res.hostPatchedDuringSwitch === true ||
-        (isModelOrAgentSwitch ? localRoutePatchChanged : localPatchChanged);
-      if (!res.deferred && res.kind !== 'noop' && !hostAlreadyPatched) {
-        applySessionModelFieldsToThread(
-          targetId,
-          {
-            ...(res.kind === 'set-effort'
-              ? { effort: payload.effort ?? null }
-              : res.kind === 'set-fast-mode'
-                ? { fastMode: payload.fastMode ?? false }
-                : {
-                    agentKind:
-                      payload.targetAgentKind === 'claude-code' ? 'cc' : payload.targetAgentKind,
-                    model: payload.model,
-                    providerId: payload.providerId ?? null,
-                    ...(res.kind === 'switch-agent' && payload.agentDeviceId !== undefined
-                      ? { agentDeviceId: payload.agentDeviceId }
-                      : {}),
-                    ...(getSessionModelFieldRev(targetId, 'effort') === startEffortRev
-                      ? { effort: payload.effort ?? null }
-                      : {}),
-                    ...(getSessionModelFieldRev(targetId, 'fastMode') === startFastModeRev
-                      ? { fastMode: payload.fastMode ?? false }
-                      : {}),
-                  }),
-          },
-          { authoritative: true },
-        );
-      }
-      const latestThread =
+        getSessionModelFieldRev(targetId, 'model') !== startFieldRevs.model ||
+        getSessionModelFieldRev(targetId, 'providerId') !== startFieldRevs.providerId ||
+        getSessionModelFieldRev(targetId, 'agentDeviceId') !== startFieldRevs.agentDeviceId ||
+        getSessionModelFieldRev(targetId, 'agentKind') !== startFieldRevs.agentKind;
+      const readLatestThread = () =>
         (shared.activeThreadRef.current?.id === targetId ? shared.activeThreadRef.current : null) ??
         shared.threadsRef.current.find((item) => item.id === targetId) ??
         (shared.deepLinkThreadRef.current?.id === targetId
           ? shared.deepLinkThreadRef.current
           : null);
+      const filteredAuthoritative = res.authoritativeState
+        ? filterUnchangedAuthoritativeState(res.authoritativeState)
+        : null;
+      const sanitizedRes = res.authoritativeState
+        ? { ...res, authoritativeState: filteredAuthoritative ?? undefined }
+        : res;
+      if (sanitizedRes.superseded) {
+        if (sanitizedRes.intentReconciled && !newerIntentForTarget) {
+          modelSwitchIntentsByThreadRef.current.set(targetId, sanitizedRes.intent);
+          if (activeTarget) {
+            modelIntentRevisionRef.current += 1;
+            store.patch({ modelSwitchIntent: sanitizedRes.intent });
+          }
+        }
+        if (filteredAuthoritative) {
+          applySessionModelFieldsToThread(
+            targetId,
+            filteredAuthoritative as Record<string, unknown>,
+            { authoritative: true },
+          );
+        }
+        const latestThread = localRoutePatchChanged ? readLatestThread() : null;
+        const authoritativeRoute =
+          localRoutePatchChanged && latestThread
+            ? {
+                model: latestThread.model ?? null,
+                providerId: latestThread.providerId ?? null,
+                agentDeviceId: latestThread.agentDeviceId ?? null,
+                agentKind: latestThread.agentKind ?? null,
+              }
+            : sanitizedRes.authoritativeRoute;
+        return {
+          ...sanitizedRes,
+          ...(localRoutePatchChanged ? { hostPatchedDuringSwitch: true } : {}),
+          ...(authoritativeRoute ? { authoritativeRoute } : {}),
+        };
+      }
+      if (!newerIntentForTarget) {
+        modelSwitchIntentsByThreadRef.current.set(targetId, sanitizedRes.intent);
+        if (activeTarget) {
+          modelIntentRevisionRef.current += 1;
+          store.patch({ modelSwitchIntent: sanitizedRes.intent });
+        }
+      }
+      const localPatchChanged = getSessionModelPatchRev(targetId) !== startPatchRev;
+      const isModelOrAgentSwitch =
+        sanitizedRes.kind === 'set-model' || sanitizedRes.kind === 'switch-agent';
+      const hostAlreadyPatched =
+        sanitizedRes.hostPatchedDuringSwitch === true ||
+        (isModelOrAgentSwitch ? localRoutePatchChanged : localPatchChanged);
+      if (!sanitizedRes.deferred && sanitizedRes.kind !== 'noop') {
+        if (res.authoritativeState) {
+          if (filteredAuthoritative) {
+            applySessionModelFieldsToThread(
+              targetId,
+              filteredAuthoritative as Record<string, unknown>,
+              { authoritative: true },
+            );
+          }
+        } else if (!hostAlreadyPatched) {
+          applySessionModelFieldsToThread(
+            targetId,
+            {
+              ...(sanitizedRes.kind === 'set-effort'
+                ? { effort: payload.effort ?? null }
+                : sanitizedRes.kind === 'set-fast-mode'
+                  ? { fastMode: payload.fastMode ?? false }
+                  : {
+                      agentKind:
+                        payload.targetAgentKind === 'claude-code' ? 'cc' : payload.targetAgentKind,
+                      model: payload.model,
+                      providerId: payload.providerId ?? null,
+                      ...(sanitizedRes.kind === 'switch-agent' && payload.agentDeviceId !== undefined
+                        ? { agentDeviceId: payload.agentDeviceId }
+                        : {}),
+                      ...(getSessionModelFieldRev(targetId, 'effort') === startFieldRevs.effort
+                        ? { effort: payload.effort ?? null }
+                        : {}),
+                      ...(getSessionModelFieldRev(targetId, 'fastMode') === startFieldRevs.fastMode
+                        ? { fastMode: payload.fastMode ?? false }
+                        : {}),
+                    }),
+            },
+            { authoritative: true },
+          );
+        }
+      }
+      const latestThread = readLatestThread();
       if (isModelOrAgentSwitch && newerIntentForTarget) {
         const latestIntent =
           (activeTarget ? store.getSnapshot().modelSwitchIntent : null) ??
@@ -199,11 +274,11 @@ export function useActiveThreadCommands({
             ? (modelSwitchIntentsByThreadRef.current.get(targetId) ?? null)
             : null);
         if (latestIntent?.preparation === 'failed') {
-          return { ...res, superseded: true, intent: latestIntent };
+          return { ...sanitizedRes, superseded: true, intent: latestIntent };
         }
         if (latestIntent) {
           return {
-            ...res,
+            ...sanitizedRes,
             hostPatchedDuringSwitch: true,
             authoritativeRoute: {
               model: latestIntent.model,
@@ -216,7 +291,7 @@ export function useActiveThreadCommands({
             },
           };
         }
-        if (res.deferred) {
+        if (sanitizedRes.deferred) {
           const authoritativeRoute = latestThread
             ? {
                 model: latestThread.model ?? null,
@@ -224,33 +299,37 @@ export function useActiveThreadCommands({
                 agentDeviceId: latestThread.agentDeviceId ?? null,
                 agentKind: latestThread.agentKind ?? null,
               }
-            : res.authoritativeRoute;
+            : sanitizedRes.authoritativeRoute;
           return {
-            ...res,
+            ...sanitizedRes,
             hostPatchedDuringSwitch: true,
             ...(authoritativeRoute ? { authoritativeRoute } : {}),
           };
         }
       }
-      if (res.deferred && isModelOrAgentSwitch) {
-        if (res.hostPatchedDuringSwitch && res.intent && res.intent.preparation !== 'failed') {
+      if (sanitizedRes.deferred && isModelOrAgentSwitch) {
+        if (
+          sanitizedRes.hostPatchedDuringSwitch &&
+          sanitizedRes.intent &&
+          sanitizedRes.intent.preparation !== 'failed'
+        ) {
           return {
-            ...res,
+            ...sanitizedRes,
             authoritativeRoute: {
-              model: res.intent.model,
-              providerId: res.intent.providerId ?? null,
+              model: sanitizedRes.intent.model,
+              providerId: sanitizedRes.intent.providerId ?? null,
               agentDeviceId:
-                res.intent.agentDeviceId !== undefined
-                  ? res.intent.agentDeviceId
+                sanitizedRes.intent.agentDeviceId !== undefined
+                  ? sanitizedRes.intent.agentDeviceId
                   : (latestThread?.agentDeviceId ?? null),
-              agentKind: res.intent.targetAgentKind,
+              agentKind: sanitizedRes.intent.targetAgentKind,
             },
           };
         }
-        return res;
+        return sanitizedRes;
       }
       if (!hostAlreadyPatched || !isModelOrAgentSwitch) {
-        return res;
+        return sanitizedRes;
       }
       const authoritativeRoute =
         localRoutePatchChanged && latestThread
@@ -260,9 +339,9 @@ export function useActiveThreadCommands({
               agentDeviceId: latestThread.agentDeviceId ?? null,
               agentKind: latestThread.agentKind ?? null,
             }
-          : res.authoritativeRoute;
+          : sanitizedRes.authoritativeRoute;
       return {
-        ...res,
+        ...sanitizedRes,
         hostPatchedDuringSwitch: true,
         ...(authoritativeRoute ? { authoritativeRoute } : {}),
       };

@@ -16,7 +16,7 @@
 import { describe, expect, it } from 'vitest';
 import { ANTIGRAVITY_MARK_DATA_URL, GOOGLE_GEMINI_MARK_DATA_URL } from '@cindy/maker-shared/branding';
 import type { UnifiedModelEntry } from '@cindy/model-providers';
-import { buildBuiltinHarnesses, buildPluginHarness } from './modelPicker/items';
+import { buildBuiltinHarnesses, buildPluginHarness, resolveDefaultEffort } from './modelPicker/items';
 import { parseCapabilityModels } from './net/deviceConfig/parsers';
 import {
   buildModelPickerCatalog,
@@ -2102,7 +2102,7 @@ describe('effort display ordering', () => {
     expect(custom.defaultEffort).toBe('high');
   });
 
-  it('orders builtin and plugin harness efforts for display while preserving original fallback defaultEffort', () => {
+  it('orders builtin and plugin harness efforts for display and resolves defaultEffort via defaultEffortForCapabilities', () => {
     const entry = {
       providerId: 'relay',
       modelId: 'sub2api-model',
@@ -2142,7 +2142,7 @@ describe('effort display ordering', () => {
     } as unknown as UnifiedModelEntry;
     const builtin = buildBuiltinHarnesses(entry);
     expect(builtin[0]?.efforts).toEqual(['low', 'high', 'max']);
-    expect(builtin[0]?.defaultEffort).toBe('max');
+    expect(builtin[0]?.defaultEffort).toBe('high');
     expect(builtin[1]?.efforts).toEqual(['high', 'adaptive', 'low']);
     expect(builtin[1]?.defaultEffort).toBe('high');
 
@@ -2161,7 +2161,7 @@ describe('effort display ordering', () => {
       efforts: ['xhigh', 'low', 'medium'],
     });
     expect(orderedPlugin.efforts).toEqual(['low', 'medium', 'xhigh']);
-    expect(orderedPlugin.defaultEffort).toBe('xhigh');
+    expect(orderedPlugin.defaultEffort).toBe('medium');
     expect(
       buildPluginHarness(engine, {
         id: 'p2',
@@ -2303,5 +2303,381 @@ describe('user-sourced Pi context window verification flag', () => {
       ?.harnesses.find((h) => h.id === 'pi');
     expect(standbyHarness?.contextWindowUnverified).toBeUndefined();
     expect(directHarness?.contextWindowUnverified).toBe(true);
+  });
+});
+
+describe('recommended default model tuple and effort fallback', () => {
+  it('resolves default effort using defaultEffortForCapabilities preference order when preferredEffort is absent', () => {
+    expect(resolveDefaultEffort(null, ['low', 'medium', 'high', 'xhigh'])).toBe('high');
+    expect(resolveDefaultEffort(undefined, ['low', 'medium', 'xhigh'])).toBe('medium');
+    expect(resolveDefaultEffort('', ['max', 'low', 'xhigh'])).toBe('low');
+    expect(resolveDefaultEffort(null, ['custom-a', 'custom-b'])).toBe('custom-a');
+    expect(resolveDefaultEffort('low', ['low', 'medium', 'high'])).toBe('low');
+    expect(resolveDefaultEffort('unsupported', ['low', 'medium', 'high'])).toBe('high');
+    expect(resolveDefaultEffort('high', [])).toBe('');
+  });
+
+  it('prefers OpenAI subscription codex flagship tuple order before Anthropic subscription and XD managed', () => {
+    const makeProviders = (openAiModelIds: string[]) => [
+      {
+        id: 'anthropic',
+        name: 'Claude',
+        connected: true,
+        access: { kind: 'subscription' as const },
+        auth: { method: 'oauth' as const, native: 'anthropic' },
+        agents: ['claude-code' as const],
+        routing: { 'claude-code': { wireProtocol: 'anthropic-messages' as const } },
+        models: {
+          'claude-code': [
+            {
+              id: 'claude-opus-5-5',
+              name: 'Opus 5.5',
+              efforts: ['low', 'medium', 'high', 'max'],
+              supportsFastMode: true,
+            },
+          ],
+        },
+      },
+      {
+        id: 'openai',
+        name: 'Codex',
+        connected: true,
+        access: { kind: 'subscription' as const },
+        auth: { method: 'oauth' as const, native: 'openai' },
+        agents: ['codex' as const],
+        routing: { codex: { wireProtocol: 'openai-responses' as const } },
+        models: {
+          codex: openAiModelIds.map((id, idx) => ({
+            id,
+            name: id,
+            sortOrder: idx,
+            efforts: ['low', 'medium', 'high', 'xhigh'],
+          })),
+        },
+      },
+    ];
+
+    const pick = (openAiModelIds: string[]) =>
+      reconcileModelSelection(
+        null,
+        buildModelPickerCatalog(
+          makeBaseMeta({
+            providers: makeProviders(openAiModelIds),
+            favorites: [],
+            pluginEngines: [],
+          }),
+        ),
+      );
+
+    expect(pick(['gpt-6.2-sol', 'gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.3-astra'])).toEqual({
+      itemId: 'model:openai:gpt-6.3-astra',
+      harness: 'codex',
+      effort: 'high',
+      speed: false,
+    });
+    expect(pick(['gpt-6.2-sol', 'gpt-6-astra', 'gpt-6.2-astra'])?.itemId).toBe(
+      'model:openai:gpt-6.2-astra',
+    );
+    expect(pick(['gpt-6.2-sol', 'gpt-6-astra'])?.itemId).toBe('model:openai:gpt-6-astra');
+    expect(pick(['gpt-5-mini', 'gpt-6.2-sol'])?.itemId).toBe('model:openai:gpt-6.2-sol');
+    expect(pick(['gpt-5-mini'])?.itemId).toBe('model:openai:gpt-5-mini');
+  });
+
+  it('skips API-key OpenAI for subscription default and falls through to Anthropic subscription then XD managed', () => {
+    const withAnthropicSub = buildModelPickerCatalog(
+      makeBaseMeta({
+        providers: [
+          {
+            id: 'openai',
+            name: 'OpenAI API',
+            connected: true,
+            access: { kind: 'api-key' as const },
+            auth: { method: 'apiKey' as const, native: 'openai' },
+            agents: ['codex' as const],
+            routing: { codex: { wireProtocol: 'openai-responses' as const } },
+            models: {
+              codex: [
+                {
+                  id: 'gpt-6.3-astra',
+                  name: 'GPT-6.3 Astra',
+                  efforts: ['low', 'medium', 'high'],
+                },
+              ],
+            },
+          },
+          {
+            id: 'anthropic',
+            name: 'Claude',
+            connected: true,
+            access: { kind: 'subscription' as const },
+            auth: { method: 'oauth' as const, native: 'anthropic' },
+            agents: ['claude-code' as const],
+            routing: { 'claude-code': { wireProtocol: 'anthropic-messages' as const } },
+            models: {
+              'claude-code': [
+                {
+                  id: 'claude-sonnet-4-5',
+                  name: 'Sonnet 4.5',
+                  efforts: ['low', 'medium'],
+                },
+                {
+                  id: 'claude-opus-5-5',
+                  name: 'Opus 5.5',
+                  efforts: ['low', 'medium', 'high', 'max'],
+                },
+              ],
+            },
+          },
+        ],
+        favorites: [],
+        pluginEngines: [],
+      }),
+    );
+    expect(reconcileModelSelection(null, withAnthropicSub)).toEqual({
+      itemId: 'model:anthropic:claude-opus-5-5',
+      harness: 'claude-code',
+      effort: 'high',
+      speed: false,
+    });
+
+    const withXdManaged = buildModelPickerCatalog(
+      makeBaseMeta({
+        providers: [
+          {
+            id: 'custom-api',
+            name: 'Custom',
+            source: 'user' as const,
+            connected: true,
+            access: { kind: 'api-key' as const },
+            auth: { method: 'apiKey' as const },
+            agents: ['pi' as const],
+            routing: { pi: {} },
+            models: {
+              pi: [{ id: 'aaa-first-model', name: 'AAA First', efforts: ['low'] }],
+            },
+          },
+          {
+            id: 'xd',
+            name: 'Cindy',
+            connected: true,
+            access: { kind: 'managed' as const },
+            auth: { method: 'oauth' as const, native: 'xd' },
+            agents: ['pi' as const, 'codex' as const],
+            routing: { pi: {}, codex: {} },
+            models: {
+              pi: [
+                {
+                  id: 'auto',
+                  name: 'Auto',
+                  sortOrder: 1,
+                  efforts: ['low', 'medium', 'high'],
+                },
+                {
+                  id: 'auto/pro',
+                  name: 'Cindy Auto Pro',
+                  sortOrder: 2,
+                  newSessionDefault: ['pi' as const],
+                  efforts: ['low', 'medium', 'high'],
+                },
+              ],
+            },
+          },
+        ],
+        favorites: [],
+        pluginEngines: [],
+      }),
+    );
+    expect(reconcileModelSelection(null, withXdManaged)).toEqual({
+      itemId: 'model:xd:auto/pro',
+      harness: 'pi',
+      effort: 'high',
+      speed: false,
+    });
+  });
+
+  it('supports XD silentSwitch models on non-pi agents and keeps favorites higher priority than product defaults', () => {
+    const silentSwitchCatalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        providers: [
+          {
+            id: 'custom-api',
+            name: 'Custom',
+            source: 'user' as const,
+            connected: true,
+            access: { kind: 'api-key' as const },
+            auth: { method: 'apiKey' as const },
+            agents: ['pi' as const],
+            routing: { pi: {} },
+            models: {
+              pi: [{ id: 'aaa-first', name: 'AAA First', efforts: ['low'] }],
+            },
+          },
+          {
+            id: 'xd',
+            name: 'Cindy',
+            connected: true,
+            access: { kind: 'managed' as const },
+            auth: { method: 'oauth' as const, native: 'xd' },
+            agents: ['pi' as const, 'codex' as const],
+            routing: { pi: {}, codex: {} },
+            models: {
+              pi: [],
+              codex: [
+                {
+                  id: 'auto',
+                  name: 'Auto Codex',
+                  silentSwitch: true,
+                  efforts: ['low', 'medium'],
+                },
+              ],
+            },
+          },
+        ],
+        favorites: [],
+        pluginEngines: [],
+      }),
+    );
+    expect(reconcileModelSelection(null, silentSwitchCatalog)).toEqual({
+      itemId: 'model:xd:auto',
+      harness: 'codex',
+      effort: 'medium',
+      speed: false,
+    });
+
+    const favoriteWinsCatalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        providers: [
+          {
+            id: 'openai',
+            name: 'Codex',
+            connected: true,
+            access: { kind: 'subscription' as const },
+            auth: { method: 'oauth' as const, native: 'openai' },
+            agents: ['codex' as const],
+            routing: { codex: { wireProtocol: 'openai-responses' as const } },
+            models: {
+              codex: [
+                {
+                  id: 'gpt-6.3-astra',
+                  name: 'GPT-6.3 Astra',
+                  efforts: ['low', 'medium', 'high'],
+                },
+              ],
+            },
+          },
+          {
+            id: 'anthropic',
+            name: 'Claude',
+            connected: true,
+            access: { kind: 'subscription' as const },
+            auth: { method: 'oauth' as const, native: 'anthropic' },
+            agents: ['claude-code' as const],
+            routing: { 'claude-code': { wireProtocol: 'anthropic-messages' as const } },
+            models: {
+              'claude-code': [
+                {
+                  id: 'claude-sonnet-4-5',
+                  name: 'Sonnet 4.5',
+                  efforts: ['low', 'medium', 'high'],
+                },
+              ],
+            },
+          },
+        ],
+        favorites: [
+          {
+            uid: 'fav-sonnet',
+            providerId: 'anthropic',
+            modelId: 'claude-sonnet-4-5',
+            agent: 'claude-code',
+            effort: 'low',
+          },
+        ],
+        pluginEngines: [],
+      }),
+    );
+    expect(reconcileModelSelection(null, favoriteWinsCatalog)).toEqual({
+      itemId: 'fav:local:local:anthropic:claude-sonnet-4-5:fav-sonnet',
+      harness: 'claude-code',
+      effort: 'low',
+      speed: false,
+    });
+  });
+
+  it('ignores hidden models and remote-only OpenAI copies when picking local product defaults', () => {
+    const catalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'local-mac',
+        providers: [
+          {
+            id: 'openai',
+            name: 'Codex',
+            connected: true,
+            access: { kind: 'subscription' as const },
+            auth: { method: 'oauth' as const, native: 'openai' },
+            agents: ['codex' as const],
+            routing: { codex: { wireProtocol: 'openai-responses' as const } },
+            models: {
+              codex: [
+                {
+                  id: 'gpt-6.3-astra',
+                  name: 'Disabled Astra',
+                  disabled: true,
+                  efforts: ['low', 'medium', 'high'],
+                },
+                {
+                  id: 'gpt-6.2-astra',
+                  name: 'Hidden By Visibility 6.2 Astra',
+                  efforts: ['low', 'medium', 'high'],
+                },
+                {
+                  id: 'gpt-6-astra',
+                  name: 'Visible 6 Astra',
+                  efforts: ['low', 'medium', 'high'],
+                },
+              ],
+            },
+          },
+        ],
+        modelVisibilityOverrides: { 'codex:openai:gpt-6.2-astra': false },
+        favorites: [],
+        pluginEngines: [],
+        remoteCatalogs: [
+          {
+            deviceId: 'peer-studio',
+            deviceName: 'Peer Studio',
+            providers: [
+              {
+                id: 'openai',
+                name: 'Codex',
+                connected: true,
+                remoteInvocationEnabled: true,
+                access: { kind: 'subscription' as const },
+                auth: { method: 'oauth' as const, native: 'openai' },
+                agents: ['codex' as const],
+                routing: { codex: { wireProtocol: 'openai-responses' as const } },
+                models: {
+                  codex: [
+                    {
+                      id: 'gpt-6.3-astra',
+                      name: 'Remote 6.3 Astra',
+                      efforts: ['low', 'medium', 'high'],
+                    },
+                  ],
+                },
+              },
+            ],
+            pluginEngines: [],
+          },
+        ],
+      }),
+    );
+
+    expect(reconcileModelSelection(null, catalog)).toEqual({
+      itemId: 'model:openai:gpt-6-astra',
+      harness: 'codex',
+      effort: 'high',
+      speed: false,
+    });
   });
 });

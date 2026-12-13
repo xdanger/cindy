@@ -17,6 +17,7 @@ export const SHELL_RUNTIME_MODULE_EXPORTS = {
     'browserRuntime',
     'extractVisibleWorkdirs',
     'normalizeThreadModelSwitchIntent',
+    'resolveSessionPatchModelSwitchIntent',
     'shouldAcceptInputProjection',
   ],
   'net/browserMedia': [

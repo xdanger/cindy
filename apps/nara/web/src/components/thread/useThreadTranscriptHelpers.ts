@@ -233,6 +233,8 @@ export interface UseThreadTranscriptHelpersParams {
   legacyTransportConfirmed: boolean;
   agentNetPromptDismissed: boolean;
   onSend: ThreadViewProps['onSend'];
+  beginSendDispatch?: (threadId: string) => void;
+  endSendDispatch?: (threadId: string) => void;
   onOpenFeatureTab?: (tab: ThreadFeatureTab) => void;
   onForkMessage?: ThreadViewProps['onForkMessage'];
   onDeleteMessage?: ThreadViewProps['onDeleteMessage'];
@@ -271,6 +273,8 @@ export function useThreadTranscriptHelpers({
   legacyTransportConfirmed,
   agentNetPromptDismissed,
   onSend,
+  beginSendDispatch,
+  endSendDispatch,
   onOpenFeatureTab,
   onForkMessage,
   onDeleteMessage,
@@ -282,6 +286,8 @@ export function useThreadTranscriptHelpers({
   const { nearBottomRef, scrollToBottom } = scroll;
   const {
     inFlightModelSwitchThreadsRef,
+    queuedModelSwitchesRef,
+    hasPendingModelSwitch,
     inFlightPermissionSwitchThreadsRef,
     queuedPermissionSwitchesRef,
     switchingModel,
@@ -434,6 +440,8 @@ export function useThreadTranscriptHelpers({
     const threadId = activeThread.id;
     if (
       inFlightModelSwitchThreadsRef.current.has(threadId) ||
+      queuedModelSwitchesRef.current.has(threadId) ||
+      hasPendingModelSwitch?.(threadId) ||
       inFlightPermissionSwitchThreadsRef.current.has(threadId) ||
       queuedPermissionSwitchesRef.current.has(threadId)
     ) {
@@ -441,6 +449,7 @@ export function useThreadTranscriptHelpers({
     }
     const stillSignedIn = richAnswerStillSignedIn();
     const clientId = claimRichAnswerSendId(receiptKey, text, randomUuid);
+    beginSendDispatch?.(threadId);
     try {
       await onSend(text, isStreaming ? 'enqueue' : 'send', undefined, {
         clientId,
@@ -451,6 +460,8 @@ export function useThreadTranscriptHelpers({
         releaseRichAnswerSendId(receiptKey);
       }
       return false;
+    } finally {
+      endSendDispatch?.(threadId);
     }
     if (!stillSignedIn()) return false;
     releaseRichAnswerSendId(receiptKey);
