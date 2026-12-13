@@ -1,4 +1,5 @@
 import {
+  COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE,
   REMOTE_RESOURCE_PROTOCOL_VERSION,
   type RemoteActionDescriptor,
   type RemoteActionInvokeRequest,
@@ -233,7 +234,12 @@ export function createDemoBuddySettings(
   scenario: DemoScenario,
   now: number,
   onChanged: (deviceId: string) => void,
-  onBotDeleted?: (deviceId: string, botId: string, sessionIds: readonly string[]) => void,
+  onBotDeleted?: (
+    deviceId: string,
+    botId: string,
+    sessionIds: readonly string[],
+    options?: { keepLocalProject: boolean; retainHistory?: boolean; botName: string },
+  ) => void,
 ) {
   let bots = createSeedBots(scenario, now);
   const grants = new Map<
@@ -453,6 +459,11 @@ export function createDemoBuddySettings(
     const lifecycleId = issueGrant(bot.id, lifecycleOp);
     const deleteId = issueGrant(bot.id, 'delete');
 
+    const supportsKeepProject =
+      scenario !== 'legacy' &&
+      Array.isArray(request.client?.primitives) &&
+      request.client.primitives.includes(COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE);
+
     const actions: RemoteActionDescriptor[] = [
       {
         id: profileId,
@@ -500,7 +511,9 @@ export function createDemoBuddySettings(
         id: deleteId,
         label: 'Delete Buddy',
         tone: 'destructive',
-        fields: [{ id: 'confirmName', label: 'Name', kind: 'text', required: true }],
+        fields: supportsKeepProject
+          ? [{ id: 'keepLocalProject', label: 'Keep local project folder and automations', kind: 'toggle' }]
+          : [{ id: 'confirmName', label: 'Name', kind: 'text', required: true }],
       },
     ];
 
@@ -752,7 +765,7 @@ export function createDemoBuddySettings(
       if (op === 'lifecycle.run') {
         const action = String(args.action ?? '');
         if (action === 'delete') {
-          if (String(args.confirmName ?? '').trim() !== bot.name.trim()) {
+          if (scenario === 'legacy' && String(args.confirmName ?? '').trim() !== bot.name.trim()) {
             return {
               effects: [],
               result: {
@@ -762,6 +775,17 @@ export function createDemoBuddySettings(
               },
             };
           }
+          if ('keepLocalProject' in args && typeof args.keepLocalProject !== 'boolean') {
+            return {
+              effects: [],
+              result: {
+                ok: false,
+                code: 'INVALID_PARAMS',
+                message: 'Invalid delete option',
+              },
+            };
+          }
+          const keepLocalProject = scenario !== 'legacy' && args.keepLocalProject === true;
           const deletedSessionIds = Array.from(
             new Set([
               ...(bot.canonicalSessionId ? [bot.canonicalSessionId] : []),
@@ -769,7 +793,7 @@ export function createDemoBuddySettings(
             ]),
           );
           bots = bots.filter((entry) => entry.id !== bot.id);
-          onBotDeleted?.(deviceId, bot.id, deletedSessionIds);
+          onBotDeleted?.(deviceId, bot.id, deletedSessionIds, { keepLocalProject, botName: bot.name });
           onChanged(deviceId);
           return {
             effects: [{ kind: 'refresh-collection', collectionId: TEAMMATES_COLLECTION_ID }],
@@ -877,11 +901,23 @@ export function createDemoBuddySettings(
       return { effects: [{ kind: 'refresh-collection', collectionId: TEAMMATES_COLLECTION_ID }] };
     }
     if (grant.op === 'delete') {
-      if (String(input.confirmName ?? '').trim() !== bot.name.trim()) {
-        throw Object.assign(new Error('[INVALID_PARAMS] Confirmation name does not match buddy name'), {
+      if (scenario === 'legacy') {
+        if ('keepLocalProject' in input) {
+          throw Object.assign(new Error('[INVALID_PARAMS] Unknown buddy field'), {
+            code: 'INVALID_PARAMS',
+          });
+        }
+        if (String(input.confirmName ?? '').trim() !== bot.name.trim()) {
+          throw Object.assign(new Error('[INVALID_PARAMS] Confirmation name does not match buddy name'), {
+            code: 'INVALID_PARAMS',
+          });
+        }
+      } else if ('keepLocalProject' in input && typeof input.keepLocalProject !== 'boolean') {
+        throw Object.assign(new Error('[INVALID_PARAMS] Invalid delete option'), {
           code: 'INVALID_PARAMS',
         });
       }
+      const keepLocalProject = scenario !== 'legacy' && input.keepLocalProject === true;
       const deletedSessionIds = Array.from(
         new Set([
           ...(bot.canonicalSessionId ? [bot.canonicalSessionId] : []),
@@ -889,7 +925,11 @@ export function createDemoBuddySettings(
         ]),
       );
       bots = bots.filter((entry) => entry.id !== bot.id);
-      onBotDeleted?.(deviceId, bot.id, deletedSessionIds);
+      onBotDeleted?.(deviceId, bot.id, deletedSessionIds, {
+        keepLocalProject,
+        retainHistory: scenario === 'legacy',
+        botName: bot.name,
+      });
       onChanged(deviceId);
       return { effects: [{ kind: 'refresh-collection', collectionId: TEAMMATES_COLLECTION_ID }] };
     }

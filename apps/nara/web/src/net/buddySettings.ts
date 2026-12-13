@@ -1,4 +1,5 @@
 import {
+  COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE,
   REMOTE_RESOURCE_PROTOCOL_VERSION,
   resolveRemoteText,
   type RemoteActionDescriptor,
@@ -31,7 +32,16 @@ const MAX_AVATAR_BASE64_CHARS = 80_000;
 const AVATAR_SIZE_PX = 128;
 const TEXT_PATCH_FIELDS = ['name', 'description', 'identitySource', 'userContextSource'] as const;
 const MEMORY_TYPES = ['user', 'feedback', 'project', 'reference'] as const;
-const RESOURCE_PRIMITIVES = ['status', 'session-link', 'markdown', 'form', 'action', 'list', 'search'];
+const RESOURCE_PRIMITIVES = [
+  'status',
+  'session-link',
+  'markdown',
+  'form',
+  'action',
+  'list',
+  'search',
+  COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE,
+];
 
 export type BuddyPermissionMode = 'ask' | 'auto' | 'trusted';
 export type BuddyMemoryType = (typeof MEMORY_TYPES)[number];
@@ -95,6 +105,7 @@ export interface BuddySettingsCapabilities {
   canRestart: boolean;
   canResume: boolean;
   canDelete: boolean;
+  canKeepLocalProjectOnDelete?: boolean;
   ops: ReadonlySet<string>;
 }
 
@@ -402,6 +413,13 @@ function extractResourcePermissions(resource: RemoteResource | null): {
   };
 }
 
+function resourceDeleteSupportsKeepLocalProject(resource: RemoteResource | null): boolean | null {
+  const found = findActionForBlock(resource, 'delete');
+  if (!found) return null;
+  if (found.action.disabled) return false;
+  return Boolean(found.action.fields?.some((field) => field.id === 'keepLocalProject'));
+}
+
 function extractToastMessage(
   response: RemoteActionInvokeResponse | null,
   locale: string,
@@ -573,6 +591,7 @@ function buildResourceSnapshot(
       canRestart: Boolean(restartBlock && !restartBlock.action.disabled),
       canResume: Boolean(resumeBlock && !resumeBlock.action.disabled),
       canDelete: Boolean(deleteBlock && !deleteBlock.action.disabled),
+      canKeepLocalProjectOnDelete: resourceDeleteSupportsKeepLocalProject(resource) === true,
       ops: new Set<string>(),
     },
   };
@@ -621,6 +640,7 @@ export async function loadBuddySettings(
             .catch(() => null),
         ]);
         const resourcePerms = extractResourcePermissions(resource);
+        const resourceDeleteSupportsKeepProject = resourceDeleteSupportsKeepLocalProject(resource);
         const resourceModels = findActionForBlock(resource, 'models');
         const resourceFollowsDefault =
           typeof resourceModels?.values.followsDefault === 'boolean'
@@ -657,6 +677,8 @@ export async function loadBuddySettings(
             canRestart: ops.has('lifecycle.run') && profile.status !== 'paused',
             canResume: ops.has('lifecycle.run') && profile.status === 'paused',
             canDelete: ops.has('lifecycle.run'),
+            canKeepLocalProjectOnDelete:
+              ops.has('lifecycle.run') && resourceDeleteSupportsKeepProject === true,
             ops,
           },
         };
@@ -690,7 +712,9 @@ async function invokeResourceForm(
   deviceId: string,
   ref: RemoteResourceRef,
   blockId: string,
-  input: Record<string, unknown>,
+  input:
+    | Record<string, unknown>
+    | ((found: { block: RemoteResourceBlock; action: RemoteActionDescriptor; values: Record<string, unknown> } | null) => Record<string, unknown>),
   locale: string,
   transport: BuddySettingsTransport,
   grant?: { actionId?: string | null; expectedRevision?: string | null },
@@ -701,7 +725,7 @@ async function invokeResourceForm(
       collectionId: TEAMMATES_COLLECTION_ID,
       actionId: grant.actionId,
       resourceRef: ref,
-      input,
+      input: typeof input === 'function' ? input(null) : input,
     });
   }
   const resource = await transport.remoteResourceGet(deviceId, {
@@ -724,7 +748,7 @@ async function invokeResourceForm(
     collectionId: TEAMMATES_COLLECTION_ID,
     actionId: found.action.id,
     resourceRef: ref,
-    input,
+    input: typeof input === 'function' ? input(found) : input,
   });
 }
 
@@ -1217,22 +1241,43 @@ export async function deleteBuddyMemory(
 export async function runBuddyLifecycle(
   deviceId: string,
   botId: string,
-  request: { action: BuddyLifecycleAction; confirmName?: string },
+  request: { action: BuddyLifecycleAction; confirmName?: string; keepLocalProject?: boolean },
   snapshot: BuddySettingsSnapshot,
   locale = 'en',
   transport: BuddySettingsTransport = defaultTransport(),
 ): Promise<{ status: string; warnings: string[]; hostMessage?: string }> {
+  const keepLocalProject = request.action === 'delete' && request.keepLocalProject === true;
+  const confirmName = request.action === 'delete'
+    ? (request.confirmName ?? snapshot.profile.name)
+    : undefined;
+
   if (snapshot.capabilities.mode === 'structured' && snapshot.capabilities.ops.has('lifecycle.run')) {
+    if (keepLocalProject) {
+      if (!snapshot.capabilities.canKeepLocalProjectOnDelete) {
+        throw new BuddySettingsError('UNSUPPORTED_CAPABILITY', 'Update Cindy on this computer');
+      }
+      const freshResource = await transport
+        .remoteResourceGet(deviceId, { ref: botRef(botId), client: fullClient(locale) })
+        .catch(() => null);
+      if (resourceDeleteSupportsKeepLocalProject(freshResource) !== true) {
+        throw new BuddySettingsError('UNSUPPORTED_CAPABILITY', 'Update Cindy on this computer');
+      }
+    }
+    const args: Record<string, unknown> =
+      request.action === 'delete'
+        ? {
+            action: 'delete',
+            ...(!keepLocalProject && confirmName ? { confirmName } : {}),
+            keepLocalProject,
+            keepTaskHistory: keepLocalProject,
+            worktreeDisposition: keepLocalProject ? 'retain' : 'recycle',
+          }
+        : { action: request.action };
     const raw = await invokeStructured<unknown>(
       deviceId,
       'lifecycle.run',
       botId,
-      {
-        action: request.action,
-        ...(request.confirmName !== undefined ? { confirmName: request.confirmName } : {}),
-        keepTaskHistory: true,
-        worktreeDisposition: 'retain',
-      },
+      args,
       locale,
       transport,
     );
@@ -1245,15 +1290,26 @@ export async function runBuddyLifecycle(
     };
   }
 
-  const input =
-    request.action === 'delete' && request.confirmName !== undefined
-      ? { confirmName: request.confirmName }
-      : {};
+  const buildResourceDeleteInput = (
+    found: { action: RemoteActionDescriptor } | null,
+  ): Record<string, unknown> => {
+    if (request.action !== 'delete') return {};
+    const supportsKeepProject = found
+      ? Boolean(found.action.fields?.some((field) => field.id === 'keepLocalProject'))
+      : snapshot.capabilities.canKeepLocalProjectOnDelete === true;
+    if (supportsKeepProject) {
+      return { keepLocalProject };
+    }
+    if (keepLocalProject) {
+      throw new BuddySettingsError('UNSUPPORTED_CAPABILITY', 'Update Cindy on this computer');
+    }
+    return confirmName ? { confirmName } : {};
+  };
   const response = await invokeResourceForm(
     deviceId,
     botRef(botId),
     request.action,
-    input,
+    buildResourceDeleteInput,
     locale,
     transport,
     {

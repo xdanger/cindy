@@ -1,5 +1,8 @@
 import {
   DEVICE_MANAGE_UNSUPPORTED,
+  MCP_CLEAR_CREDENTIALS_FIRST,
+  MCP_ENDPOINT_CHANGE_CONFIRMATION,
+  MCP_URL_MAX_LENGTH,
   deviceManageError,
   type DeviceManage,
   type DeviceManageAction,
@@ -67,6 +70,7 @@ export function createDemoMcpManagement(latencyMs = DEMO_LATENCY_MS): DeviceMana
     label: string,
     fields: DeviceManageAction['fields'],
     apply: (values: Record<string, string>) => void,
+    confirmation?: string,
   ): DeviceManageAction => {
     const id = `demo-mcp-action-${++nextId}`;
     tickets.set(id, apply);
@@ -74,7 +78,12 @@ export function createDemoMcpManagement(latencyMs = DEMO_LATENCY_MS): DeviceMana
       if (tickets.size <= MAX_LIVE_TICKETS) break;
       tickets.delete(stale);
     }
-    return { id, label, fields };
+    return {
+      id,
+      label,
+      ...(confirmation ? { confirmation } : {}),
+      fields,
+    };
   };
 
   const itemsOf = (deviceId: string): DeviceManageItem[] => {
@@ -88,16 +97,29 @@ export function createDemoMcpManagement(latencyMs = DEMO_LATENCY_MS): DeviceMana
         id: 'mcp:create',
         label: 'Add MCP',
         actions: [
-          action('management.actions.create', [{ name: 'name' }, { name: 'url' }, { name: 'transport' }], (values) => {
-            servers.push({
-              id: `mcp-demo-${++nextId}`,
-              name: values.name ?? '',
-              url: values.url ?? '',
-              transport: values.transport === 'sse' ? 'sse' : 'http',
-              hasToken: false,
-              headers: [],
-            });
-          }),
+          action(
+            'management.actions.create',
+            [
+              { name: 'name', maxLength: 60 },
+              { name: 'url', maxLength: MCP_URL_MAX_LENGTH },
+              { name: 'transport' },
+            ],
+            (values) => {
+              const name = (values.name ?? '').trim();
+              const url = (values.url ?? '').trim();
+              if (!name || name.length > 60 || !url || url.length > MCP_URL_MAX_LENGTH) {
+                throw deviceManageError('MANAGEMENT_INVALID_INPUT');
+              }
+              servers.push({
+                id: `mcp-demo-${++nextId}`,
+                name,
+                url,
+                transport: values.transport === 'sse' ? 'sse' : 'http',
+                hasToken: false,
+                headers: [],
+              });
+            },
+          ),
         ],
       },
       ...servers.map((server): DeviceManageItem => ({
@@ -107,14 +129,43 @@ export function createDemoMcpManagement(latencyMs = DEMO_LATENCY_MS): DeviceMana
           action(
             'management.actions.edit',
             [
-              { name: 'name', value: server.name },
-              { name: 'url', value: shownUrl(server.url) },
+              { name: 'name', value: server.name, maxLength: 60 },
+              { name: 'url', value: shownUrl(server.url), maxLength: MCP_URL_MAX_LENGTH },
               { name: 'transport', value: server.transport },
             ],
             (values) => {
-              server.name = values.name ?? server.name;
+              const nextName = (values.name ?? server.name).trim();
+              if (!nextName || nextName.length > 60) {
+                throw deviceManageError('MANAGEMENT_INVALID_INPUT');
+              }
+              const nextUrl = values.url?.trim() || server.url;
+              if (nextUrl !== server.url) {
+                if (nextUrl.length > MCP_URL_MAX_LENGTH) {
+                  throw deviceManageError('MANAGEMENT_INVALID_INPUT');
+                }
+                let parsed: URL;
+                try {
+                  parsed = new URL(nextUrl);
+                } catch {
+                  throw deviceManageError('MANAGEMENT_INVALID_INPUT');
+                }
+                if (
+                  !['https:', 'http:'].includes(parsed.protocol) ||
+                  parsed.username ||
+                  parsed.password ||
+                  parsed.hash
+                ) {
+                  throw deviceManageError('MANAGEMENT_INVALID_INPUT');
+                }
+                if (server.hasToken || server.headers.length > 0) {
+                  throw deviceManageError(MCP_CLEAR_CREDENTIALS_FIRST);
+                }
+              }
+              server.name = nextName;
+              server.url = nextUrl;
               server.transport = values.transport === 'sse' ? 'sse' : 'http';
             },
+            MCP_ENDPOINT_CHANGE_CONFIRMATION,
           ),
           action('management.setToken', [{ name: 'bearerToken' }], () => {
             server.hasToken = true;
@@ -136,12 +187,22 @@ export function createDemoMcpManagement(latencyMs = DEMO_LATENCY_MS): DeviceMana
             : []),
           ...(server.hasToken
             ? [
-                action('management.removeToken', [], () => {
-                  server.hasToken = false;
-                }),
+                action(
+                  'management.removeToken',
+                  [],
+                  () => {
+                    server.hasToken = false;
+                  },
+                  'management.confirm.disconnect',
+                ),
               ]
             : []),
-          action('management.actions.delete', [], () => remove(server.id)),
+          action(
+            'management.actions.delete',
+            [],
+            () => remove(server.id),
+            'management.confirm.delete',
+          ),
         ],
       })),
     ];

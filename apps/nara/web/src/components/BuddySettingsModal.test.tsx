@@ -90,7 +90,10 @@ const BUDDY: BuddyProfile = {
   needsYou: false,
 };
 
-function makeSnapshot(overrides: Partial<BuddySettingsSnapshot['profile']> = {}): BuddySettingsSnapshot {
+function makeSnapshot(
+  overrides: Partial<BuddySettingsSnapshot['profile']> = {},
+  capOverrides: Partial<BuddySettingsSnapshot['capabilities']> = {},
+): BuddySettingsSnapshot {
   return {
     profile: {
       id: 'bot-clara',
@@ -133,6 +136,7 @@ function makeSnapshot(overrides: Partial<BuddySettingsSnapshot['profile']> = {})
       canRestart: true,
       canResume: false,
       canDelete: true,
+      canKeepLocalProjectOnDelete: true,
       ops: new Set([
         'profile.get',
         'profile.update',
@@ -143,6 +147,7 @@ function makeSnapshot(overrides: Partial<BuddySettingsSnapshot['profile']> = {})
         'memory.delete',
         'lifecycle.run',
       ]),
+      ...capOverrides,
     },
   };
 }
@@ -378,7 +383,7 @@ describe('BuddySettingsModal', () => {
     expect(container.querySelectorAll('.nara-buddy-memory-row')).toHaveLength(0);
   });
 
-  it('requires typing the exact buddy name to delete a buddy', async () => {
+  it('deletes a buddy through confirmation with clean purge by default and optional keepLocalProject', async () => {
     const initial = makeSnapshot();
     vi.mocked(buddySettingsClient.loadBuddySettings).mockResolvedValue(initial);
     vi.mocked(buddySettingsClient.runBuddyLifecycle).mockResolvedValue({
@@ -406,32 +411,266 @@ describe('BuddySettingsModal', () => {
       );
     });
 
-    const input = container.querySelector<HTMLInputElement>('input.nara-buddy-input')!;
-    const deleteBtn = container.querySelector<HTMLButtonElement>('.nara-btn-danger')!;
-    expect(deleteBtn.disabled).toBe(true);
+    expect(container.querySelector('input[type="text"]')).toBeNull();
+    const keepCheckbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(keepCheckbox).not.toBeNull();
+    expect(keepCheckbox.checked).toBe(false);
+    expect(container.textContent).toContain('clears its local folder, automations, chat history, and worktrees');
 
+    const deleteTrigger = container.querySelector<HTMLButtonElement>('.nara-btn-danger')!;
+    expect(deleteTrigger.disabled).toBe(false);
     act(() => {
-      setInputValue(input, 'Clar');
+      deleteTrigger.click();
     });
-    expect(deleteBtn.disabled).toBe(true);
 
-    act(() => {
-      setInputValue(input, 'Clara');
-    });
-    expect(deleteBtn.disabled).toBe(false);
+    expect(buddySettingsClient.runBuddyLifecycle).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Delete “Clara”?');
 
+    const confirmBtn = container.querySelector<HTMLButtonElement>('.nara-btn-danger')!;
+    expect(confirmBtn.textContent).toContain('Delete permanently');
     await act(async () => {
-      deleteBtn.click();
+      confirmBtn.click();
     });
 
     expect(buddySettingsClient.runBuddyLifecycle).toHaveBeenCalledWith(
       'exec-1',
       'bot-clara',
-      { action: 'delete', confirmName: 'Clara' },
+      { action: 'delete', keepLocalProject: false },
       initial,
       'en',
     );
     expect(onBuddyDeleted).toHaveBeenCalledWith('exec-1::bot-clara', 'exec-1', 'bot-clara');
+  });
+
+  it('updates delete copy and sends keepLocalProject true when the checkbox is checked', async () => {
+    const initial = makeSnapshot();
+    vi.mocked(buddySettingsClient.loadBuddySettings).mockResolvedValue(initial);
+    vi.mocked(buddySettingsClient.runBuddyLifecycle).mockResolvedValue({
+      status: 'deleted',
+      warnings: [],
+    });
+    const onBuddyDeleted = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <BuddySettingsModal
+            buddy={BUDDY}
+            buddyId={BUDDY.id}
+            section="lifecycle"
+            runners={[RUNNER]}
+            onSectionChange={vi.fn()}
+            onDeviceChange={vi.fn()}
+            onBuddyUpdated={vi.fn()}
+            onBuddyDeleted={onBuddyDeleted}
+            onToast={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const keepCheckbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    act(() => {
+      keepCheckbox.click();
+    });
+    expect(keepCheckbox.checked).toBe(true);
+    expect(container.textContent).toContain('keeping its local folder, files, and automations as a regular project');
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('.nara-btn-danger')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.nara-btn-danger')!.click();
+    });
+
+    expect(buddySettingsClient.runBuddyLifecycle).toHaveBeenCalledWith(
+      'exec-1',
+      'bot-clara',
+      { action: 'delete', keepLocalProject: true },
+      initial,
+      'en',
+    );
+    expect(onBuddyDeleted).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides keepLocalProject checkbox on legacy hosts while preserving simplified delete confirmation', async () => {
+    const legacySnap = makeSnapshot({}, { canKeepLocalProjectOnDelete: false });
+    vi.mocked(buddySettingsClient.loadBuddySettings).mockResolvedValue(legacySnap);
+    vi.mocked(buddySettingsClient.runBuddyLifecycle).mockResolvedValue({
+      status: 'deleted',
+      warnings: [],
+    });
+    const onBuddyDeleted = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <BuddySettingsModal
+            buddy={BUDDY}
+            buddyId={BUDDY.id}
+            section="lifecycle"
+            runners={[RUNNER]}
+            onSectionChange={vi.fn()}
+            onDeviceChange={vi.fn()}
+            onBuddyUpdated={vi.fn()}
+            onBuddyDeleted={onBuddyDeleted}
+            onToast={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.querySelector('input[type="text"]')).toBeNull();
+    expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(container.textContent).toContain('clears its local folder, automations, chat history, and worktrees');
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('.nara-btn-danger')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.nara-btn-danger')!.click();
+    });
+
+    expect(buddySettingsClient.runBuddyLifecycle).toHaveBeenCalledWith(
+      'exec-1',
+      'bot-clara',
+      { action: 'delete', keepLocalProject: false },
+      legacySnap,
+      'en',
+    );
+    expect(onBuddyDeleted).toHaveBeenCalledTimes(1);
+  });
+
+  it('describes legacy resource-only host deletion as keeping task history and worktrees', async () => {
+    const legacyResourceSnap = makeSnapshot(
+      {},
+      { mode: 'resource', canKeepLocalProjectOnDelete: false, ops: new Set() },
+    );
+    vi.mocked(buddySettingsClient.loadBuddySettings).mockResolvedValue(legacyResourceSnap);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <BuddySettingsModal
+            buddy={BUDDY}
+            buddyId={BUDDY.id}
+            section="lifecycle"
+            runners={[RUNNER]}
+            onSectionChange={vi.fn()}
+            onDeviceChange={vi.fn()}
+            onBuddyUpdated={vi.fn()}
+            onBuddyDeleted={vi.fn()}
+            onToast={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(container.textContent).toContain('Task history and independent worktrees stay.');
+    expect(container.textContent).not.toContain('clears its local folder, automations, chat history, and worktrees');
+  });
+
+  it('resets delete confirmation on revision conflict and disables delete when offline', async () => {
+    const initial = makeSnapshot({ currentVersion: 2 });
+    const refreshed = makeSnapshot({ currentVersion: 3, name: 'Clara Renamed' });
+    vi.mocked(buddySettingsClient.loadBuddySettings)
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(refreshed);
+    vi.mocked(buddySettingsClient.runBuddyLifecycle).mockRejectedValueOnce(
+      new buddySettingsClient.BuddySettingsError('PRECONDITION_FAILED', 'Buddy settings changed; refresh before retrying'),
+    );
+
+    const renderWithOnline = (online: boolean) => (
+      <I18nProvider>
+        <BuddySettingsModal
+          buddy={{ ...BUDDY, executorOnline: online }}
+          buddyId={BUDDY.id}
+          section="lifecycle"
+          runners={[{ ...RUNNER, online }]}
+          onSectionChange={vi.fn()}
+          onDeviceChange={vi.fn()}
+          onBuddyUpdated={vi.fn()}
+          onBuddyDeleted={vi.fn()}
+          onToast={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>
+    );
+
+    await act(async () => {
+      root.render(renderWithOnline(true));
+    });
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('.nara-btn-danger')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.nara-btn-danger')!.click();
+    });
+
+    expect(container.textContent).toContain('Updated with newer changes from another device');
+    expect(container.textContent).not.toContain('Delete permanently');
+
+    await act(async () => {
+      root.render(renderWithOnline(false));
+    });
+    expect(container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>('.nara-btn-danger')!.disabled).toBe(true);
+  });
+
+  it('invalidates open delete confirmation if reconnect refresh loses keepLocalProject support', async () => {
+    const initial = makeSnapshot({ currentVersion: 2 }, { canKeepLocalProjectOnDelete: true });
+    const downgraded = makeSnapshot({ currentVersion: 2 }, { canKeepLocalProjectOnDelete: false });
+    vi.mocked(buddySettingsClient.loadBuddySettings)
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(downgraded);
+
+    const renderWithOnline = (online: boolean) => (
+      <I18nProvider>
+        <BuddySettingsModal
+          buddy={{ ...BUDDY, executorOnline: online }}
+          buddyId={BUDDY.id}
+          section="lifecycle"
+          runners={[{ ...RUNNER, online }]}
+          onSectionChange={vi.fn()}
+          onDeviceChange={vi.fn()}
+          onBuddyUpdated={vi.fn()}
+          onBuddyDeleted={vi.fn()}
+          onToast={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>
+    );
+
+    await act(async () => {
+      root.render(renderWithOnline(true));
+    });
+
+    const keepCheckbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    act(() => {
+      keepCheckbox.click();
+    });
+    expect(keepCheckbox.checked).toBe(true);
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('.nara-btn-danger')!.click();
+    });
+    expect(container.textContent).toContain('Delete permanently');
+
+    await act(async () => {
+      root.render(renderWithOnline(false));
+    });
+    await act(async () => {
+      root.render(renderWithOnline(true));
+    });
+
+    expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(container.textContent).not.toContain('Delete permanently');
+    expect(buddySettingsClient.runBuddyLifecycle).not.toHaveBeenCalled();
   });
 
   it('shows device unavailable instead of substituting another computer when explicit device is missing', () => {
