@@ -2095,5 +2095,30 @@ describe('ThreadLiveStateStore background tool wait status', () => {
     });
     expect(restarted?.inTurn).toBe(true);
     expect(restarted?.backgroundToolWait).toBeNull();
+
+    pushEvent(store, {
+      type: 'status',
+      data: { isRunning: true, status: 'Waiting for background tool: Bash' },
+    });
+    const patchedTool = pushEvent(store, {
+      type: 'tool_use',
+      data: {
+        toolUseId: 'bg-1',
+        name: 'Bash',
+        input: { command: 'pnpm build' },
+        acpInputPatch: true,
+      },
+    });
+    expect(patchedTool?.backgroundToolWait).toEqual({ count: 1, tool: 'Bash' });
+
+    const newTool = pushEvent(store, {
+      type: 'tool_use',
+      data: {
+        toolUseId: 'bg-2',
+        name: 'Read',
+        input: { file_path: 'README.md' },
+      },
+    });
+    expect(newTool?.backgroundToolWait).toBeNull();
   });
 });

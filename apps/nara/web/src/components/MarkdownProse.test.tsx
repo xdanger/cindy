@@ -758,6 +758,8 @@ describe('Code blocks in Markdown', () => {
             mediaContext={{ executorId: 'exec-1', executorOnline: true }}
             text={[
               '[Settings](cindy://settings?tab=providers)',
+              '[SpacedSettings](< cindy://settings-link/providers?device=dev-1>)',
+              '[SpacedXdt](< xdt-maker://settings?tab=providers>)',
               '[Route](/settings/shortcuts)',
               '[Local](/etc/hosts)',
               '![Shot](/tmp/shot.png)',
@@ -774,6 +776,8 @@ describe('Code blocks in Markdown', () => {
     );
     const links = Array.from(restricted.querySelectorAll('a'));
     expect(links.map((a) => a.getAttribute('href'))).toEqual(['https://example.com/docs']);
+    expect(restricted.textContent).toContain('SpacedSettings');
+    expect(restricted.textContent).toContain('SpacedXdt');
     expect(restricted.querySelector('button.nara-md-file-link')).toBeNull();
     expect(restricted.querySelector('.nara-session-handoff')).toBeNull();
     expect(restricted.querySelector('img')).toBeNull();

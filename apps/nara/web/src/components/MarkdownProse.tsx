@@ -827,7 +827,10 @@ function useMarkdownComponents(
         const resolved = resolveDesktopMediaTarget(rawHref, ctx, { kindHint: 'file', fromMarkdown: true });
 
         if (resolved.kind === 'external-link') {
-          if (!allowPrivilegedLinks && resolveInternalNaraLink(resolved.url)) {
+          if (
+            !allowPrivilegedLinks &&
+            (!SAFE_EXTERNAL_HREF_RE.test(resolved.url) || resolveInternalNaraLink(resolved.url))
+          ) {
             return <>{children}</>;
           }
           return renderInlineLink(resolved.url);

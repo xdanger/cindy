@@ -1431,7 +1431,9 @@ export class ThreadLiveStateStore {
           );
           if (!isBackgroundMakerEvent(ev)) {
             entry.inTurn = true;
-            entry.backgroundToolWait = null;
+            if (ev.data?.acpInputPatch !== true) {
+              entry.backgroundToolWait = null;
+            }
             this.bumpTurnVersion(threadId);
           }
         } else if (ev.type === 'status') {
