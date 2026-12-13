@@ -103,6 +103,7 @@ export function useRemoteMediaAutoRetry({
       return;
     }
     const timer = setTimeout(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       setRetryCount((count) => count + 1);
       onRetryRef.current();
     }, REMOTE_MEDIA_RETRY_BASE_MS * 2 ** retryCount);
@@ -120,9 +121,15 @@ export function useRemoteMediaAutoRetry({
     };
     window.addEventListener('focus', onReconnect);
     window.addEventListener('online', onReconnect);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onReconnect);
+    }
     return () => {
       window.removeEventListener('focus', onReconnect);
       window.removeEventListener('online', onReconnect);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onReconnect);
+      }
     };
   }, [errored, retryableError, canRetry, targetKey]);
 

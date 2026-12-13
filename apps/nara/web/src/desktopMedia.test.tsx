@@ -2022,4 +2022,108 @@ describe('Desktop media preview & attachment download UI', () => {
     );
     remoteVideoCache.clear();
   });
+
+  it('skips backoff retries without spending budget while document is hidden and recovers on visibilitychange or focus', async () => {
+    vi.useFakeTimers();
+    remoteMediaCache.clear();
+    const originalHidden = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+    let hidden = true;
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    });
+
+    try {
+      const fetchSpy = vi
+        .spyOn(api, 'fetchRemoteMedia')
+        .mockRejectedValueOnce(new Error('transient-1'))
+        .mockRejectedValueOnce(new Error('transient-2'))
+        .mockRejectedValueOnce(new Error('transient-3'))
+        .mockRejectedValueOnce(new Error('transient-4'))
+        .mockRejectedValueOnce(new Error('transient-5'))
+        .mockResolvedValueOnce({
+          url: 'blob:recovered-after-visible',
+          mimeType: 'image/png',
+          size: 512,
+          revoke: vi.fn(),
+        });
+
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <DesktopMarkdownImage
+              fetchUrl="cindy-media://blobs/hidden-tab-retry.png"
+              alt="hidden-tab-retry"
+              executorId="dev-mac"
+              executorOnline={true}
+              visible={true}
+              insideLink={true}
+            />
+          </I18nProvider>,
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+        window.dispatchEvent(new Event('focus'));
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      hidden = false;
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4_000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(4);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8_000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(5);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(5);
+
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(6);
+      expect(host.querySelector('img')?.getAttribute('src')).toBe('blob:recovered-after-visible');
+    } finally {
+      if (originalHidden) {
+        Object.defineProperty(document, 'hidden', originalHidden);
+      } else {
+        delete (document as { hidden?: boolean }).hidden;
+      }
+      vi.useRealTimers();
+      remoteMediaCache.clear();
+    }
+  });
 });
