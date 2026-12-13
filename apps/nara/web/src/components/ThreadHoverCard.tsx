@@ -9,6 +9,7 @@ import {
 import { createPortal } from 'react-dom';
 import { Clock, Cpu, Folder, FolderClosed, Monitor } from 'lucide-react';
 import type { UnifiedThread } from '../types';
+import { getEffortLabelKey } from '../effortLabel';
 import { useI18n, type MessageKey } from '../i18n';
 import { useExecutorPresence } from '../executorPresence';
 import { getThreadRecencyTimestamp } from '../threadFilters';
@@ -180,16 +181,6 @@ export function ThreadHoverCardPortal({
   );
 }
 
-const WORKER_EFFORT_KEYS: Readonly<Record<string, MessageKey>> = {
-  minimal: 'newThread.effort.minimal',
-  low: 'newThread.effort.low',
-  medium: 'newThread.effort.medium',
-  high: 'newThread.effort.high',
-  xhigh: 'newThread.effort.xhigh',
-  max: 'newThread.effort.max',
-  ultra: 'newThread.effort.ultra',
-};
-
 function simplifyWorkerModelName(model: string | null | undefined): string | null {
   const trimmed = model?.trim() ?? '';
   if (!trimmed) return null;
@@ -209,7 +200,7 @@ export function formatWorkerModelSummary(
   if (!isWorker || offline) return null;
   const modelName = simplifyWorkerModelName(thread.model);
   if (!modelName) return null;
-  const effortKey = thread.effort ? WORKER_EFFORT_KEYS[thread.effort.trim().toLowerCase()] : undefined;
+  const effortKey = getEffortLabelKey(thread.effort);
   return effortKey ? `${modelName}\u00a0·\u00a0${t(effortKey)}` : modelName;
 }
 

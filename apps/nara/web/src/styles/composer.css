@@ -18,24 +18,31 @@
   display: none;
 }
 
-.nara-input-error-bar {
+.nara-input-error-bar,
+.nara-transcript-error-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.nara-input-error-bar {
   margin-bottom: 8px;
 }
 
-.nara-input-error-bar.has-pill-action {
+.nara-input-error-bar.has-pill-action,
+.nara-transcript-error-bar.has-pill-action {
   flex-wrap: wrap;
   row-gap: 6px;
 }
 
-.nara-input-error-bar.has-pill-action .nara-input-error-text {
+.nara-input-error-bar.has-pill-action .nara-input-error-text,
+.nara-transcript-error-bar.has-pill-action .nara-input-error-text {
   flex: 1 1 200px;
 }
 
-.nara-input-error-bar.has-pill-action .nara-input-error-actions {
+.nara-input-error-bar.has-pill-action .nara-input-error-actions,
+.nara-transcript-error-bar.has-pill-action .nara-input-error-actions {
   margin-left: auto;
 }
 

@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import type { CompanionModelRoute } from '@cindy/maker-shared/model-route';
+import { getEffortLabelKey } from '../effortLabel';
 import { useExecutorPresence } from '../executorPresence';
 import { useI18n, type MessageKey } from '../i18n';
 import {
@@ -101,16 +102,6 @@ const HUE_LABEL_KEYS: Record<BotAvatarHue, MessageKey> = {
   graphite: 'buddy.settings.hue.graphite',
 };
 
-const EFFORT_LABEL_KEYS: Readonly<Record<string, MessageKey>> = {
-  minimal: 'newThread.effort.minimal',
-  low: 'newThread.effort.low',
-  medium: 'newThread.effort.medium',
-  high: 'newThread.effort.high',
-  xhigh: 'newThread.effort.xhigh',
-  max: 'newThread.effort.max',
-  ultra: 'newThread.effort.ultra',
-};
-
 function isRevisionConflictError(code: string, message: string): boolean {
   if (code === 'CONFLICT') return true;
   if (code !== 'PRECONDITION_FAILED') return false;
@@ -182,7 +173,7 @@ function formatRouteSummary(
           : 'ACP';
   const parts = [route.model, harnessLabel];
   if (route.effort) {
-    const effortKey = EFFORT_LABEL_KEYS[route.effort.toLowerCase()];
+    const effortKey = getEffortLabelKey(route.effort);
     parts.push(effortKey ? t(effortKey) : route.effort);
   }
   if (route.fastMode === 'ultrafast') parts.push(t('newThread.speed.ultrafast'));

@@ -803,6 +803,7 @@ export function useThreadModelSwitchQueue({
     modelCatalog,
     loadingModelCatalog,
     agentCapabilities: threadRunnerMeta?.agentCapabilities,
+    committedModelRoute,
     effectiveModelRoute,
     currentModelSource,
     optimisticModelSelection,
