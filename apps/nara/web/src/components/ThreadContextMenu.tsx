@@ -12,6 +12,7 @@ import {
   ArchiveRestore,
   CheckCheck,
   ChevronRight,
+  CircleDot,
   Clock,
   ExternalLink,
   FolderInput,
@@ -55,6 +56,7 @@ export interface ThreadContextMenuProps {
   isMainBuddyThread?: boolean;
   onClose: () => void;
   onMarkRead?: (thread: UnifiedThread) => void;
+  onMarkUnread?: (thread: UnifiedThread) => void;
   onTogglePin: (thread: UnifiedThread) => void;
   onSnooze: (thread: UnifiedThread, untilIso: string | null) => void;
   onOpenCustomSnooze: (thread: UnifiedThread) => void;
@@ -165,6 +167,7 @@ export function ThreadContextMenu({
   isMainBuddyThread = false,
   onClose,
   onMarkRead,
+  onMarkUnread,
   onTogglePin,
   onSnooze,
   onOpenCustomSnooze,
@@ -286,9 +289,10 @@ export function ThreadContextMenu({
     data.sharingState?.detail?.status === 'active' ? data.sharingState.detail : null;
   const shareExplicitlyUnavailable = data.sharingState !== null && !data.sharingState.available;
 
+  const showMarkUnread = !onMarkRead && caps.canMarkUnread && Boolean(onMarkUnread);
   const showForkRow = caps.canFork && Boolean(onFork);
   const showTopGroup =
-    Boolean(onMarkRead) || caps.canPin || caps.canSnooze || caps.canRename || showForkRow;
+    Boolean(onMarkRead) || showMarkUnread || caps.canPin || caps.canSnooze || caps.canRename || showForkRow;
   const showTagStrip = caps.canTag && !data.tagsUnavailable && !caps.writesBlocked;
   const showShareRow = caps.canShare && !shareExplicitlyUnavailable;
   const showMoveRow = caps.canMoveProject;
@@ -333,6 +337,19 @@ export function ThreadContextMenu({
                 onClick={() => {
                   onClose();
                   onMarkRead(thread);
+                }}
+              />
+            )}
+
+            {showMarkUnread && onMarkUnread && (
+              <MenuActionItem
+                icon={<CircleDot size={14} />}
+                label={t('threadMenu.markUnread')}
+                disabled={caps.writesBlocked}
+                onMouseEnter={() => scheduleSubmenuClose()}
+                onClick={() => {
+                  onClose();
+                  onMarkUnread(thread);
                 }}
               />
             )}

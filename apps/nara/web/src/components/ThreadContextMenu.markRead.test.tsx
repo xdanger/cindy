@@ -58,7 +58,11 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-function renderMenu(thread: UnifiedThread, onMarkRead?: (thread: UnifiedThread) => void) {
+function renderMenu(
+  thread: UnifiedThread,
+  onMarkRead?: (thread: UnifiedThread) => void,
+  onMarkUnread?: (thread: UnifiedThread) => void,
+) {
   const onClose = vi.fn();
   act(() => {
     root.render(
@@ -69,6 +73,7 @@ function renderMenu(thread: UnifiedThread, onMarkRead?: (thread: UnifiedThread) 
           position={{ x: 10, y: 10 }}
           onClose={onClose}
           onMarkRead={onMarkRead}
+          onMarkUnread={onMarkUnread}
           onTogglePin={() => undefined}
           onSnooze={() => undefined}
           onOpenCustomSnooze={() => undefined}
@@ -120,5 +125,50 @@ describe('ThreadContextMenu mark as read', () => {
     const onMarkRead = vi.fn();
     renderMenu(makeThread({ executorOnline: false }), onMarkRead);
     expect(menuItem('Mark as read')?.disabled).toBe(true);
+  });
+
+  it('shows Mark as unread for an eligible read active thread and closes on click', () => {
+    const thread = makeThread({
+      title: 'Finished task',
+      needsYou: false,
+      unreadAttention: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      messageCount: 3,
+    });
+    const onMarkUnread = vi.fn();
+    const { onClose } = renderMenu(thread, undefined, onMarkUnread);
+
+    const item = menuItem('Mark as unread');
+    expect(item).toBeDefined();
+    expect(document.querySelector('[role="menuitem"]')).toBe(item);
+    act(() => item!.click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onMarkUnread).toHaveBeenCalledWith(thread);
+  });
+
+  it('hides Mark as unread when Mark as read is active or when thread is ineligible', () => {
+    const readThread = makeThread({
+      title: 'Finished task',
+      needsYou: false,
+      unreadAttention: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+    });
+    renderMenu(readThread, vi.fn(), vi.fn());
+    expect(menuItem('Mark as read')).toBeDefined();
+    expect(menuItem('Mark as unread')).toBeUndefined();
+
+    renderMenu(makeThread({ ...readThread, status: 'archived' }), undefined, vi.fn());
+    expect(menuItem('Mark as unread')).toBeUndefined();
+
+    renderMenu(makeThread({ ...readThread, executorOnline: false }), undefined, vi.fn());
+    expect(menuItem('Mark as unread')).toBeUndefined();
+
+    renderMenu(makeThread({ ...readThread, running: true }), undefined, vi.fn());
+    expect(menuItem('Mark as unread')).toBeUndefined();
+
+    renderMenu(makeThread({ ...readThread, source: 'plugin-page' }), undefined, vi.fn());
+    expect(menuItem('Mark as unread')).toBeUndefined();
   });
 });

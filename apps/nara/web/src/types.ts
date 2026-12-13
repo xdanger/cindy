@@ -295,6 +295,8 @@ export interface UnifiedThread {
   running: boolean;
   needsYou: boolean;
   unreadAttention?: boolean;
+  activityCompletionToken?: string | null;
+  messageCount?: number;
   waitingOn: ThreadWaitingOn;
   pendingInteractionCount: number;
   createdAt: number;

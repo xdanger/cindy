@@ -15,6 +15,7 @@ import type { ExecutorComposerPrefsPatch, ScopePrefsPatch } from './localCache';
 import type { ProviderUsageDeviceRead } from './providerUsageRead';
 import type {
   AccountScopeTarget,
+  ClearThreadAttentionResult,
   CloudAuthContext,
   FullSyncStatePayload,
   LoadOlderThreadMessagesOptions,
@@ -69,6 +70,7 @@ const DIRECT_CUSTOM_RPC_METHODS = [
   'runScheduleNow',
   'deleteSchedule',
   'markScheduleRunsRead',
+  'markThreadUnread',
   'listRunners',
   'autoRefreshRunnerModels',
   'renameRunner',
@@ -150,7 +152,11 @@ type CustomWireRpcSchema<TFullSync> = {
     ],
     PrDetails
   >;
-  clearThreadAttention: RpcEndpoint<[threadKey: string], boolean>;
+  clearThreadAttention: RpcEndpoint<[threadKey: string], ClearThreadAttentionResult>;
+  clearThreadAttentionGuarded: RpcEndpoint<
+    [threadKey: string, expectedCompletionToken?: string | null],
+    ClearThreadAttentionResult
+  >;
   retryThreadInputErrorGuarded: RpcEndpoint<
     [threadId: string, confirmedRecoveryClientId: string | null, expectedTailRecoveryId?: string],
     ThreadInputProjection | null
@@ -307,7 +313,9 @@ export function createSharedNaraRpcHandlers(
         refresh === true,
         typeof headSha === 'string' ? headSha : null,
       ),
-    clearThreadAttention: ([threadKey]) => runtime.clearThreadAttention(threadKey),
+    clearThreadAttention: ([threadKey]) => runtime.clearThreadAttention(threadKey, undefined),
+    clearThreadAttentionGuarded: ([threadKey, expectedCompletionToken]) =>
+      runtime.clearThreadAttention(threadKey, undefined, expectedCompletionToken),
     retryThreadInputError: rejectLegacyInputRecoveryRpc,
     clearThreadInputError: rejectLegacyInputRecoveryRpc,
     retryThreadInputErrorGuarded: ([threadId, confirmedRecoveryClientId, expectedTailRecoveryId]) =>

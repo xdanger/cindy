@@ -452,13 +452,20 @@ export function observeActivityReadReceipt(
   attention: boolean | undefined,
   completionToken: string | undefined,
 ): boolean {
+  if (classified === 'running' || classified === 'interaction') {
+    gate.releaseManualUnreadHold(threadId);
+  }
+  const releasedForError =
+    classified === 'error' &&
+    attention === true &&
+    gate.releaseManualUnreadHold(threadId, { oweIfAttention: true });
   const listNeedsAttention = classified === 'interaction' || attention === true;
   const attentionRose =
     (listNeedsAttention || attention === false || classified !== 'other') &&
     gate.observeAttention(threadId, listNeedsAttention);
   const newResult =
     completionToken !== undefined && gate.observeResult(threadId, completionToken);
-  return attentionRose || newResult;
+  return releasedForError || attentionRose || newResult;
 }
 
 export function createSharedThreadInputActions(

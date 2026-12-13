@@ -1036,6 +1036,7 @@ export function App() {
     pendingState,
     pendingActions,
     orca,
+    notifications,
     authScopeKey,
     threadDraftScope,
     threads,
@@ -1060,6 +1061,8 @@ export function App() {
     actions,
     notificationTrackerRef: notifications.notificationTrackerRef,
     unsentRetryTracker,
+    readReceiptGateRef: notifications.readReceiptGateRef,
+    setReadReceiptTick: notifications.setReadReceiptTick,
   });
 
   const chatCovered = surfaceCovered || mobileRightDrawerActive;
@@ -1118,8 +1121,11 @@ export function App() {
     authenticated: Boolean(auth?.authenticated),
     chatCovered,
     chatCoveredRef,
+    orcaWorkerViewOpen: orca.orcaWorkerViewOpen,
     readyPluginPageThreadId,
     readyPluginPageThreadIdRef,
+    onStaleReceipt: (executorId) =>
+      sync.scheduleThreadsSync('stale-read-receipt', true, [executorId]),
   });
 
   useDismissableLayer({
@@ -2262,6 +2268,10 @@ export function App() {
                             }
                             onOpenDeviceStatus={(tab) => routing.navigate({ kind: 'status', tab })}
                             onToast={actions.showToast}
+                            readReceiptGateRef={notifications.workerReadReceiptGateRef}
+                            onStaleReceipt={(executorId) =>
+                              sync.scheduleThreadsSync('stale-read-receipt', true, [executorId])
+                            }
                           />
                         )}
                       </div>
@@ -2291,6 +2301,13 @@ export function App() {
                   auth={auth}
                   authScopeKey={authScopeKey}
                   activeThread={activeThread}
+                  activeThreadBusyOrError={Boolean(
+                    activeThread &&
+                      session.snapshot.threadId === activeThread.id &&
+                      (session.snapshot.inTurn ||
+                        session.snapshot.pendingInteractions.length > 0 ||
+                        Boolean(session.snapshot.inputProjection?.error)),
+                  )}
                   buddies={buddies}
                   runners={runners}
                   threads={threads}
