@@ -27,6 +27,9 @@ const viewers = vi.hoisted(() => {
     dispose: ReturnType<typeof vi.fn>;
     retry: ReturnType<typeof vi.fn>;
     setPrivacyScreen: ReturnType<typeof vi.fn>;
+    selectDisplay: ReturnType<typeof vi.fn>;
+    setFollowWindow: ReturnType<typeof vi.fn>;
+    moveWindowHere: ReturnType<typeof vi.fn>;
   }>;
 });
 
@@ -61,6 +64,9 @@ vi.mock('../remoteDesktop/viewerController', async (importOriginal) => {
           dispose: vi.fn((leaving?: boolean) => (leaving === false ? { displayId: 'd2', lease: 'l1' } : null)),
           retry: vi.fn(),
           setPrivacyScreen: vi.fn(),
+          selectDisplay: vi.fn(),
+          setFollowWindow: vi.fn(),
+          moveWindowHere: vi.fn(async () => 'moved' as const),
         });
         Object.assign(this, viewers[viewers.length - 1]);
       }
@@ -77,27 +83,58 @@ const SNAPSHOT: ViewerSnapshot = {
   error: null,
   ready: true,
   controlling: true,
+  controlPending: false,
+  waitingForDisplay: false,
   caps: { version: 1, enabled: true, canControl: true, platform: 'darwin', displays: [], privacyScreen: true },
   displayId: 'd1',
+  followWindow: true,
+  windowTarget: null,
+  moveWindowPending: false,
   transport: 'video',
   latency: 20,
   privacyScreen: true,
   privacy: 'applied',
 };
 
+const MULTI_DISPLAY_SNAPSHOT: ViewerSnapshot = {
+  ...SNAPSHOT,
+  caps: {
+    ...SNAPSHOT.caps!,
+    windowDisplay: true,
+    displays: [
+      { id: 'd1', name: 'Built-in Display', width: 1440, height: 900 },
+      { id: 'd2', name: 'Studio Display', width: 1920, height: 1080 },
+    ],
+  },
+};
+
 let container: HTMLDivElement;
 let root: Root;
 
-function render(props: { deviceId?: string; online?: boolean } = {}) {
+function render(props: { deviceId?: string; online?: boolean; handoff?: string } = {}) {
   act(() => {
     root.render(
-      <RemoteDesktopPane deviceId={props.deviceId ?? 'mac-1'} online={props.online ?? true} active linkDirect={false} />,
+      <RemoteDesktopPane
+        deviceId={props.deviceId ?? 'mac-1'}
+        online={props.online ?? true}
+        active
+        linkDirect={false}
+        handoff={props.handoff}
+      />,
     );
   });
 }
 
 function privacyButton(): HTMLButtonElement | null {
   return container.querySelector('.nara-rd-privacy');
+}
+
+function followButton(): HTMLButtonElement | null {
+  return container.querySelector('.nara-rd-follow');
+}
+
+function windowBanner(): HTMLElement | null {
+  return container.querySelector('.nara-rd-window-banner');
 }
 
 describe('RemoteDesktopPane safety', () => {
@@ -260,5 +297,132 @@ describe('RemoteDesktopPane safety', () => {
     expect(retry).not.toBeNull();
     act(() => retry!.click());
     expect(viewers[0]!.retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the follow-window toggle only for multi-display hosts with windowDisplay capability', () => {
+    render();
+    act(() => viewers[0]!.changed(SNAPSHOT));
+    expect(followButton()).toBeNull();
+
+    act(() =>
+      viewers[0]!.changed({
+        ...MULTI_DISPLAY_SNAPSHOT,
+        caps: { ...MULTI_DISPLAY_SNAPSHOT.caps!, windowDisplay: false },
+      }),
+    );
+    expect(followButton()).toBeNull();
+
+    act(() =>
+      viewers[0]!.changed({
+        ...MULTI_DISPLAY_SNAPSHOT,
+        caps: { ...MULTI_DISPLAY_SNAPSHOT.caps!, displays: [MULTI_DISPLAY_SNAPSHOT.caps!.displays[0]!] },
+      }),
+    );
+    expect(followButton()).toBeNull();
+
+    act(() => viewers[0]!.changed(MULTI_DISPLAY_SNAPSHOT));
+    const btn = followButton();
+    expect(btn).not.toBeNull();
+    expect(btn!.title).toBe('Follow active window');
+    expect(btn!.getAttribute('aria-pressed')).toBe('true');
+    expect(btn!.className).toContain('on');
+
+    act(() => btn!.click());
+    expect(viewers[0]!.setFollowWindow).toHaveBeenCalledWith(false);
+
+    act(() => viewers[0]!.changed({ ...MULTI_DISPLAY_SNAPSHOT, followWindow: false, controlPending: true }));
+    expect(followButton()!.getAttribute('aria-pressed')).toBe('false');
+    expect(followButton()!.getAttribute('aria-busy')).toBe('true');
+    expect(followButton()!.className).toContain('is-busy');
+
+    render({ handoff: 'req-1' });
+    act(() => viewers[1]!.changed(MULTI_DISPLAY_SNAPSHOT));
+    expect(followButton()).toBeNull();
+  });
+
+  it('renders the mismatch banner with quick-jump and move-here actions', async () => {
+    render();
+    act(() =>
+      viewers[0]!.changed({
+        ...MULTI_DISPLAY_SNAPSHOT,
+        followWindow: false,
+        windowTarget: 'd2',
+      }),
+    );
+    const banner = windowBanner();
+    expect(banner).not.toBeNull();
+    expect(banner!.textContent).toContain('Window on Studio Display');
+    expect(banner!.textContent).toContain('Move here');
+
+    const jumpBtn = banner!.querySelector<HTMLButtonElement>('.nara-rd-window-jump')!;
+    const moveBtn = banner!.querySelector<HTMLButtonElement>('.nara-rd-window-move')!;
+    act(() => jumpBtn.click());
+    expect(viewers[0]!.selectDisplay).toHaveBeenCalledWith('d2');
+
+    await act(async () => {
+      moveBtn.click();
+      await Promise.resolve();
+    });
+    expect(viewers[0]!.moveWindowHere).toHaveBeenCalledTimes(1);
+
+    act(() =>
+      viewers[0]!.changed({
+        ...MULTI_DISPLAY_SNAPSHOT,
+        followWindow: false,
+        windowTarget: 'd2',
+        status: 'reconnecting',
+        ready: false,
+        controlling: false,
+      }),
+    );
+    expect(windowBanner()).toBeNull();
+  });
+
+  it('shows transient move-failed guidance with quick jump, ignores superseded moves, and clears on offline', async () => {
+    vi.useFakeTimers();
+    try {
+      render();
+      act(() =>
+        viewers[0]!.changed({
+          ...MULTI_DISPLAY_SNAPSHOT,
+          followWindow: false,
+          windowTarget: 'd2',
+        }),
+      );
+      viewers[0]!.moveWindowHere.mockResolvedValueOnce('superseded');
+      await act(async () => {
+        windowBanner()!.querySelector<HTMLButtonElement>('.nara-rd-window-move')!.click();
+        await Promise.resolve();
+      });
+      expect(windowBanner()!.className).not.toContain('is-warn');
+
+      viewers[0]!.moveWindowHere.mockResolvedValueOnce('failed');
+      await act(async () => {
+        windowBanner()!.querySelector<HTMLButtonElement>('.nara-rd-window-move')!.click();
+        await Promise.resolve();
+      });
+      expect(windowBanner()!.className).toContain('is-warn');
+      expect(windowBanner()!.textContent).toContain("Couldn't move window");
+      expect(windowBanner()!.textContent).toContain('Studio Display');
+
+      act(() => {
+        vi.advanceTimersByTime(3500);
+      });
+      expect(windowBanner()!.className).not.toContain('is-warn');
+
+      viewers[0]!.moveWindowHere.mockResolvedValueOnce('failed');
+      await act(async () => {
+        windowBanner()!.querySelector<HTMLButtonElement>('.nara-rd-window-move')!.click();
+        await Promise.resolve();
+      });
+      expect(windowBanner()!.className).toContain('is-warn');
+
+      render({ online: false });
+      render({ online: true });
+      act(() => viewers[1]!.changed(MULTI_DISPLAY_SNAPSHOT));
+      expect(windowBanner()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

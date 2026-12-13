@@ -49,14 +49,20 @@ export type ViewerFailure =
   | 'controlUnavailable'
   | 'disconnected';
 
+export type MoveWindowResult = 'moved' | 'failed' | 'superseded';
+
 export interface ViewerSnapshot {
   status: 'connecting' | 'reconnecting' | 'live' | 'compatibility';
   error: ViewerFailure | null;
-  /** A picture is on screen. */
   ready: boolean;
   controlling: boolean;
+  controlPending: boolean;
+  waitingForDisplay: boolean;
   caps: RemoteDesktopCapabilities | null;
   displayId: string;
+  followWindow: boolean;
+  windowTarget: string | null;
+  moveWindowPending: boolean;
   transport: '' | 'video' | 'direct' | 'relay' | 'screenshots';
   latency: number | null;
   privacyScreen: boolean;
@@ -155,6 +161,10 @@ const LEASE_SESSION_CLOSED = /\bdesktop lease session closed\b/i;
 const RESUME_ENDED = /DESKTOP_(LEASE_EXPIRED|STOPPED|IDLE_TIMEOUT)|CHANNEL_NOT_ALLOWED/;
 const CONNECTION_LOST = /DESKTOP_(CONNECTION_TIMEOUT|INPUT_(BUSY|UNAVAILABLE|TIMEOUT))/;
 const HIDDEN_VIDEO_PAUSE_MS = 1500;
+const WINDOW_HINT_MS = 5000;
+const KEPT_VIDEO_FRAME_TIMEOUT_MS = 1000;
+const KEPT_VIDEO_SAME_ASPECT_TIMEOUT_MS = 500;
+const MODIFIER_KEY_CODE = /^(Shift|Control|Alt|Meta)(Left|Right)$/;
 
 /**
  * The stable code of a failed request. A device reports its own refusals as an `IPC_ERROR` whose
@@ -218,8 +228,13 @@ export class NaraDesktopViewer {
     error: null,
     ready: false,
     controlling: false,
+    controlPending: false,
+    waitingForDisplay: false,
     caps: null,
     displayId: '',
+    followWindow: true,
+    windowTarget: null,
+    moveWindowPending: false,
     transport: '',
     latency: null,
     privacyScreen: true,
@@ -235,7 +250,15 @@ export class NaraDesktopViewer {
   private frameBusy: string | null = null;
   private heartbeatBusy: string | null = null;
   private streaming = false;
-  private controlPending = false;
+  private windowHintTimer: ReturnType<typeof setTimeout> | null = null;
+  private knownWindowDisplay: string | null = null;
+  private lastWindowSerial = -1;
+  private pendingSwitch: { displayId: string; fromWindowHint: boolean } | null = null;
+  private switchingToDisplayId: string | null = null;
+  private moveWindowSeq = 0;
+  private keptVideoWait: { cancel: () => void } | null = null;
+  private restoreKeyboardOnControl = false;
+  private readonly domCleanups: (() => void)[] = [];
   private hidden = false;
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null;
   private hiddenBusy = false;
@@ -258,7 +281,7 @@ export class NaraDesktopViewer {
 
   constructor(
     private readonly transport: RemoteDesktopTransport,
-    root: HTMLElement,
+    private readonly root: HTMLElement,
     private readonly changed: (state: ViewerSnapshot) => void,
     private readonly options: {
       macKeyboard: boolean;
@@ -300,6 +323,54 @@ export class NaraDesktopViewer {
       iceServers: REMOTE_DESKTOP_ICE_SERVERS,
       keyCodes: DESKTOP_KEY_CODES,
     });
+    const stage = root.querySelector<HTMLElement>('#stage');
+    const keyboardInput = root.querySelector<HTMLElement>('#keyboard-input');
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        this.state.controlling &&
+        event.isPrimary !== false &&
+        stage !== null &&
+        event.target instanceof Node &&
+        stage.contains(event.target)
+      ) {
+        this.noteLocalInput();
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        this.state.controlling &&
+        keyboardInput !== null &&
+        event.target === keyboardInput &&
+        !MODIFIER_KEY_CODE.test(event.code)
+      ) {
+        this.noteLocalInput();
+      }
+    };
+    const onBeforeInput = (event: Event) => {
+      if (this.state.controlling && keyboardInput !== null && event.target === keyboardInput) {
+        this.noteLocalInput();
+      }
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (
+        this.state.controlling &&
+        stage !== null &&
+        event.target instanceof Node &&
+        stage.contains(event.target)
+      ) {
+        this.noteLocalInput();
+      }
+    };
+    root.addEventListener('pointerdown', onPointerDown, true);
+    root.addEventListener('keydown', onKeyDown, true);
+    root.addEventListener('beforeinput', onBeforeInput, true);
+    root.addEventListener('wheel', onWheel, { capture: true, passive: true });
+    this.domCleanups.push(
+      () => root.removeEventListener('pointerdown', onPointerDown, true),
+      () => root.removeEventListener('keydown', onKeyDown, true),
+      () => root.removeEventListener('beforeinput', onBeforeInput, true),
+      () => root.removeEventListener('wheel', onWheel, true),
+    );
     this.timers = [
       setInterval(() => void this.heartbeat(), 3000),
       setInterval(() => void this.frame(), 350),
@@ -377,7 +448,14 @@ export class NaraDesktopViewer {
     this.epoch++;
     this.opening = false;
     this.streaming = false;
-    this.controlPending = false;
+    this.clearWindowHintTimer();
+    this.clearKeptVideoWait();
+    this.restoreKeyboardOnControl = false;
+    this.knownWindowDisplay = null;
+    this.lastWindowSerial = -1;
+    this.pendingSwitch = null;
+    this.switchingToDisplayId = null;
+    this.moveWindowSeq++;
     this.videoStream++;
     this.videoHidden = false;
     this.media.reset();
@@ -386,7 +464,17 @@ export class NaraDesktopViewer {
     this.runtime?.receive({ type: 'releaseInput' });
     void this.session.stop(lockScreen, preserveLease).catch(() => {});
     this.runtime?.receive({ type: 'stop', preserveFrame });
-    this.publish({ controlling: false, ready: false, transport: '', latency: null, privacy: 'pending' });
+    this.publish({
+      controlling: false,
+      controlPending: false,
+      waitingForDisplay: false,
+      windowTarget: null,
+      moveWindowPending: false,
+      ready: false,
+      transport: '',
+      latency: null,
+      privacy: 'pending',
+    });
   }
 
   private async connect(takeover = false): Promise<void> {
@@ -432,7 +520,16 @@ export class NaraDesktopViewer {
       });
       if (epoch !== this.epoch) return;
       this.keptLease = null;
-      this.publish({ caps, displayId: lease.display.id, status: 'connecting' });
+      this.lastWindowSerial = -1;
+      this.knownWindowDisplay = null;
+      this.clearWindowHintTimer();
+      this.publish({
+        caps,
+        displayId: lease.display.id,
+        status: 'connecting',
+        windowTarget: null,
+        waitingForDisplay: false,
+      });
       this.runtime.receive({
         type: 'init',
         epoch: lease.lease,
@@ -510,27 +607,59 @@ export class NaraDesktopViewer {
 
   private async acquireControl(lease: RemoteDesktopLease): Promise<void> {
     this.runtime.receive({ type: 'releaseInput' });
-    this.controlPending = true;
+    this.publish({ controlPending: true });
     this.syncControl();
     try {
       const result = await this.session.control(true);
-      if (lease !== this.session.lease) return;
+      if (lease !== this.session.lease || this.disposed) return;
       if (!result.controlling) throw new Error('DESKTOP_VIEW_ONLY');
     } finally {
-      if (lease === this.session.lease) {
-        this.controlPending = false;
-        this.syncControl();
+      if (lease === this.session.lease && !this.disposed) {
+        const queued = this.pendingSwitch;
+        this.pendingSwitch = null;
+        if (queued && queued.displayId !== this.state.displayId && lease.controlling) {
+          this.state = { ...this.state, controlPending: false };
+          void this.switchDisplay(queued.displayId, undefined, queued.fromWindowHint);
+        } else {
+          this.publish({ controlPending: false });
+          this.syncControl();
+        }
       }
     }
   }
 
-  /** The pane and the actual keyboard/mouse forwarding use the same confirmed state. */
+  private waitingForDisplayFrame(): boolean {
+    return this.media.waitingForDisplay || this.keptVideoWait !== null;
+  }
+
   private syncControl(): void {
     const controlling =
-      this.state.ready && !this.controlPending && this.session.lease?.controlling === true;
+      this.state.ready &&
+      !this.state.controlPending &&
+      !this.waitingForDisplayFrame() &&
+      this.session.lease?.controlling === true;
     if (controlling !== this.state.controlling) {
       this.publish({ controlling });
-      this.runtime.receive({ type: 'control', enabled: controlling });
+      this.runtime.receive({
+        type: 'control',
+        enabled: controlling,
+        ...(!controlling && this.session.lease !== null ? { release: true } : {}),
+      });
+      if (controlling && this.restoreKeyboardOnControl) {
+        this.restoreKeyboardOnControl = false;
+        const active = document.activeElement;
+        const keyboardInput = this.root.querySelector<HTMLElement>('#keyboard-input');
+        const stage = this.root.querySelector<HTMLElement>('#stage');
+        const focusUnclaimed =
+          active === null ||
+          active === document.body ||
+          active === document.documentElement ||
+          active === keyboardInput ||
+          active === stage;
+        if (!this.hidden && focusUnclaimed) {
+          this.runtime.receive({ type: 'keyboard', enabled: true });
+        }
+      }
     }
     void this.syncPrivacy();
   }
@@ -556,7 +685,7 @@ export class NaraDesktopViewer {
       this.privacyInFlight === lease ||
       this.disposed ||
       !lease?.controlling ||
-      this.controlPending ||
+      this.state.controlPending ||
       this.state.caps?.privacyScreen !== true ||
       (this.privacyLease === lease && this.privacySent === enabled)
     )
@@ -588,11 +717,369 @@ export class NaraDesktopViewer {
 
   selectDisplay(displayId: string): void {
     if (
+      this.disposed ||
       this.options.handoff ||
-      !this.state.caps?.displays.some((display) => display.id === displayId) ||
-      displayId === this.state.displayId
+      !this.state.caps?.displays.some((display) => display.id === displayId)
     )
       return;
+    const isCurrentDisplay =
+      this.switchingToDisplayId !== null
+        ? displayId === this.switchingToDisplayId
+        : displayId === this.state.displayId;
+    if (isCurrentDisplay) {
+      this.pendingSwitch = null;
+      if (this.state.caps.windowDisplay && this.state.followWindow) {
+        this.knownWindowDisplay = null;
+        this.showWindowHint(null);
+        this.publish({ followWindow: false });
+      }
+      return;
+    }
+    this.restoreKeyboardOnControl = false;
+    this.moveWindowSeq++;
+    if (this.state.moveWindowPending) this.publish({ moveWindowPending: false });
+    this.knownWindowDisplay = null;
+    this.showWindowHint(null);
+    if (this.state.caps.windowDisplay) {
+      if (this.state.followWindow) this.publish({ followWindow: false });
+      if (this.session.lease?.controlling) {
+        if (this.state.controlPending) {
+          this.pendingSwitch = { displayId, fromWindowHint: false };
+          return;
+        }
+        void this.switchDisplay(displayId, undefined, false);
+        return;
+      }
+      if (this.state.controlPending && this.session.lease) {
+        this.pendingSwitch = { displayId, fromWindowHint: false };
+        return;
+      }
+    }
+    this.reconnectDisplay(displayId);
+  }
+
+  setFollowWindow(enabled: boolean): void {
+    if (this.disposed) return;
+    const target = enabled ? (this.state.windowTarget ?? this.knownWindowDisplay) : null;
+    if (!enabled) {
+      this.restoreKeyboardOnControl = false;
+      if (this.state.followWindow) this.pendingSwitch = null;
+    }
+    this.knownWindowDisplay = null;
+    this.showWindowHint(null);
+    if (enabled !== this.state.followWindow) this.publish({ followWindow: enabled });
+    if (
+      !enabled ||
+      !target ||
+      this.options.handoff ||
+      !this.state.caps?.windowDisplay ||
+      !this.state.caps.displays.some((display) => display.id === target)
+    )
+      return;
+    const isCurrentTarget =
+      this.switchingToDisplayId !== null
+        ? target === this.switchingToDisplayId
+        : target === this.state.displayId;
+    if (isCurrentTarget) return;
+    this.moveWindowSeq++;
+    if (this.state.moveWindowPending) this.publish({ moveWindowPending: false });
+    if (this.session.lease?.controlling) {
+      if (this.state.controlPending) {
+        this.pendingSwitch = { displayId: target, fromWindowHint: true };
+        return;
+      }
+      void this.switchDisplay(target, undefined, true);
+      return;
+    }
+    if (this.state.controlPending && this.session.lease) {
+      this.pendingSwitch = { displayId: target, fromWindowHint: true };
+      return;
+    }
+    this.reconnectDisplay(target);
+  }
+
+  async moveWindowHere(): Promise<MoveWindowResult> {
+    const lease = this.session.lease;
+    if (
+      this.disposed ||
+      this.options.handoff ||
+      !lease ||
+      !this.state.controlling ||
+      this.state.controlPending ||
+      this.waitingForDisplayFrame() ||
+      this.state.moveWindowPending ||
+      this.state.caps?.windowDisplay !== true
+    )
+      return 'failed';
+    const seq = ++this.moveWindowSeq;
+    this.clearWindowHintTimer();
+    this.publish({ moveWindowPending: true });
+    let moved = false;
+    try {
+      moved = await this.session.moveWindowHere();
+    } catch {
+      moved = false;
+    }
+    if (this.disposed || this.session.lease !== lease || seq !== this.moveWindowSeq) {
+      return 'superseded';
+    }
+    this.publish({ moveWindowPending: false });
+    if (moved) {
+      this.knownWindowDisplay = null;
+      this.showWindowHint(null);
+      return 'moved';
+    }
+    if (this.state.windowTarget !== null) this.showWindowHint(this.state.windowTarget);
+    return 'failed';
+  }
+
+  private clearWindowHintTimer(): void {
+    if (this.windowHintTimer !== null) clearTimeout(this.windowHintTimer);
+    this.windowHintTimer = null;
+  }
+
+  private showWindowHint(windowTarget: string | null): void {
+    this.clearWindowHintTimer();
+    if (windowTarget !== null) {
+      this.windowHintTimer = setTimeout(() => {
+        this.windowHintTimer = null;
+        if (!this.disposed && !this.state.moveWindowPending && this.state.windowTarget === windowTarget) {
+          this.publish({ windowTarget: null });
+        }
+      }, WINDOW_HINT_MS);
+    }
+    if (this.state.windowTarget !== windowTarget) this.publish({ windowTarget });
+  }
+
+  private windowDisplay(raw: unknown): void {
+    const lease = this.session.lease;
+    const candidate = raw && typeof raw === 'object' ? (raw as { id?: unknown; serial?: unknown }) : null;
+    const sameDisplayNewerSerial =
+      lease !== null &&
+      lease.controlling &&
+      !this.state.controlPending &&
+      this.state.caps?.windowDisplay === true &&
+      !this.options.handoff &&
+      typeof candidate?.id === 'string' &&
+      candidate.id === lease.display.id &&
+      typeof candidate.serial === 'number' &&
+      Number.isSafeInteger(candidate.serial) &&
+      candidate.serial > this.lastWindowSerial;
+    const hint = this.session.takeWindowDisplay(raw);
+    if (sameDisplayNewerSerial) {
+      this.lastWindowSerial = candidate.serial as number;
+      this.moveWindowSeq++;
+      if (this.state.moveWindowPending) this.publish({ moveWindowPending: false });
+      this.knownWindowDisplay = null;
+      this.showWindowHint(null);
+      return;
+    }
+    if (!hint) return;
+    this.lastWindowSerial = hint.serial;
+    this.moveWindowSeq++;
+    if (this.state.moveWindowPending) this.publish({ moveWindowPending: false });
+    if (!this.state.controlling || this.hidden) return;
+    if (!this.state.followWindow) {
+      this.knownWindowDisplay = hint.id;
+      this.showWindowHint(hint.id);
+    } else {
+      void this.switchDisplay(hint.id, hint.serial);
+    }
+  }
+
+  private noteLocalInput(): void {
+    this.moveWindowSeq++;
+    if (this.state.moveWindowPending) this.publish({ moveWindowPending: false });
+    this.knownWindowDisplay = null;
+    this.showWindowHint(null);
+  }
+
+  private clearKeptVideoWait(): void {
+    this.keptVideoWait?.cancel();
+    this.keptVideoWait = null;
+  }
+
+  private beginKeptVideoWait(
+    lease: RemoteDesktopLease,
+    previous: { width: number; height: number },
+    next: { width: number; height: number },
+  ): boolean {
+    this.clearKeptVideoWait();
+    if (!this.streaming) return false;
+    const video = this.root.querySelector<HTMLVideoElement>('#video');
+    if (!video || typeof video.requestVideoFrameCallback !== 'function' || video.readyState < 2) {
+      return false;
+    }
+    const prevAspect = previous.height > 0 ? previous.width / previous.height : 0;
+    const nextAspect = next.height > 0 ? next.width / next.height : 0;
+    const expectAspectChange =
+      prevAspect > 0 && nextAspect > 0 && Math.abs(prevAspect - nextAspect) / nextAspect > 0.03;
+    let active = true;
+    let frameHandle: number | null = null;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    const cleanup = () => {
+      active = false;
+      if (frameHandle !== null) {
+        video.cancelVideoFrameCallback?.(frameHandle);
+        frameHandle = null;
+      }
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+    };
+    const complete = () => {
+      if (!active) return;
+      cleanup();
+      if (this.keptVideoWait?.cancel === cleanup) this.keptVideoWait = null;
+      if (this.disposed || this.session.lease !== lease) return;
+      if (this.state.waitingForDisplay) this.publish({ waitingForDisplay: false });
+      this.syncControl();
+    };
+    const recover = () => {
+      if (!active) return;
+      cleanup();
+      if (this.keptVideoWait?.cancel === cleanup) this.keptVideoWait = null;
+      if (this.disposed || this.session.lease !== lease) return;
+      this.media.displayChanged(false);
+      this.publish({
+        ready: false,
+        status: 'reconnecting',
+        transport: '',
+        latency: null,
+        waitingForDisplay: true,
+      });
+      this.applyDisplay(next, false);
+      this.syncControl();
+    };
+    const scheduleFrame = () => {
+      if (!active) return;
+      frameHandle = video.requestVideoFrameCallback((_now, metadata) => {
+        frameHandle = null;
+        if (!active) return;
+        const vw = metadata?.width || video.videoWidth;
+        const vh = metadata?.height || video.videoHeight;
+        if (expectAspectChange && vw > 0 && vh > 0) {
+          const frameAspect = vw / vh;
+          if (Math.abs(frameAspect - nextAspect) / nextAspect > 0.05) {
+            scheduleFrame();
+            return;
+          }
+        }
+        complete();
+      });
+    };
+    fallbackTimer = setTimeout(
+      recover,
+      expectAspectChange ? KEPT_VIDEO_FRAME_TIMEOUT_MS : KEPT_VIDEO_SAME_ASPECT_TIMEOUT_MS,
+    );
+    this.keptVideoWait = { cancel: cleanup };
+    scheduleFrame();
+    return true;
+  }
+
+  private async switchDisplay(
+    displayId: string,
+    serial?: number,
+    fromWindowHint = serial !== undefined,
+  ): Promise<void> {
+    const lease = this.session.lease;
+    if (!lease || this.state.controlPending || this.disposed) return;
+    if (serial !== undefined) {
+      const keyboardInput = this.root.querySelector<HTMLElement>('#keyboard-input');
+      if (keyboardInput !== null && document.activeElement === keyboardInput) {
+        this.restoreKeyboardOnControl = true;
+      }
+    }
+    const previousDisplay = { width: lease.display.width, height: lease.display.height };
+    this.moveWindowSeq++;
+    this.switchingToDisplayId = displayId;
+    this.showWindowHint(null);
+    this.publish({ controlPending: true, moveWindowPending: false });
+    this.syncControl();
+    try {
+      const next = await this.session.switchDisplay(displayId, serial);
+      if (this.session.lease !== lease || this.disposed) return;
+      if (!next) {
+        if (!this.pendingSwitch) {
+          if (serial === undefined) this.reconnectDisplay(displayId);
+          else if (fromWindowHint) {
+            this.knownWindowDisplay = displayId;
+            this.showWindowHint(displayId);
+          }
+        }
+        return;
+      }
+      this.knownWindowDisplay = null;
+      this.clearKeptVideoWait();
+      const keptWithFrameWait =
+        next.videoKept === true && this.beginKeptVideoWait(lease, previousDisplay, next.display);
+      this.media.displayChanged(keptWithFrameWait);
+      this.publish({
+        displayId,
+        error: null,
+        ...(!keptWithFrameWait
+          ? {
+              ready: false,
+              status: 'reconnecting',
+              transport: '' as const,
+              latency: null,
+              waitingForDisplay: true,
+            }
+          : { waitingForDisplay: true }),
+      });
+      this.applyDisplay(next.display, keptWithFrameWait);
+    } catch (error) {
+      if (this.session.lease !== lease || this.disposed) return;
+      const code = error instanceof Error ? error.message : '';
+      if (code === 'DESKTOP_DISPLAY_BUSY') {
+        if (!this.pendingSwitch && fromWindowHint) {
+          this.knownWindowDisplay = displayId;
+          this.showWindowHint(displayId);
+        }
+      } else if (
+        serial === undefined &&
+        !this.pendingSwitch &&
+        (code === 'LINK_NOT_OPEN' || LEASE_ENDED.test(code))
+      ) {
+        this.reconnectDisplay(displayId);
+      } else {
+        this.fail(error);
+      }
+    } finally {
+      if (this.switchingToDisplayId === displayId) this.switchingToDisplayId = null;
+      if (this.session.lease === lease && !this.disposed) {
+        const queued = this.pendingSwitch;
+        this.pendingSwitch = null;
+        if (queued && queued.displayId !== this.state.displayId) {
+          this.state = { ...this.state, controlPending: false };
+          void this.switchDisplay(queued.displayId, undefined, queued.fromWindowHint);
+        } else {
+          this.publish({ controlPending: false });
+          this.syncControl();
+        }
+      }
+    }
+  }
+
+  private applyDisplay(display: { width: number; height: number }, videoKept: boolean): void {
+    const geometry = { width: display.width, height: display.height, restore: true };
+    if (videoKept) {
+      this.runtime.receive({ type: 'displayGeometry', ...geometry });
+      return;
+    }
+    this.streaming = false;
+    this.route = null;
+    this.videoStream++;
+    this.videoHidden = false;
+    this.runtime.receive({
+      type: 'videoSettings',
+      ...geometry,
+      audio: false,
+    });
+  }
+
+  private reconnectDisplay(displayId: string): void {
     const activeLease = this.session.lease;
     if (activeLease !== null) {
       this.keptLease = { lease: activeLease.lease, displayId: activeLease.display.id };
@@ -619,6 +1106,9 @@ export class NaraDesktopViewer {
 
   inject(events: DesktopInput[]): boolean {
     if (!this.state.controlling) return false;
+    if (events.some((event) => event.kind !== 'move' && event.kind !== 'release')) {
+      this.noteLocalInput();
+    }
     if (events.length > 0) this.runtime.receive({ type: 'events', events });
     return true;
   }
@@ -634,6 +1124,7 @@ export class NaraDesktopViewer {
     this.hiddenTimer = null;
     this.hidden = hidden;
     if (hidden) {
+      this.restoreKeyboardOnControl = false;
       this.releaseInput();
       this.hiddenTimer = setTimeout(() => {
         this.hiddenTimer = null;
@@ -692,9 +1183,12 @@ export class NaraDesktopViewer {
     try {
       const result = await this.session.heartbeat();
       if (epoch !== this.epoch) return;
-      if (!result.controlling && !this.opening && !this.controlPending)
+      if (!result.controlling && !this.opening && !this.state.controlPending)
         this.fail(new Error('DESKTOP_VIEW_ONLY'));
-      else this.syncControl();
+      else {
+        this.syncControl();
+        if (result.windowDisplay) this.windowDisplay(result.windowDisplay);
+      }
     } catch (error) {
       if (epoch === this.epoch && !(error instanceof Error && error.message === 'INVOKE_TIMEOUT'))
         this.fail(error);
@@ -714,6 +1208,7 @@ export class NaraDesktopViewer {
     )
       return;
     this.frameBusy = lease.lease;
+    const displayRevision = this.media.displayRevision;
     try {
       const result = await this.request<{ jpeg: string | null; cursor?: unknown }>({
         op: 'frame',
@@ -722,6 +1217,7 @@ export class NaraDesktopViewer {
       });
       if (
         this.session.lease === lease &&
+        displayRevision === this.media.displayRevision &&
         !this.streaming &&
         typeof result?.jpeg === 'string' &&
         result.jpeg.length <= Math.ceil(REMOTE_DESKTOP_MAX_FRAME_BYTES / 3) * 4
@@ -729,10 +1225,11 @@ export class NaraDesktopViewer {
         this.runtime.receive({
           type: 'frame',
           jpeg: result.jpeg,
+          ...(displayRevision ? { displayRevision } : {}),
           ...('cursor' in result ? { cursor: result.cursor } : {}),
         });
     } catch (error) {
-      // A screenshot timeout is obsolete once this lease is receiving video.
+      if (displayRevision !== this.media.displayRevision) return;
       if (this.streaming && error instanceof Error && error.message === 'INVOKE_TIMEOUT') return;
       if (this.session.lease === lease) this.fail(error);
     } finally {
@@ -752,6 +1249,7 @@ export class NaraDesktopViewer {
     switch (message.type) {
       case 'streaming':
         if (!this.media.streaming(message.attemptId)) break;
+        this.clearKeptVideoWait();
         this.streaming = true;
         this.publish({ transport: 'video', latency: null });
         this.present('live');
@@ -759,12 +1257,16 @@ export class NaraDesktopViewer {
         void this.syncHidden();
         break;
       case 'framePresented':
-        if (this.streaming) break;
+        if (this.streaming || !this.media.screenshotPresented(message.displayRevision)) break;
+        this.clearKeptVideoWait();
         this.publish({ transport: 'screenshots', latency: null });
         this.present('compatibility');
         break;
-      case 'fallback':
+      case 'fallback': {
         if (!this.media.fallback(message)) break;
+        const wasWaitingKeptVideo = this.keptVideoWait !== null;
+        this.clearKeptVideoWait();
+        if (wasWaitingKeptVideo) this.media.displayChanged(false);
         console.info('[nara:remote-desktop] video attempt ended', {
           route: this.route,
           reason: LOGGED_ATTEMPT_REASONS.has(message.reason as string) ? message.reason : 'other',
@@ -772,8 +1274,15 @@ export class NaraDesktopViewer {
         if (directRouteFailed(this.route, message.reason)) this.directFailed = true;
         this.route = null;
         this.streaming = false;
-        this.publish({ transport: 'screenshots', status: 'compatibility', latency: null });
+        this.publish({
+          transport: 'screenshots',
+          status: this.media.waitingForDisplay ? 'reconnecting' : 'compatibility',
+          ...(wasWaitingKeptVideo ? { ready: false, waitingForDisplay: true } : {}),
+          latency: null,
+        });
+        if (wasWaitingKeptVideo) this.syncControl();
         break;
+      }
       case 'reconnecting':
         if (message.attemptId !== undefined && !this.media.matches(message.attemptId)) break;
         this.publish({ status: 'reconnecting' });
@@ -798,14 +1307,16 @@ export class NaraDesktopViewer {
           this.publish({ transport, latency });
         break;
       }
+      case 'windowDisplay':
+        this.windowDisplay(message);
+        break;
       case 'inputOverflow':
         this.fail(new Error('DESKTOP_INPUT_UNAVAILABLE'));
         break;
       case 'clipboardIntent':
-        // No clipboard is carried across: let the held paste keys through at once.
         if (message.action === 'paste') this.runtime.receive({ type: 'inputGate' });
         break;
-      case 'input':
+      case 'input': {
         if (
           !Number.isSafeInteger(message.sequence) ||
           !Array.isArray(message.events) ||
@@ -813,6 +1324,17 @@ export class NaraDesktopViewer {
           !message.events.every(isDesktopInput)
         )
           return;
+        const releaseOnly = message.events.every((event) => event.kind === 'release');
+        if (
+          (this.waitingForDisplayFrame() || this.state.controlPending) &&
+          !releaseOnly
+        ) {
+          this.runtime.receive({ type: 'ack', epoch: lease.lease, sequence: message.sequence });
+          return;
+        }
+        if (message.events.some((event) => event.kind !== 'move' && event.kind !== 'release')) {
+          this.noteLocalInput();
+        }
         this.inputsInFlight++;
         void this.request({
           op: 'input',
@@ -823,6 +1345,7 @@ export class NaraDesktopViewer {
           .catch((error) => {
             if (
               this.session.lease === lease &&
+              !(releaseOnly && this.switchingToDisplayId !== null) &&
               !(error instanceof Error && error.message === 'INVOKE_TIMEOUT')
             )
               this.fail(error);
@@ -833,12 +1356,13 @@ export class NaraDesktopViewer {
               this.runtime.receive({ type: 'ack', epoch: lease.lease, sequence: message.sequence });
           });
         break;
+      }
     }
   }
 
   private present(status: 'live' | 'compatibility'): void {
     this.retryDelay = 1000;
-    this.publish({ ready: true, status });
+    this.publish({ ready: true, status, waitingForDisplay: false });
     this.syncControl();
   }
 
@@ -858,6 +1382,8 @@ export class NaraDesktopViewer {
     if (this.hiddenTimer) clearTimeout(this.hiddenTimer);
     if (this.connectionTimer !== null) clearTimeout(this.connectionTimer);
     this.connectionTimer = null;
+    for (const cleanup of this.domCleanups) cleanup();
+    this.domCleanups.length = 0;
     for (const timer of this.timers) clearInterval(timer);
     this.runtime.dispose();
     return resume;

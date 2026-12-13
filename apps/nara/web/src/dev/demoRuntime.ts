@@ -581,7 +581,11 @@ function demoPluginEnginesForHost(scenario: DemoScenario, deviceId: string): unk
   ];
 }
 
-function renderDemoFrame(display: { name: string; width: number; height: number }, inputs: number): string | undefined {
+function renderDemoFrame(
+  display: { name: string; width: number; height: number },
+  inputs: number,
+  activeWindowDisplayName?: string,
+): string | undefined {
   const canvas = document.createElement('canvas');
   canvas.width = display.width / 2;
   canvas.height = display.height / 2;
@@ -595,6 +599,11 @@ function renderDemoFrame(display: { name: string; width: number; height: number 
   ctx.fillStyle = '#ffffffd0';
   ctx.font = '20px system-ui';
   ctx.fillText(`${display.name} · ${inputs} input events`, 32, 48);
+  if (activeWindowDisplayName) {
+    ctx.fillStyle = '#ffffffa8';
+    ctx.font = '15px system-ui';
+    ctx.fillText(`Active window: ${activeWindowDisplayName}`, 32, 78);
+  }
   return canvas.toDataURL('image/jpeg', 0.7).split(',')[1];
 }
 
@@ -658,7 +667,14 @@ function createDemoController(
       ],
     ],
   ]);
-  let desktop: { lease: string; display: (typeof DEMO_DISPLAYS)[number]; inputs: number } | null = null;
+  let desktop: {
+    lease: string;
+    display: (typeof DEMO_DISPLAYS)[number];
+    activeWindowDisplayId: string;
+    windowSerial: number;
+    pendingWindowHint: { id: string; serial: number } | null;
+    inputs: number;
+  } | null = null;
   let nextSeq = 1;
 
   const projectsOf = (deviceId: string): DemoDeviceProjects => {
@@ -1225,12 +1241,20 @@ function createDemoController(
           idleLock: true,
           privacyScreen: true,
           handoffWindow: true,
+          windowDisplay: true,
           platform: 'darwin',
           displays: DEMO_DISPLAYS,
         };
       case 'start': {
         const display = DEMO_DISPLAYS.find((d) => d.id === request.displayId) ?? DEMO_DISPLAYS[0]!;
-        desktop = { lease: `demo-${Date.now()}`, display, inputs: 0 };
+        desktop = {
+          lease: `demo-${Date.now()}`,
+          display,
+          activeWindowDisplayId: display.id,
+          windowSerial: 0,
+          pendingWindowHint: null,
+          inputs: 0,
+        };
         return {
           lease: desktop.lease,
           display,
@@ -1238,14 +1262,69 @@ function createDemoController(
           ...(request.handoff ? { window: { app: 'Chrome' } } : {}),
         };
       }
+      case 'switchDisplay': {
+        if (!desktop || desktop.lease !== request.lease) {
+          throw demoError('[IPC_ERROR] DESKTOP_LEASE_EXPIRED', { code: 'IPC_ERROR' });
+        }
+        const nextDisplay = DEMO_DISPLAYS.find((d) => d.id === request.displayId);
+        if (!nextDisplay) {
+          throw demoError('[IPC_ERROR] DESKTOP_DISPLAY_BUSY', { code: 'IPC_ERROR' });
+        }
+        if (
+          request.serial !== undefined &&
+          (desktop.pendingWindowHint?.serial !== request.serial ||
+            desktop.pendingWindowHint.id !== request.displayId)
+        ) {
+          return null;
+        }
+        desktop.display = nextDisplay;
+        if (request.serial !== undefined) {
+          desktop.activeWindowDisplayId = nextDisplay.id;
+          desktop.pendingWindowHint = null;
+        } else if (desktop.activeWindowDisplayId !== nextDisplay.id) {
+          desktop.pendingWindowHint = {
+            id: desktop.activeWindowDisplayId,
+            serial: ++desktop.windowSerial,
+          };
+        } else {
+          desktop.pendingWindowHint = null;
+        }
+        return {
+          lease: desktop.lease,
+          display: nextDisplay,
+          controlling: true,
+          videoKept: false,
+        };
+      }
+      case 'moveWindowHere': {
+        if (!desktop || desktop.lease !== request.lease) {
+          throw demoError('[IPC_ERROR] DESKTOP_LEASE_EXPIRED', { code: 'IPC_ERROR' });
+        }
+        desktop.activeWindowDisplayId = desktop.display.id;
+        desktop.pendingWindowHint = null;
+        return { moved: true };
+      }
       case 'heartbeat':
+        if (!desktop || desktop.lease !== request.lease) {
+          throw demoError('[IPC_ERROR] DESKTOP_LEASE_EXPIRED', { code: 'IPC_ERROR' });
+        }
+        return {
+          controlling: true,
+          ...(desktop.pendingWindowHint && desktop.pendingWindowHint.id !== desktop.display.id
+            ? { windowDisplay: desktop.pendingWindowHint }
+            : {}),
+        };
       case 'control':
         return { controlling: true };
       case 'input':
         if (desktop) desktop.inputs += request.events.length;
         return { ok: true };
-      case 'frame':
-        return { jpeg: desktop ? renderDemoFrame(desktop.display, desktop.inputs) : null };
+      case 'frame': {
+        const activeWindowDisplay = desktop
+          ? DEMO_DISPLAYS.find((d) => d.id === desktop!.activeWindowDisplayId)?.name
+          : undefined;
+        return { jpeg: desktop ? renderDemoFrame(desktop.display, desktop.inputs, activeWindowDisplay) : null };
+      }
       case 'stop':
         desktop = null;
         return { ok: true };

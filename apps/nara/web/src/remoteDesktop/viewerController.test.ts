@@ -1467,4 +1467,1053 @@ describe('NaraDesktopViewer', () => {
       expect(h.getActiveHostLease()).toBeNull();
     });
   });
+
+  describe('windowDisplay & seamless display switching', () => {
+    const MULTI_CAPS = {
+      ...CAPS,
+      windowDisplay: true,
+      automaticReconnect: true,
+      idleLock: true,
+      displays: [
+        { id: 'd1', name: 'Built-in', width: 1440, height: 900 },
+        { id: 'd2', name: 'Studio Display', width: 1920, height: 1080 },
+        { id: 'd3', name: 'Pro Display', width: 2560, height: 1440 },
+      ],
+    };
+
+    function createWindowViewer(
+      handler?: (request: RemoteDesktopRequest, leaseId: string) => unknown,
+      capsOverride: Record<string, unknown> = {},
+      handoff?: string,
+      autoPaintVideo = true,
+    ) {
+      let leaseSeq = 0;
+      let currentLease = '';
+      let activeDisplay = MULTI_CAPS.displays[0]!;
+      const caps = { ...MULTI_CAPS, ...capsOverride };
+      const mounted = mountViewer(
+        (request) => {
+          const custom = handler?.(request, currentLease);
+          if (custom !== undefined) return custom;
+          if (request.op === 'capabilities') return caps;
+          if (request.op === 'start') {
+            currentLease = `lease-${++leaseSeq}`;
+            activeDisplay =
+              caps.displays.find((d) => d.id === request.displayId) ?? caps.displays[0]!;
+            return {
+              lease: currentLease,
+              display: activeDisplay,
+              controlling: true,
+              ...(request.handoff ? { window: { app: 'Chrome' } } : {}),
+            };
+          }
+          if (request.op === 'switchDisplay') {
+            activeDisplay =
+              caps.displays.find((d) => d.id === request.displayId) ?? caps.displays[0]!;
+            return { lease: request.lease, display: activeDisplay, controlling: true, videoKept: true };
+          }
+          if (request.op === 'moveWindowHere') return { moved: true };
+          if (request.op === 'heartbeat') return { controlling: true };
+          if (request.op === 'frame') return { jpeg: null };
+          return { ok: true };
+        },
+        false,
+        undefined,
+        undefined,
+        handoff,
+      );
+      const internal = mounted.viewer as unknown as {
+        message(msg: Record<string, unknown>): void;
+        runtime: { receive(msg: Record<string, unknown>): void };
+      };
+      const received: Record<string, unknown>[] = [];
+      const origReceive = internal.runtime.receive.bind(internal.runtime);
+      internal.runtime.receive = (msg: Record<string, unknown>) => {
+        received.push(msg);
+        origReceive(msg);
+      };
+      const post = (msg: Record<string, unknown>) => internal.message(msg);
+      const stage = document.querySelector<HTMLElement>('#stage')!;
+      const keyboardInput = document.querySelector<HTMLTextAreaElement>('#keyboard-input')!;
+      const video = document.querySelector<HTMLVideoElement>('#video')!;
+      let nextFrameId = 1;
+      const frameCallbacks = new Map<
+        number,
+        (now: number, metadata: { width: number; height: number }) => void
+      >();
+      const installVideoFrameMock = () => {
+        Object.defineProperty(video, 'readyState', { configurable: true, value: 4 });
+        Object.defineProperty(video, 'requestVideoFrameCallback', {
+          configurable: true,
+          value: vi.fn((cb: (now: number, metadata: { width: number; height: number }) => void) => {
+            const id = nextFrameId++;
+            frameCallbacks.set(id, cb);
+            if (autoPaintVideo) {
+              setTimeout(() => {
+                const pending = frameCallbacks.get(id);
+                if (!pending) return;
+                frameCallbacks.delete(id);
+                pending(Date.now(), { width: activeDisplay.width, height: activeDisplay.height });
+              }, 0);
+            }
+            return id;
+          }),
+        });
+        Object.defineProperty(video, 'cancelVideoFrameCallback', {
+          configurable: true,
+          value: vi.fn((id: number) => {
+            frameCallbacks.delete(id);
+          }),
+        });
+      };
+      const paintVideoFrame = (width: number, height: number) => {
+        const next = [...frameCallbacks.entries()][0];
+        if (!next) return false;
+        frameCallbacks.delete(next[0]);
+        next[1](Date.now(), { width, height });
+        return true;
+      };
+      const presentVideo = (lease = currentLease, attemptId = 'att-1', withVideoCallbacks = true) => {
+        if (withVideoCallbacks) installVideoFrameMock();
+        post({ type: 'iceConfig', epoch: lease, attemptId });
+        post({ type: 'streaming', epoch: lease, attemptId });
+      };
+      const lastControl = () =>
+        received.filter((m) => m.type === 'control').at(-1)?.enabled ?? false;
+      return {
+        ...mounted,
+        received,
+        post,
+        presentVideo,
+        paintVideoFrame,
+        frameCallbacks,
+        lastControl,
+        stage,
+        keyboardInput,
+        video,
+        currentLease: () => currentLease,
+      };
+    }
+
+    it('auto-follows runtime windowDisplay seamlessly, pauses on manual pick, and jumps back when re-enabled', async () => {
+      const h = createWindowViewer();
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+      expect(h.last()).toMatchObject({
+        displayId: 'd1',
+        followWindow: true,
+        controlling: true,
+        windowTarget: null,
+      });
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd2', serial: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sent.filter((r) => r.op === 'switchDisplay')).toEqual([
+        { op: 'switchDisplay', lease: 'lease-1', displayId: 'd2', serial: 1 },
+      ]);
+      expect(h.sent.filter((r) => r.op === 'stop')).toHaveLength(0);
+      expect(h.sent.filter((r) => r.op === 'start')).toHaveLength(1);
+      expect(h.received).toContainEqual({
+        type: 'displayGeometry',
+        width: 1920,
+        height: 1080,
+        restore: true,
+      });
+      expect(h.last()).toMatchObject({
+        displayId: 'd2',
+        followWindow: true,
+        controlling: true,
+        controlPending: false,
+      });
+      expect(h.lastControl()).toBe(true);
+
+      h.viewer.selectDisplay('d1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sent.filter((r) => r.op === 'switchDisplay').at(-1)).toEqual({
+        op: 'switchDisplay',
+        lease: 'lease-1',
+        displayId: 'd1',
+      });
+      expect(h.last()).toMatchObject({
+        displayId: 'd1',
+        followWindow: false,
+        controlling: true,
+      });
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd2', serial: 2 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sent.filter((r) => r.op === 'switchDisplay')).toHaveLength(2);
+      expect(h.last()).toMatchObject({
+        displayId: 'd1',
+        followWindow: false,
+        windowTarget: 'd2',
+      });
+
+      h.viewer.setFollowWindow(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sent.filter((r) => r.op === 'switchDisplay').at(-1)).toEqual({
+        op: 'switchDisplay',
+        lease: 'lease-1',
+        displayId: 'd2',
+      });
+      expect(h.last()).toMatchObject({
+        displayId: 'd2',
+        followWindow: true,
+        windowTarget: null,
+      });
+
+      h.viewer.dispose();
+    });
+
+    it('processes windowDisplay from heartbeat and deduplicates stale or disagreeing serials across sources', async () => {
+      let nextHeartbeat: Record<string, unknown> = { controlling: true };
+      const h = createWindowViewer((req) => (req.op === 'heartbeat' ? nextHeartbeat : undefined));
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+
+      nextHeartbeat = { controlling: true, windowDisplay: { id: 'd2', serial: 3 } };
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(h.sent.filter((r) => r.op === 'switchDisplay')).toEqual([
+        { op: 'switchDisplay', lease: 'lease-1', displayId: 'd2', serial: 3 },
+      ]);
+      expect(h.last().displayId).toBe('d2');
+
+      h.viewer.selectDisplay('d1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.last()).toMatchObject({ displayId: 'd1', followWindow: false });
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd2', serial: 3 });
+      expect(h.last().windowTarget).toBeNull();
+
+      h.post({ type: 'windowDisplay', epoch: 'old-lease', id: 'd2', serial: 4 });
+      expect(h.last().windowTarget).toBeNull();
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'missing-display', serial: 4 });
+      expect(h.last().windowTarget).toBeNull();
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd2', serial: 5 });
+      expect(h.last().windowTarget).toBe('d2');
+
+      nextHeartbeat = { controlling: true, windowDisplay: { id: 'd1', serial: 4 } };
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(h.last().windowTarget).toBe('d2');
+
+      nextHeartbeat = { controlling: true, windowDisplay: { id: 'd1', serial: 6 } };
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(h.last().windowTarget).toBeNull();
+
+      h.viewer.dispose();
+    });
+
+    it('guards frames and input with displayRevision and screenshotPresented until the switched display paints', async () => {
+      let resolveOldFrame: ((value: { jpeg: string }) => void) | null = null;
+      let frameCall = 0;
+      const h = createWindowViewer((req) => {
+        if (req.op === 'switchDisplay') {
+          return {
+            lease: req.lease,
+            display: MULTI_CAPS.displays[1],
+            controlling: true,
+            videoKept: false,
+          };
+        }
+        if (req.op === 'frame') {
+          frameCall++;
+          if (frameCall === 1) {
+            return new Promise((resolve) => {
+              resolveOldFrame = resolve;
+            });
+          }
+          return { jpeg: 'bmV3' };
+        }
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      h.post({ type: 'framePresented', epoch: 'lease-1' });
+      expect(h.last()).toMatchObject({ ready: true, controlling: true, displayId: 'd1' });
+
+      await vi.advanceTimersByTimeAsync(350);
+      expect(resolveOldFrame).not.toBeNull();
+
+      h.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.last()).toMatchObject({
+        displayId: 'd2',
+        ready: false,
+        status: 'reconnecting',
+        waitingForDisplay: true,
+        controlling: false,
+      });
+      expect(h.lastControl()).toBe(false);
+      expect(h.received).toContainEqual({
+        type: 'videoSettings',
+        width: 1920,
+        height: 1080,
+        restore: true,
+        audio: false,
+      });
+
+      resolveOldFrame!({ jpeg: 'b2xk' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.received.filter((m) => m.type === 'frame')).toHaveLength(0);
+
+      h.post({ type: 'streaming', epoch: 'lease-1' });
+      h.post({ type: 'framePresented', epoch: 'lease-1' });
+      h.post({ type: 'framePresented', epoch: 'lease-1', displayRevision: 0 });
+      expect(h.last().controlling).toBe(false);
+
+      h.post({
+        type: 'input',
+        epoch: 'lease-1',
+        sequence: 10,
+        events: [{ kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 }],
+      });
+      expect(h.sent.filter((r) => r.op === 'input' && r.sequence === 10)).toEqual([]);
+      expect(h.received).toContainEqual({ type: 'ack', epoch: 'lease-1', sequence: 10 });
+
+      h.post({
+        type: 'input',
+        epoch: 'lease-1',
+        sequence: 11,
+        events: [{ kind: 'release' }],
+      });
+      expect(h.sent.filter((r) => r.op === 'input' && r.sequence === 11)).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(350);
+      expect(h.received.filter((m) => m.type === 'frame')).toEqual([
+        { type: 'frame', jpeg: 'bmV3', displayRevision: 1 },
+      ]);
+
+      h.post({ type: 'framePresented', epoch: 'lease-1', displayRevision: 1 });
+      expect(h.last()).toMatchObject({
+        ready: true,
+        status: 'compatibility',
+        waitingForDisplay: false,
+        controlling: true,
+        transport: 'screenshots',
+      });
+      expect(h.lastControl()).toBe(true);
+      expect(h.sent.filter((r) => r.op === 'start')).toHaveLength(1);
+
+      h.viewer.dispose();
+    });
+
+    it('restores control on video streaming for the new attempt after videoKept false switch', async () => {
+      const h = createWindowViewer((req) =>
+        req.op === 'switchDisplay'
+          ? {
+              lease: req.lease,
+              display: MULTI_CAPS.displays[1],
+              controlling: true,
+              videoKept: false,
+            }
+          : undefined,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo('lease-1', 'old-att');
+      expect(h.lastControl()).toBe(true);
+
+      h.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.lastControl()).toBe(false);
+
+      h.post({ type: 'streaming', epoch: 'lease-1', attemptId: 'old-att' });
+      expect(h.lastControl()).toBe(false);
+
+      h.post({ type: 'iceConfig', epoch: 'lease-1', attemptId: 'new-att' });
+      h.post({ type: 'streaming', epoch: 'lease-1', attemptId: 'old-att' });
+      expect(h.lastControl()).toBe(false);
+
+      h.post({ type: 'streaming', epoch: 'lease-1', attemptId: 'new-att' });
+      expect(h.last()).toMatchObject({
+        ready: true,
+        status: 'live',
+        waitingForDisplay: false,
+        controlling: true,
+      });
+      expect(h.lastControl()).toBe(true);
+
+      h.viewer.dispose();
+    });
+
+    it('moves the active window here, handles failure without dropping lease, and handles supersede races', async () => {
+      let resolveMove: ((value: { moved: boolean }) => void) | null = null;
+      let moveMode: 'ok' | 'fail' | 'defer' = 'fail';
+      const h = createWindowViewer((req) => {
+        if (req.op === 'moveWindowHere') {
+          if (moveMode === 'fail') return { moved: false };
+          if (moveMode === 'ok') return { moved: true };
+          return new Promise((resolve) => {
+            resolveMove = resolve;
+          });
+        }
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+
+      h.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd1', serial: 1 });
+      expect(h.last().windowTarget).toBe('d1');
+
+      const failedResult = await h.viewer.moveWindowHere();
+      expect(failedResult).toBe('failed');
+      expect(h.last()).toMatchObject({
+        displayId: 'd2',
+        windowTarget: 'd1',
+        moveWindowPending: false,
+        error: null,
+      });
+
+      moveMode = 'ok';
+      const movedResult = await h.viewer.moveWindowHere();
+      expect(movedResult).toBe('moved');
+      expect(h.last()).toMatchObject({
+        windowTarget: null,
+        moveWindowPending: false,
+      });
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd1', serial: 2 });
+      expect(h.last().windowTarget).toBe('d1');
+      moveMode = 'defer';
+      const pendingMove = h.viewer.moveWindowHere();
+      expect(h.last().moveWindowPending).toBe(true);
+
+      h.viewer.selectDisplay('d3');
+      expect(h.last().moveWindowPending).toBe(false);
+      resolveMove!({ moved: false });
+      expect(await pendingMove).toBe('superseded');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.last().displayId).toBe('d3');
+
+      h.viewer.dispose();
+    });
+
+    it('supersedes an in-flight auto-follow switch when the user manually picks another display', async () => {
+      let resolveFirstSwitch: ((value: unknown) => void) | null = null;
+      let switchCall = 0;
+      const h = createWindowViewer((req) => {
+        if (req.op === 'switchDisplay') {
+          switchCall++;
+          if (switchCall === 1) {
+            return new Promise((resolve) => {
+              resolveFirstSwitch = resolve;
+            });
+          }
+          const display = MULTI_CAPS.displays.find((d) => d.id === req.displayId)!;
+          return { lease: req.lease, display, controlling: true, videoKept: true };
+        }
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd2', serial: 1 });
+      expect(h.last().controlPending).toBe(true);
+
+      h.viewer.selectDisplay('d3');
+      expect(h.last().followWindow).toBe(false);
+
+      resolveFirstSwitch!({
+        lease: 'lease-1',
+        display: MULTI_CAPS.displays[1],
+        controlling: true,
+        videoKept: true,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(h.sent.filter((r) => r.op === 'switchDisplay')).toEqual([
+        { op: 'switchDisplay', lease: 'lease-1', displayId: 'd2', serial: 1 },
+        { op: 'switchDisplay', lease: 'lease-1', displayId: 'd3' },
+      ]);
+      expect(h.last()).toMatchObject({
+        displayId: 'd3',
+        followWindow: false,
+        controlPending: false,
+        controlling: true,
+        windowTarget: null,
+      });
+
+      h.viewer.dispose();
+    });
+
+    it('keeps current display interactive on DESKTOP_DISPLAY_BUSY or auto-follow null and falls back to reconnect on manual null or legacy host', async () => {
+      let mode: 'busy' | 'null' = 'busy';
+      const h = createWindowViewer((req) => {
+        if (req.op === 'switchDisplay') {
+          if (mode === 'busy') throw deviceError('DESKTOP_DISPLAY_BUSY');
+          return null;
+        }
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd2', serial: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.last()).toMatchObject({
+        displayId: 'd1',
+        windowTarget: 'd2',
+        ready: true,
+        controlling: true,
+        error: null,
+      });
+      expect(h.lastControl()).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(h.last().windowTarget).toBeNull();
+
+      mode = 'null';
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd2', serial: 2 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.last()).toMatchObject({
+        displayId: 'd1',
+        windowTarget: 'd2',
+        controlling: true,
+        error: null,
+      });
+
+      h.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sent.filter((r) => r.op === 'stop')).toEqual([{ op: 'stop', lease: 'lease-1' }]);
+      expect(h.sent.filter((r) => r.op === 'start').at(-1)).toMatchObject({
+        op: 'start',
+        displayId: 'd2',
+      });
+      expect(h.last().displayId).toBe('d2');
+      h.viewer.dispose();
+    });
+
+    it('falls back to reconnect on legacy hosts without windowDisplay and ignores windowDisplay in handoff', async () => {
+      const legacy = createWindowViewer(undefined, { windowDisplay: false });
+      await vi.advanceTimersByTimeAsync(0);
+      legacy.presentVideo();
+      legacy.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(legacy.sent.filter((r) => r.op === 'switchDisplay')).toHaveLength(0);
+      expect(legacy.sent.filter((r) => r.op === 'start')).toHaveLength(2);
+      expect(await legacy.viewer.moveWindowHere()).toBe('failed');
+      legacy.viewer.dispose();
+      document.body.innerHTML = '';
+
+      const handoffViewer = createWindowViewer(
+        undefined,
+        { handoffWindow: true, windowDisplay: true },
+        'handoff-1',
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      handoffViewer.presentVideo();
+      expect(handoffViewer.last()).toMatchObject({ ready: true, controlling: true, error: null });
+      handoffViewer.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd2', serial: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(handoffViewer.sent.filter((r) => r.op === 'switchDisplay')).toHaveLength(0);
+      expect(handoffViewer.last().windowTarget).toBeNull();
+      expect(await handoffViewer.viewer.moveWindowHere()).toBe('failed');
+      handoffViewer.viewer.dispose();
+    });
+
+    it('resets windowTarget, serial tracking, and displayRevision cleanly across reconnects', async () => {
+      let dropHeartbeat = false;
+      const h = createWindowViewer((req) => {
+        if (req.op === 'heartbeat' && dropHeartbeat) throw deviceError('DESKTOP_VIDEO_UNAVAILABLE');
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+
+      h.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd1', serial: 10 });
+      expect(h.last().windowTarget).toBe('d1');
+
+      dropHeartbeat = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(h.last()).toMatchObject({
+        status: 'reconnecting',
+        windowTarget: null,
+        waitingForDisplay: false,
+        controlPending: false,
+      });
+
+      dropHeartbeat = false;
+      h.viewer.retry();
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo('lease-2', 'att-2');
+      expect(h.currentLease()).toBe('lease-2');
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-2', id: 'd1', serial: 1 });
+      expect(h.last().windowTarget).toBe('d1');
+
+      h.viewer.dispose();
+    });
+
+    it('clears visible and remembered window hints on both WebRTC DOM input and fallback input', async () => {
+      const h = createWindowViewer();
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+
+      h.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd1', serial: 1 });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(h.last().windowTarget).toBeNull();
+
+      h.viewer.setFollowWindow(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.last().displayId).toBe('d1');
+
+      h.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd1', serial: 2 });
+      expect(h.last().windowTarget).toBe('d1');
+      h.stage.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      expect(h.last().windowTarget).toBeNull();
+
+      const switchCountAfterPointer = h.sent.filter((r) => r.op === 'switchDisplay').length;
+      h.viewer.setFollowWindow(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sent.filter((r) => r.op === 'switchDisplay')).toHaveLength(switchCountAfterPointer);
+      expect(h.last().displayId).toBe('d2');
+
+      h.viewer.selectDisplay('d1');
+      await vi.advanceTimersByTimeAsync(0);
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd2', serial: 3 });
+      expect(h.last().windowTarget).toBe('d2');
+      h.keyboardInput.dispatchEvent(new KeyboardEvent('keydown', { code: 'MetaLeft', bubbles: true }));
+      expect(h.last().windowTarget).toBe('d2');
+      h.keyboardInput.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', bubbles: true }));
+      expect(h.last().windowTarget).toBeNull();
+
+      const switchCountAfterKey = h.sent.filter((r) => r.op === 'switchDisplay').length;
+      h.viewer.setFollowWindow(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sent.filter((r) => r.op === 'switchDisplay')).toHaveLength(switchCountAfterKey);
+
+      h.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd1', serial: 4 });
+      expect(h.last().windowTarget).toBe('d1');
+      h.viewer.inject([{ kind: 'text', text: 'x' }]);
+      expect(h.last().windowTarget).toBeNull();
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd1', serial: 5 });
+      expect(h.last().windowTarget).toBe('d1');
+      h.stage.dispatchEvent(new Event('wheel', { bubbles: true }));
+      expect(h.last().windowTarget).toBeNull();
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd1', serial: 6 });
+      expect(h.last().windowTarget).toBe('d1');
+      h.post({
+        type: 'input',
+        epoch: 'lease-1',
+        sequence: 1,
+        events: [{ kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 }],
+      });
+      expect(h.last().windowTarget).toBeNull();
+
+      h.viewer.dispose();
+    });
+
+    it('waits for a verified switched video frame when videoKept is true and recovers to fresh media on timeout or missing callbacks', async () => {
+      const h = createWindowViewer(undefined, {}, undefined, false);
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+      expect(h.last()).toMatchObject({ controlling: true, waitingForDisplay: false });
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd2', serial: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.last()).toMatchObject({
+        displayId: 'd2',
+        waitingForDisplay: true,
+        controlling: false,
+        controlPending: false,
+      });
+      expect(h.lastControl()).toBe(false);
+      expect(h.received.filter((m) => m.type === 'control').at(-1)).toEqual({
+        type: 'control',
+        enabled: false,
+        release: true,
+      });
+
+      h.post({
+        type: 'input',
+        epoch: 'lease-1',
+        sequence: 20,
+        events: [{ kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 }],
+      });
+      expect(h.sent.filter((r) => r.op === 'input' && r.sequence === 20)).toEqual([]);
+      expect(h.received).toContainEqual({ type: 'ack', epoch: 'lease-1', sequence: 20 });
+
+      expect(h.paintVideoFrame(1440, 900)).toBe(true);
+      expect(h.last()).toMatchObject({ waitingForDisplay: true, controlling: false });
+
+      expect(h.paintVideoFrame(1920, 1080)).toBe(true);
+      expect(h.last()).toMatchObject({ waitingForDisplay: false, controlling: true });
+      expect(h.lastControl()).toBe(true);
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd1', serial: 2 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.last()).toMatchObject({ displayId: 'd1', waitingForDisplay: true, controlling: false });
+      expect(h.paintVideoFrame(1920, 1080)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.last()).toMatchObject({
+        displayId: 'd1',
+        ready: false,
+        status: 'reconnecting',
+        waitingForDisplay: true,
+        controlling: false,
+      });
+      expect(h.received).toContainEqual({
+        type: 'videoSettings',
+        width: 1440,
+        height: 900,
+        restore: true,
+        audio: false,
+      });
+
+      h.post({ type: 'framePresented', epoch: 'lease-1', displayRevision: 3 });
+      expect(h.last()).toMatchObject({
+        ready: true,
+        status: 'compatibility',
+        waitingForDisplay: false,
+        controlling: true,
+      });
+      h.viewer.dispose();
+      document.body.innerHTML = '';
+
+      const noRvfc = createWindowViewer(undefined, {}, undefined, false);
+      await vi.advanceTimersByTimeAsync(0);
+      noRvfc.presentVideo('lease-1', 'att-1', false);
+      noRvfc.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd2', serial: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(noRvfc.last()).toMatchObject({
+        displayId: 'd2',
+        ready: false,
+        status: 'reconnecting',
+        waitingForDisplay: true,
+        controlling: false,
+      });
+      expect(noRvfc.received).toContainEqual({
+        type: 'videoSettings',
+        width: 1920,
+        height: 1080,
+        restore: true,
+        audio: false,
+      });
+      noRvfc.viewer.dispose();
+    });
+
+    it('preserves the previous kept-video frame wait when a subsequent switch is refused as busy', async () => {
+      let refuseNext = false;
+      const h = createWindowViewer(
+        (req) => {
+          if (req.op === 'switchDisplay' && refuseNext) {
+            throw deviceError('DESKTOP_DISPLAY_BUSY');
+          }
+          return undefined;
+        },
+        {},
+        undefined,
+        false,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+
+      h.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.last()).toMatchObject({
+        displayId: 'd2',
+        waitingForDisplay: true,
+        controlling: false,
+      });
+
+      refuseNext = true;
+      h.viewer.selectDisplay('d3');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.last()).toMatchObject({
+        displayId: 'd2',
+        waitingForDisplay: true,
+        controlling: false,
+        controlPending: false,
+        error: null,
+      });
+
+      expect(h.paintVideoFrame(1920, 1080)).toBe(true);
+      expect(h.last()).toMatchObject({
+        displayId: 'd2',
+        waitingForDisplay: false,
+        controlling: true,
+      });
+
+      h.viewer.dispose();
+    });
+
+    it('retains manual display selection across link drop and session replacement through routeSessionPeers on windowDisplay hosts', async () => {
+      const peer = 'runner-1';
+      const accepted: LinkAcceptPayload = {
+        appVersion: '1.0.0',
+        allowlistHash: 'hash',
+        capabilities: [],
+      };
+      let linkReady = true;
+      let currentSession = 'sess-1';
+      let activeHostLease: string | null = null;
+      let leaseSeq = 0;
+      const sent: RemoteDesktopRequest[] = [];
+      const hostReceived: RemoteDesktopRequest[] = [];
+      const handleHost = (request: RemoteDesktopRequest): InvokeResultPayload => {
+        hostReceived.push(request);
+        if (request.op === 'capabilities') return { ok: true, result: MULTI_CAPS };
+        if (request.op === 'stop') {
+          if (activeHostLease === request.lease) activeHostLease = null;
+          return { ok: true, result: { ok: true } };
+        }
+        if (request.op === 'start') {
+          if (activeHostLease !== null) {
+            return { ok: false, error: { code: 'IPC_ERROR', message: 'DESKTOP_BUSY' } };
+          }
+          const display =
+            MULTI_CAPS.displays.find((d) => d.id === request.displayId) ?? MULTI_CAPS.displays[0]!;
+          activeHostLease = `lease-${++leaseSeq}`;
+          return { ok: true, result: { lease: activeHostLease, display, controlling: true } };
+        }
+        if (request.op === 'switchDisplay') {
+          const display =
+            MULTI_CAPS.displays.find((d) => d.id === request.displayId) ?? MULTI_CAPS.displays[0]!;
+          return { ok: true, result: { lease: request.lease, display, controlling: true, videoKept: false } };
+        }
+        return { ok: true, result: { controlling: true, jpeg: null } };
+      };
+      const target = {
+        onPresenceChanged: vi.fn(),
+        isLinkReady: vi.fn(() => linkReady),
+        needsLinkRecovery: vi.fn(() => !linkReady),
+        getPeerLinkGeneration: vi.fn(() => 1),
+        getReliableSendQueueDepth: vi.fn(() => 0),
+        hasPendingRequestsTo: vi.fn(() => false),
+        isOutboundExplicitlyClosed: vi.fn(() => false),
+        invoke: vi.fn(
+          async (_dst: string, payload: InvokePayload): Promise<InvokeResultPayload> => {
+            const request = payload.args[0] as RemoteDesktopRequest;
+            if (request.op === 'start') throw new DeviceLinkUnsentInvokeError();
+            return handleHost(request);
+          },
+        ),
+      };
+      const links = {
+        notePresence: vi.fn(),
+        ownsOutbound: vi.fn(() => false),
+        knowsOutbound: vi.fn(() => false),
+        ownsInbound: vi.fn(() => false),
+        ownsLinkOpen: vi.fn(() => false),
+        available: vi.fn(() => true),
+        sessionStreamId: vi.fn(() => currentSession),
+        sessionWait: vi.fn(() => undefined),
+        isLinkReady: vi.fn(() => linkReady),
+        needsLinkRecovery: vi.fn(() => !linkReady),
+        getPeerLinkGeneration: vi.fn(() => 1),
+        isOutboundExplicitlyClosed: vi.fn(() => false),
+        invoke: vi.fn(
+          async (_dst: string, payload: InvokePayload): Promise<InvokeResultPayload> =>
+            handleHost(payload.args[0] as RemoteDesktopRequest),
+        ),
+      };
+      const router = routeSessionPeers(
+        target as unknown as DeviceLinkClient,
+        links as unknown as AgentNetSessionLinks,
+      );
+      const linkedDevices = new Map<string, { accepted: LinkAcceptPayload }>([[peer, { accepted }]]);
+      const ctx = {
+        requireClient: () => router,
+        linkedDevices,
+        ensureLink: vi.fn(async (deviceId: string) => {
+          linkReady = true;
+          linkedDevices.set(deviceId, { accepted });
+          return accepted;
+        }),
+        isPeerOutboundExplicitlyClosed: () => false,
+        peerLinkEpochs: new Map<string, number>(),
+        carrierWrappedClients: new WeakSet(),
+        carrierPreSendByPayload: new WeakMap(),
+        invalidatePeerLink: vi.fn(() => {
+          linkReady = false;
+          linkedDevices.delete(peer);
+        }),
+        notifyAgentNetRelayStalledIfApplicable: vi.fn(),
+        agentNetSocket: null,
+        client: router,
+      } as unknown as ControllerContext;
+
+      const root = document.createElement('div');
+      root.innerHTML = STAGE_HTML;
+      document.body.append(root);
+      const states: ViewerSnapshot[] = [];
+      const viewer = new NaraDesktopViewer(
+        {
+          request: async <T,>(request: RemoteDesktopRequest) => {
+            sent.push(request);
+            return invokeController<T>(ctx, peer, REMOTE_DESKTOP_CHANNEL, [request]);
+          },
+          ice: async () => ({ kind: 'stun' }),
+        },
+        root,
+        (state) => states.push(state),
+        { macKeyboard: false, linkDirect: false },
+      );
+
+      await vi.advanceTimersByTimeAsync(0);
+      (viewer as unknown as { message(msg: Record<string, unknown>): void }).message({
+        type: 'framePresented',
+        epoch: 'lease-1',
+      });
+      expect(activeHostLease).toBe('lease-1');
+
+      linkReady = false;
+      linkedDevices.delete(peer);
+      currentSession = 'sess-2';
+      activeHostLease = null;
+      sent.length = 0;
+
+      viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(sent.filter((r) => r.op !== 'input').map((r) => r.op)).toEqual([
+        'switchDisplay',
+        'stop',
+        'capabilities',
+        'start',
+      ]);
+      expect(sent.at(-1)).toMatchObject({ op: 'start', displayId: 'd2' });
+      expect(hostReceived.some((r) => r.op === 'stop' && r.lease === 'lease-1')).toBe(false);
+      expect(ctx.ensureLink).toHaveBeenCalled();
+      expect(activeHostLease).toBe('lease-2');
+      expect(states.at(-1)).toMatchObject({ displayId: 'd2', error: null });
+
+      viewer.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(activeHostLease).toBeNull();
+    });
+
+    it('invalidates an in-flight moveWindowHere when a newer windowDisplay hint or local input arrives', async () => {
+      let resolveMove: ((value: { moved: boolean }) => void) | null = null;
+      const h = createWindowViewer((req) => {
+        if (req.op === 'moveWindowHere') {
+          return new Promise((resolve) => {
+            resolveMove = resolve;
+          });
+        }
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+
+      h.viewer.selectDisplay('d1');
+      h.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd1', serial: 1 });
+      expect(h.last().windowTarget).toBe('d1');
+
+      const movePromise = h.viewer.moveWindowHere();
+      expect(h.last().moveWindowPending).toBe(true);
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd3', serial: 2 });
+      expect(h.last()).toMatchObject({ windowTarget: 'd3', moveWindowPending: false });
+
+      resolveMove!({ moved: true });
+      expect(await movePromise).toBe('superseded');
+      expect(h.last().windowTarget).toBe('d3');
+
+      const movePromise2 = h.viewer.moveWindowHere();
+      expect(h.last().moveWindowPending).toBe(true);
+      h.stage.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      expect(h.last()).toMatchObject({ windowTarget: null, moveWindowPending: false });
+      resolveMove!({ moved: false });
+      expect(await movePromise2).toBe('superseded');
+
+      h.viewer.dispose();
+    });
+
+    it('preserves keyboard focus across automatic display switches without stealing focus if user moved elsewhere', async () => {
+      const h = createWindowViewer();
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+
+      h.keyboardInput.focus();
+      expect(document.activeElement).toBe(h.keyboardInput);
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd2', serial: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        h.received.some((m) => m.type === 'keyboard' && m.enabled === true),
+      ).toBe(true);
+
+      const externalButton = document.createElement('button');
+      document.body.append(externalButton);
+      h.received.length = 0;
+
+      let resolveSwitch: ((value: unknown) => void) | null = null;
+      const h2 = (() => {
+        h.viewer.dispose();
+        document.body.innerHTML = '';
+        document.body.append(externalButton);
+        return createWindowViewer((req) =>
+          req.op === 'switchDisplay'
+            ? new Promise((resolve) => {
+                resolveSwitch = resolve;
+              })
+            : undefined,
+        );
+      })();
+      await vi.advanceTimersByTimeAsync(0);
+      h2.presentVideo();
+      h2.keyboardInput.focus();
+
+      h2.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd2', serial: 1 });
+      externalButton.focus();
+      expect(document.activeElement).toBe(externalButton);
+
+      resolveSwitch!({
+        lease: 'lease-1',
+        display: MULTI_CAPS.displays[1],
+        controlling: true,
+        videoKept: true,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        h2.received.some((m) => m.type === 'keyboard' && m.enabled === true),
+      ).toBe(false);
+      expect(document.activeElement).toBe(externalButton);
+
+      h2.viewer.dispose();
+    });
+
+    it('does not infer window location from a failed manual display switch', async () => {
+      const h = createWindowViewer((req) => {
+        if (req.op === 'switchDisplay') throw deviceError('DESKTOP_DISPLAY_BUSY');
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+
+      h.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.last()).toMatchObject({
+        displayId: 'd1',
+        followWindow: false,
+        windowTarget: null,
+        controlling: true,
+        error: null,
+      });
+
+      const switchesBefore = h.sent.filter((r) => r.op === 'switchDisplay').length;
+      h.viewer.setFollowWindow(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sent.filter((r) => r.op === 'switchDisplay')).toHaveLength(switchesBefore);
+      expect(h.last()).toMatchObject({ displayId: 'd1', followWindow: true, windowTarget: null });
+
+      h.viewer.dispose();
+    });
+  });
 });
