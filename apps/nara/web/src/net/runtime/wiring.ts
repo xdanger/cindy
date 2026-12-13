@@ -10,7 +10,11 @@ import {
 import type { BrowserRuntimeContext } from './context';
 import type { BrowserNaraRuntimeOptions } from './helpers';
 import { markHostTurnPushAccepted, readRemotePush } from '../remoteEvents';
-import type { Topic } from '@cindy/device-link';
+import {
+  PR_REFS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+  type Topic,
+} from '@cindy/device-link';
 import { invalidateAccountStores, invalidateAllAccountStores } from '../../scopedStorage';
 import { resolveAuthCacheScope } from '../localCache';
 import { TabSyncHub } from '../tabSyncHub';
@@ -22,10 +26,14 @@ import { newThreadDraftStore } from '../../newThreadDraftStore';
 import { clearRichAnswerViewState } from '../../richAnswerStore';
 import {
   clearThreadPrStatusCache,
+  extractDataOwnerIdFromScope,
+  observePrPushRuntimeEvent,
   observePrReadRuntimeEvent,
   runWhileSuppressingPrReadEvent,
+  setPrPushAuthScope,
+  subscribeAllPrRefsInvalidations,
 } from '../../threadPrStatusCache';
-import { clearDevicePrRefsPrewarm } from './projects';
+import { clearDevicePrRefsPrewarm, invalidateSessionPrRefsPrewarm } from './projects';
 import { draftCloudSocket } from '../../draftCloudSocket';
 
 export function createRuntimeTabHub(
@@ -285,6 +293,7 @@ export function bindAuthEvents(runtime: BrowserRuntimeContext): void {
     runtime.latestRemoteController = null;
     const nextScope = state.authenticated ? resolveAuthCacheScope(state) : null;
     if (state.authenticated) {
+      setPrPushAuthScope(nextScope);
       if (nextScope && (nextScope !== runtime.activeScope || nextScope !== runtime.activeMediaScope)) {
         if (
           runtime.activeScope &&
@@ -336,15 +345,16 @@ export function bindAuthEvents(runtime: BrowserRuntimeContext): void {
         runtime.clearMemoryCaches();
         void runtime.controller.stop();
         draftCloudSocket.disconnect();
+        clearThreadPrStatusCache();
         if (prevScope) {
           threadDraftSync.clearScope(prevScope);
           newThreadDraftStore.clearScope(prevScope);
           invalidateAccountStores(prevScope);
           clearRichAnswerViewState();
-          clearThreadPrStatusCache();
           void runtime.localCache.clearScope(prevScope);
         }
       } else {
+        setPrPushAuthScope(null);
         runtime.aggregator.cancelInFlightSyncs();
         void runtime.controller.stop();
       }
@@ -353,7 +363,11 @@ export function bindAuthEvents(runtime: BrowserRuntimeContext): void {
   });
 }
 
-export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
+export function bindControllerEvents(runtime: BrowserRuntimeContext): () => void {
+  const unsubPrRefsInvalidation = subscribeAllPrRefsInvalidations((deviceId, sessionId) => {
+    if (runtime.disposed) return;
+    invalidateSessionPrRefsPrewarm(runtime, deviceId, sessionId);
+  });
   runtime.controller.onEvent((ev) => {
     if (ev.type === 'compat-legacy-online') {
       runtime.aggregator.expireBackoffCooldownForErrorCode('NOT_CONNECTED', (deviceId) =>
@@ -363,6 +377,18 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
     }
     let outboundEvent = ev;
     if (ev.type === 'remote-push') {
+      const rawPush =
+        ev.data && typeof ev.data === 'object' ? (ev.data as Record<string, unknown>) : null;
+      const rawChannel = typeof rawPush?.channel === 'string' ? rawPush.channel : '';
+      if (rawChannel === PR_STATUS_CHANGED_CHANNEL || rawChannel === PR_REFS_CHANGED_CHANNEL) {
+        const ownerId = extractDataOwnerIdFromScope(
+          runtime.activeScope ?? runtime.getCurrentScope(),
+        );
+        const prPush = observePrPushRuntimeEvent(ev, ownerId);
+        if (!prPush.accepted) return;
+        runWhileSuppressingPrReadEvent(ev, () => runtime.emit(ev));
+        return;
+      }
       const push = readRemotePush(ev.data);
       if (push) {
         const changed = runtime.aggregator.applyRemotePush(push);
@@ -565,6 +591,12 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
       runWhileSuppressingPrReadEvent(ev, () => runtime.emit(ev));
       return;
     }
+    if (ev.type === 'status') {
+      observePrReadRuntimeEvent(ev);
+      runWhileSuppressingPrReadEvent(ev, () => runtime.emit(outboundEvent));
+      return;
+    }
     runtime.emit(outboundEvent);
   });
+  return unsubPrRefsInvalidation;
 }

@@ -408,7 +408,7 @@ export class BrowserNaraRuntime implements NaraRuntime {
     bindWindowFlushAndAuthRetry(state);
     bindTabLeadershipEvents(state);
     bindAuthEvents(state);
-    bindControllerEvents(state);
+    state.prRefsInvalidationUnsub = bindControllerEvents(state);
   }
 
   dispose(): void {
@@ -420,6 +420,8 @@ export class BrowserNaraRuntime implements NaraRuntime {
     leaderProxy.releaseAllLeaderConfigRetainers(s);
     s.cacheInvalidationUnsub?.();
     s.cacheInvalidationUnsub = null;
+    s.prRefsInvalidationUnsub?.();
+    s.prRefsInvalidationUnsub = null;
     s.pendingLeaderSyncTabId = null;
     s.deferredLeaderConfirm = null;
     s.overflowRecoveryLeaderTabId = null;

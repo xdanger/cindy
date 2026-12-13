@@ -1,3 +1,4 @@
+import { PR_REFS_CHANGED_CHANNEL, PR_STATUS_CHANGED_CHANNEL } from '@cindy/device-link';
 import type { BrowserRuntimeContext } from './context';
 import { sanitizePendingCreationsForBroadcast } from './helpers';
 import { invalidateAccountStores } from '../../scopedStorage';
@@ -13,8 +14,11 @@ import { newThreadDraftStore } from '../../newThreadDraftStore';
 import { clearRichAnswerViewState } from '../../richAnswerStore';
 import {
   clearThreadPrStatusCache,
+  extractDataOwnerIdFromScope,
+  observePrPushRuntimeEvent,
   observePrReadRuntimeEvent,
   runWhileSuppressingPrReadEvent,
+  setPrPushAuthScope,
 } from '../../threadPrStatusCache';
 import { draftCloudSocket } from '../../draftCloudSocket';
 import { applyTurnCostPatchToMessages } from '../../transcriptModel';
@@ -202,10 +206,13 @@ export async function syncFromLeader(runtime: BrowserRuntimeContext, reason: str
         }
         runtime.aggregator.clear();
         runtime.clearMemoryCaches();
+        clearThreadPrStatusCache();
         draftCloudSocket.disconnect();
         if (definitiveLogout && runtime.auth.getState().authenticated) {
           runtime.auth.clearLocalSession();
         }
+      } else {
+        setPrPushAuthScope(null);
       }
       if (runtime.overflowRecoveryLeaderTabId === effectiveLeaderId) {
         runtime.overflowRecoveryLeaderTabId = null;
@@ -698,13 +705,13 @@ export function handleRemoteHubEvent(
         runtime.tabHub.clearAccountScopedSubscriptions({ markBoundary: Boolean(prevScope) });
         runtime.aggregator.clear();
         runtime.clearMemoryCaches();
+        clearThreadPrStatusCache();
         draftCloudSocket.disconnect();
         if (definitiveLogout && sameRegion && sameAccount && prevScope) {
           threadDraftSync.clearScope(prevScope);
           newThreadDraftStore.clearScope(prevScope);
           invalidateAccountStores(prevScope);
           clearRichAnswerViewState();
-          clearThreadPrStatusCache();
           void runtime.localCache.purgeScopeFromStorage(
             prevScope,
             () => !runtime.auth.hasPersistedSession() && runtime.activeScope !== prevScope,
@@ -716,6 +723,8 @@ export function handleRemoteHubEvent(
             runtime.mirroredAppState = nextMirrored;
           }
         }
+      } else {
+        setPrPushAuthScope(null);
       }
     }
   } else if (ev.type === 'status') {
@@ -975,6 +984,18 @@ export function handleRemoteHubEvent(
       runtime.cachedExecutorPrefs.set(ev.data.executorPrefs.deviceId, incoming);
     }
   } else if (ev.type === 'remote-push') {
+    const rawPush =
+      ev.data && typeof ev.data === 'object' ? (ev.data as Record<string, unknown>) : null;
+    const rawChannel = typeof rawPush?.channel === 'string' ? rawPush.channel : '';
+    if (rawChannel === PR_STATUS_CHANGED_CHANNEL || rawChannel === PR_REFS_CHANGED_CHANNEL) {
+      const ownerId = extractDataOwnerIdFromScope(
+        runtime.activeScope ?? runtime.getCurrentScope(),
+      );
+      const prPush = observePrPushRuntimeEvent(ev, ownerId);
+      if (!prPush.accepted) return;
+      runWhileSuppressingPrReadEvent(ev, () => runtime.emitLocal(ev));
+      return;
+    }
     const push = readRemotePush(ev.data);
     if (push) {
       const { snapshot: liveSnap, stale } = runtime.liveThreads.applyRemotePushResult(push);
@@ -1035,7 +1056,13 @@ export function handleRemoteHubEvent(
       runtime.aggregator.applyLocalThreadPatch(ev.data.threadId, { status: 'active' });
     }
   }
-  if (ev.type === 'link-accept' || ev.type === 'link-closed' || ev.type === 'presence') {
+  if (
+    ev.type === 'link-accept' ||
+    ev.type === 'link-closed' ||
+    ev.type === 'presence' ||
+    ev.type === 'status' ||
+    ev.type === 'runner-removed'
+  ) {
     observePrReadRuntimeEvent(ev);
     runWhileSuppressingPrReadEvent(ev, () => runtime.emitLocal(ev));
     return;

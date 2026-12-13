@@ -254,6 +254,7 @@ export function handleInboundPush(
       return;
     }
   }
+  const stamp = payload.ownerStamp !== undefined ? { ownerStamp: payload.ownerStamp } : {};
   ctx.emit({
     type: 'remote-push',
     data:
@@ -264,8 +265,9 @@ export function handleInboundPush(
             channel: payload.channel,
             payload: payload.payload,
             orcaWorkerActivityHost: true,
+            ...stamp,
           }
-        : { deviceId, channel: payload.channel, payload: payload.payload },
+        : { deviceId, channel: payload.channel, payload: payload.payload, ...stamp },
   });
 }
 

@@ -241,6 +241,7 @@ export function createRuntimeState(deps: RuntimeStateDeps) {
     invalidatedAllDuringRestore: false,
     flushListenersDispose: null as (() => void) | null,
     cacheInvalidationUnsub: null as (() => void) | null,
+    prRefsInvalidationUnsub: null as (() => void) | null,
   };
   stateRef = state;
   return state;
