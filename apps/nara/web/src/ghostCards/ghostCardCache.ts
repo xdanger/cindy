@@ -16,9 +16,10 @@ import {
   type PrStatusResult,
 } from '@cindy/maker-shared';
 import {
-  readLatestDevicePrStatus,
+  readLatestAuthoritativeDevicePrStatus,
   subscribeAllDevicePrStatusChanges,
   syncGhostCardPrStatuses,
+  threadPrCache,
 } from '../threadPrStatusCache';
 import {
   PLUGIN_CARD_PENDING_PRIMITIVE,
@@ -138,6 +139,7 @@ export interface GhostCardPrStatusBridge {
   subscribeAllDevicePrStatusChanges: (
     listener: (deviceId: string, status: PrStatusResult) => void,
   ) => () => void;
+  getScopeToken?: () => { isCurrent(): boolean };
 }
 
 export interface GhostCardTransport {
@@ -362,6 +364,13 @@ export function cardNeedsReloadForPrStatus(
         const current = parsePushedPrStatusResult(record.status);
         if (!current) return true;
         if (
+          incoming.ok &&
+          incoming.status === 'merged' &&
+          (!current.ok || current.status !== 'merged')
+        ) {
+          return true;
+        }
+        if (
           !options?.ignoreObservedAt &&
           current.ok &&
           incoming.ok &&
@@ -392,7 +401,10 @@ export function cardNeedsReloadForPrStatus(
 export function collectOutdatedTrackedPrStatuses(
   deviceId: string,
   blocks: readonly RemoteResourceBlock[] | undefined,
-  readLatestStatus: (deviceId: string, prKey: string) => PrStatusResult | undefined = readLatestDevicePrStatus,
+  readLatestStatus: (
+    deviceId: string,
+    prKey: string,
+  ) => PrStatusResult | undefined = readLatestAuthoritativeDevicePrStatus,
 ): PrStatusResult[] {
   if (!blocks || blocks.length === 0) return [];
   const checked = new Set<string>();
@@ -541,8 +553,9 @@ export function createGhostCardStore(transport: GhostCardTransport) {
 
   const prStatusBridge: GhostCardPrStatusBridge = transport.prStatus ?? {
     syncCardPrStatuses: syncGhostCardPrStatuses,
-    readLatestDevicePrStatus,
+    readLatestDevicePrStatus: readLatestAuthoritativeDevicePrStatus,
     subscribeAllDevicePrStatusChanges,
+    getScopeToken: () => threadPrCache.scope.token(),
   };
   const deviceEpochs = new Map<string, number>();
   const deviceQueues = new Map<string, { active: number; waiting: Set<DeviceReadWaiter> }>();
@@ -1059,7 +1072,26 @@ export function createGhostCardStore(transport: GhostCardTransport) {
         const nextKey = event.data.authenticated
           ? `${event.data.region}:${event.data.user?.id ?? ''}`
           : null;
-        if (!event.data.authenticated || (activeAccountKey !== null && activeAccountKey !== nextKey)) {
+        const hasCrossScopeEntry =
+          activeAccountKey === null &&
+          nextKey !== null &&
+          ([...resources.values()].some(
+            (entry) => entry.accountScope !== 'default' && entry.accountScope !== nextKey,
+          ) ||
+            [...spawns.keys()].some((spawnKey) => {
+              try {
+                const parsed = JSON.parse(spawnKey) as unknown;
+                const scope = Array.isArray(parsed) && typeof parsed[0] === 'string' ? parsed[0] : 'default';
+                return scope !== 'default' && scope !== nextKey;
+              } catch {
+                return false;
+              }
+            }));
+        if (
+          !event.data.authenticated ||
+          (activeAccountKey !== null && activeAccountKey !== nextKey) ||
+          hasCrossScopeEntry
+        ) {
           clearAll();
         }
         activeAccountKey = nextKey;
@@ -1298,6 +1330,10 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     const expectedInvalidationVersion = entry.invalidationVersion;
     const readSeq = ++globalSeq;
     clearPrReloadTimer(entry);
+    const prScopeToken =
+      parts.collectionId === 'plugin-results' && parts.kind === 'card'
+        ? (prStatusBridge.getScopeToken?.() ?? null)
+        : null;
     const inFlightPrPushes =
       parts.collectionId === 'plugin-results' && parts.kind === 'card'
         ? new Map<string, PrStatusResult>()
@@ -1690,7 +1726,11 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             replacementPending: false,
             nextRetryAt: null,
           };
-          if (parts.collectionId === 'plugin-results' && parts.kind === 'card') {
+          if (
+          parts.collectionId === 'plugin-results' &&
+          parts.kind === 'card' &&
+          (!prScopeToken || prScopeToken.isCurrent())
+        ) {
             const retiredIds = new Set<string>([parts.resourceId]);
             if (unavailableCallId) retiredIds.add(unavailableCallId);
             for (const supersededId of supersededCallIds) {
@@ -1710,7 +1750,11 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           !(parts.collectionId === 'plugin-results' && isSupersededMailCardBlocks(resource.blocks));
         current.resolvedResourceId = resolvedCallId;
         current.resolvedMailIdentity = resolvedMailIdentity;
-        if (parts.collectionId === 'plugin-results' && parts.kind === 'card') {
+        if (
+          parts.collectionId === 'plugin-results' &&
+          parts.kind === 'card' &&
+          (!prScopeToken || prScopeToken.isCurrent())
+        ) {
           if (superseded) {
             notifyCardUnavailable(parts.deviceId, parts.sessionId, parts.resourceId);
             if (resolvedCallId && resolvedCallId !== parts.resourceId) {
@@ -1741,7 +1785,11 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           nextRetryAt: null,
         };
         notifyResource(key);
-        if (parts.collectionId === 'plugin-results' && parts.kind === 'card') {
+        if (
+          parts.collectionId === 'plugin-results' &&
+          parts.kind === 'card' &&
+          (!prScopeToken || prScopeToken.isCurrent())
+        ) {
           const skipPrKeys =
             inFlightPrPushes && inFlightPrPushes.size > 0
               ? new Set(inFlightPrPushes.keys())
@@ -1817,7 +1865,11 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             replacementPending: false,
             nextRetryAt: null,
           };
-          if (parts.collectionId === 'plugin-results' && parts.kind === 'card') {
+          if (
+          parts.collectionId === 'plugin-results' &&
+          parts.kind === 'card' &&
+          (!prScopeToken || prScopeToken.isCurrent())
+        ) {
             const retiredIds = new Set<string>([parts.resourceId]);
             if (readMeta?.unavailableCallId) {
               retiredIds.add(readMeta.unavailableCallId);

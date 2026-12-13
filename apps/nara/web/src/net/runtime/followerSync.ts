@@ -18,6 +18,7 @@ import {
   observePrPushRuntimeEvent,
   observePrReadRuntimeEvent,
   runWhileSuppressingPrReadEvent,
+  setPrPushAuthScope,
 } from '../../threadPrStatusCache';
 import { draftCloudSocket } from '../../draftCloudSocket';
 import { applyTurnCostPatchToMessages } from '../../transcriptModel';
@@ -205,10 +206,13 @@ export async function syncFromLeader(runtime: BrowserRuntimeContext, reason: str
         }
         runtime.aggregator.clear();
         runtime.clearMemoryCaches();
+        clearThreadPrStatusCache();
         draftCloudSocket.disconnect();
         if (definitiveLogout && runtime.auth.getState().authenticated) {
           runtime.auth.clearLocalSession();
         }
+      } else {
+        setPrPushAuthScope(null);
       }
       if (runtime.overflowRecoveryLeaderTabId === effectiveLeaderId) {
         runtime.overflowRecoveryLeaderTabId = null;
@@ -701,13 +705,13 @@ export function handleRemoteHubEvent(
         runtime.tabHub.clearAccountScopedSubscriptions({ markBoundary: Boolean(prevScope) });
         runtime.aggregator.clear();
         runtime.clearMemoryCaches();
+        clearThreadPrStatusCache();
         draftCloudSocket.disconnect();
         if (definitiveLogout && sameRegion && sameAccount && prevScope) {
           threadDraftSync.clearScope(prevScope);
           newThreadDraftStore.clearScope(prevScope);
           invalidateAccountStores(prevScope);
           clearRichAnswerViewState();
-          clearThreadPrStatusCache();
           void runtime.localCache.purgeScopeFromStorage(
             prevScope,
             () => !runtime.auth.hasPersistedSession() && runtime.activeScope !== prevScope,
@@ -719,6 +723,8 @@ export function handleRemoteHubEvent(
             runtime.mirroredAppState = nextMirrored;
           }
         }
+      } else {
+        setPrPushAuthScope(null);
       }
     }
   } else if (ev.type === 'status') {

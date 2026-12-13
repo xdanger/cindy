@@ -778,7 +778,9 @@ function createDemoController(
         `${pendingDemoPrPush.deviceId}\0${prStatusKey(pendingDemoPrPush.status)}`,
         pendingDemoPrPush.status,
       );
-      ghostCards.applyPrStatus(pendingDemoPrPush.status);
+      if (pendingDemoPrPush.deviceId === 'runner-studio') {
+        ghostCards.applyPrStatus(pendingDemoPrPush.status);
+      }
     }
   };
 

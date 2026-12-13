@@ -100,6 +100,13 @@ export function isStalePrStatusByObservedAt(
   );
 }
 
+export function isMergedPrStatusRegression(
+  prev: PrStatusResult | null | undefined,
+  next: PrStatusResult,
+): boolean {
+  return prev?.ok === true && prev.status === 'merged' && next.ok === true && next.status !== 'merged';
+}
+
 export function samePrStatus(
   a: PrStatusResult | null | undefined,
   b: PrStatusResult | null | undefined,
@@ -117,6 +124,8 @@ function fresherPrStatus(
   if (!b) return a;
   if (!a.ok && isUnclearFailure(a) && b.ok) return b;
   if (!b.ok && isUnclearFailure(b) && a.ok) return a;
+  if (isMergedPrStatusRegression(a, b)) return a;
+  if (isMergedPrStatusRegression(b, a)) return b;
   if (isStalePrStatusByObservedAt(b, a)) return b;
   if (isStalePrStatusByObservedAt(a, b)) return a;
   return b;
@@ -152,7 +161,12 @@ export function mergePrEntries(
       }
       return { ...entry, ...kept };
     }
-    if (entry.status && known && isStalePrStatusByObservedAt(known, entry.status)) {
+    if (
+      entry.status &&
+      known &&
+      (isStalePrStatusByObservedAt(known, entry.status) ||
+        (options !== undefined && isMergedPrStatusRegression(known, entry.status)))
+    ) {
       const changed =
         before?.status?.ok === true &&
         prStatusSignature(before.status) !== prStatusSignature(known);
@@ -186,7 +200,13 @@ export function applyPrStatusToEntries(
     ) {
       return entry;
     }
-    if (!options?.fromPush && isStalePrStatusByObservedAt(entry.status, status)) return entry;
+    if (
+      !options?.fromPush &&
+      (isStalePrStatusByObservedAt(entry.status, status) ||
+        isMergedPrStatusRegression(entry.status, status))
+    ) {
+      return entry;
+    }
     if (samePrStatus(entry.status, status)) return entry;
     changed = true;
     const sigChanged =

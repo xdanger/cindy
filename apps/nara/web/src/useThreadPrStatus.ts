@@ -11,9 +11,11 @@ import {
 } from './prReadSupport';
 import { parseThreadKey } from './threadKey';
 import {
+  clearThreadPrPrewarmBypass,
   expireThreadPrStatus,
   getPrPushSeq,
   getThreadPrRefsInvalidationGen,
+  hasThreadPrPrewarmBypass,
   isPrStatusFencedByPush,
   notifyThreadPrEntries,
   readLatestDevicePrStatus,
@@ -65,10 +67,14 @@ function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean
       const linkEpoch = prReadLinkEpoch(threadId);
       const startedPushSeq = getPrPushSeq();
       const startedRefsGen = getThreadPrRefsInvalidationGen(threadId);
+      const bypassPrewarm = hasThreadPrPrewarmBypass(threadId);
       const skippedKeys = skipMerged ? mergedPrKeys(cache.get(threadId)?.entries ?? EMPTY) : [];
       const skippedSet = new Set(skippedKeys);
-      return api
-        .getThreadPrStatus(threadId, skippedKeys, aborter.signal)
+      return (
+        bypassPrewarm
+          ? api.getThreadPrStatus(threadId, skippedKeys, aborter.signal, { bypassPrewarm: true })
+          : api.getThreadPrStatus(threadId, skippedKeys, aborter.signal)
+      )
         .then((next) => {
           if (!token.isCurrent()) return false;
           const hasUnsupported = next.some(
@@ -99,6 +105,9 @@ function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean
             ),
           );
           const expiredDuringRead = getThreadPrRefsInvalidationGen(threadId) !== startedRefsGen;
+          if (bypassPrewarm) {
+            clearThreadPrPrewarmBypass(threadId, startedRefsGen);
+          }
           cache.delete(threadId);
           cache.set(threadId, { entries, fetchedAt: now, expired: expiredDuringRead });
           if (cache.size > MAX_CACHED_THREADS) {

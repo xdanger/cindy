@@ -19,6 +19,7 @@ import { AsyncScope, SingleFlight } from './asyncPrimitives';
 import type { NaraRuntimeEvent } from './net/runtimeContract';
 import {
   applyPrStatusToEntries,
+  isMergedPrStatusRegression,
   isPrReadUnsupportedError,
   isStalePrStatusByObservedAt,
   samePrStatus,
@@ -46,10 +47,12 @@ interface PeerMeta {
   offer?: string;
 }
 
+type DevicePrStatusSource = 'push' | 'poll' | 'card';
+
 interface LatestDeviceStatusEntry {
   deviceId: string;
   status: PrStatusResult;
-  fromPush: boolean;
+  source: DevicePrStatusSource;
 }
 
 interface PushObservedAtEntry {
@@ -117,6 +120,7 @@ const lastPushObservedAt = new Map<string, PushObservedAtEntry>();
 const latestDeviceStatuses = new Map<string, LatestDeviceStatusEntry>();
 const lastCardSyncTrigger = new Map<string, CardSyncTriggerEntry>();
 const threadRefsInvalidationGen = new Map<string, number>();
+const threadPrewarmBypassGen = new Map<string, number>();
 let pushSeq = 0;
 let refsInvalidationSeq = 0;
 let currentDataOwnerId: string | null = null;
@@ -248,6 +252,14 @@ export function readLatestDevicePrStatus(deviceId: string, prKey: string): PrSta
   return latestDeviceStatuses.get(devicePrKey(deviceId, prKey))?.status;
 }
 
+export function readLatestAuthoritativeDevicePrStatus(
+  deviceId: string,
+  prKey: string,
+): PrStatusResult | undefined {
+  const entry = latestDeviceStatuses.get(devicePrKey(deviceId, prKey));
+  return entry && entry.source !== 'card' ? entry.status : undefined;
+}
+
 export function notifyThreadPrEntries(threadId: string): void {
   const listeners = entryListeners.get(threadId);
   if (!listeners) return;
@@ -329,11 +341,23 @@ export function getThreadPrRefsInvalidationGen(threadId: string): number {
   return threadRefsInvalidationGen.get(threadId) ?? 0;
 }
 
-export function expireThreadPrStatus(threadId: string): void {
+export function hasThreadPrPrewarmBypass(threadId: string): boolean {
+  return threadPrewarmBypassGen.has(threadId);
+}
+
+export function clearThreadPrPrewarmBypass(threadId: string, coveredGen: number): void {
+  const pendingGen = threadPrewarmBypassGen.get(threadId);
+  if (pendingGen !== undefined && pendingGen <= coveredGen) {
+    threadPrewarmBypassGen.delete(threadId);
+  }
+}
+
+export function expireThreadPrStatus(threadId: string): number {
   refsInvalidationSeq += 1;
   setBoundedMap(threadRefsInvalidationGen, threadId, refsInvalidationSeq, MAX_PUSH_SEQ_ENTRIES);
   const cached = threadPrCache.entries.get(threadId);
   if (cached) cached.expired = true;
+  return refsInvalidationSeq;
 }
 
 function expireDeviceThreadPrStatuses(deviceId: string): void {
@@ -354,7 +378,8 @@ function expireDeviceThreadPrStatuses(deviceId: string): void {
 
 export function notifyPrRefsChanged(deviceId: string, sessionId: string): void {
   const threadId = makeThreadKey(deviceId, sessionId);
-  expireThreadPrStatus(threadId);
+  const gen = expireThreadPrStatus(threadId);
+  setBoundedMap(threadPrewarmBypassGen, threadId, gen, MAX_PUSH_SEQ_ENTRIES);
   for (const listener of [...allRefsInvalidationListeners]) {
     listener(deviceId, sessionId);
   }
@@ -366,20 +391,35 @@ export function notifyPrRefsChanged(deviceId: string, sessionId: string): void {
 function recordLatestDeviceStatus(
   deviceId: string,
   status: PrStatusResult,
-  fromPush = false,
+  source: DevicePrStatusSource = 'push',
 ): boolean {
   if (!status.ok && status.reason !== 'not-found') return false;
+  const fromPush = source === 'push';
   const seqKey = devicePrKey(deviceId, prStatusKey(status));
   const existing = latestDeviceStatuses.get(seqKey);
-  if (!fromPush && isStalePrStatusByObservedAt(existing?.status, status)) return false;
+  if (
+    !fromPush &&
+    (isStalePrStatusByObservedAt(existing?.status, status) ||
+      isMergedPrStatusRegression(existing?.status, status))
+  ) {
+    return false;
+  }
   const changed = !samePrStatus(existing?.status, status);
+  const contentChanged =
+    !existing || prStatusContentDigest(existing.status) !== prStatusContentDigest(status);
+  const nextSource: DevicePrStatusSource =
+    fromPush || (existing?.source === 'push' && !contentChanged)
+      ? 'push'
+      : source === 'card' && existing?.source === 'poll' && !contentChanged
+        ? 'poll'
+        : source;
   setBoundedMap(
     latestDeviceStatuses,
     seqKey,
     {
       deviceId,
       status,
-      fromPush: fromPush || (existing?.fromPush === true && !changed),
+      source: nextSource,
     },
     MAX_PUSH_SEQ_ENTRIES,
   );
@@ -422,7 +462,7 @@ function updateEntriesWithStatus(
   status: PrStatusResult,
   options?: {
     excludeThreadId?: string;
-    fromPush?: boolean;
+    source?: DevicePrStatusSource;
     recordPush?: 'always' | 'if-changed' | false;
     now?: number;
   },
@@ -430,13 +470,15 @@ function updateEntriesWithStatus(
   if (!status.ok && status.reason !== 'not-found') return false;
   const prKey = prStatusKey(status);
   const now = options?.now ?? Date.now();
-  const latestChanged = recordLatestDeviceStatus(deviceId, status, options?.fromPush === true);
+  const source: DevicePrStatusSource = options?.source ?? 'push';
+  const fromPush = source === 'push';
+  const latestChanged = recordLatestDeviceStatus(deviceId, status, source);
   let anyChanged = false;
   for (const [threadId, cached] of threadPrCache.entries) {
     if (threadId === options?.excludeThreadId) continue;
     if (parseThreadKey(threadId)?.executorId !== deviceId) continue;
     const applied = applyPrStatusToEntries(cached.entries, status, now, {
-      fromPush: options?.fromPush === true,
+      fromPush,
     });
     if (!applied.changed) continue;
     cached.entries = applied.entries;
@@ -463,8 +505,16 @@ export function applyDevicePrStatus(
   }
   const prKey = prStatusKey(status);
   const seqKey = devicePrKey(deviceId, prKey);
-  const fromPush = options?.source !== 'card';
+  const source: 'push' | 'card' = options?.source === 'card' ? 'card' : 'push';
+  const fromPush = source === 'push';
   if (fromPush) {
+    if (
+      status.ok &&
+      status.status !== 'merged' &&
+      isMergedAgainstTrackedEntries(deviceId, prKey)
+    ) {
+      return { accepted: false, changed: false };
+    }
     const prevPushObservedAt = lastPushObservedAt.get(seqKey)?.observedAt;
     if (
       status.ok &&
@@ -483,12 +533,12 @@ export function applyDevicePrStatus(
       );
     }
   } else {
-    if (latestDeviceStatuses.get(seqKey)?.fromPush) {
+    if (latestDeviceStatuses.get(seqKey)?.source === 'push') {
       return { accepted: false, changed: false };
     }
     if (
       status.ok &&
-      (status.status === 'open' || status.status === 'draft') &&
+      status.status !== 'merged' &&
       isMergedAgainstTrackedEntries(deviceId, prKey)
     ) {
       return { accepted: false, changed: false };
@@ -498,11 +548,12 @@ export function applyDevicePrStatus(
     }
   }
   const changed = updateEntriesWithStatus(deviceId, status, {
-    fromPush,
+    source,
     recordPush: fromPush ? 'always' : false,
     now: options?.now,
   });
-  if (options?.notifyDeviceListeners !== false) {
+  const shouldNotify = options?.notifyDeviceListeners ?? fromPush;
+  if (shouldNotify) {
     notifyDeviceStatusListeners(deviceId, status);
   }
   return { accepted: true, changed };
@@ -517,13 +568,18 @@ export function recordPolledPrStatus(
 ): void {
   if (!status.ok && status.reason !== 'not-found') return;
   const prKey = prStatusKey(status);
-  if (isStaleAgainstTrackedEntries(deviceId, prKey, status)) return;
+  if (
+    isStaleAgainstTrackedEntries(deviceId, prKey, status) ||
+    (status.ok && status.status !== 'merged' && isMergedAgainstTrackedEntries(deviceId, prKey))
+  ) {
+    return;
+  }
   const latestBefore = latestDeviceStatuses.get(devicePrKey(deviceId, prKey))?.status;
-  recordLatestDeviceStatus(deviceId, status, false);
+  recordLatestDeviceStatus(deviceId, status, 'poll');
   if (samePrStatus(prevThreadStatus, status) || samePrStatus(latestBefore, status)) return;
   updateEntriesWithStatus(deviceId, status, {
     excludeThreadId: sourceThreadId,
-    fromPush: false,
+    source: 'poll',
     recordPush: false,
     now,
   });
@@ -596,7 +652,7 @@ export function syncGhostCardPrStatuses(
         }
         const currentKind = currentStatus?.ok ? currentStatus.status : null;
         const nextKind = parsed.ok ? parsed.status : null;
-        if (currentKind === 'merged' && (nextKind === 'open' || nextKind === 'draft')) {
+        if (currentKind === 'merged' && nextKind !== null && nextKind !== 'merged') {
           continue;
         }
         refreshTriggers.push({
@@ -625,7 +681,7 @@ export function syncGhostCardPrStatuses(
           const currentState = row.status?.ok ? row.status.status : null;
           if (currentState === prState) {
             agreedPrKeys.add(prKey);
-          } else if (!(currentState === 'merged' && (prState === 'open' || prState === 'draft'))) {
+          } else if (!(currentState === 'merged' && prState !== 'merged')) {
             refreshTriggers.push({ key: prKey, token: `state:${prState}` });
           }
         } else if (threadTracked) {
@@ -985,6 +1041,7 @@ export function clearThreadPrStatusCache(): void {
   latestDeviceStatuses.clear();
   lastCardSyncTrigger.clear();
   threadRefsInvalidationGen.clear();
+  threadPrewarmBypassGen.clear();
   pushSeq = 0;
   currentDataOwnerId = null;
   currentAuthScope = null;
