@@ -262,7 +262,7 @@ describe('Formulas in a reply', () => {
 
     it('lets an inline formula wider than its line scroll on its own', () => {
       const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-        return { width: this.classList.contains('base') ? (this.textContent ?? '').length * 20 : 0 } as DOMRect;
+        return { width: this.classList.contains('katex-base') ? (this.textContent ?? '').length * 20 : 0 } as DOMRect;
       });
       const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(320);
       draw('Wide $\\frac{a+b+c+d+e+f+g+h}{2}$ and short $x$.');
