@@ -75,6 +75,7 @@ const LOCK_ON_EXIT = false;
 export interface ViewerResume {
   displayId: string;
   lease: string;
+  followWindow?: boolean;
 }
 
 export function leavingStop(resume: ViewerResume): RemoteDesktopRequest {
@@ -265,6 +266,7 @@ export class NaraDesktopViewer {
   private pendingSwitch: { displayId: string; serial?: number; fromWindowHint: boolean } | null = null;
   private switchingDisplay: { displayId: string; fromWindowHint: boolean } | null = null;
   private moveWindowSeq = 0;
+  private localInputEpoch = 0;
   private keptVideoWait: { attemptId: string | undefined; cancel: () => void } | null = null;
   private verifiedDisplay: { width: number; height: number } | null = null;
   private restoreKeyboardOnControl = false;
@@ -297,12 +299,14 @@ export class NaraDesktopViewer {
       macKeyboard: boolean;
       linkDirect?: boolean;
       privacyScreen?: boolean;
+      followWindow?: boolean;
       resume?: ViewerResume;
       handoff?: string;
     },
   ) {
     this.linkDirect = options.linkDirect === true;
     this.state.privacyScreen = options.privacyScreen !== false;
+    this.state.followWindow = options.resume?.followWindow ?? options.followWindow ?? true;
     if (options.resume) {
       this.resuming = true;
       this.keptLease = options.resume;
@@ -993,6 +997,7 @@ export class NaraDesktopViewer {
   }
 
   private noteLocalInput(): void {
+    this.localInputEpoch++;
     this.moveWindowSeq++;
     if (this.state.moveWindowPending) this.publish({ moveWindowPending: false });
     this.knownWindowHint = null;
@@ -1155,7 +1160,12 @@ export class NaraDesktopViewer {
             this.showWindowHint(displayId);
           }
         }
-      } else if (code === 'LINK_NOT_OPEN' || LEASE_ENDED.test(code)) {
+      } else if (
+        code === 'LINK_NOT_OPEN' ||
+        code === 'DEVICE_OFFLINE' ||
+        code === 'DESKTOP_LEASE_EXPIRED' ||
+        CONNECTION_LOST.test(code)
+      ) {
         const targetDisplay = queued
           ? !queued.fromWindowHint
             ? queued.displayId
@@ -1163,11 +1173,12 @@ export class NaraDesktopViewer {
           : serial === undefined
             ? displayId
             : null;
+        this.fail(error);
         if (targetDisplay !== null) {
-          this.pendingSwitch = null;
-          this.reconnectDisplay(targetDisplay);
-        } else {
-          this.fail(error);
+          if (this.keptLease) {
+            this.keptLease = { ...this.keptLease, displayId: targetDisplay };
+          }
+          this.publish({ displayId: targetDisplay });
         }
       } else {
         this.fail(error);
@@ -1311,6 +1322,7 @@ export class NaraDesktopViewer {
     if (this.heartbeatBusy === lease.lease) return;
     this.heartbeatBusy = lease.lease;
     const epoch = this.epoch;
+    const inputEpoch = this.localInputEpoch;
     try {
       const result = await this.session.heartbeat();
       if (epoch !== this.epoch) return;
@@ -1318,7 +1330,9 @@ export class NaraDesktopViewer {
         this.fail(new Error('DESKTOP_VIEW_ONLY'));
       else {
         this.syncControl();
-        if (result.windowDisplay) this.windowDisplay(result.windowDisplay);
+        if (result.windowDisplay && inputEpoch === this.localInputEpoch) {
+          this.windowDisplay(result.windowDisplay);
+        }
       }
     } catch (error) {
       if (epoch === this.epoch && !(error instanceof Error && error.message === 'INVOKE_TIMEOUT'))
@@ -1451,6 +1465,9 @@ export class NaraDesktopViewer {
       case 'windowDisplay':
         this.windowDisplay(message);
         break;
+      case 'releaseFocus':
+        this.restoreKeyboardOnControl = false;
+        break;
       case 'inputOverflow':
         this.fail(new Error('DESKTOP_INPUT_UNAVAILABLE'));
         break;
@@ -1520,7 +1537,18 @@ export class NaraDesktopViewer {
     const kept = this.keptLease;
     this.keptLease = null;
     if (leaving && kept !== null) void this.request(leavingStop(kept)).catch(() => {});
-    const held = owned ? { lease: owned.lease, displayId: owned.display.id } : kept;
+    const held = owned
+      ? {
+          lease: owned.lease,
+          displayId: owned.display.id,
+          ...(this.state.followWindow ? {} : { followWindow: false }),
+        }
+      : kept
+        ? {
+            ...kept,
+            ...(this.state.followWindow ? {} : { followWindow: false }),
+          }
+        : null;
     const resume = keep ? held : null;
     this.cancel(false, keep, lockScreen);
     this.disposed = true;

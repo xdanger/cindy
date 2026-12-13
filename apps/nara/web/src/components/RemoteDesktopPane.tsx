@@ -135,6 +135,7 @@ export function RemoteDesktopPane({
   handoffRef.current = handoff;
   const [pageShows, setPageShows] = useState(0);
   const resumeRef = useRef<KeptResume | null>(null);
+  const followWindowRef = useRef<{ deviceId: string; handoff?: string; followWindow: boolean } | null>(null);
   const [coarse, setCoarse] = useState(hasCoarsePointer);
   const [extraKeys, setExtraKeys] = useState(() => readFlag(EXTRA_KEYS_STORAGE_KEY) ?? hasCoarsePointer());
   const [trackpad, setTrackpad] = useState(() => readFlag(TRACKPAD_STORAGE_KEY) ?? true);
@@ -188,22 +189,32 @@ export function RemoteDesktopPane({
     if (resumeRef.current?.deviceId !== deviceId || resumeRef.current?.handoff !== handoff) {
       leaveKept(resumeRef);
     }
+    if (followWindowRef.current?.deviceId !== deviceId || followWindowRef.current?.handoff !== handoff) {
+      followWindowRef.current = null;
+    }
     const root = rootRef.current;
     if (!root || !online) return;
     const resume = resumeRef.current?.resume;
     resumeRef.current = null;
+    const savedFollowWindow = followWindowRef.current?.followWindow;
+    followWindowRef.current =
+      savedFollowWindow !== undefined ? { deviceId, handoff, followWindow: savedFollowWindow } : null;
     const viewer = new NaraDesktopViewer(
       {
         request: (request) => api.remoteDesktopRequest(deviceId, request),
         ice: () => api.remoteDesktopIce(deviceId),
       },
       root,
-      setState,
+      (next) => {
+        followWindowRef.current = { deviceId, handoff, followWindow: next.followWindow };
+        setState(next);
+      },
       {
         macKeyboard: isApplePlatform(),
         linkDirect: linkDirectRef.current,
         privacyScreen: readFlag(privacyScreenStorageKey(deviceId)) ?? true,
         resume,
+        ...(savedFollowWindow !== undefined ? { followWindow: savedFollowWindow } : {}),
         ...(handoff ? { handoff } : {}),
       },
     );
@@ -288,10 +299,15 @@ export function RemoteDesktopPane({
       surfaceRef.current = null;
       surface.dispose();
       viewerRef.current = null;
-      const kept = viewer.dispose(
-        onlineRef.current || deviceIdRef.current !== deviceId || handoffRef.current !== handoff,
-      );
+      const leaving =
+        onlineRef.current || deviceIdRef.current !== deviceId || handoffRef.current !== handoff;
+      const kept = viewer.dispose(leaving);
       resumeRef.current = kept ? { deviceId, handoff, resume: kept } : null;
+      if (leaving) {
+        followWindowRef.current = null;
+      } else if (kept?.followWindow !== undefined) {
+        followWindowRef.current = { deviceId, handoff, followWindow: kept.followWindow };
+      }
       setState(null);
       setKeyboardOpen(false);
       setSticky([]);
@@ -307,6 +323,7 @@ export function RemoteDesktopPane({
     const unloading = () => {
       viewerRef.current?.dispose();
       leaveKept(resumeRef);
+      followWindowRef.current = null;
       settle();
       stayed = setTimeout(() => {
         stayed = null;
@@ -317,6 +334,7 @@ export function RemoteDesktopPane({
       settle();
       viewerRef.current?.dispose();
       leaveKept(resumeRef);
+      followWindowRef.current = null;
     };
     const show = (event: PageTransitionEvent) => {
       if (event.persisted) setPageShows((count) => count + 1);
@@ -327,6 +345,7 @@ export function RemoteDesktopPane({
     return () => {
       settle();
       leaveKept(resumeRef);
+      followWindowRef.current = null;
       window.removeEventListener('beforeunload', unloading, true);
       window.removeEventListener('pagehide', hide, true);
       window.removeEventListener('pageshow', show);
@@ -662,8 +681,17 @@ export function RemoteDesktopPane({
             )}
           </div>
         )}
+        <div className="nara-sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {!showWindowBanner
+            ? ''
+            : moveFailed
+              ? t('remoteDesktop.moveWindowFailed')
+              : targetDisplay
+                ? t('remoteDesktop.windowOnDisplay', { display: targetDisplayName })
+                : ''}
+        </div>
         {showWindowBanner && (
-          <div className={`nara-rd-window-banner${moveFailed ? ' is-warn' : ''}`} role="status">
+          <div className={`nara-rd-window-banner${moveFailed ? ' is-warn' : ''}`}>
             {moveFailed ? (
               <>
                 <span className="nara-rd-window-status">

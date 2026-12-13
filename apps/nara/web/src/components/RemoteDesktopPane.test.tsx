@@ -21,7 +21,8 @@ const viewers = vi.hoisted(() => {
   });
   return [] as Array<{
     privacyScreen: boolean | undefined;
-    resume: { displayId: string; lease: string } | undefined;
+    followWindow: boolean | undefined;
+    resume: { displayId: string; lease: string; followWindow?: boolean } | undefined;
     setHidden: ReturnType<typeof vi.fn>;
     changed: (state: unknown) => void;
     dispose: ReturnType<typeof vi.fn>;
@@ -54,10 +55,15 @@ vi.mock('../remoteDesktop/viewerController', async (importOriginal) => {
         _transport: unknown,
         _root: HTMLElement,
         changed: (state: unknown) => void,
-        options: { privacyScreen?: boolean; resume?: { displayId: string; lease: string } },
+        options: {
+          privacyScreen?: boolean;
+          followWindow?: boolean;
+          resume?: { displayId: string; lease: string; followWindow?: boolean };
+        },
       ) {
         viewers.push({
           privacyScreen: options.privacyScreen,
+          followWindow: options.followWindow,
           resume: options.resume,
           setHidden: vi.fn(),
           changed,
@@ -135,6 +141,10 @@ function followButton(): HTMLButtonElement | null {
 
 function windowBanner(): HTMLElement | null {
   return container.querySelector('.nara-rd-window-banner');
+}
+
+function windowStatusRegion(): HTMLElement | null {
+  return container.querySelector('.nara-sr-only[role="status"]');
 }
 
 describe('RemoteDesktopPane safety', () => {
@@ -340,8 +350,14 @@ describe('RemoteDesktopPane safety', () => {
     expect(followButton()).toBeNull();
   });
 
-  it('renders the mismatch banner with quick-jump and move-here actions', async () => {
+  it('renders the mismatch banner with quick-jump and move-here actions outside a persistent live region', async () => {
     render();
+    const liveRegion = windowStatusRegion();
+    expect(liveRegion).not.toBeNull();
+    expect(liveRegion!.getAttribute('aria-live')).toBe('polite');
+    expect(liveRegion!.getAttribute('aria-atomic')).toBe('true');
+    expect(liveRegion!.textContent).toBe('');
+
     act(() =>
       viewers[0]!.changed({
         ...MULTI_DISPLAY_SNAPSHOT,
@@ -351,11 +367,15 @@ describe('RemoteDesktopPane safety', () => {
     );
     const banner = windowBanner();
     expect(banner).not.toBeNull();
+    expect(banner!.getAttribute('role')).toBeNull();
     expect(banner!.textContent).toContain('Window on Studio Display');
     expect(banner!.textContent).toContain('Move here');
+    expect(liveRegion!.textContent).toBe('Window on Studio Display');
 
     const jumpBtn = banner!.querySelector<HTMLButtonElement>('.nara-rd-window-jump')!;
     const moveBtn = banner!.querySelector<HTMLButtonElement>('.nara-rd-window-move')!;
+    expect(jumpBtn.closest('[role="status"]')).toBeNull();
+    expect(moveBtn.closest('[role="status"]')).toBeNull();
     act(() => jumpBtn.click());
     expect(viewers[0]!.selectDisplay).toHaveBeenCalledWith('d2');
 
@@ -376,6 +396,7 @@ describe('RemoteDesktopPane safety', () => {
       }),
     );
     expect(windowBanner()).toBeNull();
+    expect(liveRegion!.textContent).toBe('');
   });
 
   it('shows transient move-failed guidance with quick jump, ignores superseded moves, and clears on offline', async () => {
@@ -404,6 +425,7 @@ describe('RemoteDesktopPane safety', () => {
       expect(windowBanner()!.className).toContain('is-warn');
       expect(windowBanner()!.textContent).toContain("Couldn't move window");
       expect(windowBanner()!.textContent).toContain('Studio Display');
+      expect(windowStatusRegion()!.textContent).toBe("Couldn't move window");
 
       act(() => {
         vi.advanceTimersByTime(3500);
@@ -443,11 +465,38 @@ describe('RemoteDesktopPane safety', () => {
       expect(windowBanner()!.className).toContain('is-warn');
 
       render({ online: false });
+      expect(windowStatusRegion()!.textContent).toBe('');
       render({ online: true });
       act(() => viewers[1]!.changed(MULTI_DISPLAY_SNAPSHOT));
       expect(windowBanner()).toBeNull();
+      expect(windowStatusRegion()!.textContent).toBe('');
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('preserves paused followWindow across brief offline recovery on the same device even without a kept lease, and resets on device change', () => {
+    render();
+    act(() =>
+      viewers[0]!.changed({
+        ...MULTI_DISPLAY_SNAPSHOT,
+        displayId: 'd2',
+        followWindow: false,
+      }),
+    );
+    viewers[0]!.dispose.mockReturnValueOnce(null);
+    render({ online: false });
+    render({ online: true });
+    expect(viewers[1]!.resume).toBeUndefined();
+    expect(viewers[1]!.followWindow).toBe(false);
+
+    viewers[1]!.dispose.mockReturnValueOnce({ displayId: 'd2', lease: 'l2', followWindow: false });
+    render({ online: false });
+    render({ online: true });
+    expect(viewers[2]!.resume).toEqual({ displayId: 'd2', lease: 'l2', followWindow: false });
+    expect(viewers[2]!.followWindow).toBe(false);
+
+    render({ deviceId: 'mac-2', online: true });
+    expect(viewers[3]!.followWindow).toBeUndefined();
   });
 });

@@ -1486,6 +1486,7 @@ describe('NaraDesktopViewer', () => {
       capsOverride: Record<string, unknown> = {},
       handoff?: string,
       autoPaintVideo = true,
+      resume?: { displayId: string; lease: string; followWindow?: boolean },
     ) {
       let leaseSeq = 0;
       let currentLease = '';
@@ -1519,7 +1520,7 @@ describe('NaraDesktopViewer', () => {
         },
         false,
         undefined,
-        undefined,
+        resume,
         handoff,
       );
       const internal = mounted.viewer as unknown as {
@@ -2422,14 +2423,19 @@ describe('NaraDesktopViewer', () => {
 
       viewer.selectDisplay('d2');
       await vi.advanceTimersByTimeAsync(0);
+      expect(states.at(-1)).toMatchObject({
+        displayId: 'd2',
+        status: 'reconnecting',
+        error: null,
+      });
 
+      await vi.advanceTimersByTimeAsync(3_000);
       expect(sent.filter((r) => r.op !== 'input').map((r) => r.op)).toEqual([
         'switchDisplay',
-        'stop',
         'capabilities',
         'start',
       ]);
-      expect(sent.at(-1)).toMatchObject({ op: 'start', displayId: 'd2' });
+      expect(sent.at(-1)).toMatchObject({ op: 'start', displayId: 'd2', resume: true });
       expect(hostReceived.some((r) => r.op === 'stop' && r.lease === 'lease-1')).toBe(false);
       expect(ctx.ensureLink).toHaveBeenCalled();
       expect(activeHostLease).toBe('lease-2');
@@ -2852,7 +2858,7 @@ describe('NaraDesktopViewer', () => {
       h.viewer.dispose();
     });
 
-    it('recovers directly to a queued manual display pick when an in-flight auto-follow switch hits LINK_NOT_OPEN', async () => {
+    it('resumes onto a queued manual display pick when an in-flight auto-follow switch hits LINK_NOT_OPEN', async () => {
       let rejectSwitch: ((reason?: unknown) => void) | null = null;
       const h = createWindowViewer((req) => {
         if (req.op === 'switchDisplay' && req.displayId === 'd2') {
@@ -2871,10 +2877,19 @@ describe('NaraDesktopViewer', () => {
       h.viewer.selectDisplay('d3');
       rejectSwitch!(deviceError('LINK_NOT_OPEN'));
       await vi.advanceTimersByTimeAsync(0);
+      expect(h.last()).toMatchObject({
+        displayId: 'd3',
+        status: 'reconnecting',
+        followWindow: false,
+        error: null,
+      });
+      expect(h.sent.filter((r) => r.op === 'start')).toHaveLength(1);
 
+      await vi.advanceTimersByTimeAsync(3_000);
       expect(h.sent.filter((r) => r.op === 'start').at(-1)).toMatchObject({
         op: 'start',
         displayId: 'd3',
+        resume: true,
       });
       expect(h.last()).toMatchObject({
         displayId: 'd3',
@@ -2991,7 +3006,7 @@ describe('NaraDesktopViewer', () => {
       h.viewer.dispose();
     });
 
-    it('recovers directly to the latest queued manual display when a chained manual switch loses the link or lease', async () => {
+    it('waits for explicit retry onto the latest queued manual display when a chained switch hits DESKTOP_LEASE_EXPIRED', async () => {
       let rejectSwitch: ((reason?: unknown) => void) | null = null;
       const h = createWindowViewer((req) => {
         if (req.op === 'switchDisplay' && req.displayId === 'd2') {
@@ -3009,15 +3024,181 @@ describe('NaraDesktopViewer', () => {
       rejectSwitch!(deviceError('DESKTOP_LEASE_EXPIRED'));
       await vi.advanceTimersByTimeAsync(0);
 
-      expect(h.sent.filter((r) => r.op === 'start').at(-1)).toMatchObject({
+      expect(h.last()).toMatchObject({
+        displayId: 'd3',
+        followWindow: false,
+        error: 'disconnected',
+      });
+      expect(h.sent.filter((r) => r.op === 'start')).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(h.sent.filter((r) => r.op === 'start')).toHaveLength(1);
+
+      h.viewer.retry();
+      await vi.advanceTimersByTimeAsync(0);
+      const retryStart = h.sent.filter((r) => r.op === 'start').at(-1);
+      expect(retryStart).toMatchObject({
         op: 'start',
         displayId: 'd3',
       });
+      expect(retryStart).not.toHaveProperty('resume');
       expect(h.last()).toMatchObject({
         displayId: 'd3',
         followWindow: false,
         error: null,
       });
+
+      h.viewer.dispose();
+    });
+
+    it('stops without auto-reconnecting on DESKTOP_STOPPED or DESKTOP_IDLE_TIMEOUT and resumes with resume:true on DEVICE_OFFLINE', async () => {
+      const stopped = createWindowViewer((req) => {
+        if (req.op === 'switchDisplay') throw deviceError('DESKTOP_STOPPED');
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      stopped.presentVideo();
+      stopped.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stopped.last()).toMatchObject({ displayId: 'd1', error: 'disconnected' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(stopped.sent.filter((r) => r.op === 'start')).toHaveLength(1);
+      stopped.viewer.dispose();
+      document.body.innerHTML = '';
+
+      const idle = createWindowViewer((req) => {
+        if (req.op === 'switchDisplay') throw deviceError('DESKTOP_IDLE_TIMEOUT');
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      idle.presentVideo();
+      idle.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(idle.last()).toMatchObject({ displayId: 'd1', error: 'idleDisconnected' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(idle.sent.filter((r) => r.op === 'start')).toHaveLength(1);
+      idle.viewer.dispose();
+      document.body.innerHTML = '';
+
+      let hostStoppedWhileOffline = false;
+      const offline = createWindowViewer((req) => {
+        if (req.op === 'switchDisplay') throw deviceError('DEVICE_OFFLINE');
+        if (req.op === 'start' && req.resume === true && hostStoppedWhileOffline) {
+          throw deviceError('DESKTOP_STOPPED');
+        }
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      offline.presentVideo();
+      offline.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(offline.last()).toMatchObject({
+        displayId: 'd2',
+        status: 'reconnecting',
+        error: null,
+      });
+
+      hostStoppedWhileOffline = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(offline.sent.filter((r) => r.op === 'start').at(-1)).toMatchObject({
+        op: 'start',
+        displayId: 'd2',
+        resume: true,
+      });
+      expect(offline.last()).toMatchObject({ displayId: 'd2', error: 'disconnected' });
+      offline.viewer.dispose();
+    });
+
+    it('preserves paused followWindow state across dispose(false) resume so hints do not auto-switch after reconnect', async () => {
+      const first = createWindowViewer();
+      await vi.advanceTimersByTimeAsync(0);
+      first.presentVideo();
+      first.viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first.last()).toMatchObject({ displayId: 'd2', followWindow: false });
+
+      const resume = first.viewer.dispose(false);
+      expect(resume).toEqual({ displayId: 'd2', lease: 'lease-1', followWindow: false });
+      document.body.innerHTML = '';
+
+      const second = createWindowViewer(undefined, {}, undefined, true, resume!);
+      await vi.advanceTimersByTimeAsync(0);
+      second.presentVideo('lease-1', 'att-1');
+      expect(second.last()).toMatchObject({ displayId: 'd2', followWindow: false, controlling: true });
+
+      second.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd1', serial: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(second.sent.filter((r) => r.op === 'switchDisplay')).toHaveLength(0);
+      expect(second.last()).toMatchObject({
+        displayId: 'd2',
+        followWindow: false,
+        windowTarget: 'd1',
+      });
+
+      second.viewer.dispose();
+    });
+
+    it('ignores pre-input heartbeat windowDisplay when local input occurred while the heartbeat was in flight', async () => {
+      let resolveHeartbeat: ((value: unknown) => void) | null = null;
+      let nextHeartbeat: Record<string, unknown> | null = null;
+      const h = createWindowViewer((req) => {
+        if (req.op === 'heartbeat') {
+          if (nextHeartbeat !== null) return nextHeartbeat;
+          return new Promise((resolve) => {
+            resolveHeartbeat = resolve;
+          });
+        }
+        return undefined;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo();
+
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(resolveHeartbeat).not.toBeNull();
+
+      h.stage.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      resolveHeartbeat!({ controlling: true, windowDisplay: { id: 'd2', serial: 1 } });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(h.sent.filter((r) => r.op === 'switchDisplay')).toHaveLength(0);
+      expect(h.last()).toMatchObject({ displayId: 'd1', windowTarget: null, controlling: true });
+
+      nextHeartbeat = { controlling: true, windowDisplay: { id: 'd2', serial: 2 } };
+      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.sent.filter((r) => r.op === 'switchDisplay')).toEqual([
+        { op: 'switchDisplay', lease: 'lease-1', displayId: 'd2', serial: 2 },
+      ]);
+      expect(h.last()).toMatchObject({ displayId: 'd2', controlling: true });
+
+      h.viewer.dispose();
+    });
+
+    it('cancels keyboard focus restoration when releaseFocus arrives while waiting for a switched display frame', async () => {
+      const h = createWindowViewer(undefined, {}, undefined, false);
+      await vi.advanceTimersByTimeAsync(0);
+      h.presentVideo('lease-1', 'att-1');
+
+      h.keyboardInput.focus();
+      expect(document.activeElement).toBe(h.keyboardInput);
+      h.received.length = 0;
+
+      h.post({ type: 'windowDisplay', epoch: 'lease-1', id: 'd2', serial: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.last()).toMatchObject({
+        displayId: 'd2',
+        waitingForDisplay: true,
+        controlling: false,
+      });
+
+      h.post({ type: 'releaseFocus', epoch: 'lease-1' });
+      expect(h.paintVideoFrame(1920, 1080)).toBe(true);
+      expect(h.last()).toMatchObject({
+        displayId: 'd2',
+        waitingForDisplay: false,
+        controlling: true,
+      });
+      expect(h.received.some((m) => m.type === 'keyboard' && m.enabled === true)).toBe(false);
 
       h.viewer.dispose();
     });
