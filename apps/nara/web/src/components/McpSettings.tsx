@@ -7,6 +7,9 @@ import {
   DEVICE_MANAGE_INSECURE,
   DEVICE_MANAGE_OUTDATED,
   DEVICE_MANAGE_UNSUPPORTED,
+  MCP_CLEAR_CREDENTIALS_FIRST,
+  MCP_CONFIRMATION_REQUIRED,
+  MCP_ENDPOINT_CHANGE_CONFIRMATION,
   MCP_OPERATION_UNCONFIRMED,
   MCP_SERVER_CHANGED,
   createMcpSettingsClient,
@@ -16,6 +19,7 @@ import {
   normalizeMcpUrl,
   type DeviceManage,
   type McpServer,
+  type McpServerUpdatePatch,
   type McpSettingsClient,
   type McpTransport,
 } from '../mcpSettings';
@@ -30,10 +34,14 @@ type DeviceState =
   | { status: 'loading' | 'unsupported' | 'outdated' | 'unreachable' | 'insecure' }
   | { status: 'ready'; servers: McpServer[]; createTicket: string | null };
 
+type ActOutcome = { saved: boolean; servers: McpServer[] | null };
+
 const ACTION_ERROR_KEYS: Readonly<Record<string, MessageKey>> = {
   [MCP_SERVER_CHANGED]: 'settings.mcp.changed',
   [DEVICE_MANAGE_INSECURE]: 'settings.mcp.insecure',
   [MCP_OPERATION_UNCONFIRMED]: 'settings.mcp.unconfirmed',
+  [MCP_CLEAR_CREDENTIALS_FIRST]: 'settings.mcp.clearCredentialsFirst',
+  [MCP_CONFIRMATION_REQUIRED]: 'settings.mcp.changed',
 };
 
 function unmanageableStatus(err: unknown): 'unsupported' | 'outdated' | null {
@@ -82,6 +90,7 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
   const [addUrl, setAddUrl] = useState('');
   const busyRef = useRef(false);
   const aliveRef = useRef(true);
+  const expandedNeedsRefreshRef = useRef(false);
   const [reads] = useState(() => ({
     scope: new AsyncScope(),
     flight: new SingleFlight<string, McpServer[] | null>(),
@@ -97,6 +106,12 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
             const listing = await client.list(deviceId);
             if (!aliveRef.current || !token.isCurrent()) return null;
             setState({ status: 'ready', ...listing });
+            if (expandedNeedsRefreshRef.current) {
+              expandedNeedsRefreshRef.current = false;
+              setExpanded((open) =>
+                open ? (listing.servers.find((server) => server.id === open.id) ?? null) : null,
+              );
+            }
             setReconnecting(false);
             return listing.servers;
           } catch (err) {
@@ -148,8 +163,8 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
   }, [managed, reconnecting, load]);
 
   const act = useCallback(
-    async (id: string, run: () => Promise<void>): Promise<McpServer[] | null> => {
-      if (busyRef.current) return null;
+    async (id: string, run: () => Promise<void>): Promise<ActOutcome> => {
+      if (busyRef.current) return { saved: false, servers: null };
       busyRef.current = true;
       reads.scope.reset();
       setBusyId(id);
@@ -164,14 +179,19 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
         }
       }
       const servers = aliveRef.current ? await load(true) : null;
-      if (aliveRef.current && servers) {
-        setExpanded((open) => (open ? (servers.find((server) => server.id === open.id) ?? null) : null));
+      if (aliveRef.current) {
+        if (servers) {
+          expandedNeedsRefreshRef.current = false;
+          setExpanded((open) => (open ? (servers.find((server) => server.id === open.id) ?? null) : null));
+        } else {
+          expandedNeedsRefreshRef.current = true;
+        }
       }
       busyRef.current = false;
       if (aliveRef.current) setBusyId(null);
-      return saved ? (servers ?? []) : null;
+      return { saved, servers };
     },
-    [load],
+    [load, reads],
   );
 
   const servers = state.status === 'ready' ? state.servers : [];
@@ -185,9 +205,10 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
       return;
     }
     const known = new Set(servers.map((server) => server.id));
-    const next = await act('add', () => client.add(deviceId, createTicket, url));
-    if (!next) return;
+    const outcome = await act('add', () => client.add(deviceId, createTicket, url));
+    if (!outcome.saved) return;
     setAddUrl('');
+    const next = outcome.servers ?? [];
     const added = next.filter((server) => !known.has(server.id));
     const matching = added.length === 1 ? added : added.filter((server) => server.url === url);
     setExpanded(matching.length === 1 ? matching[0]! : null);
@@ -217,8 +238,16 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
                 expanded={expanded?.id === server.id}
                 busy={busyId === server.id}
                 disabled={busyId !== null}
-                onToggle={() => setExpanded((open) => (open?.id === listed.id ? null : listed))}
-                onUpdate={(patch) => void act(server.id, () => client.update(deviceId, server, patch))}
+                onToggle={() => {
+                  setErrorKey(null);
+                  setExpanded((open) => (open?.id === listed.id ? null : listed));
+                }}
+                onClose={() => {
+                  setExpanded((open) => (open?.id === server.id ? null : open));
+                }}
+                onError={setErrorKey}
+                onClearError={() => setErrorKey(null)}
+                onUpdate={(patch) => act(server.id, () => client.update(deviceId, server, patch))}
                 onSetToken={(token) => act(server.id, () => client.setToken(deviceId, server, token))}
                 onRemoveToken={() => void act(server.id, () => client.removeToken(deviceId, server))}
                 onSetHeader={(name, value) => act(server.id, () => client.setHeader(deviceId, server, name, value))}
@@ -330,6 +359,9 @@ function McpServerRow({
   busy,
   disabled,
   onToggle,
+  onClose,
+  onError,
+  onClearError,
   onUpdate,
   onSetToken,
   onRemoveToken,
@@ -342,7 +374,10 @@ function McpServerRow({
   busy: boolean;
   disabled: boolean;
   onToggle: () => void;
-  onUpdate: (patch: { name?: string; transport?: McpTransport }) => void;
+  onClose: () => void;
+  onError: (key: MessageKey) => void;
+  onClearError: () => void;
+  onUpdate: (patch: McpServerUpdatePatch) => Promise<ActOutcome>;
   onSetToken: (token: string) => Promise<unknown>;
   onRemoveToken: () => void;
   onSetHeader: (name: string, value: string) => Promise<unknown>;
@@ -351,12 +386,42 @@ function McpServerRow({
 }) {
   const { t } = useI18n();
   const [name, setName] = useState(server.name);
+  const [url, setUrl] = useState(server.url ?? '');
+  const [confirmingUrl, setConfirmingUrl] = useState<string | null>(null);
   const [token, setToken] = useState('');
   const [headerName, setHeaderName] = useState('');
   const [headerValue, setHeaderValue] = useState('');
+  const mountedRef = useRef(true);
   const hasCredentials = server.hasToken || server.headerNames.length > 0;
+  const editTicket = server.tickets['management.actions.edit'] ?? '';
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => setName(server.name), [server.name]);
+  useEffect(() => {
+    setUrl(server.url ?? '');
+    setConfirmingUrl(null);
+    setToken('');
+    setHeaderName('');
+    setHeaderValue('');
+  }, [server.url]);
+  useEffect(() => {
+    setConfirmingUrl(null);
+  }, [editTicket, server.hasToken, server.headerNames.length]);
+  useEffect(() => {
+    if (expanded) return;
+    setName(server.name);
+    setUrl(server.url ?? '');
+    setConfirmingUrl(null);
+    setToken('');
+    setHeaderName('');
+    setHeaderValue('');
+  }, [expanded, server.name, server.url]);
 
   const commitName = () => {
     const next = name.trim();
@@ -364,18 +429,69 @@ function McpServerRow({
     else if (next !== server.name) onUpdate({ name: next });
   };
 
+  const trimmedUrl = url.trim();
+  const normalizedUrl = trimmedUrl ? normalizeMcpUrl(trimmedUrl, server.urlMaxLength) : null;
+  const urlDirty =
+    server.url === null
+      ? trimmedUrl.length > 0
+      : trimmedUrl !== server.url && normalizedUrl !== server.url;
+  const urlInvalid = urlDirty && normalizedUrl === null;
+  const credentialsBlockedByUrl = urlDirty || confirmingUrl !== null;
+
+  const submitUrl = (event: FormEvent) => {
+    event.preventDefault();
+    if (disabled || !urlDirty || confirmingUrl !== null) return;
+    if (!normalizedUrl) {
+      onError('settings.mcp.invalidUrl');
+      return;
+    }
+    if (hasCredentials) {
+      onError('settings.mcp.clearCredentialsFirst');
+      return;
+    }
+    onClearError();
+    setConfirmingUrl(normalizedUrl);
+  };
+
+  const confirmUrlChange = async () => {
+    const nextUrl = confirmingUrl;
+    setConfirmingUrl(null);
+    if (!nextUrl || disabled) return;
+    if (hasCredentials) {
+      onError('settings.mcp.clearCredentialsFirst');
+      return;
+    }
+    const renamed = name.trim();
+    const outcome = await onUpdate({
+      ...(renamed && renamed !== server.name ? { name: renamed } : {}),
+      url: nextUrl,
+      confirmation: MCP_ENDPOINT_CHANGE_CONFIRMATION,
+    });
+    if (mountedRef.current && outcome.saved) {
+      setToken('');
+      setHeaderName('');
+      setHeaderValue('');
+      if (outcome.servers) {
+        const updated = outcome.servers.find((entry) => entry.id === server.id);
+        setUrl(updated?.url ?? '');
+      } else {
+        onClose();
+      }
+    }
+  };
+
   const headerReady = isMcpHeaderName(headerName) && isMcpHeaderValue(headerValue);
 
   const submitToken = async (event: FormEvent) => {
     event.preventDefault();
-    if (!token) return;
+    if (!token || credentialsBlockedByUrl) return;
     setToken('');
     await onSetToken(token);
   };
 
   const submitHeader = async (event: FormEvent) => {
     event.preventDefault();
-    if (!headerReady) return;
+    if (!headerReady || credentialsBlockedByUrl) return;
     setHeaderName('');
     setHeaderValue('');
     await onSetHeader(headerName, headerValue);
@@ -425,6 +541,73 @@ function McpServerRow({
               }}
             />
           </label>
+          <form className="nara-mcp-field" onSubmit={submitUrl}>
+            <span className="nara-mcp-field-label">{t('settings.mcp.url')}</span>
+            <span className="nara-mcp-field-controls">
+              <input
+                className="nara-input nara-mcp-input"
+                type="text"
+                inputMode="url"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label={t('settings.mcp.url')}
+                aria-invalid={urlInvalid}
+                placeholder={
+                  server.url === null ? t('settings.mcp.privateUrl') : t('settings.mcp.addPlaceholder')
+                }
+                value={url}
+                disabled={disabled}
+                onChange={(event) => {
+                  setUrl(event.target.value);
+                  setConfirmingUrl(null);
+                  onClearError();
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape' && confirmingUrl !== null) {
+                    event.stopPropagation();
+                    setConfirmingUrl(null);
+                  }
+                }}
+              />
+              <button
+                type="submit"
+                className="nara-icon-btn"
+                title={t('settings.mcp.save')}
+                aria-label={t('settings.mcp.save')}
+                disabled={disabled || !urlDirty || confirmingUrl !== null}
+              >
+                <Check size={15} />
+              </button>
+            </span>
+          </form>
+          {confirmingUrl !== null && (
+            <div className="nara-mcp-endpoint-confirm" role="region" aria-label={t('settings.mcp.confirmEndpointChange')}>
+              <span className="nara-mcp-endpoint-confirm-text">
+                {t('settings.mcp.endpointChangeHint')}
+              </span>
+              <span className="nara-mcp-endpoint-confirm-actions">
+                <button
+                  type="button"
+                  className="nara-btn nara-btn-ghost nara-mcp-confirm"
+                  disabled={disabled}
+                  onClick={() => void confirmUrlChange()}
+                >
+                  <Check size={14} />
+                  <span>{t('settings.mcp.confirmEndpointChange')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="nara-icon-btn"
+                  title={t('common.cancel')}
+                  aria-label={t('common.cancel')}
+                  disabled={disabled}
+                  onClick={() => setConfirmingUrl(null)}
+                >
+                  <X size={14} />
+                </button>
+              </span>
+            </div>
+          )}
           <div className="nara-mcp-field">
             <span className="nara-mcp-field-label">{t('settings.mcp.transport')}</span>
             <div className="nara-appearance-segmented" role="radiogroup" aria-label={t('settings.mcp.transport')}>
@@ -460,7 +643,7 @@ function McpServerRow({
                 aria-label={t('settings.mcp.token')}
                 placeholder={server.hasToken ? '••••••••' : ''}
                 value={token}
-                disabled={disabled}
+                disabled={disabled || (credentialsBlockedByUrl && !token)}
                 onChange={(event) => setToken(event.target.value)}
               />
               {token ? (
@@ -469,7 +652,7 @@ function McpServerRow({
                   className="nara-icon-btn"
                   title={t('settings.mcp.save')}
                   aria-label={t('settings.mcp.save')}
-                  disabled={disabled}
+                  disabled={disabled || credentialsBlockedByUrl}
                 >
                   <Check size={15} />
                 </button>
@@ -513,7 +696,7 @@ function McpServerRow({
                   aria-label={t('settings.mcp.headerName')}
                   aria-invalid={headerName.trim() !== '' && !isMcpHeaderName(headerName)}
                   value={headerName}
-                  disabled={disabled}
+                  disabled={disabled || (credentialsBlockedByUrl && !headerName && !headerValue)}
                   onChange={(event) => setHeaderName(event.target.value)}
                 />
                 <input
@@ -524,7 +707,7 @@ function McpServerRow({
                   aria-label={t('settings.mcp.headerValue')}
                   aria-invalid={headerValue !== '' && !isMcpHeaderValue(headerValue)}
                   value={headerValue}
-                  disabled={disabled}
+                  disabled={disabled || (credentialsBlockedByUrl && !headerName && !headerValue)}
                   onChange={(event) => setHeaderValue(event.target.value)}
                 />
                 <button
@@ -532,7 +715,7 @@ function McpServerRow({
                   className="nara-icon-btn"
                   title={t('settings.mcp.save')}
                   aria-label={t('settings.mcp.save')}
-                  disabled={disabled || !headerReady}
+                  disabled={disabled || !headerReady || credentialsBlockedByUrl}
                 >
                   <Check size={15} />
                 </button>

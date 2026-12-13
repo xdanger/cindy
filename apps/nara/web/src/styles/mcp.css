@@ -166,6 +166,30 @@
   color: var(--nara-red);
 }
 
+.nara-mcp-endpoint-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: 108px;
+  padding: 6px 8px 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-subtle);
+}
+
+.nara-mcp-endpoint-confirm-text {
+  font-size: 0.75rem;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-mcp-endpoint-confirm-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .nara-mcp-add {
   display: flex;
   align-items: center;
@@ -202,6 +226,10 @@
   .nara-mcp-field > .nara-appearance-segmented {
     align-self: flex-start;
     width: fit-content;
+  }
+
+  .nara-mcp-endpoint-confirm {
+    margin-left: 0;
   }
 }
 
