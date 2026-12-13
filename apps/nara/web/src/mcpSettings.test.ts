@@ -3,8 +3,12 @@ import { createDemoMcpManagement } from './dev/demoMcpManagement';
 import {
   DEVICE_MANAGE_INVALID,
   DEVICE_MANAGE_UNSUPPORTED,
+  MCP_CLEAR_CREDENTIALS_FIRST,
+  MCP_CONFIRMATION_REQUIRED,
+  MCP_ENDPOINT_CHANGE_CONFIRMATION,
   MCP_OPERATION_UNCONFIRMED,
   MCP_SERVER_CHANGED,
+  MCP_URL_MAX_LENGTH,
   createMcpSettingsClient,
   isMcpHeaderName,
   isMcpHeaderValue,
@@ -61,9 +65,71 @@ describe('parseDeviceManageReply', () => {
         {
           id: 'mcp:a',
           label: 'A',
-          actions: [{ id: 'ticket', label: 'management.actions.edit', fields: [{ name: 'url', value: 'https://a.dev/mcp' }] }],
+          actions: [{ id: 'ticket', label: 'management.actions.edit', fields: [{ name: 'url', value: 'https://a.dev/mcp', maxLength: 512 }] }],
         },
       ],
+    });
+  });
+
+  it('preserves action confirmation tokens and operation codes', () => {
+    expect(
+      parseDeviceManageReply({
+        ok: true,
+        management: {
+          kind: 'page',
+          section: 'mcp',
+          items: [
+            {
+              id: 'mcp:a',
+              label: 'A',
+              status: 'available',
+              actions: [
+                {
+                  id: 'ticket',
+                  label: 'management.actions.edit',
+                  intent: 'edit',
+                  confirmation: MCP_ENDPOINT_CHANGE_CONFIRMATION,
+                  expiresAt: 1,
+                  fields: [{ name: 'url', label: 'x', kind: 'text', required: false, maxLength: 512, value: 'https://a.dev/mcp' }],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    ).toEqual({
+      kind: 'page',
+      items: [
+        {
+          id: 'mcp:a',
+          label: 'A',
+          actions: [
+            {
+              id: 'ticket',
+              label: 'management.actions.edit',
+              confirmation: MCP_ENDPOINT_CHANGE_CONFIRMATION,
+              fields: [{ name: 'url', value: 'https://a.dev/mcp', maxLength: 512 }],
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(
+      parseDeviceManageReply({
+        ok: true,
+        management: {
+          kind: 'operation',
+          operationId: 'op-1',
+          phase: 'failed',
+          code: MCP_CLEAR_CREDENTIALS_FIRST,
+        },
+      }),
+    ).toEqual({
+      kind: 'operation',
+      operationId: 'op-1',
+      phase: 'failed',
+      code: MCP_CLEAR_CREDENTIALS_FIRST,
     });
   });
 
@@ -290,5 +356,162 @@ describe('createMcpSettingsClient', () => {
   it('surfaces a device that cannot be managed', async () => {
     const { manage } = recordingHost();
     await expect(createMcpSettingsClient(manage, instant).list('runner-linux')).rejects.toThrow(DEVICE_MANAGE_UNSUPPORTED);
+  });
+
+  it('enforces validation, credential clearing, and endpoint confirmation when editing a server URL', async () => {
+    const { commands, client, servers } = setup();
+    const linear = (await servers())[0]!;
+    expect(linear.confirmations['management.actions.edit']).toBe(MCP_ENDPOINT_CHANGE_CONFIRMATION);
+    commands.length = 0;
+
+    await expect(
+      client.update('device', linear, { url: 'ftp://bad.example.com/mcp', confirmation: MCP_ENDPOINT_CHANGE_CONFIRMATION }),
+    ).rejects.toThrow('MANAGEMENT_INVALID_INPUT');
+    await expect(
+      client.update('device', linear, {
+        url: `https://mcp.example.com/${'a'.repeat(MCP_URL_MAX_LENGTH)}`,
+        confirmation: MCP_ENDPOINT_CHANGE_CONFIRMATION,
+      }),
+    ).rejects.toThrow('MANAGEMENT_INVALID_INPUT');
+    await expect(
+      client.update('device', linear, { url: '', confirmation: MCP_ENDPOINT_CHANGE_CONFIRMATION }),
+    ).rejects.toThrow('MANAGEMENT_INVALID_INPUT');
+    await expect(
+      client.update('device', linear, {
+        url: 'https://mcp.new-linear.app/mcp',
+        confirmation: MCP_ENDPOINT_CHANGE_CONFIRMATION,
+      }),
+    ).rejects.toThrow(MCP_CLEAR_CREDENTIALS_FIRST);
+    expect(commands).toHaveLength(0);
+
+    const sentry = (await servers())[1]!;
+    commands.length = 0;
+    await expect(
+      client.update('device', sentry, {
+        url: 'https://mcp.new-sentry.dev/sse',
+        confirmation: MCP_ENDPOINT_CHANGE_CONFIRMATION,
+      }),
+    ).rejects.toThrow(MCP_CLEAR_CREDENTIALS_FIRST);
+    expect(commands).toHaveLength(0);
+
+    await client.removeToken('device', linear);
+    const linearNoCreds = (await servers())[0]!;
+    expect(linearNoCreds.hasToken).toBe(false);
+    commands.length = 0;
+
+    await expect(
+      client.update('device', linearNoCreds, { url: 'https://mcp.new-linear.app/mcp' }),
+    ).rejects.toThrow(MCP_CONFIRMATION_REQUIRED);
+    expect(commands).toHaveLength(0);
+
+    await client.update('device', linearNoCreds, {
+      url: 'mcp.new-linear.app/mcp',
+      confirmation: MCP_ENDPOINT_CHANGE_CONFIRMATION,
+    });
+    expect(commands).toEqual([
+      expect.objectContaining({
+        operation: 'run',
+        values: {
+          name: 'Linear',
+          transport: 'http',
+          url: 'https://mcp.new-linear.app/mcp',
+        },
+      }),
+    ]);
+    expect((await servers())[0]!.url).toBe('https://mcp.new-linear.app/mcp');
+  });
+
+  it('omits url when editing name or transport on servers with credentials or hidden URLs, and guards hidden URL replacement', async () => {
+    const { manage, commands, client, servers } = setup();
+    const linear = (await servers())[0]!;
+    commands.length = 0;
+    await client.update('device', linear, { name: 'Linear Prod', url: linear.url! });
+    expect(commands[0]).toMatchObject({
+      operation: 'run',
+      values: { name: 'Linear Prod', transport: 'http' },
+    });
+    expect('url' in (commands[0] as { values: Record<string, string> }).values).toBe(false);
+
+    const hiddenHost = createDemoMcpManagement(0);
+    const hiddenClient = createMcpSettingsClient(hiddenHost, instant);
+    await hiddenClient.add(
+      'device',
+      (await hiddenClient.list('device')).createTicket,
+      'https://mcp.private.example.com/mcp?secret=1',
+    );
+    const hiddenServer = (await hiddenClient.list('device')).servers.at(-1)!;
+    expect(hiddenServer.url).toBeNull();
+    await hiddenClient.setToken('device', hiddenServer, 'tok');
+    const hiddenWithToken = (await hiddenClient.list('device')).servers.at(-1)!;
+    await expect(
+      hiddenClient.update('device', hiddenWithToken, {
+        url: 'https://mcp.public.example.com/mcp',
+        confirmation: MCP_ENDPOINT_CHANGE_CONFIRMATION,
+      }),
+    ).rejects.toThrow(MCP_CLEAR_CREDENTIALS_FIRST);
+    await hiddenClient.update('device', hiddenWithToken, { name: 'Private MCP' });
+    expect((await hiddenClient.list('device')).servers.at(-1)).toMatchObject({
+      name: 'Private MCP',
+      url: null,
+      hasToken: true,
+    });
+
+    await hiddenClient.removeToken('device', (await hiddenClient.list('device')).servers.at(-1)!);
+    const hiddenNoToken = (await hiddenClient.list('device')).servers.at(-1)!;
+    await expect(
+      hiddenClient.update('device', hiddenNoToken, { url: 'https://mcp.public.example.com/mcp' }),
+    ).rejects.toThrow(MCP_CONFIRMATION_REQUIRED);
+    await hiddenClient.update('device', hiddenNoToken, {
+      url: 'https://mcp.public.example.com/mcp',
+      confirmation: MCP_ENDPOINT_CHANGE_CONFIRMATION,
+    });
+    expect((await hiddenClient.list('device')).servers.at(-1)!.url).toBe('https://mcp.public.example.com/mcp');
+    expect(manage).toBeTypeOf('function');
+  });
+
+  it('enforces demo host credential-clear guard and preserves unconfirmed phase failed handling', async () => {
+    const demo = createDemoMcpManagement(0);
+    const listed = await demo('device', { operation: 'list', section: 'mcp', offset: 0 });
+    expect(listed.kind).toBe('page');
+    const linearEditId = (listed as Extract<typeof listed, { kind: 'page' }>).items
+      .find((item) => item.id === 'mcp:mcp-linear')!
+      .actions.find((action) => action.label === 'management.actions.edit')!.id;
+    await expect(
+      demo('device', {
+        operation: 'run',
+        actionId: linearEditId,
+        operationId: 'op-demo-cred',
+        values: { name: 'Linear', transport: 'http', url: 'https://mcp.other.dev/mcp' },
+      }),
+    ).rejects.toThrow(MCP_CLEAR_CREDENTIALS_FIRST);
+
+    const baseHost = createDemoMcpManagement(0);
+    const failedWithGenericCode: DeviceManage = async (deviceId, command) =>
+      command.operation === 'run'
+        ? {
+            kind: 'operation',
+            operationId: command.operationId,
+            phase: 'failed',
+            code: 'MANAGEMENT_OPERATION_FAILED',
+          }
+        : baseHost(deviceId, command);
+    const genericClient = createMcpSettingsClient(failedWithGenericCode, instant);
+    await expect(
+      genericClient.update('device', (await genericClient.list('device')).servers[0]!, { name: 'X' }),
+    ).rejects.toThrow(MCP_OPERATION_UNCONFIRMED);
+
+    const failedWithClearCode: DeviceManage = async (deviceId, command) =>
+      command.operation === 'run'
+        ? {
+            kind: 'operation',
+            operationId: command.operationId,
+            phase: 'failed',
+            code: MCP_CLEAR_CREDENTIALS_FIRST,
+          }
+        : baseHost(deviceId, command);
+    const clearClient = createMcpSettingsClient(failedWithClearCode, instant);
+    await expect(
+      clearClient.update('device', (await clearClient.list('device')).servers[0]!, { name: 'X' }),
+    ).rejects.toThrow(MCP_CLEAR_CREDENTIALS_FIRST);
   });
 });

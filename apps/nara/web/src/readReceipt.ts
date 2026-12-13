@@ -12,6 +12,8 @@ export const READ_RECEIPT_DWELL_MS = 200;
 /** Distance from the bottom of the transcript within which the latest reply counts as on screen. */
 export const READ_RECEIPT_TAIL_SLACK_PX = 120;
 
+export const UNCONFIRMED_CLEAR_RECONCILE_MS = 1_500;
+
 const RETRY_DELAYS_MS = [5_000, 15_000, 45_000];
 
 export interface ReadReceiptView {
@@ -23,25 +25,46 @@ export interface ReadReceiptView {
   contentReady: boolean;
   /** Attention the thread is known to have when the visit starts. */
   needsAttention: boolean;
+  completionToken?: string | null;
 }
 
 /**
  * Decides when a viewed thread owes the executing device a receipt: once per visit, and again
  * each time attention rises while the thread stays open.
  */
+interface ManualUnreadHold {
+  id: number;
+  visitSeq: number;
+  token: string | null;
+  confirmed: boolean;
+}
+
 export class ReadReceiptGate {
   private visitThreadId: string | null = null;
   private attention = false;
   private owed = false;
   private failures = 0;
-  /** Earliest time the next attempt may go out; Infinity once retries are spent. */
   private retryAt = 0;
   private lastResultToken: string | null = null;
   private visitSeq = 0;
-  /** In-flight receipts by thread, with the visit they were sent for. */
+  private holdSeq = 0;
+  private manualUnreadHold: ManualUnreadHold | null = null;
   private readonly inflight = new Map<string, { visitSeq: number; predatesAttention: boolean }>();
+  private readonly listeners = new Set<() => void>();
 
-  /** Returns the thread to acknowledge now, or null when nothing is owed. */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  notify(): void {
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+
   next(view: ReadReceiptView, now = Date.now()): string | null {
     const { threadId } = view;
     if (threadId !== this.visitThreadId) {
@@ -49,33 +72,100 @@ export class ReadReceiptGate {
       this.visitSeq += 1;
       this.attention = view.needsAttention;
       this.owed = threadId !== null;
+      this.lastResultToken = view.completionToken ?? null;
+      this.manualUnreadHold = null;
+      this.resetRetries();
+    } else if (threadId !== null && view.completionToken && view.completionToken !== this.lastResultToken) {
+      this.observeResult(threadId, view.completionToken);
+    } else if (
+      threadId !== null &&
+      !view.completionToken &&
+      this.lastResultToken !== null &&
+      this.manualUnreadHold === null &&
+      view.needsAttention
+    ) {
       this.lastResultToken = null;
       this.resetRetries();
+      this.owe(threadId);
     }
-    if (!threadId || !this.owed) return null;
+    if (!threadId || !this.owed || this.manualUnreadHold !== null) return null;
     if (!view.visible || !view.focused || !view.contentReady) return null;
     if (this.inflight.has(threadId) || now < this.retryAt) return null;
     return threadId;
   }
 
-  /**
-   * Feed every live attention report. Returns true when the viewed thread newly owes a receipt
-   * and the caller should re-evaluate.
-   */
+  holdManualUnread(threadId: string): number | null {
+    if (threadId !== this.visitThreadId) return null;
+    this.visitSeq += 1;
+    const id = ++this.holdSeq;
+    this.manualUnreadHold = { id, visitSeq: this.visitSeq, token: null, confirmed: false };
+    this.owed = false;
+    this.resetRetries();
+    return id;
+  }
+
+  confirmManualUnread(threadId: string, token: string | null, holdId?: number): boolean {
+    if (threadId !== this.visitThreadId || !this.manualUnreadHold) return false;
+    if (holdId !== undefined && this.manualUnreadHold.id !== holdId) return false;
+    this.manualUnreadHold.confirmed = true;
+    if (token) {
+      this.manualUnreadHold.token = token;
+      this.lastResultToken = token;
+    }
+    this.attention = true;
+    this.owed = false;
+    return true;
+  }
+
+  releaseManualUnreadHold(
+    threadId: string,
+    opts?: { holdId?: number; oweIfAttention?: boolean },
+  ): boolean {
+    if (threadId !== this.visitThreadId || !this.manualUnreadHold) return false;
+    if (opts?.holdId !== undefined && this.manualUnreadHold.id !== opts.holdId) return false;
+    this.manualUnreadHold = null;
+    if (opts?.oweIfAttention && this.attention) {
+      this.resetRetries();
+      return this.owe(threadId);
+    }
+    return false;
+  }
+
+  isManualUnreadHeld(threadId: string): boolean {
+    return threadId === this.visitThreadId && this.manualUnreadHold !== null;
+  }
+
   observeAttention(threadId: string, attention: boolean): boolean {
     if (threadId !== this.visitThreadId) return false;
+    if (this.manualUnreadHold !== null) {
+      if (!attention && this.manualUnreadHold.confirmed) {
+        this.manualUnreadHold = null;
+      }
+      this.attention = attention;
+      return false;
+    }
     const rose = attention && !this.attention;
     this.attention = attention;
     return rose ? this.owe(threadId) : false;
   }
 
-  /**
-   * Feed the identity of each finished result. A new one is unread content even when attention
-   * never dropped in between (an approval followed by a quick completion).
-   */
   observeResult(threadId: string, token: string): boolean {
     if (threadId !== this.visitThreadId || token === this.lastResultToken) return false;
+    if (this.manualUnreadHold !== null) {
+      if (this.manualUnreadHold.token === token) {
+        this.lastResultToken = token;
+        return false;
+      }
+      if (this.manualUnreadHold.token === null && token.startsWith('manual:')) {
+        this.manualUnreadHold.token = token;
+        this.manualUnreadHold.confirmed = true;
+        this.lastResultToken = token;
+        return false;
+      }
+      this.manualUnreadHold = null;
+    }
     this.lastResultToken = token;
+    this.resetRetries();
     return this.owe(threadId);
   }
 

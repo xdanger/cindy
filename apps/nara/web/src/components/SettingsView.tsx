@@ -191,7 +191,8 @@ export function SettingsView({
   onRecordingChange: (recording: boolean) => void;
   onClose: () => void;
 }) {
-  syncPluginCleanupContext(formatPluginAuthScopeKey(auth), runners);
+  const authScopeKey = formatPluginAuthScopeKey(auth);
+  syncPluginCleanupContext(authScopeKey, runners);
   const {
     t,
     locale,
@@ -313,7 +314,6 @@ export function SettingsView({
   const handleLanguageSelect = (next: LanguageMenuValue) => {
     if (next === CLASSICAL_MENU_VALUE) {
       if (activeClassical) return;
-      // Preserve the Chinese script the user is currently reading (matches Desktop LanguageSection).
       setLocalePref(locale === 'zh-TW' ? 'zh-Hant-x-lzh' : 'zh-Hans-x-lzh');
       return;
     }
@@ -811,11 +811,7 @@ export function SettingsView({
 
         {section === 'plugins' && (
           <PluginsSettings
-            key={
-              auth.authenticated
-                ? `${auth.region}:${auth.user?.id ?? ''}:${auth.deviceId ?? ''}`
-                : 'signed-out'
-            }
+            key={authScopeKey}
             runners={runners}
             auth={auth}
             selectedRunnerId={selectedPluginRunnerId}
@@ -827,7 +823,9 @@ export function SettingsView({
           />
         )}
 
-        {section === 'mcp' && <McpSettings runners={runners} manage={onManageDevice} />}
+        {section === 'mcp' && (
+          <McpSettings key={authScopeKey} runners={runners} manage={onManageDevice} />
+        )}
 
         {section === 'shortcuts' && (
           <div className="nara-settings-stack">

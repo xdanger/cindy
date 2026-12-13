@@ -31,7 +31,12 @@ import {
   type NotificationOpenPayload,
   type PwaEnvironment,
 } from '../pwa';
-import { READ_RECEIPT_DWELL_MS, READ_RECEIPT_TAIL_SLACK_PX, ReadReceiptGate } from '../readReceipt';
+import {
+  READ_RECEIPT_DWELL_MS,
+  READ_RECEIPT_TAIL_SLACK_PX,
+  ReadReceiptGate,
+  UNCONFIRMED_CLEAR_RECONCILE_MS,
+} from '../readReceipt';
 import { formatNaraUrl, parseNaraUrl, type NaraRoute } from '../router';
 import {
   getNaraShellHost,
@@ -93,6 +98,7 @@ export function useAppNotifications({
   const activeAttentionThreadIdsRef = useRef<Set<string>>(new Set());
   const [activeAttentionCount, setActiveAttentionCount] = useState(0);
   const readReceiptGateRef = useRef(new ReadReceiptGate());
+  const workerReadReceiptGateRef = useRef(new ReadReceiptGate());
   const [readReceiptTick, setReadReceiptTick] = useState(0);
 
   const getRouteChatThreadId = useCallback((): string | null => {
@@ -332,6 +338,7 @@ export function useAppNotifications({
     activeAttentionCount,
     setActiveAttentionCount,
     readReceiptGateRef,
+    workerReadReceiptGateRef,
     readReceiptTick,
     setReadReceiptTick,
     getRouteChatThreadId,
@@ -359,8 +366,10 @@ export interface UsePrimaryReadReceiptsAndBadgeParams {
   authenticated: boolean;
   chatCovered: boolean;
   chatCoveredRef: MutableRefObject<boolean>;
+  orcaWorkerViewOpen?: boolean;
   readyPluginPageThreadId?: string | null;
   readyPluginPageThreadIdRef?: MutableRefObject<string | null>;
+  onStaleReceipt?: (executorId: string) => void;
 }
 
 export function usePrimaryReadReceiptsAndBadge({
@@ -374,8 +383,10 @@ export function usePrimaryReadReceiptsAndBadge({
   authenticated,
   chatCovered,
   chatCoveredRef,
+  orcaWorkerViewOpen = false,
   readyPluginPageThreadId = null,
   readyPluginPageThreadIdRef,
+  onStaleReceipt,
 }: UsePrimaryReadReceiptsAndBadgeParams) {
   const { leadPaneHiddenByCollabRef, threadsRef, deepLinkThreadRef } = shared;
   const { historyLoadsInFlight } = store;
@@ -393,6 +404,7 @@ export function usePrimaryReadReceiptsAndBadge({
     notificationCapability,
     activeAttentionCount,
     readReceiptGateRef,
+    workerReadReceiptGateRef,
     readReceiptTick,
     setReadReceiptTick,
     getRouteChatThreadId,
@@ -419,9 +431,41 @@ export function usePrimaryReadReceiptsAndBadge({
     return () => cancelAnimationFrame(raf);
   }, [activeThreadId, hasRenderedMessages, loadingMessages]);
 
+  const onStaleReceiptRef = useRef(onStaleReceipt);
+  onStaleReceiptRef.current = onStaleReceipt;
+  const orcaWorkerViewOpenRef = useRef(orcaWorkerViewOpen);
+  orcaWorkerViewOpenRef.current = orcaWorkerViewOpen;
+  const unconfirmedClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconciledUnconfirmedKeyRef = useRef<string | null>(null);
+  useEffect(
+    () => () => {
+      if (unconfirmedClearTimerRef.current !== null) {
+        clearTimeout(unconfirmedClearTimerRef.current);
+        unconfirmedClearTimerRef.current = null;
+      }
+    },
+    [],
+  );
+  const renderedViewedId = orcaWorkerViewOpen ? null : getRouteChatThreadId();
+  const renderedViewedThread = renderedViewedId
+    ? (threadsRef.current.find((t) => t.id === renderedViewedId) ??
+      (deepLinkThreadRef?.current?.id === renderedViewedId ? deepLinkThreadRef.current : undefined))
+    : undefined;
+  const viewedCompletionToken = renderedViewedThread?.activityCompletionToken ?? null;
+  const currentUnconfirmedKey =
+    renderedViewedId && viewedCompletionToken
+      ? `${renderedViewedId}\0${viewedCompletionToken}`
+      : null;
+  if (
+    reconciledUnconfirmedKeyRef.current !== null &&
+    reconciledUnconfirmedKeyRef.current !== currentUnconfirmedKey
+  ) {
+    reconciledUnconfirmedKeyRef.current = null;
+  }
+
   useEffect(() => {
     const gate = readReceiptGateRef.current;
-    const viewedId = getRouteChatThreadId();
+    const viewedId = orcaWorkerViewOpen ? null : getRouteChatThreadId();
     const viewedThread = viewedId
       ? (threadsRef.current.find((t) => t.id === viewedId) ??
         (deepLinkThreadRef?.current?.id === viewedId ? deepLinkThreadRef.current : undefined))
@@ -460,6 +504,7 @@ export function usePrimaryReadReceiptsAndBadge({
       focused: document.hasFocus(),
       contentReady,
       needsAttention: Boolean(viewedThread?.needsYou),
+      completionToken: viewedThread?.activityCompletionToken ?? null,
     });
     if (!threadId) {
       const retryDelay = gate.pendingRetryDelay();
@@ -487,6 +532,7 @@ export function usePrimaryReadReceiptsAndBadge({
         setReadReceiptTick((n) => n + 1);
         return;
       }
+      if (gate.isManualUnreadHeld(threadId)) return;
       gate.begin(threadId);
       const settle = (delivered: boolean) => {
         const retryDelay = gate.settle(threadId, delivered);
@@ -496,12 +542,73 @@ export function usePrimaryReadReceiptsAndBadge({
       };
       const stillReading = () =>
         gate.isCurrent(threadId) &&
+        !gate.isManualUnreadHeld(threadId) &&
         document.visibilityState === 'visible' &&
         !isUnattendedSwapPending() &&
         document.hasFocus() &&
         isContentVisible();
-      api.clearThreadAttention(threadId, stillReading).then(
-        () => settle(true),
+      const latestViewedThread =
+        threadsRef.current.find((t) => t.id === threadId) ??
+        (deepLinkThreadRef?.current?.id === threadId ? deepLinkThreadRef.current : undefined);
+      const expectedCompletionToken = latestViewedThread?.activityCompletionToken ?? undefined;
+      api.clearThreadAttention(threadId, stillReading, expectedCompletionToken).then(
+        (result) => {
+          const stillActiveVisit =
+            gate.isCurrent(threadId) &&
+            !orcaWorkerViewOpenRef.current &&
+            getRouteChatThreadId() === threadId;
+          if (result === 'stale-token') {
+            if (stillActiveVisit && unconfirmedClearTimerRef.current !== null) {
+              clearTimeout(unconfirmedClearTimerRef.current);
+              unconfirmedClearTimerRef.current = null;
+            }
+            const refreshedThread =
+              threadsRef.current.find((t) => t.id === threadId) ??
+              (deepLinkThreadRef?.current?.id === threadId ? deepLinkThreadRef.current : undefined);
+            const refreshedToken = refreshedThread?.activityCompletionToken ?? null;
+            if (refreshedToken && refreshedToken !== (expectedCompletionToken ?? null)) {
+              gate.settle(threadId, true);
+              gate.observeResult(threadId, refreshedToken);
+              setReadReceiptTick((n) => n + 1);
+              return;
+            }
+            if (stillActiveVisit && refreshedThread?.executorId) {
+              onStaleReceiptRef.current?.(refreshedThread.executorId);
+            }
+            settle(false);
+            return;
+          }
+          settle(true);
+          if (
+            stillActiveVisit &&
+            (result === 'unconfirmed' || (result === true && expectedCompletionToken))
+          ) {
+            const reconcileKey = `${threadId}\0${expectedCompletionToken ?? ''}`;
+            if (reconciledUnconfirmedKeyRef.current !== reconcileKey) {
+              if (unconfirmedClearTimerRef.current !== null) {
+                clearTimeout(unconfirmedClearTimerRef.current);
+              }
+              unconfirmedClearTimerRef.current = setTimeout(() => {
+                unconfirmedClearTimerRef.current = null;
+                if (gate.isManualUnreadHeld(threadId)) return;
+                if (orcaWorkerViewOpenRef.current || getRouteChatThreadId() !== threadId) return;
+                const currentThread =
+                  threadsRef.current.find((t) => t.id === threadId) ??
+                  (deepLinkThreadRef?.current?.id === threadId
+                    ? deepLinkThreadRef.current
+                    : undefined);
+                if (
+                  currentThread?.unreadAttention === true &&
+                  (currentThread.activityCompletionToken ?? null) ===
+                    (expectedCompletionToken ?? null)
+                ) {
+                  reconciledUnconfirmedKeyRef.current = reconcileKey;
+                  onStaleReceiptRef.current?.(currentThread.executorId);
+                }
+              }, UNCONFIRMED_CLEAR_RECONCILE_MS);
+            }
+          }
+        },
         () => settle(false),
       );
     }, READ_RECEIPT_DWELL_MS);
@@ -524,11 +631,14 @@ export function usePrimaryReadReceiptsAndBadge({
     readyPluginPageThreadIdRef,
     chatCovered,
     chatCoveredRef,
+    orcaWorkerViewOpen,
     leadPaneHiddenByCollabRef,
     threadsRef,
     readReceiptGateRef,
+    workerReadReceiptGateRef,
     readReceiptTick,
     setReadReceiptTick,
+    viewedCompletionToken,
   ]);
 
   useEffect(() => {

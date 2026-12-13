@@ -63,6 +63,8 @@ export function createThreadAggregatorContext(
     liveTouchedThreads: new Set(),
     liveSessionPatches: new Map(),
     inFlightThreadActivity: new Map(),
+    confirmedManualUnreadByThread: new Map(),
+    lastActivityPushSeqByThread: new Map(),
     inFlightRunnerSyncCounts: new Map(),
     runnerAppliedSeqByLimit: new Map(),
     inFlightRunnerLimits: new Map(),
@@ -271,6 +273,7 @@ function clearExpiredErrorAttentionOnThread(
     pendingInteractionCount: 0,
     needsYou: false,
     unreadAttention: false,
+    activityCompletionToken: null,
     waitingOn: nextWaitingOn,
   });
   ctx.liveTouchedThreads.add(key);
@@ -301,15 +304,55 @@ export function expireStaleErrorAttention(ctx: ThreadAggregatorContext): string[
   return expiredIds;
 }
 
+export const MAX_CONFIRMED_MANUAL_UNREAD_ENTRIES = 256;
+const MAX_LAST_ACTIVITY_PUSH_SEQ_ENTRIES = 512;
+
+export function setConfirmedManualUnread(
+  ctx: ThreadAggregatorContext,
+  key: string,
+  token: string,
+): void {
+  ctx.confirmedManualUnreadByThread.delete(key);
+  ctx.confirmedManualUnreadByThread.set(key, token);
+  while (ctx.confirmedManualUnreadByThread.size > MAX_CONFIRMED_MANUAL_UNREAD_ENTRIES) {
+    const oldest = ctx.confirmedManualUnreadByThread.keys().next().value;
+    if (oldest === undefined) break;
+    ctx.confirmedManualUnreadByThread.delete(oldest);
+  }
+}
+
+export function setLastActivityPushSeq(
+  ctx: ThreadAggregatorContext,
+  key: string,
+  seq: number,
+): void {
+  ctx.lastActivityPushSeqByThread.delete(key);
+  ctx.lastActivityPushSeqByThread.set(key, seq);
+  while (ctx.lastActivityPushSeqByThread.size > MAX_LAST_ACTIVITY_PUSH_SEQ_ENTRIES) {
+    const oldest = ctx.lastActivityPushSeqByThread.keys().next().value;
+    if (oldest === undefined) break;
+    ctx.lastActivityPushSeqByThread.delete(oldest);
+  }
+}
+
 export function clearThreadCachedInteractionMeta(
   ctx: ThreadAggregatorContext,
   key: string,
-  options?: { preserveErrorReplay?: boolean },
+  options?: { preserveErrorReplay?: boolean; preserveManualUnread?: boolean },
 ): void {
   ctx.pendingCountKind.delete(key);
   ctx.failedWorktreeThreads.delete(key);
   ctx.lastKnownInteractionIds.delete(key);
   ctx.lastRunningProgressFingerprint.delete(key);
+  const retainedManualUnread = options?.preserveManualUnread
+    ? ctx.confirmedManualUnreadByThread.get(key)
+    : undefined;
+  if (retainedManualUnread !== undefined) {
+    setConfirmedManualUnread(ctx, key, retainedManualUnread);
+  } else {
+    ctx.confirmedManualUnreadByThread.delete(key);
+  }
+  ctx.lastActivityPushSeqByThread.delete(key);
   const retainedDeadline = options?.preserveErrorReplay
     ? ctx.errorAttentionDeadlines.get(key)
     : undefined;
@@ -338,6 +381,55 @@ export function clearThreadInteractionTracking(ctx: ThreadAggregatorContext, key
   clearThreadCachedInteractionMeta(ctx, key);
 }
 
+export function recordConfirmedManualUnread(
+  ctx: ThreadAggregatorContext,
+  threadKey: string,
+  completionToken?: string,
+  seqBeforeRpc?: number,
+): void {
+  const token = completionToken?.trim() ?? '';
+  const lastPushSeq = ctx.lastActivityPushSeqByThread.get(threadKey) ?? 0;
+  if (seqBeforeRpc !== undefined && lastPushSeq > seqBeforeRpc) {
+    const existing = ctx.confirmedManualUnreadByThread.get(threadKey);
+    if (existing === undefined || (token && existing !== token)) {
+      return;
+    }
+  }
+  setConfirmedManualUnread(ctx, threadKey, token);
+  const cached = ctx.cache.get(threadKey);
+  if (
+    cached &&
+    cached.status === 'active' &&
+    !cached.running &&
+    !(cached.pendingInteractionCount > 0 && cached.unreadAttention !== true)
+  ) {
+    ctx.pendingCountKind.set(threadKey, 'attention');
+    ctx.cache.set(threadKey, {
+      ...cached,
+      unreadAttention: true,
+      needsYou: true,
+      waitingOn: 'user',
+      pendingInteractionCount: Math.max(1, cached.pendingInteractionCount),
+      ...(token ? { activityCompletionToken: token } : {}),
+    });
+    ctx.liveTouchedThreads.add(threadKey);
+  }
+}
+
+export function clearConfirmedManualUnread(
+  ctx: ThreadAggregatorContext,
+  threadKey: string,
+  expectedCompletionToken?: string | null,
+): void {
+  const current = ctx.confirmedManualUnreadByThread.get(threadKey);
+  if (current === undefined) return;
+  const expected = expectedCompletionToken?.trim() || null;
+  if (current && (!expected || expected !== current)) {
+    return;
+  }
+  ctx.confirmedManualUnreadByThread.delete(threadKey);
+}
+
 export function clearRunnerCachedInteractionMeta(
   ctx: ThreadAggregatorContext,
   deviceId: string,
@@ -361,6 +453,16 @@ export function clearRunnerCachedInteractionMeta(
   for (const key of ctx.lastRunningProgressFingerprint.keys()) {
     if (key.startsWith(keyPrefix)) {
       ctx.lastRunningProgressFingerprint.delete(key);
+    }
+  }
+  for (const key of ctx.confirmedManualUnreadByThread.keys()) {
+    if (key.startsWith(keyPrefix)) {
+      ctx.confirmedManualUnreadByThread.delete(key);
+    }
+  }
+  for (const key of ctx.lastActivityPushSeqByThread.keys()) {
+    if (key.startsWith(keyPrefix)) {
+      ctx.lastActivityPushSeqByThread.delete(key);
     }
   }
   for (const entry of ctx.recentDismissedInteractions) {
@@ -443,6 +545,8 @@ export function clearThreadAggregatorContext(ctx: ThreadAggregatorContext): void
   ctx.liveTouchedThreads.clear();
   ctx.liveSessionPatches.clear();
   ctx.inFlightThreadActivity.clear();
+  ctx.confirmedManualUnreadByThread.clear();
+  ctx.lastActivityPushSeqByThread.clear();
   ctx.inFlightRunnerSyncCounts.clear();
   ctx.nextRunnerSyncSeq = 0;
   ctx.globalRunningBaselineEpoch = 0;

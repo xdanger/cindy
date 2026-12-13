@@ -10,12 +10,14 @@ export type DeviceManageCommand =
 export interface DeviceManageField {
   name: string;
   value?: string;
+  maxLength?: number;
   options?: Array<{ value: string }>;
 }
 
 export interface DeviceManageAction {
   id: string;
   label: string;
+  confirmation?: string;
   fields: DeviceManageField[];
 }
 
@@ -36,7 +38,7 @@ export type DeviceManagePhase =
 
 export type DeviceManageResult =
   | { kind: 'page'; items: DeviceManageItem[]; nextOffset?: number }
-  | { kind: 'operation'; operationId: string; phase: DeviceManagePhase };
+  | { kind: 'operation'; operationId: string; phase: DeviceManagePhase; code?: string };
 
 export type DeviceManage = (
   deviceId: string,
@@ -49,6 +51,10 @@ export const DEVICE_MANAGE_INSECURE = 'DEVICE_MANAGE_INSECURE';
 export const DEVICE_MANAGE_INVALID = 'DEVICE_MANAGE_INVALID';
 export const MCP_OPERATION_UNCONFIRMED = 'MCP_OPERATION_UNCONFIRMED';
 export const MCP_SERVER_CHANGED = 'MCP_SERVER_CHANGED';
+export const MCP_CLEAR_CREDENTIALS_FIRST = 'MANAGEMENT_MCP_CLEAR_CREDENTIALS_FIRST';
+export const MCP_ENDPOINT_CHANGE_CONFIRMATION = 'management.mcpEndpointChange';
+export const MCP_CONFIRMATION_REQUIRED = 'MANAGEMENT_CONFIRMATION_REQUIRED';
+export const MCP_URL_MAX_LENGTH = 512;
 
 const PHASES: readonly DeviceManagePhase[] = [
   'running',
@@ -86,9 +92,14 @@ function parseField(raw: unknown): DeviceManageField | null {
         return typeof value === 'string' ? [{ value }] : [];
       })
     : undefined;
+  const maxLength =
+    typeof field.maxLength === 'number' && Number.isInteger(field.maxLength) && field.maxLength > 0
+      ? field.maxLength
+      : undefined;
   return {
     name: field.name,
     ...(typeof field.value === 'string' ? { value: field.value } : {}),
+    ...(maxLength !== undefined ? { maxLength } : {}),
     ...(options ? { options } : {}),
   };
 }
@@ -103,7 +114,12 @@ function parseItem(raw: unknown): DeviceManageItem | null {
     if (!action || typeof action.id !== 'string' || typeof action.label !== 'string') return null;
     const fields = Array.isArray(action.fields) ? action.fields.map(parseField) : [];
     if (fields.some((field) => field === null)) return null;
-    actions.push({ id: action.id, label: action.label, fields: fields as DeviceManageField[] });
+    actions.push({
+      id: action.id,
+      label: action.label,
+      ...(typeof action.confirmation === 'string' ? { confirmation: action.confirmation } : {}),
+      fields: fields as DeviceManageField[],
+    });
   }
   return { id: item.id, label: item.label, actions };
 }
@@ -134,6 +150,7 @@ export function parseDeviceManageReply(raw: unknown): DeviceManageResult {
       kind: 'operation',
       operationId: management.operationId,
       phase: management.phase as DeviceManagePhase,
+      ...(typeof management.code === 'string' ? { code: management.code } : {}),
     };
   }
   throw deviceManageError(DEVICE_MANAGE_INVALID);
@@ -143,10 +160,19 @@ export interface McpServer {
   id: string;
   name: string;
   url: string | null;
+  urlMaxLength: number;
   transport: McpTransport;
   hasToken: boolean;
   headerNames: string[];
   tickets: Readonly<Record<string, string>>;
+  confirmations: Readonly<Record<string, string>>;
+}
+
+export interface McpServerUpdatePatch {
+  name?: string;
+  transport?: McpTransport;
+  url?: string;
+  confirmation?: typeof MCP_ENDPOINT_CHANGE_CONFIRMATION;
 }
 
 export interface McpListing {
@@ -183,17 +209,26 @@ export function mcpListingFromItems(items: readonly DeviceManageItem[]): McpList
         id: item.id,
         name: item.label,
         url: fieldOf(item, ACTION.edit, 'url')?.value || null,
+        urlMaxLength: fieldOf(item, ACTION.edit, 'url')?.maxLength ?? MCP_URL_MAX_LENGTH,
         transport: fieldOf(item, ACTION.edit, 'transport')?.value === 'sse' ? 'sse' : 'http',
         hasToken: item.actions.some((action) => action.label === ACTION.removeToken),
         headerNames: (fieldOf(item, ACTION.removeHeader, 'headerName')?.options ?? []).map(
           (option) => option.value,
         ),
         tickets: Object.fromEntries(item.actions.map((action) => [action.label, action.id])),
+        confirmations: Object.fromEntries(
+          item.actions
+            .filter(
+              (action): action is DeviceManageAction & { confirmation: string } =>
+                typeof action.confirmation === 'string' && action.confirmation.length > 0,
+            )
+            .map((action) => [action.label, action.confirmation]),
+        ),
       })),
   };
 }
 
-export function normalizeMcpUrl(input: string): string | null {
+export function normalizeMcpUrl(input: string, maxLength = MCP_URL_MAX_LENGTH): string | null {
   const text = input.trim();
   if (!text) return null;
   const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
@@ -207,6 +242,7 @@ export function normalizeMcpUrl(input: string): string | null {
     return null;
   }
   if (!hasScheme && !url.hostname.includes('.') && url.hostname !== 'localhost') return null;
+  if (url.href.length > maxLength) return null;
   return url.href;
 }
 
@@ -306,6 +342,9 @@ export function createMcpSettingsClient(manage: DeviceManage, options: McpSettin
         continue;
       }
       if (result.phase === 'succeeded') return;
+      if (result.phase === 'failed' && result.code === MCP_CLEAR_CREDENTIALS_FIRST) {
+        throw deviceManageError(MCP_CLEAR_CREDENTIALS_FIRST);
+      }
       if (result.phase !== 'running' && result.phase !== 'waiting') {
         throw deviceManageError(MCP_OPERATION_UNCONFIRMED);
       }
@@ -327,7 +366,10 @@ export function createMcpSettingsClient(manage: DeviceManage, options: McpSettin
         manage(deviceId, { operation: 'run', actionId: reviewedTicket, operationId, values }),
       );
     } catch (err) {
-      if (deviceManageErrorCode(err) === 'MANAGEMENT_ACTION_EXPIRED') throw deviceManageError(MCP_SERVER_CHANGED);
+      const code = deviceManageErrorCode(err);
+      if (code === 'MANAGEMENT_ACTION_EXPIRED' || code === 'MANAGEMENT_CHANGED') {
+        throw deviceManageError(MCP_SERVER_CHANGED);
+      }
       throw err;
     }
   }
@@ -340,11 +382,40 @@ export function createMcpSettingsClient(manage: DeviceManage, options: McpSettin
         url,
         transport: mcpTransportFromUrl(url),
       }),
-    update: (deviceId: string, server: McpServer, patch: { name?: string; transport?: McpTransport }) =>
-      run(deviceId, server.tickets[ACTION.edit], {
-        name: (patch.name ?? server.name).trim(),
+    update: (deviceId: string, server: McpServer, patch: McpServerUpdatePatch) => {
+      const name = (patch.name ?? server.name).trim();
+      if (!name || name.length > MCP_NAME_MAX) {
+        return Promise.reject(deviceManageError('MANAGEMENT_INVALID_INPUT'));
+      }
+      const values: Record<string, string> = {
+        name,
         transport: patch.transport ?? server.transport,
-      }),
+      };
+      if (patch.url !== undefined) {
+        const rawUrl = patch.url.trim();
+        if (!rawUrl) {
+          return Promise.reject(deviceManageError('MANAGEMENT_INVALID_INPUT'));
+        }
+        const normalized = normalizeMcpUrl(rawUrl, server.urlMaxLength);
+        if (!normalized) {
+          return Promise.reject(deviceManageError('MANAGEMENT_INVALID_INPUT'));
+        }
+        const urlChanging =
+          server.url === null || (rawUrl !== server.url && normalized !== server.url);
+        if (urlChanging) {
+          if (server.hasToken || server.headerNames.length > 0) {
+            return Promise.reject(deviceManageError(MCP_CLEAR_CREDENTIALS_FIRST));
+          }
+          const requiredConfirmation =
+            server.confirmations[ACTION.edit] ?? MCP_ENDPOINT_CHANGE_CONFIRMATION;
+          if (patch.confirmation !== requiredConfirmation) {
+            return Promise.reject(deviceManageError(MCP_CONFIRMATION_REQUIRED));
+          }
+          values.url = normalized;
+        }
+      }
+      return run(deviceId, server.tickets[ACTION.edit], values);
+    },
     setToken: (deviceId: string, server: McpServer, bearerToken: string) =>
       run(deviceId, server.tickets[ACTION.setToken], { bearerToken }),
     removeToken: (deviceId: string, server: McpServer) => run(deviceId, server.tickets[ACTION.removeToken], {}),

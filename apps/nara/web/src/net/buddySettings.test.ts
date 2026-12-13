@@ -1,4 +1,6 @@
+import { COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE } from '@cindy/device-link';
 import { describe, expect, it, vi } from 'vitest';
+import { createDemoBuddySettings } from '../dev/demoBuddySettings';
 import {
   BOT_SETTINGS_ACTION_ID,
   BOT_SETTINGS_PROTOCOL_VERSION,
@@ -81,8 +83,28 @@ function makeStructuredTransport(overrides: Partial<BuddySettingsTransport> = {}
             values: { permissions: profile.capabilities.permissions },
           },
         },
+        {
+          id: 'delete',
+          primitive: 'action',
+          fallbackMarkdown: 'Delete Buddy',
+          data: { actionId: 'del-grant-1' },
+        },
       ],
-      actions: [{ id: 'perm-grant-1', label: 'Permissions' }],
+      actions: [
+        { id: 'perm-grant-1', label: 'Permissions' },
+        {
+          id: 'del-grant-1',
+          label: 'Delete Buddy',
+          tone: 'destructive' as const,
+          fields: [
+            {
+              id: 'keepLocalProject',
+              label: 'Keep local project folder and automations',
+              kind: 'toggle' as const,
+            },
+          ],
+        },
+      ],
     })),
     remoteResourceInvoke: vi.fn(async (_deviceId, request) => {
       if (request.actionId === 'perm-grant-1') {
@@ -323,6 +345,15 @@ describe('buddySettings remote client', () => {
 
     expect(snap.capabilities.mode).toBe('structured');
     expect(snap.capabilities.canEditPermissions).toBe(true);
+    expect(snap.capabilities.canKeepLocalProjectOnDelete).toBe(true);
+    expect(transport.remoteResourceGet).toHaveBeenCalledWith(
+      'dev-1',
+      expect.objectContaining({
+        client: expect.objectContaining({
+          primitives: expect.arrayContaining([COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE]),
+        }),
+      }),
+    );
     expect(snap.profile.name).toBe('Clara');
     expect(snap.profile.permissions).toBe('auto');
     expect(snap.defaultModelRoute?.model).toBe('claude-opus-5-5');
@@ -435,12 +466,71 @@ describe('buddySettings remote client', () => {
     const lifecycleRes = await runBuddyLifecycle(
       'dev-1',
       'bot-clara',
-      { action: 'delete', confirmName: 'Clara Ops' },
+      { action: 'delete', keepLocalProject: false },
       afterPerms,
       'en',
       transport,
     );
     expect(lifecycleRes.status).toBe('deleted');
+    expect(transport.remoteResourceInvoke).toHaveBeenLastCalledWith(
+      'dev-1',
+      expect.objectContaining({
+        input: {
+          v: BOT_SETTINGS_PROTOCOL_VERSION,
+          op: 'lifecycle.run',
+          args: {
+            action: 'delete',
+            confirmName: 'Clara Ops',
+            keepLocalProject: false,
+            keepTaskHistory: false,
+            worktreeDisposition: 'recycle',
+          },
+        },
+      }),
+    );
+
+    await runBuddyLifecycle(
+      'dev-1',
+      'bot-clara',
+      { action: 'delete', keepLocalProject: true },
+      afterPerms,
+      'en',
+      transport,
+    );
+    expect(transport.remoteResourceInvoke).toHaveBeenLastCalledWith(
+      'dev-1',
+      expect.objectContaining({
+        input: {
+          v: BOT_SETTINGS_PROTOCOL_VERSION,
+          op: 'lifecycle.run',
+          args: {
+            action: 'delete',
+            keepLocalProject: true,
+            keepTaskHistory: true,
+            worktreeDisposition: 'retain',
+          },
+        },
+      }),
+    );
+
+    await runBuddyLifecycle(
+      'dev-1',
+      'bot-clara',
+      { action: 'restart' },
+      afterPerms,
+      'en',
+      transport,
+    );
+    expect(transport.remoteResourceInvoke).toHaveBeenLastCalledWith(
+      'dev-1',
+      expect.objectContaining({
+        input: {
+          v: BOT_SETTINGS_PROTOCOL_VERSION,
+          op: 'lifecycle.run',
+          args: { action: 'restart' },
+        },
+      }),
+    );
   });
 
   it('falls back to resource form actions on legacy hosts and degrades cleanly on headless hosts', async () => {
@@ -468,6 +558,7 @@ describe('buddySettings remote client', () => {
     expect(snap.capabilities.mode).toBe('resource');
     expect(snap.capabilities.canEditProfile).toBe(false);
     expect(snap.capabilities.canDelete).toBe(true);
+    expect(snap.capabilities.canKeepLocalProjectOnDelete).toBe(false);
     expect(snap.capabilities.permissionsReported).toBe(false);
     expect(snap.capabilities.modelReported).toBe(false);
     expect(snap.capabilities.memoryReported).toBe(false);
@@ -478,7 +569,7 @@ describe('buddySettings remote client', () => {
     const res = await runBuddyLifecycle(
       'dev-headless',
       'bot-1',
-      { action: 'delete', confirmName: 'Headless Bot' },
+      { action: 'delete' },
       snap,
       'en',
       legacyTransport,
@@ -493,6 +584,215 @@ describe('buddySettings remote client', () => {
         input: { confirmName: 'Headless Bot' },
       }),
     );
+
+    await expect(
+      runBuddyLifecycle(
+        'dev-headless',
+        'bot-1',
+        { action: 'delete', keepLocalProject: true },
+        snap,
+        'en',
+        legacyTransport,
+      ),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  });
+
+  it('sends keepLocalProject on upgraded resource hosts and falls back on legacy structured hosts', async () => {
+    const upgradedResourceTransport: BuddySettingsTransport = {
+      remoteResourceManifest: vi.fn(async () => ({
+        protocolVersion: 1,
+        collections: [{ id: TEAMMATES_COLLECTION_ID, resourceKind: 'bot', title: 'Buddies', actions: [] }],
+      })),
+      remoteResourceGet: vi.fn(async () => ({
+        ref: { collectionId: TEAMMATES_COLLECTION_ID, kind: 'bot', id: 'bot-2' },
+        revision: '2',
+        display: { title: 'Upgraded Resource Bot' },
+        links: [],
+        blocks: [
+          { id: 'delete', primitive: 'action', fallbackMarkdown: 'Delete', data: { actionId: 'del-2' } },
+        ],
+        actions: [
+          {
+            id: 'del-2',
+            label: 'Delete Buddy',
+            tone: 'destructive' as const,
+            fields: [{ id: 'keepLocalProject', label: 'Keep local project', kind: 'toggle' as const }],
+          },
+        ],
+      })),
+      remoteResourceInvoke: vi.fn(async () => ({
+        effects: [{ kind: 'toast' as const, message: 'Buddy deleted' }],
+      })),
+    };
+
+    const upgradedSnap = await loadBuddySettings('dev-upgraded', 'bot-2', 'en', upgradedResourceTransport);
+    expect(upgradedSnap.capabilities.canKeepLocalProjectOnDelete).toBe(true);
+
+    await runBuddyLifecycle(
+      'dev-upgraded',
+      'bot-2',
+      { action: 'delete', keepLocalProject: true },
+      upgradedSnap,
+      'en',
+      upgradedResourceTransport,
+    );
+    expect(upgradedResourceTransport.remoteResourceInvoke).toHaveBeenLastCalledWith(
+      'dev-upgraded',
+      expect.objectContaining({
+        actionId: 'del-2',
+        input: { keepLocalProject: true },
+      }),
+    );
+
+    await runBuddyLifecycle(
+      'dev-upgraded',
+      'bot-2',
+      { action: 'delete', keepLocalProject: false },
+      { ...upgradedSnap, resourceActionIds: undefined },
+      'en',
+      upgradedResourceTransport,
+    );
+    expect(upgradedResourceTransport.remoteResourceInvoke).toHaveBeenLastCalledWith(
+      'dev-upgraded',
+      expect.objectContaining({
+        actionId: 'del-2',
+        input: { keepLocalProject: false },
+      }),
+    );
+
+    const legacyStructuredTransport = makeStructuredTransport({
+      remoteResourceGet: vi.fn(async () => ({
+        ref: { collectionId: TEAMMATES_COLLECTION_ID, kind: 'bot', id: 'bot-clara' },
+        revision: '4',
+        display: { title: 'Clara' },
+        links: [],
+        blocks: [{ id: 'delete', primitive: 'action', fallbackMarkdown: 'Delete', data: { actionId: 'del-old' } }],
+        actions: [
+          {
+            id: 'del-old',
+            label: 'Delete Buddy',
+            tone: 'destructive' as const,
+            fields: [{ id: 'confirmName', label: 'Name', kind: 'text' as const, required: true }],
+          },
+        ],
+      })),
+    });
+
+    const legacySnap = await loadBuddySettings('dev-legacy', 'bot-clara', 'en', legacyStructuredTransport);
+    expect(legacySnap.capabilities.mode).toBe('structured');
+    expect(legacySnap.capabilities.canKeepLocalProjectOnDelete).toBe(false);
+    await expect(
+      runBuddyLifecycle('dev-legacy', 'bot-clara', { action: 'delete', keepLocalProject: true }, legacySnap, 'en', legacyStructuredTransport),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+
+    const downgradedResourceGet = vi
+      .fn<BuddySettingsTransport['remoteResourceGet']>()
+      .mockResolvedValueOnce({
+        ref: { collectionId: TEAMMATES_COLLECTION_ID, kind: 'bot', id: 'bot-clara' },
+        revision: '4',
+        display: { title: 'Clara' },
+        links: [],
+        blocks: [{ id: 'delete', primitive: 'action', fallbackMarkdown: 'Delete', data: { actionId: 'del-1' } }],
+        actions: [
+          {
+            id: 'del-1',
+            label: 'Delete Buddy',
+            tone: 'destructive' as const,
+            fields: [{ id: 'keepLocalProject', label: 'Keep local project', kind: 'toggle' as const }],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        ref: { collectionId: TEAMMATES_COLLECTION_ID, kind: 'bot', id: 'bot-clara' },
+        revision: '4',
+        display: { title: 'Clara' },
+        links: [],
+        blocks: [{ id: 'delete', primitive: 'action', fallbackMarkdown: 'Delete', data: { actionId: 'del-1' } }],
+        actions: [
+          {
+            id: 'del-1',
+            label: 'Delete Buddy',
+            tone: 'destructive' as const,
+            fields: [{ id: 'confirmName', label: 'Name', kind: 'text' as const, required: true }],
+          },
+        ],
+      });
+    const downgradedTransport = makeStructuredTransport({ remoteResourceGet: downgradedResourceGet });
+    const downgradedSnap = await loadBuddySettings('dev-downgrade', 'bot-clara', 'en', downgradedTransport);
+    expect(downgradedSnap.capabilities.canKeepLocalProjectOnDelete).toBe(true);
+    const invokeCountBeforeDowngradeDelete = vi.mocked(downgradedTransport.remoteResourceInvoke).mock.calls.length;
+    await expect(
+      runBuddyLifecycle(
+        'dev-downgrade',
+        'bot-clara',
+        { action: 'delete', keepLocalProject: true },
+        downgradedSnap,
+        'en',
+        downgradedTransport,
+      ),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(vi.mocked(downgradedTransport.remoteResourceInvoke).mock.calls.length).toBe(invokeCountBeforeDowngradeDelete);
+
+    await runBuddyLifecycle(
+      'dev-legacy',
+      'bot-clara',
+      { action: 'delete' },
+      legacySnap,
+      'en',
+      legacyStructuredTransport,
+    );
+    expect(legacyStructuredTransport.remoteResourceInvoke).toHaveBeenLastCalledWith(
+      'dev-legacy',
+      expect.objectContaining({
+        input: {
+          v: BOT_SETTINGS_PROTOCOL_VERSION,
+          op: 'lifecycle.run',
+          args: {
+            action: 'delete',
+            confirmName: 'Clara',
+            keepLocalProject: false,
+            keepTaskHistory: false,
+            worktreeDisposition: 'recycle',
+          },
+        },
+      }),
+    );
+  });
+
+  it('supports keepLocalProject in default demo mode and preserves legacy fallback in legacy demo mode', async () => {
+    const deletedEvents: Array<{ botId: string; keepLocalProject: boolean }> = [];
+    const demo = createDemoBuddySettings('default', Date.now(), vi.fn(), (_dev, botId, _sessions, opts) => {
+      deletedEvents.push({ botId, keepLocalProject: opts?.keepLocalProject === true });
+    });
+    const demoTransport: BuddySettingsTransport = {
+      remoteResourceManifest: async (dev) => demo.handleManifest(dev),
+      remoteResourceGet: async (dev, req) => demo.handleGet(dev, req),
+      remoteResourceInvoke: async (dev, req) => demo.handleInvoke(dev, req),
+    };
+
+    const claraSnap = await loadBuddySettings('runner-studio', 'bot-clara', 'en', demoTransport);
+    expect(claraSnap.capabilities.canKeepLocalProjectOnDelete).toBe(true);
+    await runBuddyLifecycle('runner-studio', 'bot-clara', { action: 'delete', keepLocalProject: true }, claraSnap, 'en', demoTransport);
+
+    const dashSnap = await loadBuddySettings('runner-studio', 'bot-dash', 'en', demoTransport);
+    await runBuddyLifecycle('runner-studio', 'bot-dash', { action: 'delete', keepLocalProject: false }, dashSnap, 'en', demoTransport);
+
+    expect(deletedEvents).toEqual([
+      { botId: 'bot-clara', keepLocalProject: true },
+      { botId: 'bot-dash', keepLocalProject: false },
+    ]);
+
+    const legacyDemo = createDemoBuddySettings('legacy', Date.now(), vi.fn());
+    const legacyDemoTransport: BuddySettingsTransport = {
+      remoteResourceManifest: async (dev) => legacyDemo.handleManifest(dev),
+      remoteResourceGet: async (dev, req) => legacyDemo.handleGet(dev, req),
+      remoteResourceInvoke: async (dev, req) => legacyDemo.handleInvoke(dev, req),
+    };
+    const legacySnap = await loadBuddySettings('runner-studio', 'bot-clara', 'en', legacyDemoTransport);
+    expect(legacySnap.capabilities.mode).toBe('resource');
+    expect(legacySnap.capabilities.canKeepLocalProjectOnDelete).toBe(false);
+    const legacyDeleteRes = await runBuddyLifecycle('runner-studio', 'bot-clara', { action: 'delete' }, legacySnap, 'en', legacyDemoTransport);
+    expect(legacyDeleteRes.status).toBe('deleted');
   });
 
   it('rejects resource-mode memory update when revision changed without a held grant', async () => {

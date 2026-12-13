@@ -91,6 +91,8 @@ describe('createSharedNaraRpcHandlers', () => {
       getPrDetails: vi.fn().mockResolvedValue({}),
       saveScopePrefs: vi.fn().mockResolvedValue(undefined),
       saveExecutorComposerPrefs: vi.fn().mockResolvedValue(undefined),
+      clearThreadAttention: vi.fn().mockResolvedValue('stale-token'),
+      markThreadUnread: vi.fn().mockResolvedValue({ marked: true, completionToken: 'manual:rpc-1' }),
     } as unknown as NaraRuntime;
     const handlers = createSharedNaraRpcHandlers(runtime);
 
@@ -130,6 +132,22 @@ describe('createSharedNaraRpcHandlers', () => {
       supportsDirModel: true,
       supportsDirPermission: true,
     });
+    await expect(handlers.clearThreadAttention(['dev::s1'], ctx)).resolves.toBe('stale-token');
+    expect(runtime.clearThreadAttention).toHaveBeenCalledWith('dev::s1', undefined);
+    await expect(
+      handlers.clearThreadAttentionGuarded(['dev::s1', 'manual:rpc-1'], ctx),
+    ).resolves.toBe('stale-token');
+    expect(runtime.clearThreadAttention).toHaveBeenCalledWith('dev::s1', undefined, 'manual:rpc-1');
+    vi.mocked(runtime.clearThreadAttention).mockResolvedValueOnce('unconfirmed');
+    await expect(
+      handlers.clearThreadAttentionGuarded(['dev::s1', 'manual:rpc-2'], ctx),
+    ).resolves.toBe('unconfirmed');
+    expect(runtime.clearThreadAttention).toHaveBeenCalledWith('dev::s1', undefined, 'manual:rpc-2');
+    await expect(handlers.markThreadUnread(['dev::s1'], ctx)).resolves.toEqual({
+      marked: true,
+      completionToken: 'manual:rpc-1',
+    });
+    expect(runtime.markThreadUnread).toHaveBeenCalledWith('dev::s1');
   });
 
   it('classifies unscoped auth methods and validates account scope targets', () => {
@@ -169,6 +187,53 @@ describe('DemoNaraRuntime typed hub parity', () => {
       await expect(internal.handleHubRpc('nonExistentMethod', [], ctx)).rejects.toMatchObject({
         code: 'UNKNOWN_RPC',
       });
+
+      const listBefore = await demo.listThreads('active', 80, null, true);
+      const readThread = listBefore.threads.find(
+        (t) =>
+          t.executorOnline &&
+          t.status === 'active' &&
+          !t.running &&
+          !t.needsYou &&
+          !t.unreadAttention &&
+          t.source !== 'plugin-page',
+      );
+      expect(readThread).toBeDefined();
+
+      const marked = (await internal.handleHubRpc(
+        'markThreadUnread',
+        [readThread!.id],
+        ctx,
+      )) as { marked: boolean; completionToken?: string };
+      expect(marked.marked).toBe(true);
+      expect(marked.completionToken).toMatch(/^manual:/);
+
+      const listAfterMark = await demo.listThreads('active', 80, null, true);
+      const markedRow = listAfterMark.threads.find((t) => t.id === readThread!.id);
+      expect(markedRow?.unreadAttention).toBe(true);
+      expect(markedRow?.activityCompletionToken).toBe(marked.completionToken);
+
+      await expect(
+        internal.handleHubRpc('clearThreadAttention', [readThread!.id], ctx),
+      ).resolves.toBe('stale-token');
+      await expect(
+        internal.handleHubRpc('clearThreadAttentionGuarded', [readThread!.id, 'manual:wrong'], ctx),
+      ).resolves.toBe('stale-token');
+
+      const stillUnread = await demo.listThreads('active', 80, null, true);
+      expect(stillUnread.threads.find((t) => t.id === readThread!.id)?.unreadAttention).toBe(true);
+
+      await expect(
+        internal.handleHubRpc(
+          'clearThreadAttentionGuarded',
+          [readThread!.id, marked.completionToken],
+          ctx,
+        ),
+      ).resolves.toBe(true);
+      const afterClear = await demo.listThreads('active', 80, null, true);
+      expect(afterClear.threads.find((t) => t.id === readThread!.id)?.unreadAttention).not.toBe(
+        true,
+      );
     } finally {
       demo.dispose();
     }

@@ -7,6 +7,7 @@ import {
   sideChatCreatedAtOf,
   sideChatHistoryBoundary,
 } from '../sideChatHistory';
+import { loadBuddySettings, runBuddyLifecycle } from '../net/buddySettings';
 import { createDemoRuntime, parseDemoScenario } from './demoRuntime';
 import { buildTranscriptItems } from '../transcriptModel';
 import { buildTranscriptRows } from '../turnFold';
@@ -642,6 +643,74 @@ describe('demoRuntime', () => {
       }
     } finally {
       rt.dispose();
+    }
+  });
+
+  it('allocates a non-colliding retained project path and rewrites archived buddy threads on keepLocalProject delete', async () => {
+    const rt = createDemoRuntime('default');
+    try {
+      await rt.bootstrap();
+      const cindySnap = await loadBuddySettings('runner-studio', 'bot-cindy', 'en', rt);
+      expect(cindySnap.capabilities.canKeepLocalProjectOnDelete).toBe(true);
+
+      await runBuddyLifecycle(
+        'runner-studio',
+        'bot-cindy',
+        { action: 'delete', keepLocalProject: true },
+        cindySnap,
+        'en',
+        rt,
+      );
+
+      const archived = await rt.listThreads('archived');
+      const retainedThread = archived.threads.find(
+        (thread) => thread.id === 'runner-studio::sess-buddy-cindy-main',
+      );
+      expect(retainedThread).toBeDefined();
+      expect(retainedThread!.projectDir).toBe('/workspace/cindy-2');
+      expect(retainedThread!.workingDir).toBe('/workspace/cindy-2');
+      expect(retainedThread!.isBuddyThread).toBe(false);
+
+      const claraSnap = await loadBuddySettings('runner-studio', 'bot-clara', 'en', rt);
+      await runBuddyLifecycle(
+        'runner-studio',
+        'bot-clara',
+        { action: 'delete', keepLocalProject: false },
+        claraSnap,
+        'en',
+        rt,
+      );
+      const allAfterPurge = [
+        ...(await rt.listThreads('active')).threads,
+        ...(await rt.listThreads('archived')).threads,
+      ];
+      expect(allAfterPurge.some((thread) => thread.id === 'runner-studio::sess-buddy-clara-main')).toBe(false);
+    } finally {
+      rt.dispose();
+    }
+
+    const legacy = createDemoRuntime('legacy');
+    try {
+      await legacy.bootstrap();
+      const legacyClara = await loadBuddySettings('runner-studio', 'bot-clara', 'en', legacy);
+      expect(legacyClara.capabilities.mode).toBe('resource');
+      expect(legacyClara.capabilities.canKeepLocalProjectOnDelete).toBe(false);
+      await runBuddyLifecycle(
+        'runner-studio',
+        'bot-clara',
+        { action: 'delete' },
+        legacyClara,
+        'en',
+        legacy,
+      );
+      const legacyArchived = await legacy.listThreads('archived');
+      const retainedLegacyThread = legacyArchived.threads.find(
+        (thread) => thread.id === 'runner-studio::sess-buddy-clara-main',
+      );
+      expect(retainedLegacyThread).toBeDefined();
+      expect(retainedLegacyThread!.isBuddyThread).toBe(false);
+    } finally {
+      legacy.dispose();
     }
   });
 });
