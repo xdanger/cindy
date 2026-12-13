@@ -30,10 +30,16 @@ export interface CoordinatedModelSwitchRecord {
   readonly onDiscard?: () => void;
 }
 
+export interface CoordinatedModelSwitchErrorTarget {
+  readonly reportError: (message: string, opts?: { preserveForeignError?: boolean }) => void;
+  readonly clearOwnedError: () => void;
+}
+
 const sendDispatchCounts = new Map<string, number>();
 const queuedByKey = new Map<string, CoordinatedModelSwitchRecord>();
 const inFlightByKey = new Set<string>();
 const inFlightOptimisticByKey = new Map<string, ModelSelectionState>();
+const errorTargetsByKey = new Map<string, Set<CoordinatedModelSwitchErrorTarget>>();
 const serialQueue = new KeyedSerialQueue<string>();
 const listeners = new Set<() => void>();
 
@@ -53,7 +59,7 @@ function notifyListeners(): void {
   }
 }
 
-function readLiveRuntimeAuthScope(): string | null {
+export function readLiveRuntimeAuthScope(): string | null {
   try {
     const auth = api.getStateSnapshot()?.auth;
     if (!auth?.authenticated || !auth.user?.id) return null;
@@ -111,9 +117,10 @@ function isRecordSessionCurrent(record: CoordinatedModelSwitchRecord): boolean {
     return false;
   }
   const liveScope = readLiveRuntimeAuthScope();
-  if (record.runtimeScopeAtEnqueue !== null) {
-    if (liveScope !== record.runtimeScopeAtEnqueue) return false;
-  } else if (liveScope !== null && record.cacheScope && liveScope !== record.cacheScope) {
+  if (liveScope !== null && record.cacheScope && liveScope !== record.cacheScope) {
+    return false;
+  }
+  if (record.runtimeScopeAtEnqueue !== null && liveScope !== record.runtimeScopeAtEnqueue) {
     return false;
   }
   return true;
@@ -176,6 +183,64 @@ export function hasCoordinatedPendingModelSwitch(accountScope: string, threadId:
   return inFlightByKey.has(key) || queuedByKey.has(key);
 }
 
+export function hasAnyCoordinatedPendingModelSwitchForThread(threadId: string): boolean {
+  const suffix = `\u0000${threadId}`;
+  for (const key of queuedByKey.keys()) {
+    if (key.endsWith(suffix)) return true;
+  }
+  for (const key of inFlightByKey) {
+    if (key.endsWith(suffix)) return true;
+  }
+  return false;
+}
+
+export function registerCoordinatedModelSwitchErrorTarget(
+  accountScope: string,
+  threadId: string,
+  target: CoordinatedModelSwitchErrorTarget,
+): () => void {
+  const key = makeScopedThreadKey(accountScope, threadId);
+  let targets = errorTargetsByKey.get(key);
+  if (!targets) {
+    targets = new Set();
+    errorTargetsByKey.set(key, targets);
+  }
+  targets.add(target);
+  return () => {
+    const existing = errorTargetsByKey.get(key);
+    if (!existing) return;
+    existing.delete(target);
+    if (existing.size === 0) {
+      errorTargetsByKey.delete(key);
+    }
+  };
+}
+
+export function reportCoordinatedModelSwitchError(
+  accountScope: string,
+  threadId: string,
+  message: string,
+  opts?: { preserveForeignError?: boolean },
+): boolean {
+  const targets = errorTargetsByKey.get(makeScopedThreadKey(accountScope, threadId));
+  if (!targets || targets.size === 0) return false;
+  for (const target of [...targets]) {
+    target.reportError(message, opts);
+  }
+  return true;
+}
+
+export function clearCoordinatedModelSwitchOwnedError(
+  accountScope: string,
+  threadId: string,
+): void {
+  const targets = errorTargetsByKey.get(makeScopedThreadKey(accountScope, threadId));
+  if (!targets || targets.size === 0) return;
+  for (const target of [...targets]) {
+    target.clearOwnedError();
+  }
+}
+
 export function hasCoordinatedQueuedModelSwitch(accountScope: string, threadId: string): boolean {
   return queuedByKey.has(makeScopedThreadKey(accountScope, threadId));
 }
@@ -229,6 +294,7 @@ export function resetModelSwitchCoordinatorForTests(): void {
   queuedByKey.clear();
   inFlightByKey.clear();
   inFlightOptimisticByKey.clear();
+  errorTargetsByKey.clear();
   activeAccountScope = null;
   scopeSessionEpoch = 0;
   nextSwitchSeq = 0;

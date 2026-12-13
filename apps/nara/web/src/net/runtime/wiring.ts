@@ -478,6 +478,7 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
         remoteControlEnabled?: boolean;
         busy?: boolean;
         becameConnectable?: boolean;
+        appVersion?: string | null;
       };
       if (snap.deviceId) {
         const connectable = Boolean(snap.online && snap.remoteControlEnabled);
@@ -489,7 +490,7 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
           becameConnectable,
         });
         runtime.deviceConfigs.handleDevicePresence(snap.deviceId, connectable, becameConnectable);
-        observeRunnerPresenceForModelAutoRefresh(runtime, snap.deviceId, connectable);
+        observeRunnerPresenceForModelAutoRefresh(runtime, snap.deviceId, connectable, snap.appVersion);
         if (!connectable || becameConnectable) {
           runtime.invalidateUsageProviderList(snap.deviceId);
           invalidateRunnerModelAutoRefreshForDevice(runtime, snap.deviceId);
@@ -510,6 +511,9 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
                     ? snap.remoteControlEnabled
                     : r.remoteControlEnabled,
                 busy: typeof snap.busy === 'boolean' ? snap.busy : r.busy,
+                ...(typeof snap.appVersion === 'string' && snap.appVersion.trim()
+                  ? { appVersion: snap.appVersion.trim() }
+                  : {}),
                 rttMs: snap.online ? r.rttMs : null,
               }
             : r,

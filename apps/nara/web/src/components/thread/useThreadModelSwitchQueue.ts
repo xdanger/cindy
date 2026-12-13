@@ -49,6 +49,7 @@ import type { SafetyRefusalModelRoute } from '../../safetyRefusalModel';
 import { useRunnerModelCatalog } from '../../useRunnerModelCatalog';
 import { useRecordRunnerModelNames } from '../useRecordRunnerModelNames';
 import {
+  clearCoordinatedModelSwitchOwnedError,
   enqueueCoordinatedModelSwitch,
   flushCoordinatedModelSwitch,
   getCoordinatedModelSwitchVersion,
@@ -57,6 +58,8 @@ import {
   hasCoordinatedQueuedModelSwitch,
   isScopedSendDispatchInFlight,
   observeModelSwitchAccountScope,
+  registerCoordinatedModelSwitchErrorTarget,
+  reportCoordinatedModelSwitchError,
   subscribeCoordinatedModelSwitch,
 } from './modelSwitchCoordinator';
 import { formatErrorMessage } from './types';
@@ -471,9 +474,18 @@ export function useThreadModelSwitchQueue({
     [activeThreadIdRef, mountedRef, setSendError],
   );
 
+  useEffect(() => {
+    const targetId = activeThread.id;
+    return registerCoordinatedModelSwitchErrorTarget(accountScope, targetId, {
+      reportError: (message, opts) => reportModelSwitchError(targetId, message, opts),
+      clearOwnedError: () => clearOwnedModelSwitchError(targetId),
+    });
+  }, [accountScope, activeThread.id, clearOwnedModelSwitchError, reportModelSwitchError]);
+
   const executeQueuedModelSwitch = async (
     targetThreadId: string,
     queued: QueuedModelSwitch,
+    scopeAtSelect: string,
     meta: {
       delayedBehindSend: boolean;
       cacheScope: string | null;
@@ -487,6 +499,12 @@ export function useThreadModelSwitchQueue({
     let settledModelId: string | undefined;
     let settledRoute: SafetyRefusalModelRoute | undefined;
     const settledCatalogSources = queued.catalog.aliasSources ?? queued.catalog.sources;
+    const publishSwitchError = (message: string) => {
+      const opts = { preserveForeignError: meta.delayedBehindSend };
+      if (!reportCoordinatedModelSwitchError(scopeAtSelect, targetThreadId, message, opts)) {
+        reportModelSwitchError(targetThreadId, message, opts);
+      }
+    };
     try {
       if (!meta.isSessionCurrent()) return;
       const resolved = resolveSelectedModel(queued.selection, queued.catalog);
@@ -497,6 +515,7 @@ export function useThreadModelSwitchQueue({
         setThreadFlag(setSwitchingModelThreads, targetThreadId, true);
       }
       clearOwnedModelSwitchError(targetThreadId);
+      clearCoordinatedModelSwitchOwnedError(scopeAtSelect, targetThreadId);
       const wireModel = resolved.harness.wireModelId || resolved.item.modelId;
       const switchedRoute: SafetyRefusalModelRoute = {
         providerId: resolved.item.providerId || null,
@@ -521,11 +540,9 @@ export function useThreadModelSwitchQueue({
           res.superseded &&
           res.intent?.preparation !== 'failed' &&
           !queuedModelSwitchesRef.current.has(targetThreadId) &&
-          !hasCoordinatedQueuedModelSwitch(accountScopeRef.current, targetThreadId)
+          !hasCoordinatedQueuedModelSwitch(scopeAtSelect, targetThreadId)
         ) {
-          reportModelSwitchError(targetThreadId, tRef.current('thread.modelSwitchSuperseded'), {
-            preserveForeignError: meta.delayedBehindSend,
-          });
+          publishSwitchError(tRef.current('thread.modelSwitchSuperseded'));
         }
       } else if (res.kind === 'set-model' || res.kind === 'switch-agent') {
         outcome = 'succeeded';
@@ -565,12 +582,10 @@ export function useThreadModelSwitchQueue({
       outcome = 'failed';
       if (meta.isSessionCurrent()) {
         const errCode = (err as { code?: unknown } | null)?.code;
-        reportModelSwitchError(
-          targetThreadId,
+        publishSwitchError(
           errCode === CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE
             ? tRef.current('thread.modelSwitchContextWindowConfirm')
             : formatErrorMessage(err),
-          { preserveForeignError: meta.delayedBehindSend },
         );
       }
     } finally {
@@ -578,7 +593,7 @@ export function useThreadModelSwitchQueue({
       if (
         mountedRef.current &&
         !queuedModelSwitchesRef.current.has(targetThreadId) &&
-        !hasCoordinatedQueuedModelSwitch(accountScopeRef.current, targetThreadId)
+        !hasCoordinatedQueuedModelSwitch(scopeAtSelect, targetThreadId)
       ) {
         clearThreadModelSwitchUi(targetThreadId);
         onModelSwitchSettledRef.current?.(
@@ -672,7 +687,7 @@ export function useThreadModelSwitchQueue({
         delayedBehindSend,
         optimisticSelection: next,
         execute: (meta) =>
-          runSwitchesRef.current.executeModel(targetThreadId, queuedEntry, meta),
+          runSwitchesRef.current.executeModel(targetThreadId, queuedEntry, scopeAtSelect, meta),
         onDiscard: () => {
           if (queuedModelSwitchesRef.current.get(targetThreadId) === queuedEntry) {
             queuedModelSwitchesRef.current.delete(targetThreadId);

@@ -37,6 +37,7 @@ import { useWorkerThreadSession } from '../../useWorkerThreadSession';
 import {
   beginScopedSendDispatch,
   endScopedSendDispatch,
+  enqueueCoordinatedModelSwitch,
   isScopedSendDispatchInFlight,
   resetModelSwitchCoordinatorForTests,
 } from './modelSwitchCoordinator';
@@ -1516,5 +1517,658 @@ describe('MU-1 model-switch race hardening (queue, submit, retry, commands, work
       await Promise.resolve();
     });
     expect(onSwitchModel).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconciles worker model overrides across A->B->A navigation for roster refreshes, background patches, fresh session loads, and late-read fencing', async () => {
+    let runtimeListener: ((event: NaraRuntimeEvent) => void) | null = null;
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((cb) => {
+      runtimeListener = cb;
+      return () => {
+        runtimeListener = null;
+      };
+    });
+    vi.spyOn(api, 'peekCachedThreadMessages').mockReturnValue(null);
+    vi.spyOn(api, 'peekThreadLiveState').mockReturnValue(null);
+    vi.spyOn(api, 'getCachedThreadMessages').mockResolvedValue(null);
+    vi.spyOn(api, 'getThreadInputProjection').mockResolvedValue(null);
+    vi.spyOn(api, 'getThreadModelSwitchIntent').mockResolvedValue(null);
+    vi.spyOn(api, 'subscribeThread').mockResolvedValue(undefined);
+    vi.spyOn(api, 'unsubscribeThread').mockResolvedValue(undefined);
+
+    let sessionByThread: Record<string, Record<string, unknown> | undefined> = {};
+    let sessionKnownByThread: Record<string, boolean | undefined> = {};
+    let pendingReadForA: ReturnType<
+      typeof createDeferred<{
+        threadId: string;
+        session?: Record<string, unknown>;
+        sessionKnown?: boolean;
+        messages: [];
+        pendingInteractions: [];
+        inTurn: false;
+        hasMoreOlder: false;
+      }>
+    > | null = null;
+
+    vi.spyOn(api, 'getThreadMessages').mockImplementation((targetId) => {
+      if (targetId === 'dev-1::w-a' && pendingReadForA) {
+        const d = pendingReadForA;
+        pendingReadForA = null;
+        return d.promise;
+      }
+      return Promise.resolve({
+        threadId: targetId,
+        ...(sessionByThread[targetId] ? { session: sessionByThread[targetId] } : {}),
+        ...(sessionKnownByThread[targetId] !== undefined
+          ? { sessionKnown: sessionKnownByThread[targetId] }
+          : { sessionKnown: true }),
+        messages: [],
+        pendingInteractions: [],
+        inTurn: false,
+        hasMoreOlder: false,
+      });
+    });
+
+    vi.spyOn(api, 'switchThreadModel').mockResolvedValue({
+      deferred: false,
+      superseded: false,
+      kind: 'switch-agent',
+      intent: null,
+      intentReconciled: true,
+      authoritativeState: {
+        agentKind: 'codex',
+        model: 'gpt-6.3-astra',
+        providerId: 'openai',
+        agentDeviceId: null,
+        effort: 'high',
+        fastMode: false,
+      },
+    });
+
+    const workerABase = makeThread({
+      id: 'dev-1::w-a',
+      sessionId: 'w-a',
+      orcaRole: 'worker',
+      agentKind: 'cc',
+      model: 'claude-sonnet-4-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
+    });
+    const workerB = makeThread({
+      id: 'dev-1::w-b',
+      sessionId: 'w-b',
+      orcaRole: 'worker',
+      agentKind: 'cc',
+      model: 'claude-sonnet-4-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
+    });
+
+    let latestSession!: ReturnType<typeof useWorkerThreadSession>;
+    function WorkerHarness(props: { thread: UnifiedThread }) {
+      latestSession = useWorkerThreadSession({
+        workerThread: props.thread,
+        enabled: true,
+        controllerOnline: true,
+        covered: false,
+      });
+      return null;
+    }
+
+    const view = mount(<WorkerHarness thread={workerABase} />);
+    await flushMicrotasks();
+
+    await act(async () => {
+      await latestSession.onSwitchModel('dev-1::w-a', {
+        targetAgentKind: 'codex',
+        model: 'gpt-6.3-astra',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: false,
+      });
+    });
+    expect(latestSession.workerThread).toMatchObject({
+      agentKind: 'codex',
+      providerId: 'openai',
+      model: 'gpt-6.3-astra',
+      effort: 'high',
+    });
+
+    view.rerender(<WorkerHarness thread={workerB} />);
+    await flushMicrotasks();
+
+    act(() => {
+      runtimeListener?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:patched',
+          payload: {
+            sessionId: 'w-a',
+            patch: {
+              agentKind: 'cc',
+              model: 'claude-opus-5-5',
+              providerId: 'anthropic',
+              effort: 'low',
+            },
+          },
+        },
+      });
+    });
+
+    sessionByThread['dev-1::w-a'] = {
+      agentKind: 'cc',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'low',
+      fastMode: false,
+    };
+    view.rerender(<WorkerHarness thread={workerABase} />);
+    expect(latestSession.workerThread).toMatchObject({
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      effort: 'low',
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      await latestSession.onSwitchModel('dev-1::w-a', {
+        targetAgentKind: 'codex',
+        model: 'gpt-6.3-astra',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: false,
+      });
+    });
+    expect(latestSession.workerThread).toMatchObject({
+      agentKind: 'codex',
+      providerId: 'openai',
+      model: 'gpt-6.3-astra',
+      effort: 'high',
+    });
+
+    view.rerender(<WorkerHarness thread={workerB} />);
+    await flushMicrotasks();
+
+    const workerARefreshed = {
+      ...workerABase,
+      agentKind: 'cc',
+      model: 'claude-haiku-4-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+    };
+    sessionByThread['dev-1::w-a'] = {
+      agentKind: 'cc',
+      model: 'claude-haiku-4-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
+    };
+    view.rerender(<WorkerHarness thread={workerARefreshed} />);
+    expect(latestSession.workerThread).toMatchObject({
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-haiku-4-5',
+      effort: 'medium',
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      await latestSession.onSwitchModel('dev-1::w-a', {
+        targetAgentKind: 'codex',
+        model: 'gpt-6.3-astra',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: false,
+      });
+    });
+    expect(latestSession.workerThread?.model).toBe('gpt-6.3-astra');
+
+    view.rerender(<WorkerHarness thread={workerB} />);
+    await flushMicrotasks();
+
+    sessionKnownByThread['dev-1::w-a'] = false;
+    sessionByThread['dev-1::w-a'] = {
+      agentKind: 'cc',
+      model: 'claude-haiku-4-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
+    };
+    view.rerender(<WorkerHarness thread={workerARefreshed} />);
+    await flushMicrotasks();
+    expect(latestSession.workerThread).toMatchObject({
+      agentKind: 'codex',
+      providerId: 'openai',
+      model: 'gpt-6.3-astra',
+      effort: 'high',
+    });
+
+    view.rerender(<WorkerHarness thread={workerB} />);
+    await flushMicrotasks();
+
+    sessionKnownByThread['dev-1::w-a'] = true;
+    view.rerender(<WorkerHarness thread={workerARefreshed} />);
+    await flushMicrotasks();
+    expect(latestSession.workerThread).toMatchObject({
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-haiku-4-5',
+      effort: 'medium',
+    });
+
+    view.rerender(<WorkerHarness thread={workerB} />);
+    await flushMicrotasks();
+
+    const lateRead = createDeferred<{
+      threadId: string;
+      session?: Record<string, unknown>;
+      sessionKnown?: boolean;
+      messages: [];
+      pendingInteractions: [];
+      inTurn: false;
+      hasMoreOlder: false;
+    }>();
+    pendingReadForA = lateRead;
+    view.rerender(<WorkerHarness thread={workerARefreshed} />);
+
+    await act(async () => {
+      await latestSession.onSwitchModel('dev-1::w-a', {
+        targetAgentKind: 'codex',
+        model: 'gpt-6.3-astra',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: false,
+      });
+    });
+    expect(latestSession.workerThread).toMatchObject({
+      agentKind: 'codex',
+      providerId: 'openai',
+      model: 'gpt-6.3-astra',
+      effort: 'high',
+    });
+
+    await act(async () => {
+      lateRead.resolve({
+        threadId: 'dev-1::w-a',
+        sessionKnown: true,
+        session: {
+          agentKind: 'cc',
+          model: 'claude-haiku-4-5',
+          providerId: 'anthropic',
+          effort: 'medium',
+          fastMode: false,
+        },
+        messages: [],
+        pendingInteractions: [],
+        inTurn: false,
+        hasMoreOlder: false,
+      });
+      await Promise.resolve();
+    });
+    await flushMicrotasks();
+    expect(latestSession.workerThread).toMatchObject({
+      agentKind: 'codex',
+      providerId: 'openai',
+      model: 'gpt-6.3-astra',
+      effort: 'high',
+    });
+
+    view.rerender(<WorkerHarness thread={workerB} />);
+    await flushMicrotasks();
+
+    const staleRosterRead = createDeferred<{
+      threadId: string;
+      session?: Record<string, unknown>;
+      sessionKnown?: boolean;
+      messages: [];
+      pendingInteractions: [];
+      inTurn: false;
+      hasMoreOlder: false;
+    }>();
+    pendingReadForA = staleRosterRead;
+    view.rerender(<WorkerHarness thread={workerARefreshed} />);
+
+    const workerANewerRoster = {
+      ...workerABase,
+      agentKind: 'cc',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+    };
+    view.rerender(<WorkerHarness thread={workerANewerRoster} />);
+
+    await act(async () => {
+      staleRosterRead.resolve({
+        threadId: 'dev-1::w-a',
+        sessionKnown: true,
+        session: {
+          agentKind: 'cc',
+          model: 'claude-haiku-4-5',
+          providerId: 'anthropic',
+          effort: 'medium',
+          fastMode: false,
+        },
+        messages: [],
+        pendingInteractions: [],
+        inTurn: false,
+        hasMoreOlder: false,
+      });
+      await Promise.resolve();
+    });
+    await flushMicrotasks();
+    expect(latestSession.workerThread).toMatchObject({
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+    });
+  });
+
+  it('rejects queued switches when live runtime already switched accounts, delivers terminal errors to remounted composers, and preserves worker pending intents across A->B navigation', async () => {
+    const scopeA = 'global:u1';
+    const tid = 'dev-1::s-1';
+    let liveAuthUserId: string | null = 'u2';
+    vi.spyOn(api, 'getStateSnapshot').mockImplementation(
+      () =>
+        ({
+          auth: {
+            authenticated: liveAuthUserId !== null,
+            region: 'global',
+            user: liveAuthUserId ? { id: liveAuthUserId } : null,
+          },
+        }) as unknown as ReturnType<typeof api.getStateSnapshot>,
+    );
+
+    const switchDeferred = createDeferred<SwitchThreadModelResult>();
+    const onSwitchModel = vi
+      .fn<(threadId: string, payload: SwitchThreadModelPayload) => Promise<SwitchThreadModelResult>>()
+      .mockReturnValueOnce(switchDeferred.promise)
+      .mockRejectedValueOnce(new Error('delayed switch rejected'));
+    const onSetPermissionMode = vi.fn(async () => undefined);
+
+    let latestQueue!: ReturnType<typeof useThreadModelSwitchQueue>;
+    let latestSendError: string | null = null;
+    let setLatestSendError!: React.Dispatch<React.SetStateAction<string | null>>;
+    const t = (key: MessageKey) => `i18n:${key}`;
+    function ComposerHarness(props: { accountScope: string }) {
+      const thread = makeThread();
+      const [sendError, setSendError] = useState<string | null>(null);
+      latestSendError = sendError;
+      setLatestSendError = setSendError;
+      const activeThreadIdRef = useRef(thread.id);
+      const mountedRef = useRef(true);
+      const tRef = useRef(t);
+      latestQueue = useThreadModelSwitchQueue({
+        accountScope: props.accountScope,
+        activeThread: thread,
+        activeThreadIdRef,
+        mountedRef,
+        acceptsInput: true,
+        creationPending: false,
+        covered: false,
+        isChatTabActive: true,
+        defaultPermissionMode: 'ask',
+        modelSwitchIntent: null,
+        onSwitchModel,
+        onSetPermissionMode,
+        isSendDispatchInFlight: (id) => isScopedSendDispatchInFlight(props.accountScope, id),
+        setSendError,
+        tRef,
+      });
+      return null;
+    }
+
+    const opusSelection: ModelSelectionState = {
+      itemId: 'model:anthropic:claude-opus-5-5',
+      harness: 'claude-code',
+      effort: 'high',
+      speed: false,
+    };
+
+    mount(<ComposerHarness accountScope={scopeA} />);
+    beginScopedSendDispatch(scopeA, tid);
+    act(() => {
+      latestQueue.handleSelectModel(opusSelection);
+    });
+    await act(async () => {
+      endScopedSendDispatch(scopeA, tid);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onSwitchModel).toHaveBeenCalledTimes(0);
+
+    liveAuthUserId = 'u1';
+    beginScopedSendDispatch(scopeA, tid);
+    act(() => {
+      latestQueue.handleSelectModel(opusSelection);
+    });
+    const firstRoot = roots.pop()!;
+    act(() => firstRoot.unmount());
+
+    mount(<ComposerHarness accountScope={scopeA} />);
+    act(() => {
+      endScopedSendDispatch(scopeA, tid);
+    });
+    await flushMicrotasks();
+    expect(onSwitchModel).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      switchDeferred.resolve({
+        deferred: false,
+        superseded: true,
+        kind: 'set-model',
+        intent: null,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flushMicrotasks();
+    expect(latestSendError).toBe('i18n:thread.modelSwitchSuperseded');
+
+    beginScopedSendDispatch(scopeA, tid);
+    act(() => {
+      latestQueue.handleSelectModel(opusSelection);
+    });
+    const secondRoot = roots.pop()!;
+    act(() => secondRoot.unmount());
+
+    mount(<ComposerHarness accountScope={scopeA} />);
+    act(() => {
+      setLatestSendError('send delivery failed');
+      endScopedSendDispatch(scopeA, tid);
+    });
+    await flushMicrotasks();
+    expect(onSwitchModel).toHaveBeenCalledTimes(2);
+    expect(latestSendError).toBe('send delivery failed');
+
+    const stagedIntent: ThreadModelSwitchIntent = {
+      targetAgentKind: 'codex',
+      model: 'gpt-6.3-astra',
+      providerId: 'openai',
+      agentDeviceId: null,
+      effort: 'high',
+      fastMode: false,
+      preparation: 'ready',
+      stage: 'staged',
+    };
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'peekCachedThreadMessages').mockReturnValue(null);
+    vi.spyOn(api, 'peekThreadLiveState').mockReturnValue(null);
+    vi.spyOn(api, 'getCachedThreadMessages').mockResolvedValue(null);
+    vi.spyOn(api, 'getThreadInputProjection').mockResolvedValue(null);
+    vi.spyOn(api, 'subscribeThread').mockResolvedValue(undefined);
+    vi.spyOn(api, 'unsubscribeThread').mockResolvedValue(undefined);
+    vi.spyOn(api, 'getThreadMessages').mockResolvedValue({
+      threadId: 'dev-1::w-a',
+      messages: [],
+      pendingInteractions: [],
+      inTurn: false,
+      hasMoreOlder: false,
+    });
+    vi.spyOn(api, 'getThreadModelSwitchIntent').mockImplementation((targetId) =>
+      Promise.resolve(targetId === 'dev-1::w-a' ? stagedIntent : null),
+    );
+    const workerSwitchSpy = vi.spyOn(api, 'switchThreadModel').mockResolvedValue({
+      deferred: false,
+      superseded: false,
+      kind: 'set-model',
+      intent: null,
+      intentReconciled: true,
+    });
+
+    const workerA = makeThread({
+      id: 'dev-1::w-a',
+      sessionId: 'w-a',
+      orcaRole: 'worker',
+      agentKind: 'cc',
+      model: 'claude-sonnet-4-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
+    });
+    const workerB = makeThread({
+      id: 'dev-1::w-b',
+      sessionId: 'w-b',
+      orcaRole: 'worker',
+      agentKind: 'cc',
+      model: 'claude-sonnet-4-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
+    });
+
+    let workerSession!: ReturnType<typeof useWorkerThreadSession>;
+    function WorkerIntentHarness(props: { thread: UnifiedThread }) {
+      workerSession = useWorkerThreadSession({
+        workerThread: props.thread,
+        enabled: true,
+        controllerOnline: true,
+        covered: false,
+      });
+      return null;
+    }
+
+    const workerView = mount(<WorkerIntentHarness thread={workerA} />);
+    await flushMicrotasks();
+    expect(workerSession.modelSwitchIntent).toEqual(stagedIntent);
+
+    workerView.rerender(<WorkerIntentHarness thread={workerB} />);
+    await flushMicrotasks();
+
+    await act(async () => {
+      await workerSession.onSwitchModel('dev-1::w-a', {
+        targetAgentKind: 'claude-code',
+        model: 'claude-sonnet-4-5',
+        providerId: 'anthropic',
+        effort: 'medium',
+        fastMode: false,
+      });
+    });
+    expect(workerSwitchSpy).toHaveBeenCalledWith(
+      'dev-1::w-a',
+      expect.objectContaining({ model: 'claude-sonnet-4-5' }),
+      expect.objectContaining({ pendingIntent: stagedIntent }),
+    );
+
+    const intentPrefetchDeferred = createDeferred<ThreadModelSwitchIntent | null>();
+    vi.spyOn(api, 'getThreadModelSwitchIntent').mockImplementationOnce(
+      () => intentPrefetchDeferred.promise,
+    );
+    const abortedSwitch = workerSession.onSwitchModel('dev-1::w-a', {
+      targetAgentKind: 'claude-code',
+      model: 'claude-sonnet-4-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
+    });
+    await Promise.resolve();
+    liveAuthUserId = 'u2';
+    intentPrefetchDeferred.resolve(stagedIntent);
+    await expect(abortedSwitch).resolves.toMatchObject({ kind: 'noop' });
+    expect(workerSwitchSpy).toHaveBeenCalledTimes(1);
+
+    liveAuthUserId = 'u1';
+    const slowReturnIntent = createDeferred<ThreadModelSwitchIntent | null>();
+    vi.spyOn(api, 'getThreadModelSwitchIntent')
+      .mockResolvedValueOnce(stagedIntent)
+      .mockImplementationOnce(() => slowReturnIntent.promise);
+    workerView.rerender(<WorkerIntentHarness thread={workerA} />);
+    await flushMicrotasks();
+    expect(workerSession.modelSwitchIntent).toEqual(stagedIntent);
+
+    beginScopedSendDispatch(scopeA, 'dev-1::w-a');
+    enqueueCoordinatedModelSwitch({
+      accountScope: scopeA,
+      threadId: 'dev-1::w-a',
+      delayedBehindSend: true,
+      execute: async () => undefined,
+    });
+    workerView.rerender(<WorkerIntentHarness thread={workerB} />);
+    await flushMicrotasks();
+    workerView.rerender(<WorkerIntentHarness thread={workerA} />);
+    expect(workerSession.modelSwitchIntent).toEqual(stagedIntent);
+    await act(async () => {
+      await workerSession.onSwitchModel('dev-1::w-a', {
+        targetAgentKind: 'claude-code',
+        model: 'claude-sonnet-4-5',
+        providerId: 'anthropic',
+        effort: 'medium',
+        fastMode: false,
+      });
+    });
+    expect(workerSwitchSpy).toHaveBeenLastCalledWith(
+      'dev-1::w-a',
+      expect.objectContaining({ model: 'claude-sonnet-4-5' }),
+      expect.objectContaining({ pendingIntent: stagedIntent }),
+    );
+    slowReturnIntent.resolve(null);
+    endScopedSendDispatch(scopeA, 'dev-1::w-a');
+    await flushMicrotasks();
+
+    const supersededSwitchDeferred = createDeferred<SwitchThreadModelResult>();
+    workerSwitchSpy.mockImplementationOnce(() => supersededSwitchDeferred.promise);
+    const inFlightSuperseded = workerSession.onSwitchModel('dev-1::w-a', {
+      targetAgentKind: 'codex',
+      model: 'gpt-6.3-astra',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: false,
+    });
+    await Promise.resolve();
+    const workerANewerRoster = {
+      ...workerA,
+      agentKind: 'cc',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+    };
+    workerView.rerender(<WorkerIntentHarness thread={workerANewerRoster} />);
+    await act(async () => {
+      supersededSwitchDeferred.resolve({
+        deferred: false,
+        superseded: true,
+        kind: 'switch-agent',
+        intent: null,
+        intentReconciled: true,
+        authoritativeState: {
+          agentKind: 'cc',
+          model: 'claude-sonnet-4-5',
+          providerId: 'anthropic',
+          agentDeviceId: null,
+          effort: 'medium',
+          fastMode: false,
+        },
+      });
+      await inFlightSuperseded;
+    });
+    expect(workerSession.workerThread).toMatchObject({
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+    });
   });
 });

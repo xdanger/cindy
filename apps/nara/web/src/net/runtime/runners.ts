@@ -864,13 +864,53 @@ export function invalidateAllUnsupportedModelAutoRefresh(runtime: BrowserRuntime
   }
 }
 
+function observeRunnerStateForModelAutoRefresh(
+  runtime: BrowserRuntimeContext,
+  deviceId: string,
+  connectable: boolean,
+  rawAppVersion?: string | null,
+): void {
+  if (!deviceId) return;
+  const prevVersion = runtime.modelAutoRefreshObservedVersion?.get(deviceId) ?? null;
+  const nextVersion = typeof rawAppVersion === 'string' && rawAppVersion.trim() ? rawAppVersion.trim() : null;
+  if (nextVersion) {
+    runtime.modelAutoRefreshObservedVersion?.set(deviceId, nextVersion);
+  }
+  runtime.modelAutoRefreshObservedConnectable?.set(deviceId, connectable);
+  if (!runtime.modelAutoRefreshUnsupported) return;
+  if (!connectable) {
+    if (
+      runtime.modelAutoRefreshUnsupported.has(deviceId) ||
+      runtime.modelAutoRefreshInFlight?.has(deviceId)
+    ) {
+      invalidateRunnerModelAutoRefreshForDevice(runtime, deviceId);
+    }
+    return;
+  }
+  if (prevVersion !== null && nextVersion !== null && prevVersion !== nextVersion) {
+    invalidateRunnerModelAutoRefreshForDevice(runtime, deviceId);
+    return;
+  }
+  const unsupported = runtime.modelAutoRefreshUnsupported.get(deviceId);
+  if (!unsupported) return;
+  if (unsupported.appVersion === null && nextVersion !== null) {
+    unsupported.appVersion = nextVersion;
+  } else if (
+    unsupported.appVersion !== null &&
+    nextVersion !== null &&
+    unsupported.appVersion !== nextVersion
+  ) {
+    invalidateRunnerModelAutoRefreshForDevice(runtime, deviceId);
+  }
+}
+
 export function observeRunnerPresenceForModelAutoRefresh(
   runtime: BrowserRuntimeContext,
   deviceId: string,
   connectable: boolean,
+  appVersion?: string | null,
 ): void {
-  if (!deviceId || !runtime.modelAutoRefreshObservedConnectable) return;
-  runtime.modelAutoRefreshObservedConnectable.set(deviceId, connectable);
+  observeRunnerStateForModelAutoRefresh(runtime, deviceId, connectable, appVersion);
 }
 
 export function observeRunnerVersionsForModelAutoRefresh(
@@ -880,37 +920,8 @@ export function observeRunnerVersionsForModelAutoRefresh(
   if (!runtime.modelAutoRefreshUnsupported) return;
   for (const runner of runners) {
     if (!runner?.deviceId) continue;
-    const prevVersion = runtime.modelAutoRefreshObservedVersion?.get(runner.deviceId) ?? null;
-    const nextVersion = runner.appVersion?.trim() || null;
-    if (nextVersion) {
-      runtime.modelAutoRefreshObservedVersion?.set(runner.deviceId, nextVersion);
-    }
     const connectable = Boolean(runner.online && runner.remoteControlEnabled);
-    runtime.modelAutoRefreshObservedConnectable?.set(runner.deviceId, connectable);
-    if (!connectable) {
-      if (
-        runtime.modelAutoRefreshUnsupported.has(runner.deviceId) ||
-        runtime.modelAutoRefreshInFlight?.has(runner.deviceId)
-      ) {
-        invalidateRunnerModelAutoRefreshForDevice(runtime, runner.deviceId);
-      }
-      continue;
-    }
-    if (prevVersion !== null && nextVersion !== null && prevVersion !== nextVersion) {
-      invalidateRunnerModelAutoRefreshForDevice(runtime, runner.deviceId);
-      continue;
-    }
-    const unsupported = runtime.modelAutoRefreshUnsupported.get(runner.deviceId);
-    if (!unsupported) continue;
-    if (unsupported.appVersion === null && nextVersion !== null) {
-      unsupported.appVersion = nextVersion;
-    } else if (
-      unsupported.appVersion !== null &&
-      nextVersion !== null &&
-      unsupported.appVersion !== nextVersion
-    ) {
-      invalidateRunnerModelAutoRefreshForDevice(runtime, runner.deviceId);
-    }
+    observeRunnerStateForModelAutoRefresh(runtime, runner.deviceId, connectable, runner.appVersion);
   }
 }
 

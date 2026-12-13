@@ -295,6 +295,66 @@ describe('autoRefreshRunnerModels', () => {
     expect(invokeSpy).toHaveBeenCalledTimes(2);
   });
 
+  it('invalidates cached unsupported status and fences in-flight errors on presence appVersion upgrade', async () => {
+    const { rt, emitControllerEvent } = makeRuntime();
+    emitControllerEvent({
+      type: 'presence',
+      data: {
+        deviceId: 'dev-1',
+        online: true,
+        remoteControlEnabled: true,
+        becameConnectable: false,
+        appVersion: '1.0.0',
+      },
+    });
+    const invokeSpy = vi
+      .spyOn(rt.controller, 'invoke')
+      .mockRejectedValueOnce(new Error('[CHANNEL_NOT_ALLOWED] old host'));
+
+    await rt.autoRefreshRunnerModels('dev-1', 'model-selector-open');
+    await rt.autoRefreshRunnerModels('dev-1', 'model-selector-open');
+    expect(invokeSpy).toHaveBeenCalledTimes(1);
+
+    emitControllerEvent({
+      type: 'presence',
+      data: {
+        deviceId: 'dev-1',
+        online: true,
+        remoteControlEnabled: true,
+        becameConnectable: false,
+        appVersion: '1.1.0',
+      },
+    });
+
+    let rejectOld!: (err: Error) => void;
+    invokeSpy.mockImplementationOnce(
+      () =>
+        new Promise((_res, rej) => {
+          rejectOld = rej;
+        }),
+    );
+    const inFlight = rt.autoRefreshRunnerModels('dev-1', 'model-selector-open');
+    await Promise.resolve();
+    expect(invokeSpy).toHaveBeenCalledTimes(2);
+
+    emitControllerEvent({
+      type: 'presence',
+      data: {
+        deviceId: 'dev-1',
+        online: true,
+        remoteControlEnabled: true,
+        becameConnectable: false,
+        appVersion: '1.2.0',
+      },
+    });
+    rejectOld(new Error('[CHANNEL_NOT_ALLOWED] stale 1.1.0'));
+    await inFlight;
+
+    invokeSpy.mockResolvedValueOnce({ ok: true });
+    await rt.autoRefreshRunnerModels('dev-1', 'model-selector-open');
+    expect(invokeSpy).toHaveBeenCalledTimes(3);
+  });
+
   it('does not invalidate an in-flight refresh when link-accept fires during ensureLink', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-13T12:00:00Z'));
