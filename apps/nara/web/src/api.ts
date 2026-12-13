@@ -201,6 +201,7 @@ const DIRECT_API_KEYS: readonly DirectApiKey[] = Object.keys({
   callAnswerPlugin: 1,
   runScheduleNow: 1,
   clearThreadAttention: 1,
+  markThreadUnread: 1,
   listRunners: 1,
   autoRefreshRunnerModels: 1,
   renameRunner: 1,

@@ -91,6 +91,7 @@ export interface MarkdownMediaContext extends DesktopMediaContext {
 const InsideMarkdownLinkContext = createContext(false);
 const MarkdownVisibleContext = createContext(true);
 const MarkdownExecutorIdContext = createContext('');
+const MarkdownPrivilegedLinksContext = createContext(true);
 
 function parseHandoffFence(raw: string): SessionCardDeepLink | null {
   const trimmed = raw.trim();
@@ -318,6 +319,11 @@ export const USER_MARKDOWN_MAX_LINES = 400;
 export const USER_MARKDOWN_MAX_QUOTE_DEPTH = 16;
 
 const BASE_REMARK_PLUGINS = [...MARKDOWN_SYNTAX_PLUGINS, remarkMarkOpenSvgFences];
+const DESKTOP_SAFE_REMARK_PLUGINS = [
+  ...MARKDOWN_SYNTAX_PLUGINS,
+  remarkMarkOpenSvgFences,
+  remarkPreserveDesktopDestinations,
+];
 const DESKTOP_REMARK_PLUGINS = [
   ...MARKDOWN_SYNTAX_PLUGINS,
   remarkMarkOpenSvgFences,
@@ -546,6 +552,7 @@ function CodeBlock({ className, diagrams = true, svgOpen = false, children }: {
   const svgPreview = useContext(SvgPreviewContext);
   const visible = useContext(MarkdownVisibleContext);
   const executorId = useContext(MarkdownExecutorIdContext);
+  const allowPrivilegedLinks = useContext(MarkdownPrivilegedLinksContext);
   const resized = useContext(MarkdownResizedContext);
   const insideCarousel = useContext(InsideCarouselContext);
   const renderCarouselSlide = useContext(MarkdownSlideRenderContext);
@@ -559,7 +566,7 @@ function CodeBlock({ className, diagrams = true, svgOpen = false, children }: {
       />
     );
   }
-  if (lang.toLowerCase() === 'cindy-handoff') {
+  if (allowPrivilegedLinks && lang.toLowerCase() === 'cindy-handoff') {
     const handoffCard = parseHandoffFence(children);
     if (handoffCard) {
       return <SessionHandoffCard card={handoffCard} deviceId={executorId} />;
@@ -643,20 +650,27 @@ const BASE_MARKDOWN_COMPONENTS: Components = {
   },
 };
 
-/** One stretch of Markdown, read again only when its own text or surroundings change. */
 const MarkdownBlockView = memo(function MarkdownBlockView({
   text,
   desktop,
+  allowPrivilegedLinks = true,
   components,
 }: {
   text: string;
   desktop: boolean;
+  allowPrivilegedLinks?: boolean;
   components: Components;
 }) {
   const source = useMemo(() => normalizeMarkdownMath(text), [text]);
   return (
     <ReactMarkdown
-      remarkPlugins={desktop ? DESKTOP_REMARK_PLUGINS : BASE_REMARK_PLUGINS}
+      remarkPlugins={
+        desktop
+          ? allowPrivilegedLinks
+            ? DESKTOP_REMARK_PLUGINS
+            : DESKTOP_SAFE_REMARK_PLUGINS
+          : BASE_REMARK_PLUGINS
+      }
       components={components}
       urlTransform={desktop ? desktopMediaUrlTransform : undefined}
     >
@@ -665,7 +679,26 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
   );
 });
 
-function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): Components {
+const SAFE_EXTERNAL_HREF_RE = /^(?:https?:|mailto:|tel:|#|\/\/[^/\\])/i;
+
+const RESTRICTED_BASE_MARKDOWN_COMPONENTS: Components = {
+  ...BASE_MARKDOWN_COMPONENTS,
+  a({ href, children, node }) {
+    if (!href || !SAFE_EXTERNAL_HREF_RE.test(href) || resolveInternalNaraLink(href)) {
+      return <>{children}</>;
+    }
+    return hasEmbeddedImage(node) ? (
+      <NaraLink href={href}>{children}</NaraLink>
+    ) : (
+      <InlineNaraLink href={href}>{children}</InlineNaraLink>
+    );
+  },
+};
+
+function useMarkdownComponents(
+  mediaContext: MarkdownMediaContext | undefined,
+  allowPrivilegedLinks = true,
+): Components {
   const executorId = mediaContext?.executorId ?? '';
   const executorOnline = mediaContext?.executorOnline ?? false;
   const workingDir = mediaContext?.workingDir ?? null;
@@ -679,7 +712,9 @@ function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): 
   const onOpenSettingsLink = mediaContext?.onOpenSettingsLink;
 
   const components = useMemo<Components>(() => {
-    if (!executorId) return BASE_MARKDOWN_COMPONENTS;
+    if (!executorId) {
+      return allowPrivilegedLinks ? BASE_MARKDOWN_COMPONENTS : RESTRICTED_BASE_MARKDOWN_COMPONENTS;
+    }
     const ctx: DesktopMediaContext = {
       executorId,
       executorOnline,
@@ -696,6 +731,20 @@ function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): 
         const rawSrcProp = (rest as Record<string, unknown>)[RAW_NARA_IMAGE_SRC_PROP];
         const rawSrc = typeof rawSrcProp === 'string' && rawSrcProp ? rawSrcProp : src;
         const altText = typeof alt === 'string' ? alt : '';
+        if (!allowPrivilegedLinks) {
+          const resolved = resolveDesktopMediaTarget(rawSrc, ctx, { kindHint: 'image', fromMarkdown: true });
+          if (resolved.kind !== 'direct-image') {
+            const label = altText.trim() || rawSrc || '';
+            return label ? (
+              <span className="nara-md-image-slot">
+                <span className="nara-msg-attach-chip is-fallback">
+                  <ImageIcon size={13} aria-hidden="true" />
+                  <span className="nara-msg-attach-chip-name">{label}</span>
+                </span>
+              </span>
+            ) : null;
+          }
+        }
         return (
           <MarkdownDesktopImageNode
             rawSrc={rawSrc}
@@ -731,11 +780,9 @@ function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): 
           </InsideMarkdownLinkContext.Provider>
         );
 
-        // Route recognized Nara SPA links (including root-relative `/settings/...`, `/threads/...`)
-        // before Desktop filesystem path resolution can turn them into file downloads, while
-        // letting file-like root-relative paths (e.g. `/threads/project/report.html` or `%2Ehtml`) reach the file resolver.
         const settingsTarget = rawHref ? parseSettingsNavigationUrl(rawHref) : null;
         if (settingsTarget) {
+          if (!allowPrivilegedLinks) return <>{children}</>;
           return onOpenSettingsLink ? (
             <SettingsLinkButton target={settingsTarget} onOpen={onOpenSettingsLink}>
               {linkChildren}
@@ -746,10 +793,12 @@ function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): 
         }
         const sessionCard = rawHref ? parseSessionCardDeepLink(rawHref) : null;
         if (rawHref && sessionCard) {
+          if (!allowPrivilegedLinks) return <>{children}</>;
           return <SessionHandoffCard card={sessionCard} deviceId={executorId} />;
         }
         const sessionLink = rawHref ? parseSessionDeepLink(rawHref) : null;
         if (rawHref && sessionLink) {
+          if (!allowPrivilegedLinks) return <>{children}</>;
           const bare = !containsImage && isBareInternalLinkLabel(children, rawHref, href);
           return (
             <TaskLink link={sessionLink} rawHref={rawHref} deviceId={executorId} bare={bare} plain={containsImage}>
@@ -767,18 +816,31 @@ function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): 
           try {
             lastSeg = decodeURIComponent(rawLastSeg);
           } catch {
-            // Keep raw segment if malformed percent-encoding
           }
           return /\.[a-z0-9]{1,10}$/i.test(lastSeg);
         })();
         if (rawHref && !looksLikeRootFilePath && resolveInternalNaraLink(rawHref)) {
+          if (!allowPrivilegedLinks) return <>{children}</>;
           return renderInlineLink(rawHref);
         }
 
         const resolved = resolveDesktopMediaTarget(rawHref, ctx, { kindHint: 'file', fromMarkdown: true });
 
         if (resolved.kind === 'external-link') {
+          if (
+            !allowPrivilegedLinks &&
+            (!SAFE_EXTERNAL_HREF_RE.test(resolved.url) || resolveInternalNaraLink(resolved.url))
+          ) {
+            return <>{children}</>;
+          }
           return renderInlineLink(resolved.url);
+        }
+
+        if (!allowPrivilegedLinks) {
+          if (href && SAFE_EXTERNAL_HREF_RE.test(href) && !resolveInternalNaraLink(href)) {
+            return renderInlineLink(href);
+          }
+          return <>{children}</>;
         }
 
         if (resolved.kind === 'desktop-image') {
@@ -820,7 +882,6 @@ function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): 
         }
 
         if (resolved.kind === 'desktop-file') {
-          // A file opens in the viewer, which draws it or says it cannot and offers the download.
           const previewTarget = onPreviewFile ? resolveLinkedFilePreviewTarget(resolved, ctx) : null;
           if (previewTarget && onPreviewFile) {
             return (
@@ -856,13 +917,14 @@ function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): 
           );
         }
 
-        if (href && /^(?:https?:|mailto:|tel:|#|\/\/[^/\\])/i.test(href)) {
+        if (href && SAFE_EXTERNAL_HREF_RE.test(href)) {
           return renderInlineLink(href);
         }
         return <>{children}</>;
       },
     };
   }, [
+    allowPrivilegedLinks,
     executorId,
     executorOnline,
     workingDir,
@@ -1100,16 +1162,16 @@ export function MarkdownProse({
   streaming = false,
   mediaContext,
   svgPreview = true,
+  allowPrivilegedLinks = true,
 }: {
   text: string;
   streaming?: boolean;
   mediaContext?: MarkdownMediaContext;
   svgPreview?: boolean;
+  allowPrivilegedLinks?: boolean;
 }) {
-  const components = useMarkdownComponents(mediaContext);
+  const components = useMarkdownComponents(mediaContext, allowPrivilegedLinks);
 
-  // Carried between updates of one growing text; any earlier state gives correct blocks, so a
-  // render React throws away does no harm.
   const splitRef = useRef<MarkdownStreamSplit | null>(null);
   splitRef.current = streaming
     ? advanceMarkdownStreamSplit(splitRef.current, text)
@@ -1120,28 +1182,40 @@ export function MarkdownProse({
   const renderCarouselSlide = useCallback(
     (slideMarkdown: string) => (
       <InsideCarouselContext.Provider value={true}>
-        <MarkdownBlockView text={slideMarkdown} desktop={desktop} components={components} />
+        <MarkdownBlockView
+          text={slideMarkdown}
+          desktop={desktop}
+          allowPrivilegedLinks={allowPrivilegedLinks}
+          components={components}
+        />
       </InsideCarouselContext.Provider>
     ),
-    [desktop, components],
+    [desktop, allowPrivilegedLinks, components],
   );
 
   return (
     <div className="nara-prose">
       <MarkdownVisibleContext.Provider value={mediaContext?.visible ?? true}>
         <MarkdownExecutorIdContext.Provider value={mediaContext?.executorId ?? ''}>
-          <MarkdownWritingContext.Provider value={streaming}>
-            <SvgPreviewContext.Provider value={svgPreview}>
-              <MarkdownSlideRenderContext.Provider value={renderCarouselSlide}>
-                {blocks.map((block, index) => (
-                  <Fragment key={block.start}>
-                    {index > 0 ? '\n' : null}
-                    <MarkdownBlockView text={block.text} desktop={desktop} components={components} />
-                  </Fragment>
-                ))}
-              </MarkdownSlideRenderContext.Provider>
-            </SvgPreviewContext.Provider>
-          </MarkdownWritingContext.Provider>
+          <MarkdownPrivilegedLinksContext.Provider value={allowPrivilegedLinks}>
+            <MarkdownWritingContext.Provider value={streaming}>
+              <SvgPreviewContext.Provider value={svgPreview}>
+                <MarkdownSlideRenderContext.Provider value={renderCarouselSlide}>
+                  {blocks.map((block, index) => (
+                    <Fragment key={block.start}>
+                      {index > 0 ? '\n' : null}
+                      <MarkdownBlockView
+                        text={block.text}
+                        desktop={desktop}
+                        allowPrivilegedLinks={allowPrivilegedLinks}
+                        components={components}
+                      />
+                    </Fragment>
+                  ))}
+                </MarkdownSlideRenderContext.Provider>
+              </SvgPreviewContext.Provider>
+            </MarkdownWritingContext.Provider>
+          </MarkdownPrivilegedLinksContext.Provider>
         </MarkdownExecutorIdContext.Provider>
       </MarkdownVisibleContext.Provider>
     </div>

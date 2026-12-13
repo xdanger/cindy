@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type MutableRefObject } from 'react';
+import { useCallback, useMemo, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { api } from '../api';
@@ -6,6 +6,7 @@ import type { NaraSerializedAttachment } from '../attachments';
 import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import type { SharedPermissionMode } from '../permissionMode';
 import type { ThreadNotificationTracker } from '../pwa';
+import type { ReadReceiptGate } from '../readReceipt';
 import type { SlashCommandRange } from '../slashCommands';
 import {
   createSharedThreadInputActions,
@@ -45,6 +46,8 @@ export interface UseActiveThreadCommandsParams {
   actions: ReturnType<typeof useThreadActions>;
   notificationTrackerRef: MutableRefObject<ThreadNotificationTracker>;
   unsentRetryTracker: ReturnType<typeof createUnsentRetryTracker>;
+  readReceiptGateRef?: MutableRefObject<ReadReceiptGate>;
+  setReadReceiptTick?: Dispatch<SetStateAction<number>>;
 }
 
 export function useActiveThreadCommands({
@@ -57,6 +60,8 @@ export function useActiveThreadCommands({
   actions,
   notificationTrackerRef,
   unsentRetryTracker,
+  readReceiptGateRef,
+  setReadReceiptTick,
 }: UseActiveThreadCommandsParams) {
   const {
     getSessionModelPatchRev,
@@ -385,14 +390,23 @@ export function useActiveThreadCommands({
       void unarchiveAfterSend.afterSendAccepted(threadAtSend, archiveRevisionAtSend, sameSession);
       const liveEventArrivedDuringSend = store.liveRevision !== revBeforeSend;
       store.liveRevision += 1;
+      const sameTarget = store.getTargetThreadId() === targetId;
       const accepted = res.inputProjection
         ? store.applyInputProjection(targetId, res.inputProjection)
-        : store.getTargetThreadId() === targetId;
+        : sameTarget;
+      const effectiveProjection = sameTarget
+        ? (store.getSnapshot().inputProjection ?? res.inputProjection ?? null)
+        : (res.inputProjection ?? null);
+      const rejectedOrPaused = Boolean(
+        effectiveProjection &&
+          (isQueueEffectivelyPaused(effectiveProjection) || effectiveProjection.error),
+      );
+      if (sameTarget && !rejectedOrPaused) {
+        if (readReceiptGateRef?.current.releaseManualUnreadHold(targetId, { oweIfAttention: true })) {
+          setReadReceiptTick?.((n) => n + 1);
+        }
+      }
       if (accepted) {
-        const rejectedOrPaused = Boolean(
-          res.inputProjection &&
-            (isQueueEffectivelyPaused(res.inputProjection) || res.inputProjection.error),
-        );
         if (rejectedOrPaused) {
           clearAwaitingTurnStart();
         } else {
@@ -411,6 +425,8 @@ export function useActiveThreadCommands({
       loadMessagesForThread,
       notificationTrackerRef,
       pinArchivedThreadIfViewing,
+      readReceiptGateRef,
+      setReadReceiptTick,
       shared.authScopeKeyRef,
       shared.authSessionGenRef,
       store,

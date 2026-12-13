@@ -923,6 +923,50 @@
   margin-left: 18px;
 }
 
+.nara-thread-column:has(> [data-automation-summary] + [data-work-row]) {
+  container-type: inline-size;
+  flex-flow: row wrap;
+  row-gap: 18px;
+  column-gap: 0;
+}
+
+:where(.nara-thread-column:has(> [data-automation-summary] + [data-work-row])) > *,
+:where(.nara-thread-column:has(> [data-automation-summary] + [data-work-row])) > .nara-pending-send-row > * {
+  flex: 0 0 100%;
+  min-width: 0;
+}
+
+@container (min-width: 520px) {
+  .nara-thread-column > [data-automation-summary]:has(
+    + [data-work-row]:not([data-work-expanded='true'])
+  ) {
+    flex: 0 1 auto;
+    max-width: 42%;
+    align-self: flex-start;
+    padding-right: 12px;
+  }
+
+  .nara-thread-column > [data-automation-summary]:has(
+    + [data-work-row]:not([data-work-expanded='true'])
+  ) > .nara-msg-automation-head {
+    min-height: 26px;
+  }
+
+  .nara-thread-column > [data-automation-summary] + [data-work-row]:not([data-work-expanded='true']) {
+    flex: 1 1 56%;
+    min-width: 0;
+  }
+
+  .nara-thread-column > [data-automation-summary] + [data-work-row]:not([data-work-expanded='true']) > .nara-fold-section,
+  .nara-thread-column > [data-automation-summary] + [data-work-row]:not([data-work-expanded='true']) > .nara-fold-running-tools,
+  .nara-thread-column > [data-automation-summary] + [data-work-row]:not([data-work-expanded='true']) > .nara-tool-media,
+  .nara-thread-column > [data-automation-summary] + [data-work-row]:not([data-work-expanded='true']) > .nara-activity-group > .nara-activity-running-preview,
+  .nara-thread-column > [data-automation-summary] + [data-work-row]:not([data-work-expanded='true']) > .nara-activity-group > .nara-activity-body {
+    width: 100cqw;
+    margin-left: calc(100% - 100cqw);
+  }
+}
+
 .nara-msg-auto-resume-label {
   font-variant-numeric: tabular-nums;
 }
@@ -1226,6 +1270,13 @@
   color: var(--nara-fg-secondary);
   font-size: 0.875rem;
   line-height: 1.55;
+}
+
+.nara-msg-agent-followup-summary {
+  margin: 0;
+  color: var(--nara-fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .nara-msg-agent-more {

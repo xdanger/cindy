@@ -1,5 +1,6 @@
 import { prefersReducedMotion as reducedMotion } from '../frameClock';
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -17,6 +18,7 @@ import {
 import { createPortal } from 'react-dom';
 import { ChevronRight, FilePen } from 'lucide-react';
 import { useI18n, type MessageKey } from '../i18n';
+import { ActivityGroup } from './ActivityGroup';
 import { useDismissableLayer } from './useDismissableLayer';
 import {
   formatActivityDuration,
@@ -531,19 +533,16 @@ export function TurnFold({
   visible,
   scope = '',
   renderChild,
+  renderRunningChild,
   renderMedia,
 }: {
   row: WorkFoldRow;
   expanded: boolean;
   onToggle: (key: string) => void;
   visible: boolean;
-  /** The task and the computer it runs on: what the strip remembers of its steps stays with it. */
   scope?: string;
-  /**
-   * `liveTail`: the child is the part of a running fold the run is on now. `reveal`: the strip
-   * asked for this group of steps; a new `nonce` opens it and scrolls to it, then calls `done`.
-   */
   renderChild: (child: WorkFoldChild, liveTail: boolean, reveal?: WorkReveal) => ReactNode;
+  renderRunningChild?: (child: WorkFoldChild) => ReactNode;
   renderMedia: (media: readonly TranscriptToolMedia[], cacheScope: string) => ReactNode;
 }) {
   const { t, locale } = useI18n();
@@ -628,11 +627,24 @@ export function TurnFold({
         })
       : t('thread.work.workedPlain');
   const foldedCount = children.length - row.openTail;
+  const foldedRunningChildren =
+    !expanded && row.hasRunningTools
+      ? children
+          .slice(0, foldedCount)
+          .filter(
+            (child) =>
+              child.item.kind === 'activity' &&
+              (child.item.hasRunningTools ||
+                child.item.steps.some((step) => step.running === true && step.category !== 'thinking')),
+          )
+      : [];
 
   return (
     <div
       className="nara-activity-group nara-fold"
       data-transcript-key={row.key}
+      data-work-row=""
+      data-work-expanded={expanded ? 'true' : undefined}
       data-fold-running={running ? 'true' : 'false'}
       data-fold-expanded={expanded ? 'true' : undefined}
       data-fold-settled={justSettled ? 'true' : undefined}
@@ -668,6 +680,27 @@ export function TurnFold({
           onToggle={toggle}
         />
       </div>
+
+      {!expanded && foldedRunningChildren.length > 0 && (
+        <div className="nara-fold-running-tools" data-running-tools-preview="true">
+          {foldedRunningChildren.map((child) => (
+            <Fragment key={`running-${child.item.key}`}>
+              {renderRunningChild ? (
+                renderRunningChild(child)
+              ) : child.item.kind === 'activity' ? (
+                <ActivityGroup
+                  steps={child.item.steps}
+                  running={false}
+                  hasRunningTools={child.item.hasRunningTools}
+                  deferredWork={child.item.deferredWork}
+                  visible={visible}
+                  runningToolsOnly
+                />
+              ) : null}
+            </Fragment>
+          ))}
+        </div>
+      )}
 
       {totals.legible && (
         <FoldSection open={expanded} tail={false}>

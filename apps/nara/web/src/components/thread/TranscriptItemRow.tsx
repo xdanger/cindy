@@ -109,6 +109,7 @@ export interface TranscriptItemRowProps {
   hasPendingInteraction?: boolean;
   inFold?: boolean;
   headless?: boolean;
+  runningToolsOnly?: boolean;
   reveal?: WorkReveal;
   streaming?: boolean;
   showActionBar?: boolean;
@@ -160,6 +161,7 @@ function areTranscriptItemRowPropsEqual(
         prev.hasPendingInteraction !== next.hasPendingInteraction)) ||
     prev.inFold !== next.inFold ||
     prev.headless !== next.headless ||
+    prev.runningToolsOnly !== next.runningToolsOnly ||
     prev.reveal?.nonce !== next.reveal?.nonce ||
     prev.streaming !== next.streaming ||
     prev.showActionBar !== next.showActionBar ||
@@ -326,6 +328,7 @@ function areTranscriptItemRowPropsEqual(
     if (a.text !== b.text || a.clientId !== b.clientId || a.createdAtMs !== b.createdAtMs) {
       return false;
     }
+    if (a.followUpEvent !== b.followUpEvent) return false;
     if (!sameMessageSender(a.sender, b.sender)) return false;
     if (!sameHookSource(a.hookSource, b.hookSource)) return false;
     if (!sameGhostDirective(a.ghostDirective, b.ghostDirective)) return false;
@@ -360,11 +363,14 @@ function areTranscriptItemRowPropsEqual(
   if (a.kind === 'activity' && b.kind === 'activity') {
     if (
       a.running !== b.running ||
+      a.hasRunningTools !== b.hasRunningTools ||
       a.startedAtMs !== b.startedAtMs ||
       a.durationMs !== b.durationMs ||
       a.deferredWork?.key !== b.deferredWork?.key ||
       a.deferredWork?.summary.revision !== b.deferredWork?.summary.revision ||
       a.deferredWork?.summary.toolCount !== b.deferredWork?.summary.toolCount ||
+      a.deferredWork?.summary.hasRunningTools !== b.deferredWork?.summary.hasRunningTools ||
+      a.deferredWork?.summary.preview?.revision !== b.deferredWork?.summary.preview?.revision ||
       pluginNamesSignature(a.deferredWork?.pluginNames) !==
         pluginNamesSignature(b.deferredWork?.pluginNames) ||
       a.steps.length !== b.steps.length
@@ -461,6 +467,7 @@ function ScheduledAutomationRow({
       data-transcript-key={itemKey}
       data-message-client-id={clientId}
       data-message-origin="scheduler"
+      data-automation-summary={!expanded && !hasExtras ? '' : undefined}
     >
       <div className="nara-msg-automation-head">
         {canExpand ? (
@@ -660,6 +667,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
   hasPendingInteraction = false,
   inFold = false,
   headless = false,
+  runningToolsOnly = false,
   reveal,
   streaming = false,
   showActionBar = false,
@@ -704,6 +712,9 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
     }
     return [...ids];
   }, [item]);
+  const [activityWorkExpanded, setActivityWorkExpanded] = useState(
+    () => item.kind === 'activity' && item.running,
+  );
   const ghostCardRecords = useGhostCardDisplayRecords(activityGhostCardIds);
   const onReplyResized = useContext(MarkdownResizedContext);
   const onReplyResizedRef = useRef(onReplyResized);
@@ -794,6 +805,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
           clientId={clientId}
           sender={sender}
           text={item.text}
+          followUpEvent={item.followUpEvent}
           mediaContext={{
             executorId: senderHome?.executorId ?? executorId,
             executorOnline: senderHome ? senderHome.executorOnline : executorOnline,
@@ -911,22 +923,46 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
       sessionId,
       remoteHostId,
     };
+    if (runningToolsOnly) {
+      if (visibleSteps.length === 0 && !item.deferredWork) return null;
+      return (
+        <ActivityGroup
+          steps={visibleSteps}
+          running={false}
+          hasRunningTools={item.hasRunningTools}
+          runningToolsOnly
+          visible={visible}
+          deferredWork={item.deferredWork}
+          onLoadWorkDetails={onLoadWorkDetails}
+          detailsInvalidationRev={workDetailsInvalidationRev}
+          fileLinks={fileLinks}
+        />
+      );
+    }
     return (
       <div
         ref={activityGhostCardIds.length > 0 ? activityWrapRef : undefined}
         className={activityGhostCardIds.length > 0 ? 'nara-activity-ghost-wrap' : undefined}
         data-transcript-key={item.key}
+        data-work-row={!inFold && (visibleSteps.length > 0 || Boolean(item.deferredWork)) ? '' : undefined}
+        data-work-expanded={
+          !inFold && (visibleSteps.length > 0 || Boolean(item.deferredWork)) && activityWorkExpanded
+            ? 'true'
+            : undefined
+        }
       >
         {(visibleSteps.length > 0 || item.deferredWork) && (
           <ActivityGroup
             steps={visibleSteps}
             running={item.running}
+            hasRunningTools={item.hasRunningTools}
             startedAtMs={item.startedAtMs}
             durationMs={item.durationMs}
             visible={visible}
             deferredWork={item.deferredWork}
             onLoadWorkDetails={onLoadWorkDetails}
             detailsInvalidationRev={workDetailsInvalidationRev}
+            onWorkExpandedChange={!inFold ? setActivityWorkExpanded : undefined}
             renderHydratedMedia={(hydratedMedia, cacheScope) => (
               <ToolMediaStrip
                 media={hydratedMedia}

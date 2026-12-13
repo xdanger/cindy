@@ -231,6 +231,36 @@
   font-variant-numeric: tabular-nums;
 }
 
+.nara-msg-action-meta.is-settlement-pending {
+  gap: 5px;
+}
+
+.nara-video-settlement-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+  animation: nara-video-settlement-breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes nara-video-settlement-breathe {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-video-settlement-dot {
+    animation: none;
+    opacity: 0.7;
+  }
+}
+
 .nara-msg-more-menu {
   min-width: 196px;
 }

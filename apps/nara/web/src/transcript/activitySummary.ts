@@ -511,7 +511,8 @@ export function buildActivityHeaderLabel(
   deferredSummary?: Pick<HistoryWorkSummary, 'toolCount' | 'messageCount'> | null,
 ): string {
   if (!running) {
-    if (steps.length === 0 && deferredSummary) {
+    const onlyWorkLineSteps = steps.length > 0 && steps.every((step) => step.id.includes(':line:'));
+    if ((steps.length === 0 || onlyWorkLineSteps) && deferredSummary) {
       if (deferredSummary.toolCount > 0) {
         return capitalizeFirstLocalized(
           formatPluralClause(

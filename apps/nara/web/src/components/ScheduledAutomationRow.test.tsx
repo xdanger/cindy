@@ -174,6 +174,7 @@ describe('Scheduled automation trigger row', () => {
     expect(row).not.toBeNull();
     expect(row?.getAttribute('data-message-origin')).toBe('scheduler');
     expect(row?.getAttribute('data-message-client-id')).toBe('c-sched-1');
+    expect(row?.hasAttribute('data-automation-summary')).toBe(true);
     expect(container.querySelector('.nara-msg-user-row')).toBeNull();
     expect(container.querySelector('.nara-msg-user-bubble')).toBeNull();
 
@@ -201,6 +202,15 @@ describe('Scheduled automation trigger row', () => {
     expect(unnamedToggle?.getAttribute('aria-expanded')).toBe('false');
     expect(unnamedToggle?.textContent).toBe('Automation');
     expect(container.querySelector('.nara-msg-automation-open')).toBeNull();
+
+    renderItem(named, { showActionBar: true, onOpenAutomationById: () => {} });
+    const summaryRow = container.querySelector('.nara-msg-automation');
+    expect(summaryRow?.hasAttribute('data-automation-summary')).toBe(true);
+    const summaryToggle = container.querySelector<HTMLButtonElement>('.nara-msg-automation-toggle')!;
+    act(() => summaryToggle.click());
+    expect(summaryRow?.hasAttribute('data-automation-summary')).toBe(false);
+    act(() => summaryToggle.click());
+    expect(summaryRow?.hasAttribute('data-automation-summary')).toBe(true);
   });
 
   it('re-renders when an unnamed scheduler origin appears with all other props identical', () => {
@@ -234,6 +244,7 @@ describe('Scheduled automation trigger row', () => {
     };
     renderItem(item, { showActionBar: true, canFork: true, canDelete: true, onOpenAutomationById });
 
+    expect(container.querySelector('.nara-msg-automation')?.hasAttribute('data-automation-summary')).toBe(false);
     const attachmentsBefore = container.querySelector('.nara-msg-attachments');
     const rail = container.querySelector<HTMLDivElement>('.nara-msg-automation-rail')!;
     expect(attachmentsBefore).not.toBeNull();

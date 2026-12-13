@@ -45,6 +45,7 @@ import {
   clearThreadCachedInteractionMeta,
   resolveMonotonicErrorAttentionDeadline,
   scheduleErrorAttentionExpiryTimer,
+  setConfirmedManualUnread,
 } from './state';
 import type {
   ActiveSessionMeta,
@@ -190,17 +191,25 @@ export function indexActiveSessions(rawActive: unknown): Map<string, ActiveSessi
       !worktreeProvisioningFailed &&
       !interactionPending &&
       (phase === '' || phase === 'running');
+    const unreadAttention = isClearableUnreadActivity(
+      running ? 'running' : phase,
+      row.activityAttention === true && !worktreeProvisioningFailed,
+      Boolean(row.hasPendingInteraction) ||
+        Boolean(row.waitingForApproval) ||
+        hasExplicitPendingCount,
+    );
+    const rawCompletionToken =
+      typeof row.activityCompletionToken === 'string' && row.activityCompletionToken.trim()
+        ? row.activityCompletionToken.trim()
+        : undefined;
+    const activityCompletionToken =
+      unreadAttention && phase !== 'error' ? rawCompletionToken : undefined;
     activeBySession.set(sid, {
       running,
       runningRecencyEligible,
       needsYou: pendingCount > 0 || needsInteraction,
-      unreadAttention: isClearableUnreadActivity(
-        running ? 'running' : phase,
-        row.activityAttention === true && !worktreeProvisioningFailed,
-        Boolean(row.hasPendingInteraction) ||
-          Boolean(row.waitingForApproval) ||
-          hasExplicitPendingCount,
-      ),
+      unreadAttention,
+      ...(activityCompletionToken ? { activityCompletionToken } : {}),
       pendingCount,
       pendingCountKind,
       worktreeProvisioningFailed,
@@ -318,6 +327,7 @@ function buildUnifiedThread(
   worktreeProvisioningFailed: boolean;
   errorAttentionDeadline: SessionErrorAttentionDeadline | null;
   turnTimes: Pick<SessionInterruptionState, 'activeTurnStartedAt' | 'lastTurnEndedAt'>;
+  confirmedManualUnreadAction: { kind: 'set'; token: string } | { kind: 'delete' } | null;
 } {
   const {
     row,
@@ -343,6 +353,9 @@ function buildUnifiedThread(
     inFlight !== undefined && inFlight.runningSeq > params.activitySeqBeforeFetch;
   const hasNewerUnread =
     inFlight !== undefined && inFlight.unreadAttentionSeq > params.activitySeqBeforeFetch;
+  const hasNewerCompletionToken =
+    inFlight !== undefined &&
+    inFlight.activityCompletionTokenSeq > params.activitySeqBeforeFetch;
   const running = params.presenceInvalidated
     ? params.executorOnline && hasNewerRunning
       ? Boolean(inFlight.running)
@@ -368,6 +381,11 @@ function buildUnifiedThread(
     rawUnreadAttention === true
       ? undefined
       : rawUnreadAttention;
+  const rawCompletionToken = hasNewerCompletionToken
+    ? (inFlight.activityCompletionToken ?? undefined)
+    : activeMeta?.activityCompletionToken && liveCount === 0
+      ? activeMeta.activityCompletionToken
+      : undefined;
   const source = asTrimmedStringOrNull(row.source);
   const pluginSession = parsePluginSessionSource(row.pluginSession);
   const prevTurnTimes = ctx.threadTurnTimes.get(key);
@@ -545,6 +563,53 @@ function buildUnifiedThread(
     : undefined;
 
   const modelGroupRouteName = asTrimmedStringOrNull(row.modelGroupRouteName);
+  let effectiveCompletionToken =
+    effectiveUnreadAttention === true ? rawCompletionToken : undefined;
+  let confirmedManualUnreadAction: { kind: 'set'; token: string } | { kind: 'delete' } | null =
+    null;
+  if (effectiveStatus !== 'active') {
+    confirmedManualUnreadAction = { kind: 'delete' };
+  } else if (activeMeta !== undefined) {
+    if (!hasNewerUnread && !hasNewerCompletionToken && !hasNewerRunning) {
+      if (
+        liveCount === 0 &&
+        effectiveUnreadAttention === true &&
+        effectiveCompletionToken?.startsWith('manual:')
+      ) {
+        confirmedManualUnreadAction = { kind: 'set', token: effectiveCompletionToken };
+      } else {
+        confirmedManualUnreadAction = { kind: 'delete' };
+      }
+    }
+  } else if (
+    !hasNewerRunning &&
+    !hasNewerUnread &&
+    !hasNewerCompletionToken &&
+    liveCount === 0 &&
+    !running &&
+    !effectiveNeedsYou
+  ) {
+    const preservedManualToken = ctx.confirmedManualUnreadByThread.get(key);
+    if (preservedManualToken !== undefined) {
+      confirmedManualUnreadAction = { kind: 'set', token: preservedManualToken };
+      effectiveUnreadAttention = true;
+      effectiveCompletionToken = preservedManualToken || undefined;
+      effectiveNeedsYou = true;
+      effectivePendingCount = Math.max(effectivePendingCount, 1);
+      effectivePendingCountKind = 'attention';
+    }
+  }
+  const rowCountRecord = isRecord(row._count) ? row._count : null;
+  const rawMessageCount =
+    typeof rowCountRecord?.messages === 'number' &&
+    Number.isFinite(rowCountRecord.messages) &&
+    rowCountRecord.messages >= 0
+      ? rowCountRecord.messages
+      : typeof row.messageCount === 'number' &&
+          Number.isFinite(row.messageCount) &&
+          row.messageCount >= 0
+        ? row.messageCount
+        : undefined;
 
   const thread: UnifiedThread = {
     id: key,
@@ -600,6 +665,8 @@ function buildUnifiedThread(
     running,
     needsYou: effectiveNeedsYou,
     ...(effectiveUnreadAttention !== undefined ? { unreadAttention: effectiveUnreadAttention } : {}),
+    ...(effectiveCompletionToken ? { activityCompletionToken: effectiveCompletionToken } : {}),
+    ...(rawMessageCount !== undefined ? { messageCount: rawMessageCount } : {}),
     waitingOn: resolveWaitingOn(
       {
         ...row,
@@ -621,6 +688,7 @@ function buildUnifiedThread(
     worktreeProvisioningFailed,
     errorAttentionDeadline,
     turnTimes,
+    confirmedManualUnreadAction,
   };
 }
 
@@ -664,9 +732,11 @@ function pruneRunnerCachedThreads(
         ctx.threadWriteSeq.set(key, params.myRunnerSyncSeq);
       }
     } else if (cached.status === params.status && (canPruneOrdinaryRows || cached.pinned)) {
+      const paginatedOut = !cached.pinned && params.rawSessionCount >= params.effectiveLimit;
       ctx.cache.delete(key);
       clearThreadCachedInteractionMeta(ctx, key, {
-        preserveErrorReplay: !cached.pinned && params.rawSessionCount >= params.effectiveLimit,
+        preserveErrorReplay: paginatedOut,
+        preserveManualUnread: paginatedOut && params.status === 'active',
       });
       ctx.threadWriteSeq.set(key, params.myRunnerSyncSeq);
     }
@@ -696,7 +766,10 @@ function pruneRunnerCachedThreads(
         if ((ctx.threadWriteSeq.get(evict.id) ?? 0) > params.myRunnerSyncSeq) continue;
         if (preserveRow(evict.id)) continue;
         ctx.cache.delete(evict.id);
-        clearThreadCachedInteractionMeta(ctx, evict.id, { preserveErrorReplay: true });
+        clearThreadCachedInteractionMeta(ctx, evict.id, {
+          preserveErrorReplay: true,
+          preserveManualUnread: params.status === 'active',
+        });
       }
     }
   }
@@ -761,6 +834,7 @@ export function reconcileRunnerThreads(
       worktreeProvisioningFailed,
       errorAttentionDeadline,
       turnTimes,
+      confirmedManualUnreadAction,
     } = buildUnifiedThread(ctx, {
       runner: params.runner,
       status: params.status,
@@ -779,6 +853,11 @@ export function reconcileRunnerThreads(
     if (existingWriteSeq <= params.myRunnerSyncSeq) {
       ctx.cache.set(item.key, thread);
       ctx.threadWriteSeq.set(item.key, params.myRunnerSyncSeq);
+      if (confirmedManualUnreadAction?.kind === 'set') {
+        setConfirmedManualUnread(ctx, item.key, confirmedManualUnreadAction.token);
+      } else if (confirmedManualUnreadAction?.kind === 'delete') {
+        ctx.confirmedManualUnreadByThread.delete(item.key);
+      }
       if (pendingCountKind !== null) {
         ctx.pendingCountKind.set(item.key, pendingCountKind);
       } else {

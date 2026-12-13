@@ -748,4 +748,39 @@ describe('Code blocks in Markdown', () => {
     expect(code.lastChild?.nodeType).toBe(Node.TEXT_NODE);
     expect(code.lastChild?.textContent).toBe('\nconst v2000 = 2000;\nconst v2001 = 2001;\nconst v2002 = 2002;');
   });
+
+  it('suppresses privileged links, handoff blocks, internal routes, and local file actions when allowPrivilegedLinks is false', () => {
+    const restricted = parseHtml(
+      renderToStaticMarkup(
+        <I18nProvider>
+          <MarkdownProse
+            allowPrivilegedLinks={false}
+            mediaContext={{ executorId: 'exec-1', executorOnline: true }}
+            text={[
+              '[Settings](cindy://settings?tab=providers)',
+              '[SpacedSettings](< cindy://settings-link/providers?device=dev-1>)',
+              '[SpacedXdt](< xdt-maker://settings?tab=providers>)',
+              '[Route](/settings/shortcuts)',
+              '[Local](/etc/hosts)',
+              '![Shot](/tmp/shot.png)',
+              'Session `cindy:session:sess-1`',
+              '[Docs](https://example.com/docs)',
+              '',
+              '```cindy-handoff',
+              '{"sessionId":"sess-1","title":"Other"}',
+              '```',
+            ].join('\n\n')}
+          />
+        </I18nProvider>,
+      ),
+    );
+    const links = Array.from(restricted.querySelectorAll('a'));
+    expect(links.map((a) => a.getAttribute('href'))).toEqual(['https://example.com/docs']);
+    expect(restricted.textContent).toContain('SpacedSettings');
+    expect(restricted.textContent).toContain('SpacedXdt');
+    expect(restricted.querySelector('button.nara-md-file-link')).toBeNull();
+    expect(restricted.querySelector('.nara-session-handoff')).toBeNull();
+    expect(restricted.querySelector('img')).toBeNull();
+    expect(restricted.querySelector('.nara-code-block .nara-code-lang')?.textContent).toBe('cindy-handoff');
+  });
 });

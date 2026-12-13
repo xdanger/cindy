@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useRef, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, useRef, type MutableRefObject, type ReactNode } from 'react';
 import { ChevronRight, Pencil, WifiOff } from 'lucide-react';
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import type { ComposerSendMode, ShortcutBindings } from '../shortcuts';
@@ -12,6 +12,7 @@ import {
 } from '../orca';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
 import type { WebPluginAuthIdentity } from '../net/pluginOauthClient';
+import type { ReadReceiptGate } from '../readReceipt';
 import { THREAD_CHAT_TAB_ID } from '../threadTabs';
 import type { StatusTab, ThreadUrlAnchorContext } from '../router';
 import type { RunnerDevice, UnifiedThread } from '../types';
@@ -149,6 +150,8 @@ export function OrcaWorkerPane({
   onArchiveWorker,
   onOpenDeviceStatus,
   onToast,
+  readReceiptGateRef,
+  onStaleReceipt,
 }: {
   accountScope: string;
   authIdentity?: WebPluginAuthIdentity | null;
@@ -182,6 +185,8 @@ export function OrcaWorkerPane({
   onArchiveWorker: (leadThreadId: string, worker: OrcaTeamWorker) => Promise<void>;
   onOpenDeviceStatus?: (tab: StatusTab) => void;
   onToast?: (message: string, kind?: 'info' | 'error') => void;
+  readReceiptGateRef?: MutableRefObject<ReadReceiptGate>;
+  onStaleReceipt?: (executorId: string) => void;
 }) {
   const { t } = useI18n();
   const [confirmArchiveWorker, setConfirmArchiveWorker] = useState<OrcaTeamWorker | null>(null);
@@ -209,6 +214,8 @@ export function OrcaWorkerPane({
     enabled: Boolean(workerThread),
     controllerOnline,
     covered: workerChatCovered,
+    readReceiptGateRef,
+    onStaleReceipt,
     onToast,
   });
 
@@ -290,6 +297,7 @@ export function OrcaWorkerPane({
           modelSwitchIntent={workerSession.modelSwitchIntent}
           inTurn={workerSession.inTurn}
           modelRetry={workerSession.modelRetry}
+          backgroundToolWait={workerSession.backgroundToolWait}
           telemetrySource={workerSession.telemetrySource}
           sessionUsage={workerSession.sessionUsage}
           awaitingTurnStart={workerSession.awaitingTurnStart}

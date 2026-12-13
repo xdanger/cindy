@@ -3,10 +3,13 @@ import {
   answeredAsyncQuestionRequestId,
   classifyAskUserCard,
   codexImportUserContentForDisplay,
+  formatAsyncQuestionReplyDisplay,
   normalizeAskQuestionResponder,
   normalizeAskQuestions,
   normalizeAskSkippedKeys,
+  parseAsyncQuestionReplyWireText,
   placeAnsweredAsyncQuestionsAtReplies,
+  type AskQuestion,
   type AsyncQuestionPlacementRole,
 } from '@cindy/maker-shared/interaction';
 import { parseMcpAppHistory } from '@cindy/maker-shared/mcp-apps';
@@ -66,6 +69,7 @@ import type {
 interface UserOriginFields {
   automationOrigin?: MessageAutomationOriginInfo;
   sender?: MessageSender;
+  followUpEvent?: true;
   fallbackRoute?: FallbackDispatchRoute;
   hookSource?: TranscriptHookSource;
   ghostDirective?: TranscriptGhostDirective;
@@ -248,6 +252,9 @@ function flattenUserMessage(
   }
   const automationOrigin = extractMessageAutomationOrigin(msg.agentMeta);
   const sender = readMessageSender(parsed, msg.agentMeta);
+  const metaOrigin = asRecord(asRecord(msg.agentMeta)?.origin);
+  const followUpEvent =
+    metaOrigin?.kind === 'orca' && metaOrigin.followUpEvent === true ? true : undefined;
   const fallbackRoute = readFallbackDispatchRoute(msg.agentMeta);
   const rawTextForHook =
     typeof parsed === 'string'
@@ -265,6 +272,7 @@ function flattenUserMessage(
   const originField: UserOriginFields = {
     ...(automationOrigin ? { automationOrigin } : {}),
     ...(sender ? { sender } : {}),
+    ...(followUpEvent ? { followUpEvent: true } : {}),
     ...(fallbackRoute ? { fallbackRoute } : {}),
     ...(hookSource ? { hookSource } : {}),
   };
@@ -318,11 +326,24 @@ function flattenThinkingMessage(key: string, parsed: unknown, clientId?: string)
   ];
 }
 
+function isSnapshotOnlyToolUse(
+  toolName: string,
+  obj: Record<string, unknown> | null,
+  agentMeta?: unknown,
+): boolean {
+  return (
+    toolName === 'update_plan' ||
+    readString(obj?.runtimeActivity) === 'snapshot' ||
+    readString(asRecord(agentMeta)?.runtimeActivity) === 'snapshot'
+  );
+}
+
 function flattenToolUseMessage(
   key: string,
   parsed: unknown,
   msgToolUseId: string | undefined,
   clientId?: string,
+  agentMeta?: unknown,
 ): FlatEvent[] {
   const obj = asRecord(parsed);
   const toolUseId = msgToolUseId ?? readString(obj?.toolUseId) ?? readString(obj?.id) ?? undefined;
@@ -334,6 +355,7 @@ function flattenToolUseMessage(
   const acpKind = readString(obj?.acpKind) ?? undefined;
   const mcpToolName = readString(obj?.mcpToolName) ?? undefined;
   const input = obj ? (obj.input ?? obj.arguments ?? obj.args ?? null) : null;
+  const snapshotOnly = isSnapshotOnlyToolUse(toolName, obj, agentMeta);
   return [
     {
       kind: 'tool_use',
@@ -345,6 +367,7 @@ function flattenToolUseMessage(
       rawToolName: toolName,
       rawInput: input,
       ...(mcpToolName ? { mcpToolName } : {}),
+      ...(snapshotOnly ? { snapshotOnly: true as const } : {}),
     },
   ];
 }
@@ -382,6 +405,30 @@ function shouldSuppressPendingInteraction(
   );
 }
 
+function stripEmptyAttachmentAnswerKeys(
+  answers: Record<string, string> | undefined,
+  questions: readonly AskQuestion[],
+  legacyQuestion: string | undefined,
+  skippedKeys: readonly string[] | undefined,
+): Record<string, string> | undefined {
+  if (!answers || skippedKeys !== undefined) return answers;
+  const lastQuestion =
+    questions.length > 0
+      ? questions[questions.length - 1]
+      : legacyQuestion?.trim()
+        ? { question: legacyQuestion.trim() }
+        : undefined;
+  if (!lastQuestion) return answers;
+  let stripped: Record<string, string> | undefined;
+  for (const candidateKey of [lastQuestion.id, lastQuestion.question]) {
+    if (!candidateKey || !Object.prototype.hasOwnProperty.call(answers, candidateKey)) continue;
+    if (answers[candidateKey]?.trim()) continue;
+    if (!stripped) stripped = { ...answers };
+    delete stripped[candidateKey];
+  }
+  return stripped ?? answers;
+}
+
 function flattenAskUserMessage(
   key: string,
   parsed: unknown,
@@ -401,26 +448,37 @@ function flattenAskUserMessage(
   const withdrawalReason = rawStatus === 'cancelled' ? (readString(obj.withdrawalReason) ?? undefined) : undefined;
   const legacyQuestion = readString(obj.question) ?? undefined;
   const legacyReply = readString(obj.reply);
-  const effectiveStatus = rawStatus === 'answered' ? 'answered' : 'expired';
+  const images = rawStatus === 'answered' ? parseTranscriptUserImages(obj.images) : [];
+  const hasLegacyReply = typeof legacyReply === 'string' && legacyReply.trim().length > 0;
+  const hasAnswerOrSkip = Boolean(
+    (answers && Object.keys(answers).length > 0) ||
+      (skippedKeys && skippedKeys.length > 0) ||
+      images.length > 0 ||
+      hasLegacyReply,
+  );
+  const effectiveStatus = rawStatus === 'answered' && hasAnswerOrSkip ? 'answered' : 'expired';
+  const classificationAnswers =
+    effectiveStatus === 'answered' && images.length > 0
+      ? stripEmptyAttachmentAnswerKeys(answers, questions, legacyQuestion, skippedKeys)
+      : answers;
   const classification = classifyAskUserCard({
     status: effectiveStatus,
     questions,
     legacyQuestion,
     legacyReply,
-    answers,
+    answers: classificationAnswers,
     skippedKeys,
     withdrawalReason,
     answeredBy,
   });
   if (classification.items.length === 0) return [];
-  const images =
-    rawStatus === 'answered' && classification.unansweredCount === 0 ? parseTranscriptUserImages(obj.images) : [];
+  const retainedImages = effectiveStatus === 'answered' ? images : [];
   return [
     {
       kind: 'ask_user',
       key,
       ...(requestId ? { requestId } : {}),
-      ...(images.length > 0 ? { images } : {}),
+      ...(retainedImages.length > 0 ? { images: retainedImages } : {}),
       classification,
     },
   ];
@@ -479,7 +537,11 @@ function flattenErrorMessage(key: string, parsed: unknown): FlatEvent[] {
   ];
 }
 
-function flattenAssistantArray(key: string, items: readonly unknown[]): FlatEvent[] {
+function flattenAssistantArray(
+  key: string,
+  items: readonly unknown[],
+  agentMeta?: unknown,
+): FlatEvent[] {
   const events: FlatEvent[] = [];
   const unrecognizedItems: Array<{ key: string; item: unknown }> = [];
   items.forEach((item, bIdx) => {
@@ -510,6 +572,7 @@ function flattenAssistantArray(key: string, items: readonly unknown[]): FlatEven
       const toolName = readString(obj.name) ?? readString(obj.toolName) ?? 'Tool';
       const acpKind = readString(obj.acpKind) ?? undefined;
       const mcpToolName = readString(obj.mcpToolName) ?? undefined;
+      const snapshotOnly = isSnapshotOnlyToolUse(toolName, obj, agentMeta);
       events.push({
         kind: 'tool_use',
         key: bKey,
@@ -517,6 +580,7 @@ function flattenAssistantArray(key: string, items: readonly unknown[]): FlatEven
         rawToolName: toolName,
         rawInput: obj.input ?? null,
         ...(mcpToolName ? { mcpToolName } : {}),
+        ...(snapshotOnly ? { snapshotOnly: true as const } : {}),
       });
     } else if (obj.type === 'tool_result') {
       const toolUseId = readString(obj.tool_use_id) ?? readString(obj.toolUseId) ?? undefined;
@@ -554,12 +618,14 @@ function flattenAssistantObject(
   key: string,
   obj: Record<string, unknown>,
   msgToolUseId: string | undefined,
+  agentMeta?: unknown,
 ): FlatEvent[] {
   if (obj.toolName || (obj.name && obj.input !== undefined)) {
     const toolUseId = msgToolUseId ?? readString(obj.toolUseId) ?? readString(obj.id) ?? undefined;
     const toolName = readString(obj.toolName) ?? readString(obj.name) ?? 'Tool';
     const acpKind = readString(obj.acpKind) ?? undefined;
     const mcpToolName = readString(obj.mcpToolName) ?? undefined;
+    const snapshotOnly = isSnapshotOnlyToolUse(toolName, obj, agentMeta);
     return [
       {
         kind: 'tool_use',
@@ -568,6 +634,7 @@ function flattenAssistantObject(
         rawToolName: toolName,
         rawInput: obj.input ?? null,
         ...(mcpToolName ? { mcpToolName } : {}),
+        ...(snapshotOnly ? { snapshotOnly: true as const } : {}),
       },
     ];
   }
@@ -642,7 +709,7 @@ function flattenMessageUncached(
     case 'thinking':
       return flattenThinkingMessage(key, parsed, msg.clientId);
     case 'tool_use':
-      return flattenToolUseMessage(key, parsed, msgToolUseId, msg.clientId);
+      return flattenToolUseMessage(key, parsed, msgToolUseId, msg.clientId, msg.agentMeta);
     case 'tool_result':
       return flattenToolResultMessage(key, parsed, msgToolUseId, msg.content);
     case 'ask_user':
@@ -667,10 +734,10 @@ function flattenMessageUncached(
     return parsed.trim() ? [{ kind: 'assistant', key, text: parsed }] : [];
   }
   if (Array.isArray(parsed)) {
-    return flattenAssistantArray(key, parsed);
+    return flattenAssistantArray(key, parsed, msg.agentMeta);
   }
   const obj = asRecord(parsed);
-  return obj ? flattenAssistantObject(key, obj, msgToolUseId) : [];
+  return obj ? flattenAssistantObject(key, obj, msgToolUseId, msg.agentMeta) : [];
 }
 
 export function flattenMessage(
@@ -713,12 +780,90 @@ export function flattenMessage(
   return cloneFlatEvents(events);
 }
 
+function isAskUserCardFullyShown(
+  card: Extract<FlatEvent, { kind: 'ask_user' }>,
+  content: Record<string, unknown>,
+): boolean {
+  if (card.classification.unansweredCount === 0) return true;
+  const rawAnswers = readStringRecord(content.answers);
+  const rawAnswerCount = rawAnswers
+    ? Object.values(rawAnswers).filter((value) => value.trim().length > 0).length
+    : 0;
+  const legacyReply = readString(content.reply);
+  const totalRawTextAnswers = rawAnswerCount + (legacyReply ? 1 : 0);
+  if (totalRawTextAnswers > card.classification.answeredCount) return false;
+  const last = card.classification.items[card.classification.items.length - 1];
+  return Boolean(
+    card.images?.length &&
+      card.classification.unansweredCount === 1 &&
+      last?.status === 'unanswered',
+  );
+}
+
+function expectedAttachmentReplyDisplays(content: Record<string, unknown>): string[] {
+  const rawQuestions = normalizeAskQuestions(content.questions);
+  const legacyQuestion = readString(content.question);
+  const questions: AskQuestion[] =
+    rawQuestions.length > 0
+      ? rawQuestions
+      : legacyQuestion
+        ? [{ question: legacyQuestion }]
+        : [];
+  if (questions.length === 0) return [];
+  const answers = readStringRecord(content.answers) ?? {};
+  const displays = new Set<string>();
+  const primary = formatAsyncQuestionReplyDisplay(questions, answers, {
+    hasAttachments: true,
+  }).trim();
+  if (primary) displays.add(primary);
+  const last = questions[questions.length - 1];
+  if (last && primary) {
+    const quotedLast = last.question
+      .split('\n')
+      .map((line) => `> ${line}`)
+      .join('\n');
+    if (!primary.includes(quotedLast)) {
+      displays.add(`${primary}\n\n${quotedLast}`.trim());
+    }
+  }
+  return [...displays];
+}
+
+function isAttachmentReplyCoveredByCard(
+  replyMsg: RawMessage,
+  expectedDisplays: readonly string[],
+  hasTextAnswers: boolean,
+): boolean {
+  const rawText = flattenMessage(replyMsg, 0)
+    .filter((ev): ev is Extract<FlatEvent, { kind: 'user' }> => ev.kind === 'user')
+    .map((ev) => ev.text.trim())
+    .filter(Boolean)
+    .join('\n\n')
+    .trim();
+  if (!rawText) return true;
+  if (expectedDisplays.includes(rawText)) return true;
+  const parsedWire = parseAsyncQuestionReplyWireText(rawText);
+  if (!parsedWire) return false;
+  if (!hasTextAnswers && parsedWire.isNativeFormat) {
+    return !parsedWire.hasAuthoredAnswer;
+  }
+  return expectedDisplays.includes(parsedWire.displayText.trim());
+}
+
 export function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[]): {
   ordered: readonly RawMessage[];
   pairedReplies: ReadonlySet<RawMessage>;
   replyClientIdByRequestId: ReadonlyMap<string, string>;
+  unpairedReplyImageKeysByRequestId: ReadonlyMap<string, ReadonlySet<string>>;
 } {
-  const fullyShownRequestIds = new Set<string>();
+  const fullyShownByRequestId = new Map<
+    string,
+    {
+      usesAttachmentCompletion: boolean;
+      hasTextAnswers: boolean;
+      expectedDisplays: readonly string[];
+    }
+  >();
   const replies: Array<{ msg: RawMessage; requestId: string }> = [];
   const roles = new Map<RawMessage, AsyncQuestionPlacementRole>();
   for (const msg of messages) {
@@ -729,8 +874,16 @@ export function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[])
       if (content?.status === 'answered' && requestId) {
         role = { kind: 'answered-ask', requestId };
         const card = flattenMessage(msg, 0).find((ev) => ev.kind === 'ask_user');
-        if (card?.kind === 'ask_user' && card.classification.unansweredCount === 0) {
-          fullyShownRequestIds.add(requestId);
+        if (card?.kind === 'ask_user' && isAskUserCardFullyShown(card, content)) {
+          const usesAttachmentCompletion = card.classification.unansweredCount > 0;
+          const hasTextAnswers = card.classification.answeredCount > 0;
+          fullyShownByRequestId.set(requestId, {
+            usesAttachmentCompletion,
+            hasTextAnswers,
+            expectedDisplays: usesAttachmentCompletion
+              ? expectedAttachmentReplyDisplays(content)
+              : [],
+          });
         }
       }
     } else if (msg.role === 'user') {
@@ -744,8 +897,29 @@ export function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[])
   }
   const pairedReplies = new Set<RawMessage>();
   const replyClientIdByRequestId = new Map<string, string>();
+  const unpairedReplyImageKeysByRequestId = new Map<string, Set<string>>();
   for (const { msg, requestId } of replies) {
-    if (!fullyShownRequestIds.has(requestId)) continue;
+    const shown = fullyShownByRequestId.get(requestId);
+    const paired = Boolean(
+      shown &&
+        (!shown.usesAttachmentCompletion ||
+          isAttachmentReplyCoveredByCard(msg, shown.expectedDisplays, shown.hasTextAnswers)),
+    );
+    if (!paired) {
+      for (const ev of flattenMessage(msg, 0)) {
+        if (ev.kind !== 'user' || !ev.images?.length) continue;
+        let keys = unpairedReplyImageKeysByRequestId.get(requestId);
+        if (!keys) {
+          keys = new Set<string>();
+          unpairedReplyImageKeysByRequestId.set(requestId, keys);
+        }
+        for (const img of ev.images) {
+          if (img.url) keys.add(img.url);
+          if (img.sha256) keys.add(`sha256:${img.sha256}`);
+        }
+      }
+      continue;
+    }
     pairedReplies.add(msg);
     if (typeof msg.clientId === 'string' && !replyClientIdByRequestId.has(requestId)) {
       replyClientIdByRequestId.set(requestId, msg.clientId);
@@ -756,7 +930,7 @@ export function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[])
     (msg) => roles.get(msg) ?? null,
     (ask, reply) => (reply?.createdAt !== undefined ? { ...ask, createdAt: reply.createdAt } : ask),
   );
-  return { ordered, pairedReplies, replyClientIdByRequestId };
+  return { ordered, pairedReplies, replyClientIdByRequestId, unpairedReplyImageKeysByRequestId };
 }
 
 export function collectPluginNames(
