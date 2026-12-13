@@ -2090,6 +2090,11 @@ export function App() {
                                 ? snap.modelRetry.progress
                                 : null
                             }
+                            backgroundToolWait={
+                              snap.backgroundToolWait?.threadId === activeThread.id
+                                ? snap.backgroundToolWait.status
+                                : null
+                            }
                             awaitingTurnStart={snap.awaitingTurnStart}
                             loadingMessages={snap.loadingMessages}
                             hasMoreOlder={snap.hasMoreOlder && !visibleHistory.reachedBoundary}

@@ -2,7 +2,10 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { withToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { formatAsyncQuestionSupplement } from '@cindy/maker-shared/interaction';
+import {
+  formatAsyncQuestionReplyDisplay,
+  formatAsyncQuestionSupplement,
+} from '@cindy/maker-shared/interaction';
 import { ActivityGroup } from './components/ActivityGroup';
 import { I18nProvider, loadLocaleCatalog } from './i18n';
 import {
@@ -2073,6 +2076,64 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
           answers: { Release: 'Tomorrow at 9' },
         },
       };
+      const items = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Plan the release' },
+        headerKeyed,
+        { id: 'proposal', role: 'assistant', content: 'Here is the proposal.' },
+        {
+          id: 'reply-header',
+          clientId: 'question-reply:answered:async-question:h:0:d1',
+          role: 'user',
+          content: 'Ship it?\nTomorrow at 9',
+        },
+      ]);
+      expect(items.map((item) => item.key)).toEqual([
+        'u1',
+        'proposal',
+        'reply-header',
+        'ask-header',
+      ]);
+      expect(items[2]).toMatchObject({ kind: 'user', text: 'Ship it?\nTomorrow at 9' });
+      expect(items[3]).not.toHaveProperty('answerClientId');
+
+      const image = { url: 'xdt-file:///Users/demo/shot.png', mimeType: 'image/png', originalName: 'shot.png' };
+      const headerWithImage = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Plan the release' },
+        {
+          id: 'ask-header-img',
+          role: 'ask_user',
+          content: {
+            requestId: 'async-question:himg:0',
+            questions: [{ id: 'q1', header: 'Release', question: 'Ship it?' }],
+            status: 'answered',
+            answers: { Release: 'Tomorrow at 9' },
+            images: [image],
+          },
+        },
+        { id: 'proposal', role: 'assistant', content: 'Here is the proposal.' },
+        {
+          id: 'reply-header-img',
+          clientId: 'question-reply:answered:async-question:himg:0:d1',
+          role: 'user',
+          content: { text: 'Ship it?\nTomorrow at 9', images: [image] },
+        },
+      ]);
+      expect(headerWithImage.map((item) => item.key)).toEqual([
+        'u1',
+        'proposal',
+        'reply-header-img',
+        'ask-header-img',
+      ]);
+      expect(headerWithImage[2]).toMatchObject({
+        kind: 'user',
+        text: 'Ship it?\nTomorrow at 9',
+        images: [{ url: image.url, name: 'shot.png', mimeType: 'image/png' }],
+      });
+      expect(headerWithImage[3]).not.toHaveProperty('answerClientId');
+      expect(headerWithImage[3]).not.toHaveProperty('images');
+    });
+
+    it('restores image-only answered ask_user cards from history and pairs them with their replies', () => {
       const image = { url: 'xdt-file:///Users/demo/shot.png', mimeType: 'image/png', originalName: 'shot.png' };
       const imageOnly = {
         id: 'ask-image',
@@ -2085,17 +2146,10 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
           images: [image],
         },
       };
-      const items = buildTranscriptItems([
+      const asyncItems = buildTranscriptItems([
         { id: 'u1', role: 'user', content: 'Plan the release' },
-        headerKeyed,
         imageOnly,
         { id: 'proposal', role: 'assistant', content: 'Here is the proposal.' },
-        {
-          id: 'reply-header',
-          clientId: 'question-reply:answered:async-question:h:0:d1',
-          role: 'user',
-          content: 'Ship it?\nTomorrow at 9',
-        },
         {
           id: 'reply-image',
           clientId: 'question-reply:answered:async-question:i:0:d2',
@@ -2103,18 +2157,55 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
           content: { text: '', images: [image] },
         },
       ]);
-      expect(items.map((item) => item.key)).toEqual([
-        'u1',
-        'proposal',
-        'reply-header',
-        'ask-header',
-        'reply-image',
-        'ask-image',
+      expect(asyncItems.map((item) => item.key)).toEqual(['u1', 'proposal', 'ask-image']);
+      expect(asyncItems[2]).toMatchObject({
+        kind: 'ask_user',
+        answerClientId: 'question-reply:answered:async-question:i:0:d2',
+        images: [{ url: image.url, name: 'shot.png', mimeType: 'image/png' }],
+      });
+
+      const quotedReplyText = formatAsyncQuestionReplyDisplay(
+        [{ id: 'q1', question: 'Show me?' }],
+        {},
+        { hasAttachments: true },
+      );
+      expect(quotedReplyText).toBe('> Show me?');
+      const formattedAsyncItems = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Plan the release' },
+        imageOnly,
+        { id: 'proposal', role: 'assistant', content: 'Here is the proposal.' },
+        {
+          id: 'reply-image-quoted',
+          clientId: 'question-reply:answered:async-question:i:0:d3',
+          role: 'user',
+          content: { text: quotedReplyText, images: [image] },
+        },
       ]);
-      expect(items[2]).toMatchObject({ kind: 'user', text: 'Ship it?\nTomorrow at 9' });
-      expect(items[3]).not.toHaveProperty('answerClientId');
-      expect(items[4]).toMatchObject({ kind: 'user', images: [{ url: image.url }] });
-      expect(items[5]).not.toHaveProperty('images');
+      expect(formattedAsyncItems.map((item) => item.key)).toEqual(['u1', 'proposal', 'ask-image']);
+      expect(formattedAsyncItems[2]).toMatchObject({
+        kind: 'ask_user',
+        answerClientId: 'question-reply:answered:async-question:i:0:d3',
+        images: [{ url: image.url, name: 'shot.png', mimeType: 'image/png' }],
+      });
+
+      const syncItems = buildTranscriptItems([
+        {
+          id: 'ask-sync-image',
+          role: 'ask_user',
+          content: {
+            requestId: 'req-sync-img',
+            questions: [{ id: 'q1', question: 'Attach screenshot' }],
+            status: 'answered',
+            answers: {},
+            images: [image],
+          },
+        },
+      ]);
+      expect(syncItems).toHaveLength(1);
+      expect(syncItems[0]).toMatchObject({
+        kind: 'ask_user',
+        images: [{ url: image.url, name: 'shot.png', mimeType: 'image/png' }],
+      });
     });
 
     it('carries the answer images onto the moved card', () => {
@@ -2768,6 +2859,518 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
         text: 'Generated',
         isError: false,
       });
+    });
+
+    it('preserves turn usage when only gateway videoSettlements are present and drops malformed entries', () => {
+      const items = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Generate clip' },
+        {
+          id: 'a1',
+          clientId: 'a1',
+          role: 'assistant',
+          content: 'Started video generation.',
+          agentMeta: {
+            turnUsageDetails: {
+              videoSettlements: [{ model: 'veo-3', currency: 'USD', state: 'pending' }],
+            },
+          },
+        },
+        {
+          id: 'u2',
+          role: 'user',
+          content: 'Generate another video',
+        },
+        {
+          id: 'a2',
+          clientId: 'a2',
+          role: 'assistant',
+          content: 'Ignored invalid payload.',
+          agentMeta: {
+            turnUsageDetails: {
+              videoSettlements: [{ model: 'veo-3', currency: 'EUR', state: 'pending' }],
+            },
+          },
+        },
+      ]);
+      expect(items[1]?.kind).toBe('assistant');
+      if (items[1]?.kind === 'assistant') {
+        expect(items[1].usage?.rawDetails?.videoSettlements).toEqual([
+          { model: 'veo-3', currency: 'USD', state: 'pending' },
+        ]);
+      }
+      expect(items[3]?.kind).toBe('assistant');
+      if (items[3]?.kind === 'assistant') {
+        expect(items[3].usage).toBeUndefined();
+      }
+    });
+
+    it('keeps unsettled persisted tools running across trailing assistant prose while inTurn and settles them on result or turn end', () => {
+      const base: RawMessage[] = [
+        { id: 'u1', role: 'user', content: 'Run long check', createdAt: 1_000 },
+        {
+          id: 't1',
+          toolUseId: 'call-bg-1',
+          role: 'tool_use',
+          content: { toolName: 'Bash', input: { command: 'pnpm test:e2e' } },
+          createdAt: 2_000,
+        },
+        {
+          id: 'a1',
+          role: 'assistant',
+          content: 'Still waiting for the background run to finish.',
+          createdAt: 4_000,
+        },
+      ];
+      const activeItems = buildTranscriptItems(base, null, true);
+      expect(activeItems[1]?.kind).toBe('activity');
+      if (activeItems[1]?.kind === 'activity') {
+        expect(activeItems[1].running).toBe(false);
+        expect(activeItems[1].hasRunningTools).toBe(true);
+        expect(activeItems[1].steps[0]?.running).toBe(true);
+      }
+
+      const settledByResult = buildTranscriptItems(
+        [
+          ...base,
+          { id: 'r1', toolUseId: 'call-bg-1', role: 'tool_result', content: 'passed', createdAt: 8_000 },
+        ],
+        null,
+        true,
+      );
+      expect(settledByResult[1]?.kind).toBe('activity');
+      if (settledByResult[1]?.kind === 'activity') {
+        expect(settledByResult[1].hasRunningTools).toBeUndefined();
+        expect(settledByResult[1].steps[0]?.running).toBe(false);
+      }
+
+      const settledByTurnEnd = buildTranscriptItems(base, null, false);
+      expect(settledByTurnEnd[1]?.kind).toBe('activity');
+      if (settledByTurnEnd[1]?.kind === 'activity') {
+        expect(settledByTurnEnd[1].hasRunningTools).toBeUndefined();
+        expect(settledByTurnEnd[1].steps[0]?.running).toBeFalsy();
+      }
+
+      const settledByCompletedFlag = buildTranscriptItems(
+        [
+          base[0]!,
+          base[1]!,
+          { ...base[2]!, agentMeta: { turnCompleted: true } },
+        ],
+        null,
+        true,
+      );
+      expect(settledByCompletedFlag[1]?.kind).toBe('activity');
+      if (settledByCompletedFlag[1]?.kind === 'activity') {
+        expect(settledByCompletedFlag[1].hasRunningTools).toBeUndefined();
+        expect(settledByCompletedFlag[1].steps[0]?.running).toBeFalsy();
+      }
+
+      const settledByNextTurn = buildTranscriptItems(
+        [...base, { id: 'u2', role: 'user', content: 'Next task', createdAt: 10_000 }],
+        null,
+        true,
+      );
+      expect(settledByNextTurn[1]?.kind).toBe('activity');
+      if (settledByNextTurn[1]?.kind === 'activity') {
+        expect(settledByNextTurn[1].hasRunningTools).toBeUndefined();
+        expect(settledByNextTurn[1].steps[0]?.running).toBe(false);
+      }
+    });
+
+    it('projects folded history_work with hasRunningTools and keeps total toolCount in the collapsed header', () => {
+      const foldedWork: RawMessage = {
+        id: 'w1',
+        role: 'nara_history_work',
+        createdAt: 2_000,
+        content: {
+          kind: 'history_work',
+          key: 'work-bg-1',
+          summary: {
+            key: 'work-bg-1',
+            firstMessageId: 'm1',
+            lastMessageId: 'm6',
+            startedAtMs: 2_000,
+            endedAtMs: 5_000,
+            isStreaming: false,
+            hasRunningTools: true,
+            messageCount: 6,
+            toolCount: 4,
+            revision: 'rev-1:running:m6',
+            lines: [
+              {
+                kind: 'tool',
+                key: 'm6',
+                toolName: 'Bash',
+                status: 'running',
+                descriptor: { kind: 'command', command: 'pnpm build' },
+              },
+            ],
+          },
+        },
+      };
+      const items = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Build app', createdAt: 1_000 },
+          foldedWork,
+          { id: 'a1', role: 'assistant', content: 'Running build now.', createdAt: 6_000 },
+        ],
+        null,
+        true,
+      );
+      expect(items[1]?.kind).toBe('activity');
+      if (items[1]?.kind === 'activity') {
+        expect(items[1].running).toBe(false);
+        expect(items[1].hasRunningTools).toBe(true);
+        expect(items[1].steps).toHaveLength(1);
+        expect(items[1].steps[0]?.running).toBe(true);
+        expect(
+          buildActivityHeaderLabel(items[1].steps, false, 'en', items[1].deferredWork?.summary),
+        ).toBe('Used 4 tools');
+      }
+
+      const settled = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Build app', createdAt: 1_000 },
+          foldedWork,
+          { id: 'a1', role: 'assistant', content: 'Done.', createdAt: 6_000 },
+        ],
+        null,
+        false,
+      );
+      expect(settled[1]?.kind).toBe('activity');
+      if (settled[1]?.kind === 'activity') {
+        expect(settled[1].hasRunningTools).toBeUndefined();
+        expect(settled[1].steps).toEqual([]);
+      }
+    });
+
+    it('carries an earlier valid video settlement onto a final reply without usage metadata and resets across user turns', () => {
+      const settled = {
+        model: 'veo-3.1',
+        currency: 'USD' as const,
+        state: 'complete' as const,
+        chargedAmount: '0.42',
+      };
+      const items = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Render video', createdAt: 1_000 },
+        {
+          id: 'a1',
+          role: 'assistant',
+          content: 'Video ready.',
+          createdAt: 2_000,
+          agentMeta: {
+            turnUsageDetails: { videoSettlements: [settled] },
+          },
+        },
+        {
+          id: 'a2',
+          role: 'assistant',
+          content: 'Shared the final summary.',
+          createdAt: 3_000,
+          agentMeta: {
+            turnCompleted: true,
+            turnUsageDetails: { videoSettlements: [{ model: 'bad', currency: 'EUR', state: 'pending' }] },
+          },
+        },
+        { id: 'u2', role: 'user', content: 'Next question', createdAt: 4_000 },
+        { id: 'a3', role: 'assistant', content: 'Plain answer.', createdAt: 5_000 },
+      ]);
+      const finalReply = items.find((item) => item.kind === 'assistant' && item.key === 'a2');
+      const nextTurnReply = items.find((item) => item.kind === 'assistant' && item.key === 'a3');
+      expect(finalReply?.kind).toBe('assistant');
+      if (finalReply?.kind === 'assistant') {
+        expect(finalReply.usage?.rawDetails?.videoSettlements).toEqual([settled]);
+      }
+      expect(nextTurnReply?.kind).toBe('assistant');
+      if (nextTurnReply?.kind === 'assistant') {
+        expect(nextTurnReply.usage).toBeUndefined();
+      }
+    });
+
+    it('preserves unsettled running tools across non-terminal ask_user and plan_review cards while inTurn', () => {
+      const items = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Run checks and confirm', createdAt: 1_000 },
+          {
+            id: 't-bg',
+            toolUseId: 'bg-1',
+            role: 'tool_use',
+            content: { toolName: 'Bash', input: { command: 'pnpm build', run_in_background: true } },
+            createdAt: 2_000,
+          },
+          {
+            id: 'ask-mid',
+            role: 'ask_user',
+            content: {
+              requestId: 'req-mid',
+              questions: [{ id: 'q1', question: 'Keep deploying?' }],
+              status: 'answered',
+              answers: { 'Keep deploying?': 'Yes' },
+            },
+            createdAt: 3_000,
+          },
+          { id: 'a-mid', role: 'assistant', content: 'Continuing while build runs.', createdAt: 4_000 },
+        ],
+        null,
+        true,
+      );
+      expect(items[1]?.kind).toBe('activity');
+      if (items[1]?.kind === 'activity') {
+        expect(items[1].running).toBe(false);
+        expect(items[1].hasRunningTools).toBe(true);
+        expect(items[1].steps[0]?.running).toBe(true);
+      }
+    });
+
+    it('does not treat persisted update_plan or runtimeActivity snapshot tools as unresolved running background tools', () => {
+      const items = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Plan and answer', createdAt: 1_000 },
+          {
+            id: 't-plan',
+            toolUseId: 'plan:t1',
+            role: 'tool_use',
+            content: {
+              toolName: 'update_plan',
+              runtimeActivity: 'snapshot',
+              input: { plan: [{ step: 'Investigate', status: 'in_progress' }] },
+            },
+            createdAt: 2_000,
+          },
+          {
+            id: 't-snap',
+            toolUseId: 'snap:t1',
+            role: 'tool_use',
+            content: {
+              toolName: 'status_snapshot',
+              runtimeActivity: 'snapshot',
+              input: { phase: 'check' },
+            },
+            createdAt: 2_500,
+          },
+          { id: 'a1', role: 'assistant', content: 'Here is the plan.', createdAt: 3_000 },
+        ],
+        null,
+        true,
+      );
+      expect(items[1]?.kind).toBe('activity');
+      if (items[1]?.kind === 'activity') {
+        expect(items[1].running).toBe(false);
+        expect(items[1].hasRunningTools).toBeUndefined();
+        expect(items[1].steps.map((step) => Boolean(step.running))).toEqual([false, false]);
+      }
+
+      const trailingPlan = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Plan', createdAt: 1_000 },
+          {
+            id: 't-plan-tail',
+            toolUseId: 'plan:t2',
+            role: 'tool_use',
+            content: {
+              toolName: 'update_plan',
+              input: { plan: [{ step: 'Run tests', status: 'in_progress' }] },
+            },
+            createdAt: 2_000,
+          },
+        ],
+        null,
+        true,
+      );
+      expect(trailingPlan[1]?.kind).toBe('activity');
+      if (trailingPlan[1]?.kind === 'activity') {
+        expect(trailingPlan[1].steps[0]?.running).toBeFalsy();
+      }
+    });
+
+    it('classifies desktop empty-string image-only ask_user submissions as image-answered without marking skipped while preserving explicit skippedKeys', () => {
+      const desktopImageOnly = buildTranscriptItems([
+        {
+          id: 'ask-img-empty',
+          role: 'ask_user',
+          createdAt: 1_000,
+          content: {
+            requestId: 'req-img-empty',
+            status: 'answered',
+            questions: [{ id: 'q1', question: 'Share a screenshot' }],
+            answers: { q1: '' },
+            images: [{ url: 'https://example.com/shot.png', name: 'shot.png' }],
+          },
+        },
+        {
+          id: 'reply-img-empty',
+          clientId: 'question-reply:answered:req-img-empty:deadbeef',
+          role: 'user',
+          createdAt: 2_000,
+          content: {
+            text: '',
+            images: [{ url: 'https://example.com/shot.png', name: 'shot.png' }],
+          },
+        },
+      ]);
+      expect(desktopImageOnly).toHaveLength(1);
+      expect(desktopImageOnly[0]?.kind).toBe('ask_user');
+      if (desktopImageOnly[0]?.kind === 'ask_user') {
+        expect(desktopImageOnly[0].images).toHaveLength(1);
+        expect(desktopImageOnly[0].classification.skippedCount).toBe(0);
+        expect(desktopImageOnly[0].classification.unansweredCount).toBe(1);
+        expect(desktopImageOnly[0].classification.items[0]?.status).toBe('unanswered');
+      }
+
+      const explicitlySkipped = buildTranscriptItems([
+        {
+          id: 'ask-explicit-skip',
+          role: 'ask_user',
+          createdAt: 1_000,
+          content: {
+            requestId: 'req-explicit-skip',
+            status: 'answered',
+            questions: [{ id: 'q1', question: 'Share a screenshot' }],
+            answers: { q1: '' },
+            skippedKeys: ['q1'],
+            images: [{ url: 'https://example.com/shot.png', name: 'shot.png' }],
+          },
+        },
+      ]);
+      expect(explicitlySkipped[0]?.kind).toBe('ask_user');
+      if (explicitlySkipped[0]?.kind === 'ask_user') {
+        expect(explicitlySkipped[0].classification.skippedCount).toBe(1);
+        expect(explicitlySkipped[0].classification.items[0]?.status).toBe('skipped');
+      }
+    });
+
+    it('preserves unrepresented reply text on multi-question partial text + image cards while pairing covered replies', () => {
+      const shot = {
+        url: 'xdt-file:///Users/demo/screen.png',
+        name: 'screen.png',
+        mimeType: 'image/png',
+      };
+      const partialCard: RawMessage = {
+        id: 'ask-partial-img',
+        role: 'ask_user',
+        createdAt: 1_000,
+        content: {
+          requestId: 'async-question:partial:0',
+          status: 'answered',
+          questions: [
+            { id: 'q1', question: 'Mode?' },
+            { id: 'q2', question: 'Share screenshot?' },
+          ],
+          answers: { q1: 'Fast' },
+          images: [shot],
+        },
+      };
+
+      const withExplanation = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Help debug', createdAt: 500 },
+        partialCard,
+        { id: 'a1', role: 'assistant', content: 'Need details.', createdAt: 1_500 },
+        {
+          id: 'reply-partial-explained',
+          clientId: 'question-reply:answered:async-question:partial:0:e1',
+          role: 'user',
+          createdAt: 2_000,
+          content: {
+            text: '> Mode?\n\nFast\n\n> Share screenshot?\n\nLook at the red banner on top right.',
+            images: [shot],
+          },
+        },
+      ]);
+      expect(withExplanation.map((item) => item.key)).toEqual([
+        'u1',
+        'a1',
+        'reply-partial-explained',
+        'ask-partial-img',
+      ]);
+      expect(withExplanation[2]).toMatchObject({
+        kind: 'user',
+        text: '> Mode?\n\nFast\n\n> Share screenshot?\n\nLook at the red banner on top right.',
+        images: [{ url: shot.url, name: 'screen.png', mimeType: 'image/png' }],
+      });
+      expect(withExplanation[3]).toMatchObject({ kind: 'ask_user' });
+      expect(withExplanation[3]).not.toHaveProperty('answerClientId');
+      expect(withExplanation[3]).not.toHaveProperty('images');
+
+      const withCoveredReply = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Help debug', createdAt: 500 },
+        partialCard,
+        { id: 'a1', role: 'assistant', content: 'Need details.', createdAt: 1_500 },
+        {
+          id: 'reply-partial-covered',
+          clientId: 'question-reply:answered:async-question:partial:0:e2',
+          role: 'user',
+          createdAt: 2_000,
+          content: {
+            text: '> Mode?\n\nFast',
+            images: [shot],
+          },
+        },
+      ]);
+      expect(withCoveredReply.map((item) => item.key)).toEqual(['u1', 'a1', 'ask-partial-img']);
+      expect(withCoveredReply[2]).toMatchObject({
+        kind: 'ask_user',
+        answerClientId: 'question-reply:answered:async-question:partial:0:e2',
+        images: [{ url: shot.url, name: 'screen.png', mimeType: 'image/png' }],
+      });
+    });
+
+    it('preserves deferred history_work hasRunningTools alongside unreconciled live thinking steps', () => {
+      const foldedWorkNoLines: RawMessage = {
+        id: 'w-no-lines',
+        role: 'nara_history_work',
+        createdAt: 2_000,
+        content: {
+          kind: 'history_work',
+          key: 'work-bg-nolines',
+          summary: {
+            key: 'work-bg-nolines',
+            firstMessageId: 'm1',
+            lastMessageId: 'm3',
+            startedAtMs: 2_000,
+            endedAtMs: 4_000,
+            isStreaming: false,
+            hasRunningTools: true,
+            messageCount: 3,
+            toolCount: 2,
+            revision: 'm3:3:abc:running:2',
+            preview: {
+              key: 'running-preview-work-bg-nolines',
+              firstMessageId: 'm3',
+              lastMessageId: 'm3',
+              startedAtMs: 3_000,
+              endedAtMs: 4_000,
+              isStreaming: false,
+              hasRunningTools: true,
+              messageCount: 1,
+              toolCount: 1,
+              revision: 'm3:1:def:running:0',
+            },
+          },
+        },
+      };
+      const items = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Deploy', createdAt: 1_000 },
+          foldedWorkNoLines,
+        ],
+        {
+          thinking: '',
+          text: '',
+          tools: [],
+          timeline: [
+            { kind: 'thinking', key: 'live-th-1', text: 'Checking output...', atMs: 5_000 },
+            { kind: 'text', key: 'live-txt-1', text: 'Still deploying in background.', atMs: 5_500 },
+          ],
+        },
+        true,
+      );
+      expect(items[1]?.kind).toBe('activity');
+      if (items[1]?.kind === 'activity') {
+        expect(items[1].running).toBe(false);
+        expect(items[1].hasRunningTools).toBe(true);
+        expect(items[1].deferredWork?.key).toBe('work-bg-nolines');
+        expect(items[1].steps.some((step) => step.category === 'thinking')).toBe(true);
+      }
     });
   });
 });

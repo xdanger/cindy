@@ -23,7 +23,11 @@ vi.hoisted(() => {
 });
 
 import { I18nProvider } from '../i18n';
-import { MessageActionBar, buildUsageDisplay } from './MessageActionBar';
+import {
+  MessageActionBar,
+  buildUsageDisplay,
+  buildVideoSettlementDisplay,
+} from './MessageActionBar';
 import { ForkSessionConfirmModal } from './ThreadActionModals';
 
 describe('MessageActionBar and ForkSessionConfirmModal', () => {
@@ -168,5 +172,102 @@ describe('MessageActionBar and ForkSessionConfirmModal', () => {
       t as never,
     );
     expect(merged?.tooltip).not.toContain('tok/s');
+  });
+
+  it('renders gateway video settlement pending, charged, and multi-item tooltips cleanly', () => {
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <MessageActionBar
+            align="left"
+            copyText="Video ready"
+            usage={{
+              rawDetails: {
+                videoSettlements: [{ model: 'veo-3', currency: 'USD', state: 'pending' }],
+              },
+            }}
+            alwaysVisible
+            executorOnline
+          />
+        </I18nProvider>,
+      );
+    });
+    const pendingEl = container.querySelector('[data-video-settlement]');
+    expect(pendingEl?.getAttribute('data-video-settlement')).toBe('pending');
+    expect(pendingEl?.querySelector('.nara-video-settlement-dot')).not.toBeNull();
+    expect(pendingEl?.textContent).toBe('Video settlement pending');
+    expect(pendingEl?.getAttribute('title')).toBe('veo-3: Video settlement pending');
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <MessageActionBar
+            align="left"
+            copyText="Video ready"
+            usage={{
+              totalTokens: 1_200,
+              rawDetails: {
+                videoSettlements: [{ model: 'kling-2', currency: 'CNY', state: 'complete', chargedAmount: '0' }],
+              },
+            }}
+            alwaysVisible
+            executorOnline
+          />
+        </I18nProvider>,
+      );
+    });
+    const chargedEl = container.querySelector('[data-video-settlement]');
+    expect(chargedEl?.getAttribute('data-video-settlement')).toBe('complete');
+    expect(chargedEl?.querySelector('.nara-video-settlement-dot')).toBeNull();
+    expect(chargedEl?.textContent).toBe('Video charge ¥0');
+    expect(chargedEl?.getAttribute('title')).toBe('kling-2: Video charge ¥0');
+
+    const t = (key: string, params?: Record<string, string | number>) => {
+      if (key === 'messageActionBar.videoSettlementPending') return 'Video settlement pending';
+      if (key === 'messageActionBar.videoSettlementComplete') return 'Video settled';
+      if (key === 'messageActionBar.videoSettlementCharged') return `Video charge ${params?.cost}`;
+      return key;
+    };
+    const multiComplete = buildVideoSettlementDisplay(
+      {
+        rawDetails: {
+          videoSettlements: [
+            { model: 'veo-3', currency: 'USD', state: 'complete', chargedAmount: '1.25' },
+            { model: 'kling-2', currency: 'CNY', state: 'complete', chargedAmount: '8.5' },
+          ],
+        },
+      },
+      t as never,
+    );
+    expect(multiComplete).toEqual({
+      label: 'Video settled',
+      tooltip: 'veo-3: Video charge $1.25\nkling-2: Video charge ¥8.5',
+      isPending: false,
+    });
+
+    const multiPending = buildVideoSettlementDisplay(
+      {
+        rawDetails: {
+          videoSettlements: [
+            { model: 'veo-3', currency: 'USD', state: 'complete', chargedAmount: '1.25' },
+            { model: 'sora-2', currency: 'USD', state: 'pending' },
+          ],
+        },
+      },
+      t as never,
+    );
+    expect(multiPending?.label).toBe('Video settlement pending');
+    expect(multiPending?.tooltip).toBe('veo-3: Video charge $1.25\nsora-2: Video settlement pending');
+    expect(multiPending?.isPending).toBe(true);
+
+    const malformed = buildVideoSettlementDisplay(
+      {
+        rawDetails: {
+          videoSettlements: [{ model: 'veo-3', currency: 'USD', state: 'complete', chargedAmount: '-1' }],
+        },
+      },
+      t as never,
+    );
+    expect(malformed).toBeNull();
   });
 });

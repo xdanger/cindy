@@ -1417,4 +1417,90 @@ describe('NaraLocalCache (IndexedDB SWR cache)', () => {
     expect(restored?.data.threads[0]?.updatedAt).toBe(1_000);
     cache.dispose();
   });
+
+  it('strips transient hasRunningTools and isStreaming flags from history_work entries persisted to or read from IndexedDB', async () => {
+    const factory = createFakeIdbFactory();
+    const cache = new NaraLocalCache({ indexedDBFactory: factory, nowFn: () => 5_000 });
+    const historyWorkMessage = {
+      id: 'hw-1',
+      clientId: 'nara-history-work:hw-1',
+      role: 'nara_history_work',
+      createdAt: 1_000,
+      content: {
+        kind: 'history_work',
+        key: 'hw-1',
+        summary: {
+          key: 'hw-1',
+          firstMessageId: 't1-use',
+          lastMessageId: 't1-use',
+          startedAtMs: 1_000,
+          endedAtMs: 2_000,
+          isStreaming: true,
+          hasRunningTools: true,
+          messageCount: 1,
+          toolCount: 1,
+          revision: 'r1',
+          preview: {
+            isStreaming: true,
+            hasRunningTools: true,
+            lines: [
+              { kind: 'tool', key: 't1', toolName: 'Bash', status: 'running' },
+            ],
+          },
+        },
+      },
+    };
+
+    const payload: ThreadMessagesResponse = {
+      threadId: 'dev-1::s-bg',
+      executorId: 'dev-1',
+      sessionId: 's-bg',
+      session: { id: 's-bg' },
+      messages: [historyWorkMessage],
+      pendingInteractions: [],
+      inTurn: true,
+    };
+
+    await cache.putThreadMessages('cn:u1', 'dev-1::s-bg', payload);
+    const restored = await cache.getThreadMessages('cn:u1', 'dev-1::s-bg');
+    const restoredSummary = (restored?.data.messages as Array<{ content: { summary: Record<string, unknown> } }>)[0]!.content.summary;
+    expect(restoredSummary.isStreaming).toBe(false);
+    expect('hasRunningTools' in restoredSummary).toBe(false);
+    const restoredPreview = restoredSummary.preview as Record<string, unknown>;
+    expect(restoredPreview.isStreaming).toBe(false);
+    expect('hasRunningTools' in restoredPreview).toBe(false);
+
+    await cache.putOlderThreadHistoryPage('cn:u1', 'dev-1::s-bg', {
+      anchorId: 'hw-2',
+      messages: [historyWorkMessage],
+      reachedStart: true,
+      clearedAt: null,
+    });
+    const restoredOlder = await cache.getOlderThreadHistoryPage('cn:u1', 'dev-1::s-bg', 'hw-2', null);
+    const olderSummary = (restoredOlder?.messages[0]?.content as { summary: Record<string, unknown> }).summary;
+    expect(olderSummary.isStreaming).toBe(false);
+    expect('hasRunningTools' in olderSummary).toBe(false);
+
+    const db = await new Promise<IDBDatabase>((resolve) => {
+      const req = factory.open('nara_local_cache_v1', NARA_CACHE_DB_VERSION);
+      req.onsuccess = () => resolve(req.result);
+    });
+    const tx = db.transaction('threadMessages', 'readwrite');
+    tx.objectStore('threadMessages').put({
+      key: 'cn:u1::dev-1::s-legacy',
+      scope: 'cn:u1',
+      threadKey: 'dev-1::s-legacy',
+      data: payload,
+      savedAt: 4_000,
+      lastAccessedAt: 4_000,
+    });
+    await new Promise<void>((resolve) => {
+      tx.oncomplete = () => resolve();
+    });
+    const legacy = await cache.getThreadMessages('cn:u1', 'dev-1::s-legacy');
+    const legacySummary = (legacy?.data.messages as Array<{ content: { summary: Record<string, unknown> } }>)[0]!.content.summary;
+    expect(legacySummary.isStreaming).toBe(false);
+    expect('hasRunningTools' in legacySummary).toBe(false);
+    cache.dispose();
+  });
 });

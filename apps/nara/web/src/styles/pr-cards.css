@@ -767,6 +767,13 @@ a.nara-pr-detail-check:focus-visible {
   min-width: 0;
 }
 
+.nara-turn-pulse.is-waiting {
+  height: auto;
+  min-height: 16px;
+  color: var(--nara-fg-secondary);
+  min-width: 0;
+}
+
 .nara-turn-pulse-icon {
   flex: none;
   animation: nara-dot-breathe 1.6s ease-in-out infinite;

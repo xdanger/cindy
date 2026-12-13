@@ -15,6 +15,7 @@ import {
   parseMessageTimestamp,
   unwrapMessages,
 } from './messageOrder';
+import type { BackgroundToolWaitStatus } from './backgroundToolWait';
 import { normalizeModelSpeed } from './modelPickerPure';
 import type { ModelRetryProgress } from './modelRetry';
 import { resolveSessionPatchModelSwitchIntent } from './net/browserRuntime';
@@ -208,6 +209,7 @@ export interface UseWorkerThreadSessionResult {
   modelSwitchIntent: ThreadModelSwitchIntent | null;
   inTurn: boolean;
   modelRetry: ModelRetryProgress | null;
+  backgroundToolWait: BackgroundToolWaitStatus | null;
   telemetrySource: ThreadLiveTelemetrySource;
   sessionUsage: ThreadSessionUsageSnapshot | null;
   awaitingTurnStart: boolean;
@@ -742,6 +744,7 @@ export function useWorkerThreadSession({
           modelSwitchIntent: null,
           inTurn: false,
           modelRetry: null,
+          backgroundToolWait: null,
           liveGeneration: null,
           sessionUsage: null,
           loadingMessages: false,
@@ -769,6 +772,9 @@ export function useWorkerThreadSession({
         inputProjection: live?.inputProjection ?? null,
         inTurn: live?.inTurn ?? mem?.inTurn ?? Boolean(threadRef.current?.running),
         modelRetry: live?.modelRetry ? { threadId, progress: live.modelRetry } : null,
+        backgroundToolWait: live?.backgroundToolWait
+          ? { threadId, status: live.backgroundToolWait }
+          : null,
         liveGeneration: live?.generation ? { threadId, generation: live.generation } : null,
         sessionUsage: (() => {
           const u = live?.sessionUsage ?? extractSessionUsageFromRecord(mem?.session);
@@ -1541,6 +1547,10 @@ export function useWorkerThreadSession({
     modelSwitchIntent: snapshotMatchesThread ? snapshot.modelSwitchIntent : null,
     inTurn: snapshot.inTurn,
     modelRetry: snapshot.modelRetry?.progress ?? null,
+    backgroundToolWait:
+      snapshotMatchesThread && snapshot.backgroundToolWait?.threadId === threadId
+        ? snapshot.backgroundToolWait.status
+        : null,
     telemetrySource: store.telemetrySource,
     sessionUsage:
       snapshotMatchesThread && snapshot.sessionUsage?.threadId === threadId

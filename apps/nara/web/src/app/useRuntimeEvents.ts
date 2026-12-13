@@ -928,6 +928,9 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
                   modelRetry: recoveredSnap?.modelRetry
                     ? { threadId: curId, progress: recoveredSnap.modelRetry }
                     : null,
+                  backgroundToolWait: recoveredSnap?.backgroundToolWait
+                    ? { threadId: curId, status: recoveredSnap.backgroundToolWait }
+                    : null,
                   liveGeneration: recoveredSnap?.generation
                     ? { threadId: curId, generation: recoveredSnap.generation }
                     : null,

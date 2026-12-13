@@ -244,7 +244,6 @@
   height: 100%;
   background: var(--text-secondary);
 }
-/* Two readable chart columns need more room than a phone-sized answer. */
 @container (max-width:600px) {
   .rich-answer-row {
     flex-direction: column;
@@ -254,6 +253,10 @@
   }
   .rich-answer-aside {
     grid-template-columns: var(--rich-ratio, minmax(88px, 0.7fr) minmax(0, 1.8fr));
+  }
+  .rich-answer-layout[data-narrow-auto-height] {
+    height: auto !important;
+    min-height: var(--rich-narrow-min-height) !important;
   }
 }
 

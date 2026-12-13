@@ -25,6 +25,7 @@ export interface WorkFoldRow {
    */
   openTail: number;
   running: boolean;
+  hasRunningTools?: boolean;
   startedAtMs?: number;
   durationMs?: number;
   /**
@@ -55,6 +56,13 @@ function isFailedAttempt(item: TranscriptItem): boolean {
 
 function isThinkingOnly(item: ActivityItem): boolean {
   return item.steps.length > 0 && item.steps.every((step) => step.category === 'thinking');
+}
+
+function activityHasRunningTools(item: ActivityItem): boolean {
+  return Boolean(
+    item.hasRunningTools ||
+      item.steps.some((step) => step.running === true && step.category !== 'thinking'),
+  );
 }
 
 function childStartMs(item: AssistantItem | ActivityItem): number | undefined {
@@ -165,12 +173,19 @@ export function buildTranscriptRows(items: readonly TranscriptItem[], inTurn: bo
           if (ms !== undefined && ms >= startedAtMs) progressMs = Math.max(progressMs ?? 0, ms - startedAtMs);
         }
       }
+      const foldedCount = children.length - openTail;
+      const hasRunningTools =
+        active &&
+        children
+          .slice(0, foldedCount)
+          .some((child) => child.item.kind === 'activity' && activityHasRunningTools(child.item));
       const fold: WorkFoldRow = {
         kind: 'work',
         key: `work-${anchorKey ?? children[0]!.item.key}-${ordinal}`,
         children,
         openTail,
         running,
+        ...(hasRunningTools ? { hasRunningTools: true } : {}),
         ...(startedAtMs !== undefined ? { startedAtMs } : {}),
         ...(!running && startedAtMs !== undefined && endMs !== undefined && endMs >= startedAtMs
           ? { durationMs: endMs - startedAtMs }

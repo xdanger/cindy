@@ -288,4 +288,62 @@ describe('Messages another agent sent into a thread', () => {
     act(() => container.querySelector<HTMLButtonElement>('.nara-msg-agent-open')!.click());
     expect(onOpenSender).toHaveBeenCalledWith({ kind: 'task', sessionId: 's-9', deviceId: 'dev-2', messageClientId: 'u-7' });
   });
+
+  it('renders Orca follow-up event summary as plain text and suppresses privileged links in details', () => {
+    const onOpenSettingsLink = vi.fn(async () => {});
+    const onOpenFile = vi.fn();
+    const text = [
+      'CI check **failed** on [PR #42](https://evil.example) with $x^2$',
+      [
+        'External: [PR #42](https://github.com/example/repo/pull/42)',
+        'Settings: [Open settings](cindy://settings/providers)',
+        'Session: [Jump](cindy://session/s-other)',
+        'Internal: [Status](/status/devices)',
+        'Local file: [Secret](/etc/hosts)',
+        '```cindy-handoff\n{"sessionId":"s-other","title":"Secret"}\n```',
+      ].join('\n\n'),
+    ].join('\n\n');
+    const row = orcaRow('worker', text, {
+      senderLabel: 'ci-watcher',
+      senderSessionId: 's-w4',
+      autoBridge: true,
+      followUpEvent: true,
+    });
+    const item = userItem(row);
+    expect(item.followUpEvent).toBe(true);
+
+    act(() => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <TranscriptItemRow
+            item={item}
+            executorId="dev-1"
+            executorOnline
+            workingDir="/work"
+            visible
+            onPreviewImage={() => {}}
+            onOpenFile={onOpenFile}
+            onOpenSettingsLink={onOpenSettingsLink}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const summaryEl = container.querySelector('.nara-msg-agent-followup-summary');
+    expect(summaryEl).not.toBeNull();
+    expect(summaryEl?.childElementCount).toBe(0);
+    expect(summaryEl?.textContent).toBe('CI check **failed** on [PR #42](https://evil.example) with $x^2$');
+
+    const anchors = [...container.querySelectorAll('.nara-msg-agent-content a')].map((a) =>
+      a.getAttribute('href'),
+    );
+    expect(anchors).toEqual(['https://github.com/example/repo/pull/42']);
+    expect(container.querySelector('.nara-md-file-link')).toBeNull();
+    expect(container.querySelector('.nara-handoff-card')).toBeNull();
+    expect(container.textContent).toContain('Open settings');
+    expect(container.textContent).toContain('Jump');
+    expect(container.textContent).toContain('Secret');
+    expect(onOpenSettingsLink).not.toHaveBeenCalled();
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
 });
