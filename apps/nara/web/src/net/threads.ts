@@ -143,7 +143,7 @@ export class BrowserThreadAggregator {
   markExecutorOnline(
     deviceId: string,
     online: boolean,
-    opts?: { becameConnectable?: boolean },
+    opts?: { becameConnectable?: boolean; remoteControlDisabled?: boolean },
   ): void {
     markExecutorOnline(this.ctx, deviceId, online, opts);
   }
@@ -162,6 +162,10 @@ export class BrowserThreadAggregator {
 
   getCachedThread(threadId: string): UnifiedThread | undefined {
     return this.ctx.cache.get(threadId);
+  }
+
+  getThreadLivePatchSeq(threadId: string): number {
+    return this.ctx.liveSessionPatches.get(threadId)?.seq ?? 0;
   }
 
   getCachedSnapshot(status: ThreadStatus = 'active', executorId?: string | null): UnifiedThread[] {

@@ -101,6 +101,27 @@ export function flushPendingOfflineRevalidationsForDevice(runtime: BrowserRuntim
   }
 }
 
+function persistThreadSnapshots(
+  runtime: BrowserRuntimeContext,
+  startScope: string | null,
+  startGen: number,
+): void {
+  if (!startScope || runtime.activeScope !== startScope) return;
+  for (const status of ['active', 'archived'] as const) {
+    const snap = runtime.buildCachedThreadsSnapshot(status);
+    if (!snap) continue;
+    const fpKey = `${startScope}::${status}`;
+    const nextFp = computeThreadsSnapshotFingerprint(snap);
+    if (runtime.lastPersistedSnapshotFp.get(fpKey) !== nextFp) {
+      void runtime.localCache.putThreadsSnapshot(startScope, status, snap).then((ok) => {
+        if (ok && runtime.scopeGeneration === startGen && runtime.activeScope === startScope) {
+          runtime.lastPersistedSnapshotFp.set(fpKey, nextFp);
+        }
+      });
+    }
+  }
+}
+
 function evictUnavailableThread(
   runtime: BrowserRuntimeContext,
   threadId: string,
@@ -113,20 +134,8 @@ function evictUnavailableThread(
   runtime.aggregator.applyLocalThreadPatch(threadId, { status: 'deleted' });
   runtime.purgeDeletedThreadCache(threadId, startScope);
   if (!isLeader) return;
+  persistThreadSnapshots(runtime, startScope, startGen);
   if (startScope && runtime.activeScope === startScope) {
-    for (const status of ['active', 'archived'] as const) {
-      const snap = runtime.buildCachedThreadsSnapshot(status);
-      if (!snap) continue;
-      const fpKey = `${startScope}::${status}`;
-      const nextFp = computeThreadsSnapshotFingerprint(snap);
-      if (runtime.lastPersistedSnapshotFp.get(fpKey) !== nextFp) {
-        void runtime.localCache.putThreadsSnapshot(startScope, status, snap).then((ok) => {
-          if (ok && runtime.scopeGeneration === startGen && runtime.activeScope === startScope) {
-            runtime.lastPersistedSnapshotFp.set(fpKey, nextFp);
-          }
-        });
-      }
-    }
     const exported = runtime.aggregator.exportRunnerMeta(executorId);
     if (exported.buddies !== undefined) {
       const metaFpKey = `${startScope}::${executorId}::agg`;
@@ -145,6 +154,41 @@ function evictUnavailableThread(
     }
   }
   runtime.emit({ type: 'threads-changed', data: { reason: 'missing', threadId } });
+}
+
+export function evictUnavailableThreadFromLookup(
+  runtime: BrowserRuntimeContext,
+  threadId: string,
+  executorId: string,
+  startScope: string | null = runtime.activeScope,
+  startGen: number = runtime.scopeGeneration,
+): void {
+  if (runtime.scopeGeneration !== startGen || runtime.activeScope !== startScope) return;
+  evictUnavailableThread(
+    runtime,
+    threadId,
+    executorId,
+    startScope,
+    startGen,
+    !runtime.isFollowerProxy(),
+  );
+}
+
+export function reconcileActiveThreadFromLookup(
+  runtime: BrowserRuntimeContext,
+  threadId: string,
+  patch: { status: 'active'; archivedAt?: string | null; updatedAt?: number },
+  startScope: string | null = runtime.activeScope,
+  startGen: number = runtime.scopeGeneration,
+): void {
+  if (runtime.scopeGeneration !== startGen || runtime.activeScope !== startScope) return;
+  const cached = runtime.aggregator.getCachedThread(threadId);
+  if (!cached || cached.status !== 'archived') return;
+  runtime.aggregator.applyLocalThreadPatch(threadId, patch);
+  if (!runtime.isFollowerProxy()) {
+    persistThreadSnapshots(runtime, startScope, startGen);
+  }
+  runtime.emit({ type: 'threads-changed', data: { reason: 'reconcile-active', threadId } });
 }
 
 export async function getThreadMessages(runtime: BrowserRuntimeContext, threadId: string, limit = 80): Promise<ThreadMessagesResponse> {
@@ -246,7 +290,7 @@ export async function getThreadMessagesForCaller(runtime: BrowserRuntimeContext,
         runtime.controller
           .invoke<Record<string, unknown> | null>(executorId, 'local-db:sessions:get', [sessionId])
           .then((value) => {
-            const lookup = classifyThreadSessionLookup(value);
+            const lookup = classifyThreadSessionLookup(value, sessionId);
             if (lookup.status === 'found') return lookup.session;
             if (lookup.status === 'deleted') {
               sessionUnavailable = true;

@@ -20,7 +20,11 @@ import {
 } from '../net/buddies';
 import { resolveSessionPatchModelSwitchIntent } from '../net/browserRuntime';
 import { resolveWorkdirDisplayName, toProjectAliasMap } from '../net/projectNaming';
-import { isRunnerMetaInvalidation, readRemotePush } from '../net/remoteEvents';
+import {
+  isRunnerMetaInvalidation,
+  readRemotePush,
+  type DecodedRemotePush,
+} from '../net/remoteEvents';
 import {
   isExemptErrorAttentionThread,
   resolveNextRunningActivityAt,
@@ -75,6 +79,134 @@ import type {
 } from '../types';
 import type { createUnsentRetryTracker } from '../unsentRetryTracker';
 import type { AppSharedState } from './types';
+
+const TERMINAL_ACTIVITY_BURST_THRESHOLD = 3;
+const TERMINAL_ACTIVITY_BURST_RESET_MS = 50;
+const TERMINAL_ACTIVITY_EMIT_WINDOW_MS = 100;
+
+type SessionActivityPush = Extract<DecodedRemotePush, { kind: 'session-activity' }>;
+
+interface SessionActivityThreadUpdate {
+  running: boolean;
+  lastActivityAtMs: number | undefined;
+  listNeedsAttention: boolean;
+  effectiveAttention: boolean | undefined;
+  clearsPhase: boolean;
+  clearsWaitingOn: boolean;
+  hasKnownPendingInteraction: boolean;
+  needsInteraction: boolean;
+  phase: string;
+  nowMs: number;
+}
+
+function computeNextActivityThread(
+  t: UnifiedThread,
+  u: SessionActivityThreadUpdate,
+): UnifiedThread {
+  const nextRunning = u.running && t.executorOnline;
+  const nextRunningActivityAt = resolveNextRunningActivityAt(
+    t,
+    nextRunning,
+    u.lastActivityAtMs,
+  );
+  const nextNeedsYou = u.listNeedsAttention
+    ? true
+    : u.effectiveAttention === false || u.clearsPhase
+      ? false
+      : t.needsYou;
+  const resolvedUnreadAttention = u.hasKnownPendingInteraction
+    ? false
+    : nextUnreadAttention(t.unreadAttention, u.phase, u.effectiveAttention);
+  const nextWaitingOn = u.listNeedsAttention
+    ? 'user'
+    : u.clearsWaitingOn && t.waitingOn === 'user'
+      ? resolveThreadWaitingOn(t, false, u.nowMs)
+      : t.waitingOn;
+  const nextPendingInteractionCount =
+    u.needsInteraction || (u.listNeedsAttention && u.hasKnownPendingInteraction)
+      ? Math.max(1, t.pendingInteractionCount)
+      : u.clearsPhase
+        ? 0
+        : t.pendingInteractionCount;
+  if (
+    t.running === nextRunning &&
+    t.runningActivityAt === nextRunningActivityAt &&
+    t.needsYou === nextNeedsYou &&
+    Boolean(t.unreadAttention) === Boolean(resolvedUnreadAttention) &&
+    t.waitingOn === nextWaitingOn &&
+    t.pendingInteractionCount === nextPendingInteractionCount
+  ) {
+    return t;
+  }
+  const { runningActivityAt: _runningActivityAt, ...rest } = t;
+  return {
+    ...rest,
+    running: nextRunning,
+    ...(nextRunningActivityAt !== undefined
+      ? { runningActivityAt: nextRunningActivityAt }
+      : {}),
+    needsYou: nextNeedsYou,
+    unreadAttention: resolvedUnreadAttention,
+    waitingOn: nextWaitingOn,
+    pendingInteractionCount: nextPendingInteractionCount,
+  };
+}
+
+function isUnknownHistoricalCompletedActivity(
+  push: SessionActivityPush,
+  latest: UseRuntimeEventsParams,
+  pendingTerminalThreadIds: ReadonlySet<string>,
+): boolean {
+  if (push.classified !== 'completed' || push.attention === true) return false;
+  const threadKey = push.threadId;
+  if (pendingTerminalThreadIds.has(threadKey)) return false;
+  if (latest.shared.threadsRef.current.some((t) => t.id === threadKey)) return false;
+  if (
+    latest.shared.buddiesRef.current.some(
+      (b) => b.canonicalThreadId === threadKey || b.memberThreadIds?.includes(threadKey),
+    )
+  ) {
+    return false;
+  }
+  if (latest.shared.deepLinkThreadRef?.current?.id === threadKey) return false;
+  if (latest.store.getTargetThreadId() === threadKey) return false;
+  if (latest.liveInteractionIds.has(threadKey)) return false;
+  if (latest.pending.pendingCreationsRef?.current?.[threadKey]) return false;
+  if (latest.notifications.notificationTrackerRef.current.hasTrackedThread(threadKey)) {
+    return false;
+  }
+  return true;
+}
+
+function buildPushCallbacks(latest: UseRuntimeEventsParams): ThreadSessionRemotePushCallbacks {
+  const { session, store } = latest;
+  return {
+    markIdleOnTurnStop: true,
+    matchMissingThreadKeyOnDismiss: true,
+    onModelSwitchIntent: (threadId, nextIntent) => {
+      session.modelSwitchIntentsByThreadRef.current.set(threadId, nextIntent);
+      session.bumpThreadModelIntentRev?.(threadId);
+      session.modelIntentRevisionRef.current += 1;
+      store.patch({ modelSwitchIntent: nextIntent });
+    },
+    onSessionCleared: (_threadId, nextClearedAt) => {
+      session.resetOlderMessagesState(false, nextClearedAt);
+    },
+    onBeforeMessagesDeleted: () => {
+      session.cancelInFlightOlderLoad();
+    },
+    onReloadMessages: (targetId, reason, opts) => {
+      void session.loadMessagesForThread(targetId, reason, opts);
+    },
+    onScheduleCoalescedRefresh: (targetId, reason) => {
+      session.scheduleCoalescedHistoryRefresh(targetId, reason);
+    },
+    onTurnSettled: (targetId, reason) => {
+      session.reconcileHistoryOnTurnEnd(targetId, reason);
+    },
+    onClearAwaitingTurnStart: session.clearAwaitingTurnStart,
+  };
+}
 
 function applySessionMetadataPatchToThreads(
   prev: UnifiedThread[],
@@ -236,13 +368,322 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
 
   useEffect(() => {
     let disposed = false;
+    let terminalActivityTimer: ReturnType<typeof setTimeout> | null = null;
+    let terminalActivityBurstCount = 0;
+    let lastTerminalActivityAt = Number.NEGATIVE_INFINITY;
+    let pendingTerminalActivities: Array<{
+      push: SessionActivityPush;
+      authScope: string;
+      sessionGen: number;
+      storeApplied: boolean;
+    }> = [];
+    const pendingTerminalThreadIds = new Set<string>();
+
+    const discardPendingTerminalActivities = () => {
+      if (terminalActivityTimer !== null) {
+        clearTimeout(terminalActivityTimer);
+        terminalActivityTimer = null;
+      }
+      pendingTerminalActivities = [];
+      pendingTerminalThreadIds.clear();
+      terminalActivityBurstCount = 0;
+      lastTerminalActivityAt = Number.NEGATIVE_INFINITY;
+    };
+
+    const applySessionActivityBatch = (
+      batch: ReadonlyArray<{
+        push: SessionActivityPush;
+        authScope: string;
+        sessionGen: number;
+        storeApplied: boolean;
+      }>,
+    ) => {
+      if (batch.length === 0) return;
+      const latest = paramsRef.current;
+      const {
+        shared: curShared,
+        store: curStore,
+        liveInteractionIds: curLiveInteractionIds,
+        tRef: curTRef,
+        notifications: curNotifications,
+        pending: curPending,
+      } = latest;
+      const curPushCallbacks = buildPushCallbacks(latest);
+      const nowMs = Date.now();
+      const activeThreadsById = new Map<string, UnifiedThread>(
+        curShared.threadsRef.current.map((t) => [t.id, t]),
+      );
+      const threadUpdates = new Map<string, SessionActivityThreadUpdate[]>();
+      const touchedBuddyThreadKeys = new Map<
+        string,
+        { running: boolean; listNeedsAttention: boolean }
+      >();
+      const traceItems: SessionActivityPush[] = [];
+      const capturedScope = curShared.authScopeKeyRef.current;
+      const currentSessionGen = curShared.authSessionGenRef?.current ?? 0;
+      let readReceiptChanged = false;
+
+      for (const entry of batch) {
+        if (entry.authScope !== capturedScope || entry.sessionGen !== currentSessionGen) {
+          continue;
+        }
+        const item = entry.push;
+        const {
+          threadId: threadKey,
+          phase,
+          classified,
+          attention,
+          compactDetail,
+          completionToken,
+        } = item;
+        const currentThread = activeThreadsById.get(threadKey);
+        const isKnownBuddy = curShared.buddiesRef.current.some(
+          (b) => b.canonicalThreadId === threadKey || b.memberThreadIds?.includes(threadKey),
+        );
+        const isTrackedElsewhere =
+          currentThread !== undefined ||
+          isKnownBuddy ||
+          curShared.deepLinkThreadRef?.current?.id === threadKey ||
+          curStore.getTargetThreadId() === threadKey ||
+          curLiveInteractionIds.has(threadKey) ||
+          Boolean(curPending.pendingCreationsRef?.current?.[threadKey]) ||
+          curNotifications.notificationTrackerRef.current.hasTrackedThread(threadKey);
+        if (classified === 'completed' && attention !== true && !isTrackedElsewhere) {
+          if (attention === false) {
+            curNotifications.setThreadActiveAttention(threadKey, false);
+            void closeThreadNotifications(threadKey);
+          }
+          continue;
+        }
+        const running = classified === 'running';
+        if (running && currentThread !== undefined && !currentThread.executorOnline) {
+          continue;
+        }
+        if (running) curLiveInteractionIds.clear(threadKey);
+        const needsInteraction = classified === 'interaction';
+        const isExemptBuddy =
+          (currentThread !== undefined && isExemptErrorAttentionThread(currentThread)) ||
+          isKnownBuddy;
+        const hasKnownPendingInteraction =
+          curLiveInteractionIds.has(threadKey) ||
+          (currentThread !== undefined &&
+            currentThread.pendingInteractionCount > 0 &&
+            currentThread.unreadAttention !== true);
+        const expiredErrorAttention =
+          classified === 'error' &&
+          attention === true &&
+          !isExemptBuddy &&
+          !hasKnownPendingInteraction &&
+          item.lastActivityAtMs !== undefined &&
+          resolveSessionErrorAttentionDeadline(
+            { occurredAtMs: item.lastActivityAtMs },
+            undefined,
+            nowMs,
+          ).expiresAtMs <= nowMs;
+        const effectiveAttention = expiredErrorAttention ? false : attention;
+        const sidebarOnly = isSidebarOnlyActivity({
+          orcaWorker: isOrcaWorkerActivityThread(
+            threadKey,
+            currentThread,
+            curShared.orcaRosterWorkerThreadIdsRef.current,
+          ),
+          knownThread: currentThread !== undefined,
+          attention: effectiveAttention,
+          fromOrcaWorkerActivityHost: item.orcaWorkerActivityHost,
+        });
+        const meta = curNotifications.resolveThreadNotificationMeta(threadKey);
+        const outcome = curNotifications.notificationTrackerRef.current.recordActivityPhase({
+          threadId: threadKey,
+          phase,
+          attention: effectiveAttention,
+          completionNotification: item.completionNotification,
+          completionToken,
+          title: meta.title,
+          completedBody: compactDetail || curTRef.current('notifications.completedBody'),
+          errorBody: compactDetail || curTRef.current('notifications.errorBody'),
+          interactionBody: compactDetail || curTRef.current('notifications.interactionBody'),
+          url: meta.url,
+          accountScope: capturedScope || null,
+          context: curNotifications.getNotificationContext(),
+        });
+        if (outcome.shouldCloseExisting) void closeThreadNotifications(threadKey);
+        const activityDescriptor = notifiableActivityDescriptor(outcome.descriptor, sidebarOnly);
+        if (activityDescriptor) {
+          void showNaraNotification(
+            activityDescriptor,
+            (openPayload) => curNotifications.handleOpenNotificationRef.current(openPayload),
+            () =>
+              Boolean(capturedScope) &&
+              paramsRef.current.shared.authScopeKeyRef.current === capturedScope &&
+              paramsRef.current.notifications.notificationsEnabledRef.current,
+          );
+        }
+        const itemReadReceiptChanged = observeActivityReadReceipt(
+          curNotifications.readReceiptGateRef.current,
+          threadKey,
+          classified,
+          effectiveAttention,
+          completionToken,
+        );
+        if (itemReadReceiptChanged) {
+          readReceiptChanged = true;
+        }
+        const listNeedsAttention = needsInteraction || effectiveAttention === true;
+        const clearsPhase =
+          classified === 'running' || classified === 'completed' || classified === 'error';
+        const clearsWaitingOn =
+          clearsPhase || (effectiveAttention === false && !hasKnownPendingInteraction);
+        if (listNeedsAttention) {
+          curNotifications.setThreadActiveAttention(threadKey, true);
+        } else if (effectiveAttention === false || clearsPhase) {
+          curNotifications.setThreadActiveAttention(threadKey, false);
+        }
+        const update: SessionActivityThreadUpdate = {
+          running,
+          lastActivityAtMs: item.lastActivityAtMs,
+          listNeedsAttention,
+          effectiveAttention,
+          clearsPhase,
+          clearsWaitingOn,
+          hasKnownPendingInteraction,
+          needsInteraction,
+          phase,
+          nowMs,
+        };
+        let threadChanged = currentThread === undefined;
+        if (currentThread) {
+          const nextThread = computeNextActivityThread(currentThread, update);
+          if (nextThread !== currentThread) {
+            activeThreadsById.set(threadKey, nextThread);
+            threadChanged = true;
+          }
+        }
+        const existingUpdates = threadUpdates.get(threadKey);
+        if (existingUpdates) {
+          existingUpdates.push(update);
+        } else {
+          threadUpdates.set(threadKey, [update]);
+        }
+        touchedBuddyThreadKeys.set(threadKey, { running, listNeedsAttention });
+        if (
+          threadChanged ||
+          itemReadReceiptChanged ||
+          Boolean(activityDescriptor) ||
+          curStore.getTargetThreadId() === threadKey
+        ) {
+          traceItems.push(item);
+        }
+        if (!entry.storeApplied) {
+          curStore.applyRemotePush(item, curPushCallbacks);
+        }
+      }
+
+      if (traceItems.length > 0) {
+        curShared.setSyncDiag((prev) => {
+          let next = prev;
+          for (const item of traceItems) {
+            next = pushTraceEvent(next, {
+              id: curShared.diagSeqRef.current++,
+              at: nowMs,
+              deviceId: item.deviceId,
+              channel: item.channel,
+              detail: item.sessionId ? `session:${item.sessionId.slice(0, 8)}` : 'global',
+            });
+          }
+          return next;
+        });
+      }
+      if (readReceiptChanged) {
+        curNotifications.setReadReceiptTick((n) => n + 1);
+      }
+      if (threadUpdates.size === 0) return;
+
+      const applyThreadActivityUpdates = (prev: UnifiedThread[]): UnifiedThread[] => {
+        let changed = false;
+        const next = prev.map((t) => {
+          const updates = threadUpdates.get(t.id);
+          if (!updates) return t;
+          let cur = t;
+          for (const u of updates) {
+            cur = computeNextActivityThread(cur, u);
+          }
+          if (cur === t) return t;
+          changed = true;
+          return cur;
+        });
+        return changed ? next : prev;
+      };
+
+      const currentThreads = curShared.threadsRef.current;
+      const nextThreads = applyThreadActivityUpdates(currentThreads);
+      if (nextThreads !== currentThreads) {
+        curShared.threadsRef.current = nextThreads;
+        curShared.setThreads((prev) =>
+          prev === nextThreads ? prev : applyThreadActivityUpdates(prev),
+        );
+      } else {
+        curShared.setThreads((prev) =>
+          prev === currentThreads ? prev : applyThreadActivityUpdates(prev),
+        );
+      }
+
+      if (curShared.buddiesRef.current.length > 0) {
+        curShared.setBuddies((prev) => {
+          let changed = false;
+          const next = prev.map((b) => {
+            const members =
+              curShared.statusModeRef.current === 'active'
+                ? listThreadsForBuddy(nextThreads, b)
+                : [];
+            const directTouch = b.canonicalThreadId
+              ? touchedBuddyThreadKeys.get(b.canonicalThreadId)
+              : undefined;
+            let touchedMember: { running: boolean; listNeedsAttention: boolean } | undefined;
+            for (const member of members) {
+              const hit = touchedBuddyThreadKeys.get(member.id);
+              if (hit) {
+                touchedMember = hit;
+                break;
+              }
+            }
+            if (!directTouch && !touchedMember) return b;
+            const fallbackTouch = directTouch ?? touchedMember!;
+            const nextRunning =
+              members.length > 0
+                ? members.some((t) => t.running)
+                : (fallbackTouch.running && b.executorOnline) || b.running;
+            const nextNeedsYou =
+              members.length > 0
+                ? members.some((t) => t.needsYou)
+                : fallbackTouch.listNeedsAttention || b.needsYou;
+            if (nextRunning === b.running && nextNeedsYou === b.needsYou) return b;
+            changed = true;
+            return { ...b, running: nextRunning, needsYou: nextNeedsYou };
+          });
+          return changed ? next : prev;
+        });
+      }
+    };
+
+    const flushPendingTerminalActivities = () => {
+      if (terminalActivityTimer !== null) {
+        clearTimeout(terminalActivityTimer);
+        terminalActivityTimer = null;
+      }
+      terminalActivityBurstCount = 0;
+      if (pendingTerminalActivities.length === 0) return;
+      const drained = pendingTerminalActivities;
+      pendingTerminalActivities = [];
+      pendingTerminalThreadIds.clear();
+      applySessionActivityBatch(drained);
+    };
+
     const unsubscribe = api.subscribeEvents((event) => {
       const {
         shared,
         store,
         liveInteractionIds,
         unsentRetryTracker,
-        tRef,
         threadTabsRef,
         setThreadTabsByThread,
         session,
@@ -252,32 +693,13 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         leaveDeletedThreadRef,
       } = paramsRef.current;
 
-      const pushCallbacks: ThreadSessionRemotePushCallbacks = {
-        markIdleOnTurnStop: true,
-        matchMissingThreadKeyOnDismiss: true,
-        onModelSwitchIntent: (threadId, nextIntent) => {
-          session.modelSwitchIntentsByThreadRef.current.set(threadId, nextIntent);
-          session.bumpThreadModelIntentRev?.(threadId);
-          session.modelIntentRevisionRef.current += 1;
-          store.patch({ modelSwitchIntent: nextIntent });
-        },
-        onSessionCleared: (_threadId, nextClearedAt) => {
-          session.resetOlderMessagesState(false, nextClearedAt);
-        },
-        onBeforeMessagesDeleted: () => {
-          session.cancelInFlightOlderLoad();
-        },
-        onReloadMessages: (targetId, reason, opts) => {
-          void session.loadMessagesForThread(targetId, reason, opts);
-        },
-        onScheduleCoalescedRefresh: (targetId, reason) => {
-          session.scheduleCoalescedHistoryRefresh(targetId, reason);
-        },
-        onTurnSettled: (targetId, reason) => {
-          session.reconcileHistoryOnTurnEnd(targetId, reason);
-        },
-        onClearAwaitingTurnStart: session.clearAwaitingTurnStart,
-      };
+      const pushCallbacks = buildPushCallbacks(paramsRef.current);
+
+      if (event.type !== 'remote-push' && event.type !== 'auth' && event.type !== 'log') {
+        if (pendingTerminalActivities.length > 0) {
+          flushPendingTerminalActivities();
+        }
+      }
 
       const refreshDeepLinkProjectName = (targetDeviceId?: string) => {
         shared.setDeepLinkThread((prev) => {
@@ -652,6 +1074,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
 
       if (event.type === 'auth') {
         const prevAuth = shared.authRef.current;
+        const prevScope = shared.authScopeKeyRef.current;
         const next = event.data;
         const prevCacheScope =
           prevAuth?.authenticated && prevAuth.user?.id
@@ -667,6 +1090,9 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         shared.authRef.current = next;
         shared.authScopeKeyRef.current = nextScope;
         shared.setAuth(next);
+        if (!next.authenticated || authScopeSwitched || prevScope !== nextScope) {
+          discardPendingTerminalActivities();
+        }
         if (!next.authenticated || authScopeSwitched) {
           diagnosticsReporter.clearPendingQueue();
           shared.lastControllerIssueSigRef.current = null;
@@ -1074,6 +1500,77 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
       if (!push) return;
       const { deviceId, channel } = push;
 
+      if (push.kind === 'session-activity') {
+        if (
+          isUnknownHistoricalCompletedActivity(
+            push,
+            paramsRef.current,
+            pendingTerminalThreadIds,
+          )
+        ) {
+          if (push.attention === false) {
+            notifications.setThreadActiveAttention(push.threadId, false);
+            void closeThreadNotifications(push.threadId);
+          }
+          return;
+        }
+        const receiptScope = shared.authScopeKeyRef.current;
+        const receiptSessionGen = shared.authSessionGenRef?.current ?? 0;
+        if (push.classified === 'completed' || push.classified === 'error') {
+          store.applyRemotePush(push, pushCallbacks);
+          const terminalEntry = {
+            push,
+            authScope: receiptScope,
+            sessionGen: receiptSessionGen,
+            storeApplied: true,
+          };
+          const now = Date.now();
+          if (now - lastTerminalActivityAt > TERMINAL_ACTIVITY_BURST_RESET_MS) {
+            terminalActivityBurstCount = 0;
+          }
+          terminalActivityBurstCount += 1;
+          lastTerminalActivityAt = now;
+          if (
+            terminalActivityBurstCount < TERMINAL_ACTIVITY_BURST_THRESHOLD &&
+            terminalActivityTimer === null
+          ) {
+            applySessionActivityBatch([terminalEntry]);
+            return;
+          }
+          pendingTerminalActivities.push(terminalEntry);
+          pendingTerminalThreadIds.add(push.threadId);
+          if (terminalActivityTimer === null) {
+            terminalActivityTimer = setTimeout(() => {
+              terminalActivityTimer = null;
+              if (disposed) {
+                pendingTerminalActivities = [];
+                pendingTerminalThreadIds.clear();
+                terminalActivityBurstCount = 0;
+                return;
+              }
+              flushPendingTerminalActivities();
+            }, TERMINAL_ACTIVITY_EMIT_WINDOW_MS);
+          }
+          return;
+        }
+        if (pendingTerminalActivities.length > 0) {
+          flushPendingTerminalActivities();
+        }
+        applySessionActivityBatch([
+          {
+            push,
+            authScope: receiptScope,
+            sessionGen: receiptSessionGen,
+            storeApplied: false,
+          },
+        ]);
+        return;
+      }
+
+      if (pendingTerminalActivities.length > 0) {
+        flushPendingTerminalActivities();
+      }
+
       if (channel !== 'maker:event') {
         shared.setSyncDiag((prev) =>
           pushTraceEvent(prev, {
@@ -1173,154 +1670,6 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           store.applyRemotePush(push, pushCallbacks);
         }
         sync.scheduleThreadsSync(`push:${channel}`, false, [deviceId]);
-        return;
-      }
-
-      if (push.kind === 'session-activity') {
-        const { threadId: threadKey, phase, classified, attention, compactDetail, completionToken } = push;
-        const running = classified === 'running';
-        const knownThread = shared.threadsRef.current.find((t) => t.id === threadKey);
-        if (running && knownThread !== undefined && !knownThread.executorOnline) {
-          return;
-        }
-        if (running) liveInteractionIds.clear(threadKey);
-        const needsInteraction = classified === 'interaction';
-        const isExemptBuddy =
-          (knownThread !== undefined && isExemptErrorAttentionThread(knownThread)) ||
-          shared.buddiesRef.current.some(
-            (b) => b.canonicalThreadId === threadKey || b.memberThreadIds?.includes(threadKey),
-          );
-        const hasKnownPendingInteraction =
-          liveInteractionIds.has(threadKey) ||
-          (knownThread !== undefined &&
-            knownThread.pendingInteractionCount > 0 &&
-            knownThread.unreadAttention !== true);
-        const nowMs = Date.now();
-        const expiredErrorAttention =
-          classified === 'error' &&
-          attention === true &&
-          !isExemptBuddy &&
-          !hasKnownPendingInteraction &&
-          push.lastActivityAtMs !== undefined &&
-          resolveSessionErrorAttentionDeadline({ occurredAtMs: push.lastActivityAtMs }, undefined, nowMs)
-            .expiresAtMs <= nowMs;
-        const effectiveAttention = expiredErrorAttention ? false : attention;
-        const sidebarOnly = isSidebarOnlyActivity({
-          orcaWorker: isOrcaWorkerActivityThread(
-            threadKey,
-            knownThread,
-            shared.orcaRosterWorkerThreadIdsRef.current,
-          ),
-          knownThread: knownThread !== undefined,
-          attention: effectiveAttention,
-          fromOrcaWorkerActivityHost: push.orcaWorkerActivityHost,
-        });
-        const capturedScope = shared.authScopeKeyRef.current;
-        const meta = notifications.resolveThreadNotificationMeta(threadKey);
-        const outcome = notifications.notificationTrackerRef.current.recordActivityPhase({
-          threadId: threadKey,
-          phase,
-          attention: effectiveAttention,
-          completionNotification: push.completionNotification,
-          completionToken,
-          title: meta.title,
-          completedBody: compactDetail || tRef.current('notifications.completedBody'),
-          errorBody: compactDetail || tRef.current('notifications.errorBody'),
-          interactionBody: compactDetail || tRef.current('notifications.interactionBody'),
-          url: meta.url,
-          accountScope: capturedScope || null,
-          context: notifications.getNotificationContext(),
-        });
-        if (outcome.shouldCloseExisting) void closeThreadNotifications(threadKey);
-        const activityDescriptor = notifiableActivityDescriptor(outcome.descriptor, sidebarOnly);
-        if (activityDescriptor) {
-          void showNaraNotification(
-            activityDescriptor,
-            (openPayload) => notifications.handleOpenNotificationRef.current(openPayload),
-            () =>
-              Boolean(capturedScope) &&
-              shared.authScopeKeyRef.current === capturedScope &&
-              notifications.notificationsEnabledRef.current,
-          );
-        }
-        if (
-          observeActivityReadReceipt(
-            notifications.readReceiptGateRef.current,
-            threadKey,
-            classified,
-            effectiveAttention,
-            completionToken,
-          )
-        ) {
-          notifications.setReadReceiptTick((n) => n + 1);
-        }
-        const listNeedsAttention = needsInteraction || effectiveAttention === true;
-        const clearsPhase = classified === 'running' || classified === 'completed' || classified === 'error';
-        const clearsWaitingOn =
-          clearsPhase || (effectiveAttention === false && !hasKnownPendingInteraction);
-        if (listNeedsAttention) {
-          notifications.setThreadActiveAttention(threadKey, true);
-        } else if (effectiveAttention === false || clearsPhase) {
-          notifications.setThreadActiveAttention(threadKey, false);
-        }
-        const nextThreads = updateThreads((prev) => {
-          let changed = false;
-          const next = prev.map((t) => {
-            if (t.id !== threadKey) return t;
-            changed = true;
-            const nextRunning = running && t.executorOnline;
-            const nextRunningActivityAt = resolveNextRunningActivityAt(
-              t,
-              nextRunning,
-              push.lastActivityAtMs,
-            );
-            const { runningActivityAt: _runningActivityAt, ...rest } = t;
-            return {
-              ...rest,
-              running: nextRunning,
-              ...(nextRunningActivityAt !== undefined
-                ? { runningActivityAt: nextRunningActivityAt }
-                : {}),
-              needsYou: listNeedsAttention
-                ? true
-                : effectiveAttention === false || clearsPhase
-                  ? false
-                  : t.needsYou,
-              unreadAttention: hasKnownPendingInteraction
-                ? false
-                : nextUnreadAttention(t.unreadAttention, phase, effectiveAttention),
-              waitingOn: listNeedsAttention
-                ? 'user'
-                : clearsWaitingOn && t.waitingOn === 'user'
-                  ? resolveThreadWaitingOn(t, false, nowMs)
-                  : t.waitingOn,
-              pendingInteractionCount:
-                needsInteraction || (listNeedsAttention && hasKnownPendingInteraction)
-                  ? Math.max(1, t.pendingInteractionCount)
-                  : clearsPhase
-                    ? 0
-                    : t.pendingInteractionCount,
-            };
-          });
-          return changed ? next : prev;
-        });
-        shared.setBuddies((prev) => {
-          let changed = false;
-          const next = prev.map((b) => {
-            const members =
-              shared.statusModeRef.current === 'active' ? listThreadsForBuddy(nextThreads, b) : [];
-            if (b.canonicalThreadId !== threadKey && !members.some((t) => t.id === threadKey)) return b;
-            const nextRunning =
-              members.length > 0 ? members.some((t) => t.running) : (running && b.executorOnline) || b.running;
-            const nextNeedsYou =
-              members.length > 0 ? members.some((t) => t.needsYou) : listNeedsAttention || b.needsYou;
-            if (nextRunning === b.running && nextNeedsYou === b.needsYou) return b;
-            changed = true;
-            return { ...b, running: nextRunning, needsYou: nextNeedsYou };
-          });
-          return changed ? next : prev;
-        });
-        store.applyRemotePush(push, pushCallbacks);
         return;
       }
 
@@ -1465,6 +1814,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
     });
     return () => {
       disposed = true;
+      discardPendingTerminalActivities();
       unsubscribe();
     };
   }, []);

@@ -271,6 +271,8 @@ const RUNTIME_COORDINATORS = {
   listThreadsForCaller: threadOps.listThreadsForCaller,
   purgeRunnerThreadCaches: threadOps.purgeRunnerThreadCaches,
   purgeDeletedThreadCache: threadOps.purgeDeletedThreadCache,
+  evictUnavailableThread: threadHistory.evictUnavailableThreadFromLookup,
+  reconcileActiveThread: threadHistory.reconcileActiveThreadFromLookup,
   recordSessionModelFields: modelSwitch.recordSessionModelFields,
   syncSessionModelFieldsFromRead: modelSwitch.syncSessionModelFieldsFromRead,
   mergeNewerModelFieldsIntoThread: modelSwitch.mergeNewerModelFieldsIntoThread,

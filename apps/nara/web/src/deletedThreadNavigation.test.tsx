@@ -1664,4 +1664,99 @@ describe('useActiveThreadSession stale cache invalidation', () => {
     expect(store.getTargetThreadId()).toBe('dev-1::s-legacy');
     expect(setDeepLinkUnavailableId).not.toHaveBeenCalled();
   });
+
+  it('exits the active route with replace when unarchiveAfterSend confirms deletion via sessions:get', async () => {
+    const archivedThread = makeThread('dev-1::s-gone', 'archived');
+    const { shared, setThreads } = makeRoutingSharedState();
+    shared.threadsRef.current = [archivedThread];
+    shared.statusModeRef.current = 'archived';
+    setThreads.mockImplementation(
+      (updater: UnifiedThread[] | ((prev: UnifiedThread[]) => UnifiedThread[])) => {
+        shared.threadsRef.current =
+          typeof updater === 'function' ? updater(shared.threadsRef.current) : updater;
+      },
+    );
+    const leaveActiveThread = vi.fn();
+    const scheduleThreadsSync = vi.fn();
+    apiMocks.getThreadSession.mockResolvedValue({ status: 'missing' });
+
+    let latestActions!: ReturnType<typeof useThreadActions>;
+    function Harness() {
+      const route: NaraRoute = {
+        kind: 'threads',
+        statusMode: 'archived',
+        threadId: archivedThread.id,
+      };
+      latestActions = useThreadActions({
+        shared,
+        store: { getTargetThreadId: () => archivedThread.id } as unknown as ThreadSessionStore,
+        prefs: { isMobile: false, setMobileDrawerOpen: vi.fn() } as unknown as ReturnType<
+          typeof useAppPreferences
+        >,
+        routing: {
+          route,
+          routeRef: { current: route },
+          backgroundRouteRef: { current: route },
+          threadTabsRef: { current: {} },
+          fragmentScrollCleanupRef: { current: null },
+          updateThreadTabs: vi.fn(),
+          navigate: vi.fn(),
+        } as unknown as ReturnType<typeof useAppRouting>,
+        routeActions: { leaveActiveThread } as unknown as ReturnType<
+          typeof useRouteThreadReconciliation
+        >,
+        session: {
+          openThread: vi.fn(),
+          handleLoadOlderMessages: vi.fn(),
+        } as unknown as ReturnType<typeof useActiveThreadSession>,
+        sync: {
+          scheduleThreadsSync,
+          scheduleSchedulesSync: vi.fn(),
+        } as unknown as ReturnType<typeof useThreadsAndSchedulesSync>,
+        pendingState: {
+          pendingCreationsRef: { current: {} },
+          setNewThreadOpen: vi.fn(),
+          setNewThreadExecutorId: vi.fn(),
+          setNewThreadWorkingDir: vi.fn(),
+        } as unknown as ReturnType<typeof usePendingCreationsState>,
+        pendingActions: { handleThreadCreated: vi.fn() } as unknown as ReturnType<
+          typeof usePendingThreadCreations
+        >,
+        orca: {
+          activeLeadWorkerThreads: [],
+          sidebarThreads: [archivedThread],
+          orcaTeam: { workers: [] },
+        } as unknown as ReturnType<typeof useOrcaCollab>,
+        authScopeKey: 'global:u1',
+        threadDraftScope: 'global:u1',
+        threads: [archivedThread],
+        deepLinkThread: null,
+        activeBuddy: null,
+        activeThread: archivedThread,
+        threadById: new Map([[archivedThread.id, archivedThread]]),
+        runners: [makeRunner()],
+        scheduleIndex: new Map(),
+        setActiveAnnouncementSlug: vi.fn(),
+        t: (key) => key,
+        tp: (_count, one) => one,
+      });
+      return null;
+    }
+
+    act(() => {
+      root!.render(<Harness />);
+    });
+
+    await act(async () => {
+      await latestActions.unarchiveAfterSend.afterSendAccepted(
+        archivedThread,
+        latestActions.unarchiveAfterSend.revisionOf(archivedThread.id),
+      );
+    });
+
+    expect(apiMocks.getThreadSession).toHaveBeenCalledWith(archivedThread.id);
+    expect(shared.threadsRef.current).toEqual([]);
+    expect(leaveActiveThread).toHaveBeenCalledWith(archivedThread.id, null, { replace: true });
+    expect(scheduleThreadsSync).toHaveBeenCalledWith('unarchive-after-send', true, ['dev-1']);
+  });
 });

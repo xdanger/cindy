@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useRef, useState } from 'react';
+import { act, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
@@ -990,6 +990,317 @@ describe('running activity live events and hover timestamp', () => {
     expect(renderCount).toBeGreaterThan(rendersBeforeMsg);
     expect(latestThreads).not.toBe(threadsBeforeMsg);
     expect(latestThreads.find((t) => t.sessionId === 's-link')?.preview).toBe('Fresh preview text');
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it('skips no-op and unknown historical completed pushes and coalesces rapid terminal activity bursts cleanly', async () => {
+    let emitEvent: ((event: NaraRuntimeEvent) => void) | null = null;
+    apiMocks.subscribeEvents.mockImplementation((listener) => {
+      emitEvent = listener;
+      return () => {
+        emitEvent = null;
+      };
+    });
+
+    const initialThreads = [
+      makeThread({ id: 'dev-1::s-idle', sessionId: 's-idle', running: false }),
+      makeThread({ id: 'dev-1::s-1', sessionId: 's-1', running: true }),
+      makeThread({ id: 'dev-1::s-2', sessionId: 's-2', running: true }),
+      makeThread({ id: 'dev-1::s-3', sessionId: 's-3', running: true }),
+      makeThread({ id: 'dev-1::s-4', sessionId: 's-4', running: true }),
+      makeThread({ id: 'dev-1::s-5', sessionId: 's-5', running: true }),
+    ];
+    const threadsRef = { current: initialThreads };
+    const setThreads = vi.fn(
+      (update: UnifiedThread[] | ((prev: UnifiedThread[]) => UnifiedThread[])) => {
+        threadsRef.current = typeof update === 'function' ? update(threadsRef.current) : update;
+      },
+    );
+    const setSyncDiag = vi.fn();
+    const setThreadActiveAttention = vi.fn();
+    const tracker = new ThreadNotificationTracker(() => Date.now());
+    let renderCount = 0;
+    let latestThreads: UnifiedThread[] = initialThreads;
+    let rawSetThreads!: Dispatch<SetStateAction<UnifiedThread[]>>;
+    const shared = {
+      threadsRef,
+      setThreads: null as unknown as Dispatch<SetStateAction<UnifiedThread[]>>,
+      buddiesRef: { current: [] },
+      setBuddies: vi.fn(),
+      setRunners: vi.fn(),
+      runnersFreshRef: { current: true },
+      setRunnersFreshTracked: vi.fn(),
+      setRunnersDirectoryComplete: vi.fn(),
+      directoryEvidenceEpochRef: { current: 0 },
+      setSchedules: vi.fn(),
+      setSyncDiag,
+      setPresenceCheck: vi.fn(),
+      setLiveOnlineDeviceIds: vi.fn(),
+      recentPresenceByDeviceRef: { current: new Map() },
+      presenceEpochRef: { current: 0 },
+      controllerStatusRef: { current: 'online' },
+      diagSeqRef: { current: 1 },
+      orcaRosterWorkerThreadIdsRef: { current: new Set<string>() },
+      authScopeKeyRef: { current: 'global:u1:org1' },
+      authRef: { current: { authenticated: true } },
+      setAuth: vi.fn(),
+      setAuthChecked: vi.fn(),
+      setStatus: vi.fn(),
+      setControllerStatus: vi.fn(),
+      setAuthError: vi.fn(),
+      setLastAuthTransition: vi.fn(),
+      statusModeRef: { current: 'active' as const },
+      deepLinkThreadRef: { current: null },
+      setDeepLinkThread: vi.fn(),
+      tabLeadershipRef: { current: 'leader' },
+      setTabLeadership: vi.fn(),
+      setLoadingStatusSwitch: vi.fn(),
+    };
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+    const storeApplyPush = vi.fn();
+
+    function Harness() {
+      const [threads, setThreadsState] = useState<UnifiedThread[]>(initialThreads);
+      renderCount += 1;
+      latestThreads = threads;
+      rawSetThreads = setThreadsState;
+      shared.setThreads = setThreads;
+      setThreads.mockImplementation((update) => {
+        setThreadsState(update);
+      });
+      const leaveDeletedThreadRef = useRef(vi.fn());
+      useRuntimeEvents({
+        shared: shared as never,
+        store: {
+          getTargetThreadId: () => null,
+          applyRemotePush: storeApplyPush,
+          reset: vi.fn(),
+        } as unknown as ThreadSessionStore,
+        liveInteractionIds: new LiveInteractionIds(),
+        unsentRetryTracker: { clear: vi.fn() } as never,
+        tRef: { current: (key) => key },
+        threadTabsRef: { current: {} },
+        setThreadTabsByThread: vi.fn(),
+        session: {
+          pendingSubscribeThreadIdRef: { current: null },
+          applySessionModelFieldsToThread: vi.fn(),
+          unsubscribeActiveThread: vi.fn(),
+        } as never,
+        sync: {
+          scheduleThreadsSync: vi.fn(),
+          scheduleSchedulesSync: vi.fn(),
+          threadsSyncSeqRef: { current: 0 },
+          liveSyncedStatusesRef: { current: new Set() },
+          cleanSyncedStatusesRef: { current: new Set() },
+          schedulesLiveSyncedRef: { current: true },
+          resetScheduleSyncState: vi.fn(),
+        } as never,
+        notifications: {
+          resolveThreadNotificationMeta: (id: string) => ({ title: id, url: `/threads/${id}` }),
+          notificationTrackerRef: { current: tracker },
+          getNotificationContext: () => ({
+            enabled: false,
+            permission: 'default' as const,
+            tabLeadership: 'leader' as const,
+            isVisible: true,
+            hasFocus: true,
+            viewedThreadId: null,
+          }),
+          handleOpenNotificationRef: { current: vi.fn() },
+          notificationsEnabledRef: { current: false },
+          readReceiptGateRef: { current: new ReadReceiptGate() },
+          setReadReceiptTick: vi.fn(),
+          setThreadActiveAttention,
+        } as never,
+        pending: { pendingCreationsRef: { current: {} }, clearAll: vi.fn() } as never,
+        leaveDeletedThreadRef,
+      });
+      return null;
+    }
+
+    act(() => {
+      root.render(<Harness />);
+    });
+
+    const idleRefBefore = latestThreads[0];
+    const threadsArrayBefore = latestThreads;
+    const rendersBeforeUnknown = renderCount;
+
+    act(() => {
+      emitEvent?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:activity',
+          payload: { sessionId: 's-unknown-historical', phase: 'completed', attention: false },
+        },
+      });
+    });
+    expect(tracker.trackedThreadCount).toBe(0);
+    expect(setThreads).not.toHaveBeenCalled();
+    expect(setSyncDiag).not.toHaveBeenCalled();
+    expect(storeApplyPush).not.toHaveBeenCalled();
+    expect(setThreadActiveAttention).toHaveBeenCalledWith('dev-1::s-unknown-historical', false);
+    expect(renderCount).toBe(rendersBeforeUnknown);
+
+    setThreadActiveAttention.mockClear();
+    act(() => {
+      emitEvent?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:activity',
+          payload: { sessionId: 's-unknown-no-attention', phase: 'completed' },
+        },
+      });
+    });
+    expect(tracker.trackedThreadCount).toBe(0);
+    expect(setThreadActiveAttention).not.toHaveBeenCalled();
+
+    const rendersBeforeIdleNoop = renderCount;
+    act(() => {
+      emitEvent?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:activity',
+          payload: { sessionId: 's-idle', phase: 'completed', attention: false },
+        },
+      });
+    });
+    expect(latestThreads).toBe(threadsArrayBefore);
+    expect(latestThreads[0]).toBe(idleRefBefore);
+    expect(renderCount).toBe(rendersBeforeIdleNoop);
+    expect(setSyncDiag).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(60);
+    act(() => {
+      rawSetThreads((prev) =>
+        prev.map((t) => (t.sessionId === 's-idle' ? { ...t, running: true } : t)),
+      );
+      emitEvent?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:activity',
+          payload: { sessionId: 's-idle', phase: 'completed', attention: false },
+        },
+      });
+    });
+    expect(latestThreads.find((t) => t.sessionId === 's-idle')?.running).toBe(false);
+    threadsRef.current = latestThreads;
+
+    vi.advanceTimersByTime(60);
+    setThreads.mockClear();
+    storeApplyPush.mockClear();
+
+    act(() => {
+      for (const sid of ['s-1', 's-2', 's-3', 's-4', 's-5']) {
+        emitEvent?.({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:sessions:activity',
+            payload: { sessionId: sid, phase: 'completed', attention: false },
+          },
+        });
+      }
+    });
+    expect(storeApplyPush).toHaveBeenCalledTimes(5);
+    expect(setThreads).toHaveBeenCalledTimes(2);
+    expect(latestThreads.find((t) => t.sessionId === 's-1')?.running).toBe(false);
+    expect(latestThreads.find((t) => t.sessionId === 's-2')?.running).toBe(false);
+    expect(latestThreads.find((t) => t.sessionId === 's-3')?.running).toBe(true);
+    expect(latestThreads.find((t) => t.sessionId === 's-5')?.running).toBe(true);
+
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    expect(storeApplyPush).toHaveBeenCalledTimes(5);
+    expect(setThreads).toHaveBeenCalledTimes(3);
+    expect(latestThreads.find((t) => t.sessionId === 's-3')?.running).toBe(false);
+    expect(latestThreads.find((t) => t.sessionId === 's-4')?.running).toBe(false);
+    expect(latestThreads.find((t) => t.sessionId === 's-5')?.running).toBe(false);
+
+    act(() => {
+      for (const sid of ['s-1', 's-2', 's-3']) {
+        emitEvent?.({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:sessions:activity',
+            payload: { sessionId: sid, phase: 'running', attention: false },
+          },
+        });
+      }
+    });
+    expect(latestThreads.find((t) => t.sessionId === 's-3')?.running).toBe(true);
+
+    act(() => {
+      for (const sid of ['s-1', 's-2', 's-3']) {
+        emitEvent?.({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:sessions:activity',
+            payload: { sessionId: sid, phase: 'completed', attention: false },
+          },
+        });
+      }
+      emitEvent?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:activity',
+          payload: { sessionId: 's-3', phase: 'running', attention: false },
+        },
+      });
+    });
+    expect(latestThreads.find((t) => t.sessionId === 's-3')?.running).toBe(true);
+
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(latestThreads.find((t) => t.sessionId === 's-3')?.running).toBe(true);
+
+    shared.authRef.current = {
+      authenticated: true,
+      region: 'global',
+      user: { id: 'u1', orgId: 'org1' },
+    } as never;
+    shared.authScopeKeyRef.current = 'global:u1:org1';
+    setThreadActiveAttention.mockClear();
+    act(() => {
+      for (const sid of ['s-1', 's-2', 's-3']) {
+        emitEvent?.({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:sessions:activity',
+            payload: { sessionId: sid, phase: 'completed', attention: true },
+          },
+        });
+      }
+    });
+    setThreadActiveAttention.mockClear();
+    act(() => {
+      emitEvent?.({
+        type: 'auth',
+        data: {
+          authenticated: true,
+          region: 'global',
+          user: { id: 'u1', orgId: 'org2' },
+        } as never,
+      });
+      vi.advanceTimersByTime(200);
+    });
+    expect(setThreadActiveAttention).not.toHaveBeenCalled();
 
     act(() => {
       root.unmount();

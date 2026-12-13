@@ -451,6 +451,11 @@ export class BrowserCoreChannel implements PeerChannel {
     this.pathHandlers.push(handler);
   }
 
+  directStalled(): void {
+    if (this.events.closed || !this.webrtcPort) return;
+    if (this.webrtcDeviceId) this.webrtcOverlay?.noteDirectStall(this.webrtcDeviceId);
+  }
+
   pathMetrics() {
     const rtcRoute = this.webrtcDeviceId ? (this.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null) : null;
     const rtcRtt = this.webrtcDeviceId ? this.webrtcOverlay?.rttMs(this.webrtcDeviceId) ?? null : null;

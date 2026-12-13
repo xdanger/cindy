@@ -62,6 +62,7 @@ function setup() {
     detachPeer: vi.fn(),
     onControl: vi.fn(),
     setRelayPreferred: vi.fn(),
+    noteDirectStall: vi.fn(),
     webrtcRoute: () => null,
     isActive: () => false,
     rttMs: () => null,
@@ -188,5 +189,36 @@ describe('BrowserCoreChannel close', () => {
     channel.close({ drain: false });
     expect(connection.close).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('forwards directStalled to the WebRTC overlay only while adopted and open', () => {
+    const unadoptedConnection = new FakeConnection();
+    const unadoptedOverlay = {
+      attachPeer: vi.fn(),
+      detachPeer: vi.fn(),
+      onControl: vi.fn(),
+      setRelayPreferred: vi.fn(),
+      noteDirectStall: vi.fn(),
+      webrtcRoute: () => null,
+      isActive: () => false,
+      rttMs: () => null,
+    };
+    const unadoptedChannel = new BrowserCoreChannel(
+      unadoptedConnection as unknown as BrowserWasmConnection,
+      unadoptedOverlay as unknown as AgentNetWebRtcOverlay,
+      'desktop-unadopted',
+      () => undefined,
+    );
+    unadoptedChannel.directStalled();
+    expect(unadoptedOverlay.noteDirectStall).not.toHaveBeenCalled();
+
+    const { overlay, channel } = setup();
+    channel.directStalled();
+    expect(overlay.noteDirectStall).toHaveBeenCalledTimes(1);
+    expect(overlay.noteDirectStall).toHaveBeenCalledWith('desktop-1');
+
+    channel.close();
+    channel.directStalled();
+    expect(overlay.noteDirectStall).toHaveBeenCalledTimes(1);
   });
 });

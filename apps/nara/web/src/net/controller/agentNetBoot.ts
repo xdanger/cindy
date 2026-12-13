@@ -20,6 +20,7 @@ import {
 import { createBrowserCoreTransport } from '../browserTransport';
 import { createBrowserAgentNetRtcRuntime } from '../browserRtcRuntime';
 import { sameConnectionIssue } from './constants';
+import { handleSessionSuspendWakeDetected } from './suspendWatch';
 import { loadCoreWasmModule } from './wasmLoader';
 import {
   noteAgentNetChannelAdopted,
@@ -471,7 +472,7 @@ export async function openOnPrimaryWithSessionGrace(
     return remaining;
   };
   assertOpenEligible();
-  const graceMs = ctx.agentNetSocket?.pathTo(peer) === 'relay' ? 4_000 : 3_000;
+  const graceMs = ctx.agentNetSocket?.pathTo(peer) !== 'direct' ? 4_000 : 3_000;
   const waitUntil = performance.now() + graceMs;
   while (!sessionLinks.available(peer)) {
     const remaining = assertOpenEligible();
@@ -518,6 +519,14 @@ export function createControllerSessionLinks(
     path: (peer) => ctx.agentNetSocket?.pathTo(peer) ?? null,
     rttMs: (peer) => ctx.agentNetSocket?.peerSnapshot(peer)?.rttMs ?? null,
     onRelayStall: (peer) => ctx.agentNetSocket?.relayStalled(peer),
+    onDirectStall: (peer) => {
+      if (!isCurrent() || ctx.agentNetRefused) return;
+      ctx.agentNetSocket?.directStalled?.(peer);
+    },
+    onSuspendWakeDetected: () => {
+      if (!isCurrent() || ctx.agentNetRefused) return;
+      handleSessionSuspendWakeDetected(ctx);
+    },
     connectedAt: (peer) => ctx.connectedAt.get(peer) ?? null,
     connect: (peer) => ctx.agentNetSocket?.connectSession(peer) ?? Promise.resolve(false),
     agentNetPeer: (peer) => {

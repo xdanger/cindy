@@ -612,4 +612,36 @@ describe('demoRuntime', () => {
       rt.dispose();
     }
   });
+
+  it('restores an archived demo thread to active on host-side send so sessions:get confirms unarchiving', async () => {
+    const rt = createDemoRuntime('default');
+    try {
+      await rt.bootstrap();
+      const archived = await rt.listThreads('archived');
+      const target = archived.threads.find(
+        (t) => t.status === 'archived' && !t.isBuddyThread && t.orcaRole !== 'worker',
+      );
+      expect(target).toBeDefined();
+
+      await rt.sendMessage(target!.id, 'Resume archived demo task', 'send', [], {
+        clientId: 'cid-unarchive-demo',
+      });
+      const lookup = await rt.getThreadSession(target!.id);
+      expect(lookup.status).toBe('found');
+      if (lookup.status === 'found') {
+        expect(lookup.session.status).toBe('active');
+        expect(lookup.session.archivedAt).toBeNull();
+      }
+
+      await rt.archiveThread(target!.id, 'archived');
+      await rt.mutateUnsentInput(target!.id, 'retry-last-error', 'stale-recovery-id');
+      const afterStaleRetry = await rt.getThreadSession(target!.id);
+      expect(afterStaleRetry.status).toBe('found');
+      if (afterStaleRetry.status === 'found') {
+        expect(afterStaleRetry.session.status).toBe('archived');
+      }
+    } finally {
+      rt.dispose();
+    }
+  });
 });
