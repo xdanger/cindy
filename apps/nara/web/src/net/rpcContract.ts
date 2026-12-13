@@ -72,6 +72,7 @@ const DIRECT_CUSTOM_RPC_METHODS = [
   'markScheduleRunsRead',
   'markThreadUnread',
   'listRunners',
+  'autoRefreshRunnerModels',
   'renameRunner',
   'deleteRunner',
   'getRunnerProjectCatalog',

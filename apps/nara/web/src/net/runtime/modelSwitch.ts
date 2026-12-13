@@ -1,5 +1,6 @@
 import type { BrowserRuntimeContext } from './context';
-import { createRuntimeError } from './helpers';
+import { createRuntimeError, normalizeThreadModelSwitchIntent } from './helpers';
+import { isUnsupportedChannelError } from '../channelErrors';
 import { CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE } from '../../runtimeErrorCodes';
 import { parseThreadKey } from '../../threadKey';
 import {
@@ -9,6 +10,8 @@ import {
 } from '../../modelPickerPure';
 import type {
   AuthoritativeThreadModelRoute,
+  AuthoritativeThreadModelState,
+  ModelSpeed,
   SwitchThreadModelPayload,
   SwitchThreadModelResult,
   UnifiedThread,
@@ -134,12 +137,12 @@ function applyCommittedThreadModelLocally(
   runtime: BrowserRuntimeContext,
   threadId: string,
   patch: {
-        agentKind?: string;
-        model?: string;
+        agentKind?: string | null;
+        model?: string | null;
         providerId?: string | null;
         agentDeviceId?: string | null;
         effort?: string | null;
-        fastMode?: boolean | 'ultrafast';
+        fastMode?: ModelSpeed;
         permissionMode?: string | null;
       },
 ): void {
@@ -175,6 +178,143 @@ function applyCommittedThreadModelLocally(
   }
 }
 
+const AUTHORITATIVE_SWITCH_MODEL_FIELDS = [
+  'agentKind',
+  'model',
+  'providerId',
+  'agentDeviceId',
+  'effort',
+  'fastMode',
+] as const;
+
+function readTrimmedStringOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function extractAuthoritativeSessionModelState(
+  rawSession: unknown,
+): AuthoritativeThreadModelState | null {
+  if (!rawSession || typeof rawSession !== 'object' || Array.isArray(rawSession)) return null;
+  const record = rawSession as Record<string, unknown>;
+  if (record.status === 'deleted') return null;
+  const out: AuthoritativeThreadModelState = {};
+  let hasAny = false;
+  for (const field of AUTHORITATIVE_SWITCH_MODEL_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(record, field) || record[field] === undefined) {
+      continue;
+    }
+    hasAny = true;
+    if (field === 'fastMode') {
+      out.fastMode = normalizeModelSpeed(record.fastMode);
+    } else {
+      out[field] = readTrimmedStringOrNull(record[field]);
+    }
+  }
+  return hasAny ? out : null;
+}
+
+async function reconcileAuthoritativeSwitchState(
+  runtime: BrowserRuntimeContext,
+  threadId: string,
+  parsed: { executorId: string; sessionId: string },
+  opts: {
+    expectedScopeGen: number;
+    fallbackIntent: ThreadModelSwitchIntent | null;
+    fallbackIntentReconciled?: boolean;
+  },
+): Promise<{
+  scopeChanged: boolean;
+  sessionReconciled: boolean;
+  intentReconciled: boolean;
+  authoritativeState?: AuthoritativeThreadModelState;
+  intent: ThreadModelSwitchIntent | null;
+}> {
+  if (runtime.scopeGeneration !== opts.expectedScopeGen) {
+    return {
+      scopeChanged: true,
+      sessionReconciled: false,
+      intentReconciled: false,
+      intent: null,
+    };
+  }
+  const refetchStartSeq = runtime.sessionModelMutationSeq.get(threadId) ?? 0;
+  const refetchStartIntentVer = runtime.sessionModelIntentPatchVersion.get(threadId) ?? 0;
+
+  const [freshSessionResult, freshIntentResult] = await Promise.allSettled([
+    runtime.controller.invoke<Record<string, unknown> | null>(
+      parsed.executorId,
+      'local-db:sessions:get',
+      [parsed.sessionId],
+    ),
+    runtime.controller.invoke<unknown>(
+      parsed.executorId,
+      'maker:get-session-agent-switch-intent',
+      [parsed.sessionId],
+    ),
+  ]);
+
+  if (runtime.scopeGeneration !== opts.expectedScopeGen) {
+    return {
+      scopeChanged: true,
+      sessionReconciled: false,
+      intentReconciled: false,
+      intent: null,
+    };
+  }
+
+  let intent = opts.fallbackIntent;
+  let intentReconciled = false;
+  if ((runtime.sessionModelIntentPatchVersion.get(threadId) ?? 0) === refetchStartIntentVer) {
+    if (freshIntentResult.status === 'fulfilled') {
+      intent = normalizeThreadModelSwitchIntent(freshIntentResult.value);
+      intentReconciled = true;
+    } else if (isUnsupportedChannelError(freshIntentResult.reason)) {
+      intent = null;
+      intentReconciled = true;
+    } else if (opts.fallbackIntentReconciled) {
+      intent = opts.fallbackIntent;
+      intentReconciled = true;
+    }
+  }
+
+  let sessionReconciled = false;
+  let authoritativeState: AuthoritativeThreadModelState | undefined;
+  if (freshSessionResult.status === 'fulfilled') {
+    const extracted = extractAuthoritativeSessionModelState(freshSessionResult.value);
+    if (extracted) {
+      sessionReconciled = true;
+      const fieldMap = runtime.sessionModelFieldVersions.get(threadId);
+      const filtered: AuthoritativeThreadModelState = {};
+      let hasFiltered = false;
+      for (const field of AUTHORITATIVE_SWITCH_MODEL_FIELDS) {
+        if (!(field in extracted)) continue;
+        const existing = fieldMap?.get(field);
+        if (existing && existing.version > refetchStartSeq) {
+          continue;
+        }
+        hasFiltered = true;
+        if (field === 'fastMode') {
+          filtered.fastMode = extracted.fastMode;
+        } else {
+          filtered[field] = extracted[field];
+        }
+      }
+      if (hasFiltered) {
+        applyCommittedThreadModelLocally(runtime, threadId, filtered);
+        authoritativeState = filtered;
+      }
+    }
+  }
+
+  return {
+    scopeChanged: false,
+    sessionReconciled,
+    intentReconciled,
+    ...(authoritativeState ? { authoritativeState } : {}),
+    intent,
+  };
+}
+
 export async function setThreadPermissionMode(runtime: BrowserRuntimeContext, threadId: string, mode: string): Promise<{ hostPatchedDuringSwitch: boolean }> {
   return runtime.runOrProxy('setThreadPermissionMode', [threadId, mode], async () => {
     const parsed = runtime.requireThreadKey(threadId);
@@ -207,8 +347,9 @@ export async function switchThreadModel(
       },
 ): Promise<SwitchThreadModelResult> {
   return runtime.runOrProxy('switchThreadModel', [threadId, payload, opts], async () => {
-    const result = await switchThreadModelLocal(runtime, threadId, payload, opts);
-    if (result.kind !== 'noop') {
+    const startScopeGen = runtime.scopeGeneration;
+    const result = await switchThreadModelLocal(runtime, threadId, payload, opts, startScopeGen);
+    if (result.kind !== 'noop' && runtime.scopeGeneration === startScopeGen) {
       runtime.emit({ type: 'threads-changed', data: { reason: 'switch-model', threadId } });
     }
     return result;
@@ -219,10 +360,13 @@ async function switchThreadModelLocal(
   runtime: BrowserRuntimeContext,
   threadId: string,
   payload: SwitchThreadModelPayload,
-  opts?: {
+  opts:
+    | {
         current?: ThreadModelRoute;
         pendingIntent?: ThreadModelSwitchIntent | null;
-      },
+      }
+    | undefined,
+  startScopeGen: number,
 ): Promise<SwitchThreadModelResult> {
   const parsed = runtime.requireThreadKey(threadId);
   const cachedThread = runtime.aggregator.getCachedThread(threadId);
@@ -361,6 +505,9 @@ async function switchThreadModelLocal(
       plan.effort!,
       { taskChoice: true },
     ]);
+    if (runtime.scopeGeneration !== startScopeGen) {
+      return { deferred: false, superseded: true, kind: 'set-effort', intent: null };
+    }
     const patched = hostPatched();
     if (!patched) {
       applyCommittedThreadModelLocally(runtime, threadId, { effort: plan.effort });
@@ -373,6 +520,9 @@ async function switchThreadModelLocal(
       parsed.sessionId,
       plan.fastMode,
     ]);
+    if (runtime.scopeGeneration !== startScopeGen) {
+      return { deferred: false, superseded: true, kind: 'set-fast-mode', intent: null };
+    }
     const patched = hostPatched();
     if (!patched) {
       applyCommittedThreadModelLocally(runtime, threadId, { fastMode: plan.fastMode });
@@ -388,6 +538,7 @@ async function switchThreadModelLocal(
           switched?: boolean;
           sameEngineRevision?: number;
           sameEngineSuperseded?: boolean;
+          superseded?: boolean;
         } | null
       >(parsed.executorId, 'maker:switch-session-agent', [
         parsed.sessionId,
@@ -397,12 +548,30 @@ async function switchThreadModelLocal(
         plan.effort,
         false,
       ]);
-      if (cancelRes?.sameEngineSuperseded === true) {
+      if (runtime.scopeGeneration !== startScopeGen) {
+        return { deferred: false, superseded: true, kind: 'set-model', intent: null };
+      }
+      if (cancelRes?.sameEngineSuperseded === true || cancelRes?.superseded === true) {
+        const reconciled = await reconcileAuthoritativeSwitchState(runtime, threadId, parsed, {
+          expectedScopeGen: startScopeGen,
+          fallbackIntent: opts?.pendingIntent ?? null,
+        });
+        if (reconciled.scopeChanged) {
+          return { deferred: false, superseded: true, kind: 'set-model', intent: null };
+        }
+        const patched = hostRoutePatched() || reconciled.sessionReconciled;
         return {
           deferred: false,
           superseded: true,
+          ...(patched
+            ? { hostPatchedDuringSwitch: true, authoritativeRoute: readAuthoritativeRoute() }
+            : {}),
+          ...(reconciled.authoritativeState
+            ? { authoritativeState: reconciled.authoritativeState }
+            : {}),
+          ...(reconciled.intentReconciled ? { intentReconciled: true } : {}),
           kind: 'set-model',
-          intent: opts?.pendingIntent ?? null,
+          intent: reconciled.intent,
         };
       }
       if (plan.sameCommittedAcpRoute) {
@@ -431,6 +600,9 @@ async function switchThreadModelLocal(
         fastMode: plan.fastMode,
       },
     ]);
+    if (runtime.scopeGeneration !== startScopeGen) {
+      return { deferred: false, superseded: true, kind: 'set-model', intent: null };
+    }
     if (
       result !== null &&
       typeof result === 'object' &&
@@ -441,11 +613,26 @@ async function switchThreadModelLocal(
       );
     }
     if (result && typeof result === 'object' && result.superseded === true) {
+      const reconciled = await reconcileAuthoritativeSwitchState(runtime, threadId, parsed, {
+        expectedScopeGen: startScopeGen,
+        fallbackIntent: opts?.pendingIntent ?? null,
+      });
+      if (reconciled.scopeChanged) {
+        return { deferred: false, superseded: true, kind: 'set-model', intent: null };
+      }
+      const patched = hostRoutePatched() || reconciled.sessionReconciled;
       return {
         deferred: false,
         superseded: true,
+        ...(patched
+          ? { hostPatchedDuringSwitch: true, authoritativeRoute: readAuthoritativeRoute() }
+          : {}),
+        ...(reconciled.authoritativeState
+          ? { authoritativeState: reconciled.authoritativeState }
+          : {}),
+        ...(reconciled.intentReconciled ? { intentReconciled: true } : {}),
         kind: 'set-model',
-        intent: opts?.pendingIntent ?? null,
+        intent: reconciled.intent,
       };
     }
     const deferred = Boolean(result && typeof result === 'object' && result.deferred === true);
@@ -506,16 +693,35 @@ async function switchThreadModelLocal(
       switched?: boolean;
       deferred?: boolean;
       sameEngineSuperseded?: boolean;
+      superseded?: boolean;
       preparation?: 'preparing' | 'failed';
       preparationError?: string;
     } | null
   >(parsed.executorId, 'maker:switch-session-agent', switchArgs);
-  if (result?.sameEngineSuperseded === true) {
+  if (runtime.scopeGeneration !== startScopeGen) {
+    return { deferred: false, superseded: true, kind: 'switch-agent', intent: null };
+  }
+  if (result?.sameEngineSuperseded === true || result?.superseded === true) {
+    const reconciled = await reconcileAuthoritativeSwitchState(runtime, threadId, parsed, {
+      expectedScopeGen: startScopeGen,
+      fallbackIntent: opts?.pendingIntent ?? null,
+    });
+    if (reconciled.scopeChanged) {
+      return { deferred: false, superseded: true, kind: 'switch-agent', intent: null };
+    }
+    const patched = hostRoutePatched() || reconciled.sessionReconciled;
     return {
       deferred: false,
       superseded: true,
+      ...(patched
+        ? { hostPatchedDuringSwitch: true, authoritativeRoute: readAuthoritativeRoute() }
+        : {}),
+      ...(reconciled.authoritativeState
+        ? { authoritativeState: reconciled.authoritativeState }
+        : {}),
+      ...(reconciled.intentReconciled ? { intentReconciled: true } : {}),
       kind: 'switch-agent',
-      intent: opts?.pendingIntent ?? null,
+      intent: reconciled.intent,
     };
   }
   const deferred = result?.deferred !== false && result?.switched !== true;
@@ -544,8 +750,16 @@ async function switchThreadModelLocal(
       },
     };
   }
+  const reconciled = await reconcileAuthoritativeSwitchState(runtime, threadId, parsed, {
+    expectedScopeGen: startScopeGen,
+    fallbackIntent: null,
+    fallbackIntentReconciled: true,
+  });
+  if (reconciled.scopeChanged) {
+    return { deferred: false, superseded: true, kind: 'switch-agent', intent: null };
+  }
   const patched = hostRoutePatched();
-  if (!patched) {
+  if (!reconciled.sessionReconciled && !patched) {
     applyCommittedThreadModelLocally(runtime, threadId, {
       agentKind: plan.targetAgentKind === 'claude-code' ? 'cc' : plan.targetAgentKind,
       model: plan.model,
@@ -555,11 +769,16 @@ async function switchThreadModelLocal(
       ...(!hostFieldPatched('fastMode') ? { fastMode: plan.fastMode } : {}),
     });
   }
+  const authoritativePatched = patched || reconciled.sessionReconciled;
   return {
     deferred: false,
-    hostPatchedDuringSwitch: patched,
-    ...(patched ? { authoritativeRoute: readAuthoritativeRoute() } : {}),
+    hostPatchedDuringSwitch: authoritativePatched,
+    ...(authoritativePatched ? { authoritativeRoute: readAuthoritativeRoute() } : {}),
+    ...(reconciled.authoritativeState
+      ? { authoritativeState: reconciled.authoritativeState }
+      : {}),
+    ...(reconciled.intentReconciled ? { intentReconciled: true } : {}),
     kind: 'switch-agent',
-    intent: null,
+    intent: reconciled.intent,
   };
 }

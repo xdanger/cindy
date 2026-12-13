@@ -393,6 +393,7 @@ const ptPT: MessageCatalog = {
   'thread.modelSwitchCurrent': 'Atual: {model}',
   'thread.modelSwitchTarget': 'Seguinte: {model}',
   'thread.modelSwitchContextWindowConfirm': 'Mudar para uma janela de contexto menor requer confirmação no dispositivo anfitrião.',
+  'thread.modelSwitchSuperseded': 'A mudança de modelo não foi aplicada. A manter a definição atual.',
   'thread.companionModelRequired': 'Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Definições → Fornecedores de modelos → Encaminhamento inteligente no computador principal. Depois, tente enviar novamente a mensagem original.',
   'thread.companionModelChoose': 'Selecione modelo e fornecedor',
   'thread.error.subLoginRequired': 'É necessário autenticar a conta de subscrição.',

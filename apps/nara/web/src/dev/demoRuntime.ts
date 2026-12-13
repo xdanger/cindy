@@ -2111,6 +2111,14 @@ function createDemoController(
       }
       case 'maker:provider:list':
         return { providers: demoProvidersForHost(scenario, deviceId), providerOrder: ['anthropic', 'openai'] };
+      case 'maker:provider:models-auto-refresh': {
+        if (args[0] !== 'model-selector-open') {
+          throw demoError("trigger must be 'model-selector-open' for remote auto-refresh", {
+            code: 'INVALID_PARAMS',
+          });
+        }
+        return { ok: true };
+      }
       case MODEL_FAVORITES_GET:
         return DEMO_FAVORITES;
       case 'maker:list-plugin-engines':

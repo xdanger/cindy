@@ -125,8 +125,11 @@ const apiOverrides = {
     runtime.listSchedules(force, targetDeviceIds),
   listScheduleRuns: (scheduleKey: string, limit = 30) => runtime.listScheduleRuns(scheduleKey, limit),
   saveScopePrefs: (patch: ScopePrefsPatch) => runtime.saveScopePrefs(patch),
-  saveExecutorComposerPrefs: (deviceId: string, patch: ExecutorComposerPrefsPatch) =>
-    runtime.saveExecutorComposerPrefs(deviceId, patch),
+  saveExecutorComposerPrefs: (
+    deviceId: string,
+    patch: ExecutorComposerPrefsPatch,
+    expectedScope?: string | null,
+  ) => runtime.saveExecutorComposerPrefs(deviceId, patch, expectedScope),
   isDraftCloudSocketConnected: (accountScope: string): boolean =>
     draftCloudSocket.isConnected(accountScope),
 };
@@ -200,6 +203,7 @@ const DIRECT_API_KEYS: readonly DirectApiKey[] = Object.keys({
   clearThreadAttention: 1,
   markThreadUnread: 1,
   listRunners: 1,
+  autoRefreshRunnerModels: 1,
   renameRunner: 1,
   deleteRunner: 1,
   rejoinDevice: 1,
@@ -230,6 +234,7 @@ const DIRECT_API_KEYS: readonly DirectApiKey[] = Object.keys({
   setThreadPermissionMode: 1,
   getTabLeadership: 1,
   getLeaderBuildVersion: 1,
+  getStateSnapshot: 1,
   claimTabLeadership: 1,
   getCloudAuthContext: 1,
   peekThreadLiveState: 1,

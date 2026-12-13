@@ -20,11 +20,13 @@ export function useRunnerModelCatalog({
   enabled,
   pickerOpen,
   refreshPluginsOnPickerOpen = true,
+  autoRefreshModelsOnPickerOpen = true,
 }: {
   executorId: string;
   enabled: boolean;
   pickerOpen: boolean;
   refreshPluginsOnPickerOpen?: boolean;
+  autoRefreshModelsOnPickerOpen?: boolean;
 }): {
   catalog: ModelPickerCatalog;
   runnerMeta: RunnerMetaResponse | null;
@@ -133,6 +135,11 @@ export function useRunnerModelCatalog({
       releaseDevice();
     };
   }, [executorId, enabled]);
+
+  useEffect(() => {
+    if (!enabled || !executorId || !pickerOpen || !autoRefreshModelsOnPickerOpen) return;
+    void api.autoRefreshRunnerModels?.(executorId, 'model-selector-open')?.catch(() => undefined);
+  }, [executorId, enabled, pickerOpen, autoRefreshModelsOnPickerOpen]);
 
   useEffect(() => {
     if (!enabled || !executorId || !pickerOpen || loadingPrimaryRef.current) return;

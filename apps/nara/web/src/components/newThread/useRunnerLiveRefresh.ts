@@ -43,6 +43,11 @@ export function useRunnerLiveRefresh({
 }): void {
   const { setProjectAliases, setLoadingRoster, setModelSelection } = setters;
   useEffect(() => {
+    if (!open || openPicker !== 'model' || !executorId || awaitingTargetExecutor) return;
+    void api.autoRefreshRunnerModels?.(executorId, 'model-selector-open')?.catch(() => undefined);
+  }, [open, openPicker, executorId, awaitingTargetExecutor]);
+
+  useEffect(() => {
     if (!open) return;
     let active = true;
     if (openPicker === 'device') {

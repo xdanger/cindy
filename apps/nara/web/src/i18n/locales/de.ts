@@ -393,6 +393,7 @@ const de: MessageCatalog = {
   'thread.modelSwitchCurrent': 'Aktuell: {model}',
   'thread.modelSwitchTarget': 'Nächstes: {model}',
   'thread.modelSwitchContextWindowConfirm': 'Der Wechsel zu einem kleineren Kontextfenster erfordert eine Bestätigung auf dem Host-Gerät.',
+  'thread.modelSwitchSuperseded': 'Modellwechsel wurde nicht angewendet. Aktuelle Einstellung bleibt bestehen.',
   'thread.companionModelRequired': 'Wähle ein verfügbares Modell für diesen Chat oder richte das Modell deines Freundes unter Einstellungen → Modellanbieter → Intelligentes Routing auf seinem Hauptcomputer ein. Versuche dann die ursprüngliche Nachricht erneut.',
   'thread.companionModelChoose': 'Modell und Anbieter auswählen',
   'thread.error.subLoginRequired': 'Anmeldung am Abo-Konto erforderlich.',

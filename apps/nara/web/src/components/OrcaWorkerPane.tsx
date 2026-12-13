@@ -288,7 +288,7 @@ export function OrcaWorkerPane({
           urlAnchorContext={workerUrlAnchorContext}
           featureTabs={[]}
           activeTabId={THREAD_CHAT_TAB_ID}
-          activeThread={workerThread}
+          activeThread={workerSession.workerThread ?? workerThread}
           messages={workerSession.messages}
           streaming={workerSession.streaming}
           pendingInteractions={workerSession.pendingInteractions}

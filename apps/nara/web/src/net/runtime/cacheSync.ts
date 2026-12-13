@@ -1,4 +1,4 @@
-import { cancelInFlightUsageReads } from './runners';
+import { cancelInFlightUsageReads, resetRunnerModelAutoRefresh } from './runners';
 import type { BrowserRuntimeContext } from './context';
 import {
   THREAD_PREFETCH_MAX_CONCURRENT,
@@ -12,6 +12,7 @@ import {
   computeThreadsSnapshotFingerprint,
   computeThreadMessagesFingerprint,
   hydrateOfflineRunner,
+  resolveSessionPatchModelSwitchIntent,
   type LocalTranscriptRead,
   type OlderAnchorRevalidationEntry,
 } from './helpers';
@@ -83,6 +84,7 @@ export function clearMemoryCaches(runtime: BrowserRuntimeContext, opts?: { prese
   runtime.usageProviderLists.clear();
   runtime.usageProviderListGen.clear();
   cancelInFlightUsageReads(runtime);
+  resetRunnerModelAutoRefresh(runtime);
   runtime.prewarmedPrRefs.clear();
   runtime.inFlightPrRefsPrewarm.clear();
   runtime.confirmedThreadSubscriptions.clear();
@@ -115,6 +117,7 @@ export function clearMemoryCaches(runtime: BrowserRuntimeContext, opts?: { prese
   runtime.pendingOfflineRevalidations.clear();
   runtime.sessionModelPatchVersion.clear();
   runtime.sessionModelHostFieldPatchVersion.clear();
+  runtime.sessionModelIntentPatchVersion?.clear();
   runtime.sessionModelMutationSeq.clear();
   runtime.sessionModelFieldVersions.clear();
   runtime.activeThreadOps.clear();
@@ -594,6 +597,12 @@ export function applyRemotePushToLocalCache(
   if (push.kind === 'session-patched' && push.threadId && push.patch) {
     const { threadId: threadKey, patch } = push;
     runtime.recordSessionModelFields(threadKey, patch, { fromHost: true });
+    if (resolveSessionPatchModelSwitchIntent(patch).present) {
+      runtime.sessionModelIntentPatchVersion?.set(
+        threadKey,
+        (runtime.sessionModelIntentPatchVersion.get(threadKey) ?? 0) + 1,
+      );
+    }
     const existing = runtime.threadMessagesMemCache.get(threadKey);
     if (existing?.session && typeof existing.session === 'object') {
       let sessionChanged = false;

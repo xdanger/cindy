@@ -744,11 +744,22 @@ export interface AuthoritativeThreadModelRoute {
   agentKind?: string | null;
 }
 
+export interface AuthoritativeThreadModelState {
+  agentKind?: string | null;
+  model?: string | null;
+  providerId?: string | null;
+  agentDeviceId?: string | null;
+  effort?: string | null;
+  fastMode?: ModelSpeed;
+}
+
 export interface SwitchThreadModelResult {
   deferred: boolean;
   superseded?: boolean;
   hostPatchedDuringSwitch?: boolean;
   authoritativeRoute?: AuthoritativeThreadModelRoute;
+  authoritativeState?: AuthoritativeThreadModelState;
+  intentReconciled?: boolean;
   kind: 'noop' | 'set-model' | 'set-effort' | 'set-fast-mode' | 'switch-agent';
   intent: ThreadModelSwitchIntent | null;
 }

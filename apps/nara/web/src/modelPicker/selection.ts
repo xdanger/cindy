@@ -1,4 +1,13 @@
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
+import {
+  chatEligibleSourcesForModel,
+  isCindyAutoModelId,
+  isCindyDistributedProvider,
+  isModelSelectableForNewRoute,
+  providerCatalogId,
+  type CatalogModel,
+  type ProviderView,
+} from '@cindy/model-providers';
 import { normalizeWorkingDirPrefKey } from '../net/localCache';
 import {
   getHarnessLabel,
@@ -7,6 +16,7 @@ import {
   normalizeAgentDeviceId,
   normalizeAgentKindToHarness,
   normalizeModelSpeed,
+  type BuiltinAgentKind,
   type FallbackModelDisplay,
   type ModelIconKind,
   type ModelPickerCatalog,
@@ -52,6 +62,169 @@ export function usesUnavailableSourceCopy(
   return unavailableSourceItemIds(catalog).has(selection.itemId);
 }
 
+interface ProductDefaultPolicy {
+  readonly providerId: 'openai' | 'anthropic' | 'xd';
+  readonly accessKind: 'subscription' | 'managed';
+  readonly agents: readonly BuiltinAgentKind[];
+  readonly modelIds: readonly string[];
+  readonly fallbackModelIds?: readonly string[];
+  readonly allowOtherModels?: boolean;
+  readonly followsSilentSwitch?: boolean;
+  readonly serverMarkedAuto?: boolean;
+}
+
+const PRODUCT_DEFAULT_POLICIES: readonly ProductDefaultPolicy[] = [
+  {
+    providerId: 'openai',
+    accessKind: 'subscription',
+    agents: ['codex'],
+    modelIds: [
+      'gpt-6.3-astra',
+      'chatgpt/gpt-6.3-astra',
+      'gpt-6.2-astra',
+      'chatgpt/gpt-6.2-astra',
+      'gpt-6-astra',
+      'chatgpt/gpt-6-astra',
+    ],
+    fallbackModelIds: ['gpt-6.2-sol', 'chatgpt/gpt-6.2-sol'],
+  },
+  {
+    providerId: 'anthropic',
+    accessKind: 'subscription',
+    agents: ['claude-code'],
+    modelIds: ['claude-opus-5-5', 'anthropic/claude-opus-5-5'],
+  },
+  {
+    providerId: 'xd',
+    accessKind: 'managed',
+    agents: ['pi'],
+    modelIds: ['auto'],
+    allowOtherModels: false,
+    serverMarkedAuto: true,
+    followsSilentSwitch: true,
+  },
+];
+
+type DefaultModelSearchPass = 'serverMarkedAuto' | 'preferred' | 'fallback' | 'other';
+
+function byModelSortOrder(a: CatalogModel, b: CatalogModel): number {
+  return (a.sortOrder ?? Number.MAX_SAFE_INTEGER) - (b.sortOrder ?? Number.MAX_SAFE_INTEGER);
+}
+
+function isServerMarkedAutoModel(model: CatalogModel, agent: BuiltinAgentKind): boolean {
+  return isCindyAutoModelId(model.id) && (model.newSessionDefault?.includes(agent) ?? false);
+}
+
+function providerDefaultCatalogId(provider: ProviderView): string {
+  return provider.auth ? providerCatalogId(provider) : provider.id;
+}
+
+function isAvailableDefaultProvider(provider: ProviderView): boolean {
+  return provider.connected && !provider.suspended && !provider.modelDiscoveryFailure;
+}
+
+function findRecommendedDefaultSelection(
+  listed: ModelPickerCatalog,
+  catalog: ModelPickerCatalog,
+  usable: (item: ModelPickerItem) => boolean,
+): ModelSelectionState | null {
+  const baseProviders = catalog.sources?.base;
+  if (!baseProviders || baseProviders.length === 0) return null;
+  const usableLocalItems = listed.otherItems.filter(
+    (item) => item.kind === 'builtin' && !item.agentDeviceId && usable(item),
+  );
+  if (usableLocalItems.length === 0) return null;
+
+  const findItemForCandidate = (
+    providerId: string,
+    agent: BuiltinAgentKind,
+    modelId: string,
+  ): ModelSelectionState | null => {
+    for (const item of usableLocalItems) {
+      if (item.providerId !== providerId) continue;
+      const harness = item.harnesses.find(
+        (candidate) =>
+          candidate.id === agent &&
+          (candidate.wireModelId === modelId || item.modelId === modelId),
+      );
+      if (!harness) continue;
+      return {
+        itemId: item.id,
+        harness: harness.id,
+        effort: harness.defaultEffort,
+        speed: false,
+      };
+    }
+    return null;
+  };
+
+  for (const policy of PRODUCT_DEFAULT_POLICIES) {
+    const isPolicyProvider = (candidate: ProviderView) =>
+      providerDefaultCatalogId(candidate) === policy.providerId;
+    const matchingProviders = baseProviders
+      .filter(
+        (candidate) =>
+          ((isPolicyProvider(candidate) && candidate.access?.kind === policy.accessKind) ||
+            (policy.serverMarkedAuto === true && isCindyDistributedProvider(candidate))) &&
+          isAvailableDefaultProvider(candidate),
+      )
+      .sort((a, b) => Number(isPolicyProvider(b)) - Number(isPolicyProvider(a)));
+    if (matchingProviders.length === 0) continue;
+
+    const passes: DefaultModelSearchPass[] = [
+      ...(policy.serverMarkedAuto ? ['serverMarkedAuto' as const] : []),
+      'preferred',
+      ...(policy.fallbackModelIds ? ['fallback' as const] : []),
+      ...(policy.allowOtherModels === false ? [] : ['other' as const]),
+    ];
+    const searchAgents = (provider: ProviderView): readonly BuiltinAgentKind[] =>
+      policy.followsSilentSwitch && isPolicyProvider(provider)
+        ? [
+            ...policy.agents,
+            ...(provider.agents ?? []).filter((agent) => !policy.agents.includes(agent)),
+          ]
+        : policy.agents;
+
+    for (const pass of passes) {
+      for (const provider of matchingProviders) {
+        for (const agent of searchAgents(provider)) {
+          const silentSwitchTarget = !policy.agents.includes(agent);
+          const models = (provider.models[agent] ?? []).filter(
+            (model) => !silentSwitchTarget || model.silentSwitch === true,
+          );
+          if (models.length === 0) continue;
+          const ids = pass === 'fallback' ? policy.fallbackModelIds! : policy.modelIds;
+          const candidates =
+            pass === 'serverMarkedAuto'
+              ? models
+                  .filter((model) => isServerMarkedAutoModel(model, agent))
+                  .sort(byModelSortOrder)
+              : pass === 'preferred' || pass === 'fallback'
+                ? ids
+                    .map((id) => models.find((model) => model.id === id))
+                    .filter((model): model is CatalogModel => model !== undefined)
+                : models.slice().sort(byModelSortOrder);
+
+          for (const model of candidates) {
+            if (!isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })) {
+              continue;
+            }
+            if (
+              silentSwitchTarget &&
+              chatEligibleSourcesForModel([provider], model.id, agent).length === 0
+            ) {
+              continue;
+            }
+            const matched = findItemForCandidate(provider.id, agent, model.id);
+            if (matched) return matched;
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export function reconcileModelSelection(
   current: ModelSelectionState | null,
   catalog: ModelPickerCatalog,
@@ -91,6 +264,12 @@ export function reconcileModelSelection(
   }
   const listed = listedModelCatalog(catalog, null);
   const usable = (item: ModelPickerItem) => !item.offline && !item.askBeforeUse;
+  const usableFavorite = listed.primaryItems.find(
+    (item) => item.section === 'favorite' && usable(item),
+  );
+  if (usableFavorite) return selectionForItem(usableFavorite);
+  const recommended = findRecommendedDefaultSelection(listed, catalog, usable);
+  if (recommended) return recommended;
   const fallback = listed.primaryItems.find(usable) ?? listed.otherItems.find(usable);
   return fallback ? selectionForItem(fallback) : null;
 }

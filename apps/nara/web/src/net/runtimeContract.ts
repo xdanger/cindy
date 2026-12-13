@@ -339,6 +339,7 @@ export type MarkThreadUnreadResult =
 export interface NaraRuntime extends Omit<EndpointClient<HostEndpointMap>, 'remoteDesktopRequest'> {
   remoteDesktopRequest<T = unknown>(deviceId: string, request: RemoteDesktopRequest): Promise<T>;
   bootstrap(): Promise<AppStateResponse>;
+  getStateSnapshot(): AppStateResponse;
   setRegion(region: AuthRegion, opts?: { skipSessionRestore?: boolean }): Promise<AppStateResponse>;
   logout(): Promise<void>;
   listThreads(
@@ -481,6 +482,7 @@ export interface NaraRuntime extends Omit<EndpointClient<HostEndpointMap>, 'remo
   ): Promise<ClearThreadAttentionResult>;
   markThreadUnread(threadKey: string): Promise<MarkThreadUnreadResult>;
   listRunners(): Promise<RunnersListResponse>;
+  autoRefreshRunnerModels(executorId: string, reason?: 'model-selector-open'): Promise<void>;
   renameRunner(deviceId: string, name: string): Promise<{ deviceId: string; name: string }>;
   deleteRunner(
     deviceId: string,
