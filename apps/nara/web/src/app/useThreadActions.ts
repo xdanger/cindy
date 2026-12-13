@@ -738,7 +738,7 @@ export function useThreadActions({
             showToast(t('threadMenu.toast.markReadUnsupported'), 'error');
             return;
           }
-          if (cleared === 'stale-token') {
+          if (cleared === 'stale-token' || cleared === 'unconfirmed') {
             scheduleThreadsSync('mark-read', true, [thread.executorId]);
             return;
           }
@@ -813,6 +813,11 @@ export function useThreadActions({
   const handleMarkThreadUnread = useCallback(
     async (thread: UnifiedThread) => {
       if (!thread.executorOnline) return;
+      const existingMark = inflightMarkUnreadByThreadRef.current.get(thread.id);
+      if (existingMark && !inflightClearByThreadRef.current.get(thread.id)) {
+        await existingMark;
+        return;
+      }
       const scope = shared.authScopeKeyRef.current;
       const supportKey = markReadSupportKey(thread, runners);
       const deviceEpoch = supportEpochByDeviceRef.current.get(thread.executorId) ?? 0;
@@ -836,11 +841,15 @@ export function useThreadActions({
             }) || released;
         }
         if (workerHoldId !== null) {
-          released =
+          const workerReleased =
             notifications?.workerReadReceiptGateRef.current.releaseManualUnreadHold(thread.id, {
               holdId: workerHoldId,
               oweIfAttention,
-            }) || released;
+            }) ?? false;
+          if (workerReleased) {
+            notifications?.workerReadReceiptGateRef.current.notify();
+            released = true;
+          }
         }
         if (released) {
           notifications?.setReadReceiptTick((n) => n + 1);

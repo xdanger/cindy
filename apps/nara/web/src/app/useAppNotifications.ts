@@ -579,8 +579,11 @@ export function usePrimaryReadReceiptsAndBadge({
             return;
           }
           settle(true);
-          if (stillActiveVisit && result === true && expectedCompletionToken) {
-            const reconcileKey = `${threadId}\0${expectedCompletionToken}`;
+          if (
+            stillActiveVisit &&
+            (result === 'unconfirmed' || (result === true && expectedCompletionToken))
+          ) {
+            const reconcileKey = `${threadId}\0${expectedCompletionToken ?? ''}`;
             if (reconciledUnconfirmedKeyRef.current !== reconcileKey) {
               if (unconfirmedClearTimerRef.current !== null) {
                 clearTimeout(unconfirmedClearTimerRef.current);
@@ -596,7 +599,8 @@ export function usePrimaryReadReceiptsAndBadge({
                     : undefined);
                 if (
                   currentThread?.unreadAttention === true &&
-                  (currentThread.activityCompletionToken ?? null) === expectedCompletionToken
+                  (currentThread.activityCompletionToken ?? null) ===
+                    (expectedCompletionToken ?? null)
                 ) {
                   reconciledUnconfirmedKeyRef.current = reconcileKey;
                   onStaleReceiptRef.current?.(currentThread.executorId);

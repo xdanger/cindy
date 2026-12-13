@@ -3832,6 +3832,46 @@ describe('BrowserNaraRuntime & review regressions', () => {
         'notification:mark-session-unread',
         ['s-1'],
       );
+      expect(rt.aggregator.getConfirmedManualUnreadToken('dev-1::s-1')).toBe('manual:m-1');
+
+      invoke.mockResolvedValueOnce(undefined);
+      await expect(
+        rt.clearThreadAttention('dev-1::s-1', undefined, 'manual:m-1'),
+      ).resolves.toBe('unconfirmed');
+      expect(rt.aggregator.getConfirmedManualUnreadToken('dev-1::s-1')).toBe('manual:m-1');
+
+      invoke.mockResolvedValueOnce(undefined);
+      await expect(rt.clearThreadAttention('dev-1::s-1')).resolves.toBe('unconfirmed');
+      expect(rt.aggregator.getConfirmedManualUnreadToken('dev-1::s-1')).toBe('manual:m-1');
+
+      invoke.mockResolvedValueOnce({ ok: true, cleared: true });
+      await expect(
+        rt.clearThreadAttention('dev-1::s-1', undefined, 'manual:m-1'),
+      ).resolves.toBe(true);
+      expect(rt.aggregator.getConfirmedManualUnreadToken('dev-1::s-1')).toBeUndefined();
+
+      invoke.mockResolvedValueOnce({ marked: true, completionToken: 'manual:m-2' });
+      await expect(rt.markThreadUnread('dev-1::s-1')).resolves.toEqual({
+        marked: true,
+        completionToken: 'manual:m-2',
+      });
+      invoke.mockResolvedValueOnce(undefined);
+      await expect(
+        rt.clearThreadAttention('dev-1::s-1', undefined, 'manual:m-2'),
+      ).resolves.toBe('unconfirmed');
+      expect(rt.aggregator.getConfirmedManualUnreadToken('dev-1::s-1')).toBe('manual:m-2');
+      rt.aggregator.applyRemotePush({
+        kind: 'session-activity',
+        deviceId: 'dev-1',
+        sessionId: 's-1',
+        threadId: 'dev-1::s-1',
+        phase: 'completed',
+        classified: 'completed',
+        attention: false,
+        workingPhase: '',
+        compactDetail: '',
+      });
+      expect(rt.aggregator.getConfirmedManualUnreadToken('dev-1::s-1')).toBeUndefined();
 
       invoke.mockResolvedValueOnce({ marked: false });
       await expect(rt.markThreadUnread('dev-1::s-1')).resolves.toEqual({ marked: false });
@@ -3844,6 +3884,34 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       invoke.mockRejectedValueOnce(new Error('Request timed out'));
       await expect(rt.markThreadUnread('dev-1::s-1')).rejects.toThrow('timed out');
+
+      const proxyCalls: Array<{ method: string; args: unknown[] }> = [];
+      const rtState = (
+        rt as unknown as {
+          state: {
+            runOrProxy: (
+              method: string,
+              args: unknown[],
+              local: () => Promise<unknown>,
+            ) => Promise<unknown>;
+          };
+        }
+      ).state;
+      const origRunOrProxy = rtState.runOrProxy.bind(rtState);
+      rtState.runOrProxy = (method, args, local) => {
+        proxyCalls.push({ method, args });
+        return origRunOrProxy(method, args, local);
+      };
+      invoke.mockResolvedValueOnce({ ok: true, cleared: true });
+      await expect(
+        rt.clearThreadAttention('dev-1::s-1', undefined, 'manual:guarded-1'),
+      ).resolves.toBe(true);
+      invoke.mockResolvedValueOnce(null);
+      await expect(rt.clearThreadAttention('dev-1::s-1')).resolves.toBe(true);
+      expect(proxyCalls).toEqual([
+        { method: 'clearThreadAttentionGuarded', args: ['dev-1::s-1', 'manual:guarded-1'] },
+        { method: 'clearThreadAttention', args: ['dev-1::s-1'] },
+      ]);
       rt.dispose();
     });
 

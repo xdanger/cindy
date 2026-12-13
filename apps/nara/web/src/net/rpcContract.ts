@@ -151,7 +151,8 @@ type CustomWireRpcSchema<TFullSync> = {
     ],
     PrDetails
   >;
-  clearThreadAttention: RpcEndpoint<
+  clearThreadAttention: RpcEndpoint<[threadKey: string], ClearThreadAttentionResult>;
+  clearThreadAttentionGuarded: RpcEndpoint<
     [threadKey: string, expectedCompletionToken?: string | null],
     ClearThreadAttentionResult
   >;
@@ -304,7 +305,8 @@ export function createSharedNaraRpcHandlers(
         refresh === true,
         typeof headSha === 'string' ? headSha : null,
       ),
-    clearThreadAttention: ([threadKey, expectedCompletionToken]) =>
+    clearThreadAttention: ([threadKey]) => runtime.clearThreadAttention(threadKey, undefined),
+    clearThreadAttentionGuarded: ([threadKey, expectedCompletionToken]) =>
       runtime.clearThreadAttention(threadKey, undefined, expectedCompletionToken),
     retryThreadInputError: rejectLegacyInputRecoveryRpc,
     clearThreadInputError: rejectLegacyInputRecoveryRpc,

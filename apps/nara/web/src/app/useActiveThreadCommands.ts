@@ -311,17 +311,18 @@ export function useActiveThreadCommands({
       void unarchiveAfterSend.afterSendAccepted(threadAtSend, archiveRevisionAtSend, sameSession);
       const liveEventArrivedDuringSend = store.liveRevision !== revBeforeSend;
       store.liveRevision += 1;
+      const sameTarget = store.getTargetThreadId() === targetId;
       const accepted = res.inputProjection
         ? store.applyInputProjection(targetId, res.inputProjection)
-        : store.getTargetThreadId() === targetId;
-      const effectiveProjection =
-        res.inputProjection ??
-        (store.getTargetThreadId() === targetId ? store.getSnapshot().inputProjection : null);
+        : sameTarget;
+      const effectiveProjection = sameTarget
+        ? (store.getSnapshot().inputProjection ?? res.inputProjection ?? null)
+        : (res.inputProjection ?? null);
       const rejectedOrPaused = Boolean(
         effectiveProjection &&
           (isQueueEffectivelyPaused(effectiveProjection) || effectiveProjection.error),
       );
-      if (store.getTargetThreadId() === targetId && !rejectedOrPaused) {
+      if (sameTarget && !rejectedOrPaused) {
         if (readReceiptGateRef?.current.releaseManualUnreadHold(targetId, { oweIfAttention: true })) {
           setReadReceiptTick?.((n) => n + 1);
         }

@@ -1015,7 +1015,80 @@ describe('manual unread hold-while-viewed, completion tokens, and unsupported fa
     expect(h.onStaleReceipt).toHaveBeenCalledWith('dev-1');
   });
 
-  it('releases the primary manual-unread hold on send even when an identical input projection sequence was already applied', async () => {
+  it('keeps unread state for reconciliation when clearThreadAttention returns unconfirmed', async () => {
+    const threadA = makeThread({
+      id: 'dev-1::s1',
+      sessionId: 's1',
+      unreadAttention: true,
+      needsYou: true,
+      waitingOn: 'user',
+      activityCompletionToken: 'manual:void-1',
+    });
+    apiMocks.clearThreadAttention.mockResolvedValue('unconfirmed');
+
+    const h = mountHarness({ threads: [threadA], viewedThreadId: threadA.id });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+    });
+    expect(apiMocks.clearThreadAttention).toHaveBeenCalledWith(
+      threadA.id,
+      expect.any(Function),
+      'manual:void-1',
+    );
+    expect(h.onStaleReceipt).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(UNCONFIRMED_CLEAR_RECONCILE_MS + 50);
+    });
+    expect(h.onStaleReceipt).toHaveBeenCalledWith('dev-1');
+
+    const holdId = h.primaryGate.holdManualUnread(threadA.id);
+    h.primaryGate.confirmManualUnread(threadA.id, 'manual:void-1', holdId!);
+    h.scheduleThreadsSync.mockClear();
+
+    await act(async () => {
+      await h.getActions().handleMarkThreadRead(h.getThreads()[0]!);
+    });
+    expect(h.getThreads()[0]?.unreadAttention).toBe(true);
+    expect(h.getThreads()[0]?.activityCompletionToken).toBe('manual:void-1');
+    expect(h.primaryGate.isManualUnreadHeld(threadA.id)).toBe(true);
+    expect(h.scheduleThreadsSync).toHaveBeenCalledWith('mark-read', true, ['dev-1']);
+  });
+
+  it('coalesces duplicate concurrent handleMarkThreadUnread calls for the same thread onto a single RPC and hold', async () => {
+    const threadA = makeThread({ id: 'dev-1::s1', sessionId: 's1', title: 'Coalesced task' });
+    apiMocks.clearThreadAttention.mockResolvedValue(true);
+    let resolveMark!: (res: MarkThreadUnreadResult) => void;
+    apiMocks.markThreadUnread.mockImplementationOnce(
+      () =>
+        new Promise<MarkThreadUnreadResult>((resolve) => {
+          resolveMark = resolve;
+        }),
+    );
+
+    const h = mountHarness({ threads: [threadA], viewedThreadId: threadA.id });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+    });
+    apiMocks.clearThreadAttention.mockClear();
+
+    const first = h.getActions().handleMarkThreadUnread(threadA);
+    const second = h.getActions().handleMarkThreadUnread(threadA);
+    expect(apiMocks.markThreadUnread).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveMark({ marked: true, completionToken: 'manual:single-1' });
+      await Promise.all([first, second]);
+    });
+    expect(h.primaryGate.isManualUnreadHeld(threadA.id)).toBe(true);
+    expect(h.getThreads()[0]?.activityCompletionToken).toBe('manual:single-1');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 100);
+    });
+    expect(apiMocks.clearThreadAttention).not.toHaveBeenCalled();
+  });
+
+  it('uses the latest retained store projection on send to decide whether to release the primary manual-unread hold', async () => {
     const threadA = makeThread({
       id: 'dev-1::s1',
       sessionId: 's1',
@@ -1026,12 +1099,12 @@ describe('manual unread hold-while-viewed, completion tokens, and unsupported fa
     const store = new ThreadSessionStore();
     store.setTargetThreadIdSilently(threadA.id);
     const dupProjection: ThreadInputProjection = {
-      sessionId: 's1',
-      sequence: 7,
-      inTurn: false,
-      autoContinue: null,
-      queued: [],
+      pendingQueue: [],
+      queuePaused: false,
+      turnInProgress: false,
       error: null,
+      errorRetryText: null,
+      queueSnapshot: { host: 'dev-1', sequence: 7 },
     };
     expect(store.applyInputProjection(threadA.id, dupProjection)).toBe(true);
 
@@ -1048,11 +1121,14 @@ describe('manual unread hold-while-viewed, completion tokens, and unsupported fa
     ).toBe(threadA.id);
     gate.begin(threadA.id);
     gate.settle(threadA.id, true);
-    const holdId = gate.holdManualUnread(threadA.id);
-    gate.confirmManualUnread(threadA.id, 'manual:send-dup', holdId!);
-    expect(gate.isManualUnreadHeld(threadA.id)).toBe(true);
+    const armHold = (token: string) => {
+      const holdId = gate.holdManualUnread(threadA.id);
+      gate.confirmManualUnread(threadA.id, token, holdId!);
+      expect(gate.isManualUnreadHeld(threadA.id)).toBe(true);
+    };
+    armHold('manual:send-dup');
 
-    apiMocks.sendMessage.mockResolvedValueOnce({ ok: true, inputProjection: dupProjection });
+    apiMocks.sendMessage.mockResolvedValueOnce({ ok: true, inputProjection: { ...dupProjection } });
     const setReadReceiptTick = vi.fn();
     let handleSend!: (text: string, mode: 'send' | 'steer' | 'enqueue') => Promise<void>;
 
@@ -1106,5 +1182,40 @@ describe('manual unread hold-while-viewed, completion tokens, and unsupported fa
     });
     expect(gate.isManualUnreadHeld(threadA.id)).toBe(false);
     expect(setReadReceiptTick).toHaveBeenCalled();
+
+    const pausedNewerProjection: ThreadInputProjection = {
+      pendingQueue: [{ clientId: 'q-1', text: 'held' }],
+      queuePaused: true,
+      turnInProgress: false,
+      error: 'rate limited',
+      errorRetryText: null,
+      queueSnapshot: { host: 'dev-1', sequence: 10 },
+    };
+    const staleNormalProjection: ThreadInputProjection = {
+      pendingQueue: [],
+      queuePaused: false,
+      turnInProgress: true,
+      error: null,
+      errorRetryText: null,
+      queueSnapshot: { host: 'dev-1', sequence: 9 },
+    };
+    expect(store.applyInputProjection(threadA.id, pausedNewerProjection)).toBe(true);
+    armHold('manual:send-paused');
+    setReadReceiptTick.mockClear();
+
+    apiMocks.sendMessage.mockResolvedValueOnce({ ok: true, inputProjection: staleNormalProjection });
+    await act(async () => {
+      await handleSend('stale response', 'enqueue');
+    });
+    expect(store.getSnapshot().inputProjection?.queueSnapshot?.sequence).toBe(10);
+    expect(gate.isManualUnreadHeld(threadA.id)).toBe(true);
+    expect(setReadReceiptTick).not.toHaveBeenCalled();
+
+    apiMocks.sendMessage.mockResolvedValueOnce({ ok: true, inputProjection: null });
+    await act(async () => {
+      await handleSend('empty projection while paused', 'enqueue');
+    });
+    expect(gate.isManualUnreadHeld(threadA.id)).toBe(true);
+    expect(setReadReceiptTick).not.toHaveBeenCalled();
   });
 });

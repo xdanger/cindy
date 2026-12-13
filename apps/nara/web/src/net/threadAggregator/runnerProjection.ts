@@ -327,6 +327,7 @@ function buildUnifiedThread(
   worktreeProvisioningFailed: boolean;
   errorAttentionDeadline: SessionErrorAttentionDeadline | null;
   turnTimes: Pick<SessionInterruptionState, 'activeTurnStartedAt' | 'lastTurnEndedAt'>;
+  confirmedManualUnreadAction: { kind: 'set'; token: string } | { kind: 'delete' } | null;
 } {
   const {
     row,
@@ -564,8 +565,10 @@ function buildUnifiedThread(
   const modelGroupRouteName = asTrimmedStringOrNull(row.modelGroupRouteName);
   let effectiveCompletionToken =
     effectiveUnreadAttention === true ? rawCompletionToken : undefined;
+  let confirmedManualUnreadAction: { kind: 'set'; token: string } | { kind: 'delete' } | null =
+    null;
   if (effectiveStatus !== 'active') {
-    ctx.confirmedManualUnreadByThread.delete(key);
+    confirmedManualUnreadAction = { kind: 'delete' };
   } else if (activeMeta !== undefined) {
     if (!hasNewerUnread && !hasNewerCompletionToken && !hasNewerRunning) {
       if (
@@ -573,9 +576,9 @@ function buildUnifiedThread(
         effectiveUnreadAttention === true &&
         effectiveCompletionToken?.startsWith('manual:')
       ) {
-        setConfirmedManualUnread(ctx, key, effectiveCompletionToken);
+        confirmedManualUnreadAction = { kind: 'set', token: effectiveCompletionToken };
       } else {
-        ctx.confirmedManualUnreadByThread.delete(key);
+        confirmedManualUnreadAction = { kind: 'delete' };
       }
     }
   } else if (
@@ -588,7 +591,7 @@ function buildUnifiedThread(
   ) {
     const preservedManualToken = ctx.confirmedManualUnreadByThread.get(key);
     if (preservedManualToken !== undefined) {
-      setConfirmedManualUnread(ctx, key, preservedManualToken);
+      confirmedManualUnreadAction = { kind: 'set', token: preservedManualToken };
       effectiveUnreadAttention = true;
       effectiveCompletionToken = preservedManualToken || undefined;
       effectiveNeedsYou = true;
@@ -685,6 +688,7 @@ function buildUnifiedThread(
     worktreeProvisioningFailed,
     errorAttentionDeadline,
     turnTimes,
+    confirmedManualUnreadAction,
   };
 }
 
@@ -830,6 +834,7 @@ export function reconcileRunnerThreads(
       worktreeProvisioningFailed,
       errorAttentionDeadline,
       turnTimes,
+      confirmedManualUnreadAction,
     } = buildUnifiedThread(ctx, {
       runner: params.runner,
       status: params.status,
@@ -848,6 +853,11 @@ export function reconcileRunnerThreads(
     if (existingWriteSeq <= params.myRunnerSyncSeq) {
       ctx.cache.set(item.key, thread);
       ctx.threadWriteSeq.set(item.key, params.myRunnerSyncSeq);
+      if (confirmedManualUnreadAction?.kind === 'set') {
+        setConfirmedManualUnread(ctx, item.key, confirmedManualUnreadAction.token);
+      } else if (confirmedManualUnreadAction?.kind === 'delete') {
+        ctx.confirmedManualUnreadByThread.delete(item.key);
+      }
       if (pendingCountKind !== null) {
         ctx.pendingCountKind.set(item.key, pendingCountKind);
       } else {

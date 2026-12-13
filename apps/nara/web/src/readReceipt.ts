@@ -50,6 +50,20 @@ export class ReadReceiptGate {
   private holdSeq = 0;
   private manualUnreadHold: ManualUnreadHold | null = null;
   private readonly inflight = new Map<string, { visitSeq: number; predatesAttention: boolean }>();
+  private readonly listeners = new Set<() => void>();
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  notify(): void {
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
 
   next(view: ReadReceiptView, now = Date.now()): string | null {
     const { threadId } = view;

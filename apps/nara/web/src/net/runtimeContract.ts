@@ -330,7 +330,7 @@ export interface RejoinDeviceResult {
   agentNet: 'rejoined' | 'requires-approval' | 'unavailable';
 }
 
-export type ClearThreadAttentionResult = boolean | 'stale-token';
+export type ClearThreadAttentionResult = boolean | 'stale-token' | 'unconfirmed';
 
 export type MarkThreadUnreadResult =
   | { marked: true; completionToken?: string }

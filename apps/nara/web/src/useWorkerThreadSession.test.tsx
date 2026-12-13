@@ -20,7 +20,11 @@ vi.hoisted(() => {
 
 import { api } from './api';
 import type { NaraRuntimeEvent } from './net/runtime';
-import { READ_RECEIPT_DWELL_MS, ReadReceiptGate } from './readReceipt';
+import {
+  READ_RECEIPT_DWELL_MS,
+  ReadReceiptGate,
+  UNCONFIRMED_CLEAR_RECONCILE_MS,
+} from './readReceipt';
 import type { ThreadInputProjection, UnifiedThread } from './types';
 import { useWorkerThreadSession, type UseWorkerThreadSessionResult } from './useWorkerThreadSession';
 
@@ -617,6 +621,232 @@ describe('useWorkerThreadSession send', () => {
         expect.any(Function),
         undefined,
       );
+      workerPane.remove();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the worker manual-unread hold when a newer paused/error projection supersedes the send response or when the response omits a projection, and reconciles unconfirmed receipts', async () => {
+    vi.useFakeTimers();
+    try {
+      const workerPane = document.createElement('div');
+      workerPane.className = 'nara-orca-worker-pane';
+      const scroller = document.createElement('div');
+      scroller.className = 'nara-thread-scroll';
+      Object.defineProperty(scroller, 'scrollHeight', { value: 400, configurable: true });
+      Object.defineProperty(scroller, 'scrollTop', { value: 0, configurable: true });
+      Object.defineProperty(scroller, 'clientHeight', { value: 400, configurable: true });
+      workerPane.appendChild(scroller);
+      document.body.appendChild(workerPane);
+
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+      vi.spyOn(api, 'getThreadMessages').mockResolvedValue({
+        threadId: workerThread.id,
+        executorId: workerThread.executorId,
+        sessionId: workerThread.sessionId,
+        session: null,
+        messages: [{ id: 'm-1', role: 'assistant', content: 'Done', createdAt: 1_000 }],
+        pendingInteractions: [],
+        inTurn: false,
+        hasMoreOlder: false,
+      });
+      const onStaleReceipt = vi.fn();
+      const clearSpy = vi.spyOn(api, 'clearThreadAttention').mockResolvedValue('unconfirmed');
+      const gateRef = { current: new ReadReceiptGate() };
+
+      function WorkerSendHoldHarness({ thread }: { thread: UnifiedThread }) {
+        latest.current = useWorkerThreadSession({
+          workerThread: thread,
+          enabled: true,
+          controllerOnline: true,
+          readReceiptGateRef: gateRef,
+          onStaleReceipt,
+        });
+        return null;
+      }
+
+      const unreadWorker: UnifiedThread = {
+        ...workerThread,
+        needsYou: true,
+        unreadAttention: true,
+        activityCompletionToken: 'manual:worker-unconfirmed',
+      };
+      await act(async () => {
+        root.render(<WorkerSendHoldHarness thread={unreadWorker} />);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+      });
+      expect(clearSpy).toHaveBeenCalledWith(
+        workerThread.id,
+        expect.any(Function),
+        'manual:worker-unconfirmed',
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(UNCONFIRMED_CLEAR_RECONCILE_MS + 50);
+      });
+      expect(onStaleReceipt).toHaveBeenCalledWith(workerThread.executorId);
+      clearSpy.mockClear();
+
+      const holdId = gateRef.current.holdManualUnread(workerThread.id);
+      gateRef.current.confirmManualUnread(workerThread.id, 'manual:worker-held', holdId!);
+      expect(gateRef.current.isManualUnreadHeld(workerThread.id)).toBe(true);
+
+      const newerPausedProjection: ThreadInputProjection = {
+        pendingQueue: [{ clientId: 'q-1', text: 'held' }],
+        queuePaused: true,
+        turnInProgress: false,
+        error: 'provider paused',
+        errorRetryText: null,
+        queueSnapshot: { host: 'host-a', sequence: 10 },
+      };
+      const staleNormalProjection: ThreadInputProjection = {
+        pendingQueue: [],
+        queuePaused: false,
+        turnInProgress: true,
+        error: null,
+        errorRetryText: null,
+        queueSnapshot: { host: 'host-a', sequence: 9 },
+      };
+
+      const sendSpy = vi.spyOn(api, 'sendMessage').mockImplementationOnce(async () => {
+        for (const listener of listeners) {
+          listener({
+            type: 'thread-live-state',
+            data: {
+              threadId: workerThread.id,
+              streaming: { active: false, text: '', thinking: '', tools: [], persistId: null },
+              inTurn: false,
+              pendingInteractions: [],
+              inputProjection: newerPausedProjection,
+              updatedAt: 4_000,
+            },
+          } as NaraRuntimeEvent);
+        }
+        return { ok: true, inputProjection: staleNormalProjection };
+      });
+
+      await act(async () => {
+        await latest.current!.onSend('stale normal response', 'send');
+      });
+      expect(latest.current!.inputProjection?.queueSnapshot?.sequence).toBe(10);
+      expect(latest.current!.awaitingTurnStart).toBe(false);
+      expect(gateRef.current.isManualUnreadHeld(workerThread.id)).toBe(true);
+
+      sendSpy.mockResolvedValueOnce({ ok: true, inputProjection: null });
+      await act(async () => {
+        await latest.current!.onSend('empty projection while paused', 'send');
+      });
+      expect(latest.current!.awaitingTurnStart).toBe(false);
+      expect(gateRef.current.isManualUnreadHeld(workerThread.id)).toBe(true);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 100);
+      });
+      expect(clearSpy).not.toHaveBeenCalled();
+
+      workerPane.remove();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('wakes a remounted worker pane to send its owed receipt after a previous mount receipt settles', async () => {
+    vi.useFakeTimers();
+    try {
+      const workerPane = document.createElement('div');
+      workerPane.className = 'nara-orca-worker-pane';
+      const scroller = document.createElement('div');
+      scroller.className = 'nara-thread-scroll';
+      Object.defineProperty(scroller, 'scrollHeight', { value: 400, configurable: true });
+      Object.defineProperty(scroller, 'scrollTop', { value: 0, configurable: true });
+      Object.defineProperty(scroller, 'clientHeight', { value: 400, configurable: true });
+      workerPane.appendChild(scroller);
+      document.body.appendChild(workerPane);
+
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+      vi.spyOn(api, 'getThreadMessages').mockResolvedValue({
+        threadId: workerThread.id,
+        executorId: workerThread.executorId,
+        sessionId: workerThread.sessionId,
+        session: null,
+        messages: [{ id: 'm-1', role: 'assistant', content: 'Done', createdAt: 1_000 }],
+        pendingInteractions: [],
+        inTurn: false,
+        hasMoreOlder: false,
+      });
+
+      let resolveFirstClear!: (result: boolean) => void;
+      const clearSpy = vi
+        .spyOn(api, 'clearThreadAttention')
+        .mockImplementationOnce(
+          () =>
+            new Promise<boolean>((resolve) => {
+              resolveFirstClear = resolve;
+            }),
+        )
+        .mockResolvedValueOnce(true);
+
+      const gateRef = { current: new ReadReceiptGate() };
+      function RemountHarness({ thread }: { thread: UnifiedThread }) {
+        latest.current = useWorkerThreadSession({
+          workerThread: thread,
+          enabled: true,
+          controllerOnline: true,
+          readReceiptGateRef: gateRef,
+        });
+        return null;
+      }
+
+      const unreadWorker: UnifiedThread = {
+        ...workerThread,
+        needsYou: true,
+        unreadAttention: true,
+        activityCompletionToken: 'worker:remount-1',
+      };
+      await act(async () => {
+        root.render(<RemountHarness thread={unreadWorker} />);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+      });
+      expect(clearSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        root.render(null);
+      });
+      await act(async () => {
+        root.render(
+          <RemountHarness
+            thread={{ ...unreadWorker, activityCompletionToken: 'worker:remount-2' }}
+          />,
+        );
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+      });
+      expect(clearSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveFirstClear(true);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(READ_RECEIPT_DWELL_MS + 50);
+      });
+      expect(clearSpy).toHaveBeenCalledTimes(2);
+      expect(clearSpy).toHaveBeenLastCalledWith(
+        workerThread.id,
+        expect.any(Function),
+        'worker:remount-2',
+      );
+
       workerPane.remove();
     } finally {
       vi.useRealTimers();

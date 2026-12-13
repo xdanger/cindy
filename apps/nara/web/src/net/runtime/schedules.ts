@@ -742,6 +742,13 @@ function isStaleClearAttentionResult(raw: unknown): boolean {
   );
 }
 
+function isConfirmedClearAttentionResult(raw: unknown): boolean {
+  if (raw === true) return true;
+  if (!raw || typeof raw !== 'object') return false;
+  const record = raw as { cleared?: unknown; status?: unknown };
+  return record.cleared === true || record.status === 'cleared';
+}
+
 export async function clearThreadAttention(
   runtime: BrowserRuntimeContext,
   threadKey: string,
@@ -756,29 +763,32 @@ export async function clearThreadAttention(
     typeof expectedCompletionToken === 'string' && expectedCompletionToken.trim()
       ? expectedCompletionToken.trim()
       : undefined;
-  return runtime.runOrProxy(
-    'clearThreadAttention',
-    token ? [threadKey, token] : [threadKey],
-    async () => {
-      const parsed = parseThreadKey(threadKey);
-      if (!parsed) return true;
-      await runtime.controller.ensureLink(parsed.executorId);
-      try {
-        const raw = await runtime.controller.invoke(
-          parsed.executorId,
-          'notification:clear-session-attention',
-          token ? [parsed.sessionId, 'explicit', token] : [parsed.sessionId, 'explicit'],
-          { beforeDispatch: assertStillViewing },
-        );
-        if (isStaleClearAttentionResult(raw)) return 'stale-token';
+  const execute = async (): Promise<ClearThreadAttentionResult> => {
+    const parsed = parseThreadKey(threadKey);
+    if (!parsed) return true;
+    await runtime.controller.ensureLink(parsed.executorId);
+    try {
+      const raw = await runtime.controller.invoke(
+        parsed.executorId,
+        'notification:clear-session-attention',
+        token ? [parsed.sessionId, 'explicit', token] : [parsed.sessionId, 'explicit'],
+        { beforeDispatch: assertStillViewing },
+      );
+      if (isStaleClearAttentionResult(raw)) return 'stale-token';
+      const confirmed = isConfirmedClearAttentionResult(raw);
+      if (confirmed || (!token && !runtime.aggregator.getConfirmedManualUnreadToken(threadKey))) {
         runtime.aggregator.clearManualUnread(threadKey, token);
         return true;
-      } catch (err) {
-        if (!isUnsupportedScheduleChannelError(err) && !deviceLacksChannel(err)) throw err;
-        return false;
       }
-    },
-  );
+      return 'unconfirmed';
+    } catch (err) {
+      if (!isUnsupportedScheduleChannelError(err) && !deviceLacksChannel(err)) throw err;
+      return false;
+    }
+  };
+  return token
+    ? runtime.runOrProxy('clearThreadAttentionGuarded', [threadKey, token], execute)
+    : runtime.runOrProxy('clearThreadAttention', [threadKey], execute);
 }
 
 export async function markThreadUnread(

@@ -132,10 +132,17 @@ describe('createSharedNaraRpcHandlers', () => {
       supportsDirModel: true,
       supportsDirPermission: true,
     });
-    await expect(handlers.clearThreadAttention(['dev::s1', 'manual:rpc-1'], ctx)).resolves.toBe(
-      'stale-token',
-    );
+    await expect(handlers.clearThreadAttention(['dev::s1'], ctx)).resolves.toBe('stale-token');
+    expect(runtime.clearThreadAttention).toHaveBeenCalledWith('dev::s1', undefined);
+    await expect(
+      handlers.clearThreadAttentionGuarded(['dev::s1', 'manual:rpc-1'], ctx),
+    ).resolves.toBe('stale-token');
     expect(runtime.clearThreadAttention).toHaveBeenCalledWith('dev::s1', undefined, 'manual:rpc-1');
+    vi.mocked(runtime.clearThreadAttention).mockResolvedValueOnce('unconfirmed');
+    await expect(
+      handlers.clearThreadAttentionGuarded(['dev::s1', 'manual:rpc-2'], ctx),
+    ).resolves.toBe('unconfirmed');
+    expect(runtime.clearThreadAttention).toHaveBeenCalledWith('dev::s1', undefined, 'manual:rpc-2');
     await expect(handlers.markThreadUnread(['dev::s1'], ctx)).resolves.toEqual({
       marked: true,
       completionToken: 'manual:rpc-1',
@@ -210,7 +217,7 @@ describe('DemoNaraRuntime typed hub parity', () => {
         internal.handleHubRpc('clearThreadAttention', [readThread!.id], ctx),
       ).resolves.toBe('stale-token');
       await expect(
-        internal.handleHubRpc('clearThreadAttention', [readThread!.id, 'manual:wrong'], ctx),
+        internal.handleHubRpc('clearThreadAttentionGuarded', [readThread!.id, 'manual:wrong'], ctx),
       ).resolves.toBe('stale-token');
 
       const stillUnread = await demo.listThreads('active', 80, null, true);
@@ -218,7 +225,7 @@ describe('DemoNaraRuntime typed hub parity', () => {
 
       await expect(
         internal.handleHubRpc(
-          'clearThreadAttention',
+          'clearThreadAttentionGuarded',
           [readThread!.id, marked.completionToken],
           ctx,
         ),

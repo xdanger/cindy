@@ -536,6 +536,11 @@ export function useWorkerThreadSession({
   }, []);
 
   useEffect(
+    () => readReceiptGateRef.current.subscribe(() => setReadReceiptTick((n) => n + 1)),
+    [readReceiptGateRef],
+  );
+
+  useEffect(
     () => () => {
       if (unconfirmedClearTimerRef.current !== null) {
         clearTimeout(unconfirmedClearTimerRef.current);
@@ -611,8 +616,10 @@ export function useWorkerThreadSession({
       gate.begin(targetId);
       const settle = (delivered: boolean) => {
         const retryDelay = gate.settle(targetId, delivered);
-        if (retryDelay !== null) {
-          retryTimer = setTimeout(() => setReadReceiptTick((n) => n + 1), retryDelay);
+        if (retryDelay === 0) {
+          gate.notify();
+        } else if (retryDelay !== null) {
+          retryTimer = setTimeout(() => gate.notify(), retryDelay);
         }
       };
       const stillReading = () =>
@@ -645,7 +652,7 @@ export function useWorkerThreadSession({
             if (refreshedToken && refreshedToken !== (expectedCompletionToken ?? null)) {
               gate.settle(targetId, true);
               gate.observeResult(targetId, refreshedToken);
-              setReadReceiptTick((n) => n + 1);
+              gate.notify();
               return;
             }
             if (stillActiveVisit && threadRef.current?.executorId) {
@@ -655,8 +662,11 @@ export function useWorkerThreadSession({
             return;
           }
           settle(true);
-          if (stillActiveVisit && result === true && expectedCompletionToken) {
-            const reconcileKey = `${targetId}\0${expectedCompletionToken}`;
+          if (
+            stillActiveVisit &&
+            (result === 'unconfirmed' || (result === true && expectedCompletionToken))
+          ) {
+            const reconcileKey = `${targetId}\0${expectedCompletionToken ?? ''}`;
             if (reconciledUnconfirmedKeyRef.current !== reconcileKey) {
               if (unconfirmedClearTimerRef.current !== null) {
                 clearTimeout(unconfirmedClearTimerRef.current);
@@ -673,7 +683,7 @@ export function useWorkerThreadSession({
                   null;
                 if (
                   threadRef.current?.unreadAttention === true &&
-                  currentToken === expectedCompletionToken
+                  currentToken === (expectedCompletionToken ?? null)
                 ) {
                   reconciledUnconfirmedKeyRef.current = reconcileKey;
                   onStaleReceiptRef.current?.(threadRef.current.executorId);
@@ -922,23 +932,24 @@ export function useWorkerThreadSession({
       }
       try {
         const res = await api.sendMessage(activeId, text, mode, attachments ?? [], opts);
+        if (res.inputProjection) {
+          store.applyInputProjection(activeId, res.inputProjection);
+        }
+        const sameTarget = store.getTargetThreadId() === activeId;
+        const current = sameTarget
+          ? (store.getSnapshot().inputProjection ?? res.inputProjection ?? null)
+          : (res.inputProjection ?? null);
         const rejectedOrPaused = Boolean(
-          res.inputProjection &&
-            (isQueueEffectivelyPaused(res.inputProjection) || res.inputProjection.error),
+          current && (isQueueEffectivelyPaused(current) || current.error),
         );
-        if (
+        if (sameTarget && rejectedOrPaused) {
+          clearAwaitingTurnStart();
+        } else if (
+          sameTarget &&
           !rejectedOrPaused &&
           readReceiptGateRef.current.releaseManualUnreadHold(activeId, { oweIfAttention: true })
         ) {
           setReadReceiptTick((n) => n + 1);
-        }
-        if (res.inputProjection) {
-          store.applyInputProjection(activeId, res.inputProjection);
-          const current =
-            store.getTargetThreadId() === activeId ? store.getSnapshot().inputProjection : null;
-          if (current && (isQueueEffectivelyPaused(current) || current.error)) {
-            clearAwaitingTurnStart();
-          }
         }
       } catch (err) {
         clearAwaitingTurnStart();

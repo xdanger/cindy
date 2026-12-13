@@ -419,4 +419,75 @@ describe('reconcileRunnerThreads', () => {
     clearThreadAggregatorContext(ctx);
     expect(ctx.confirmedManualUnreadByThread.size).toBe(0);
   });
+
+  it('ignores confirmedManualUnreadByThread mutations from stale runner snapshots rejected by writeSeq', () => {
+    const ctx = createThreadAggregatorContext(controller, () => 30_000);
+    const row = { id: 's-race', title: 'Concurrent sync task', updatedAt: 10_000 };
+
+    reconcileRunnerThreads(ctx, {
+      runner,
+      status: 'active',
+      syncKey: 'dev-a::active',
+      sessionRows: [row],
+      rawSessionCount: 1,
+      activeBySession: new Map([
+        [
+          's-race',
+          {
+            running: false,
+            pendingInteractionCount: 0,
+            unreadAttention: true,
+            activityCompletionToken: 'manual:newer-2',
+          },
+        ],
+      ]),
+      activeFetchOk: true,
+      parsedAliases: { platform: 'darwin', aliases: [] },
+      persistentDirs: [],
+      botIdBySession: new Map(),
+      fetchedBuddyRows: false,
+      myRunnerSyncSeq: 20,
+      effectiveLimit: 10,
+      hasWiderConcurrentRead: false,
+      patchSeqBeforeFetch: 0,
+      activitySeqBeforeFetch: 0,
+      hadPriorInFlightSync: false,
+      reconcileNow: 30_000,
+      isSoleRunnerSync: true,
+    });
+    expect(ctx.confirmedManualUnreadByThread.get('dev-a::s-race')).toBe('manual:newer-2');
+
+    reconcileRunnerThreads(ctx, {
+      runner,
+      status: 'active',
+      syncKey: 'dev-a::active',
+      sessionRows: [row],
+      rawSessionCount: 1,
+      activeBySession: new Map([
+        [
+          's-race',
+          {
+            running: false,
+            pendingInteractionCount: 0,
+            unreadAttention: false,
+          },
+        ],
+      ]),
+      activeFetchOk: true,
+      parsedAliases: { platform: 'darwin', aliases: [] },
+      persistentDirs: [],
+      botIdBySession: new Map(),
+      fetchedBuddyRows: false,
+      myRunnerSyncSeq: 10,
+      effectiveLimit: 50,
+      hasWiderConcurrentRead: true,
+      patchSeqBeforeFetch: 0,
+      activitySeqBeforeFetch: 0,
+      hadPriorInFlightSync: false,
+      reconcileNow: 30_000,
+      isSoleRunnerSync: true,
+    });
+    expect(ctx.confirmedManualUnreadByThread.get('dev-a::s-race')).toBe('manual:newer-2');
+    expect(ctx.cache.get('dev-a::s-race')?.activityCompletionToken).toBe('manual:newer-2');
+  });
 });

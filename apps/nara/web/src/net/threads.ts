@@ -178,6 +178,11 @@ export class BrowserThreadAggregator {
     clearConfirmedManualUnread(this.ctx, threadId, expectedCompletionToken);
   }
 
+  getConfirmedManualUnreadToken(threadId: string): string | undefined {
+    const token = this.ctx.confirmedManualUnreadByThread.get(threadId);
+    return token ? token : undefined;
+  }
+
   getCachedThread(threadId: string): UnifiedThread | undefined {
     return this.ctx.cache.get(threadId);
   }
