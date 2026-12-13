@@ -44,6 +44,7 @@ import {
 } from 'react';
 import {
   RICH_EXPRESSION_ARGUMENT_LIMIT,
+  RICH_WIDTH,
   RichAnswerStream,
   richAction,
   richAwaitedResults,
@@ -547,8 +548,9 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
       void richAnswerMemory.flush();
     };
   }, []);
+  const mayReadWidth = useMemo(() => source.includes(RICH_WIDTH) || source.includes('\\u'), [source]);
   const [answerWidth, measureAnswer] = useAnswerWidth();
-  const rootValues = richResolvedValues(doc, richWithWidth(edited, answerWidth));
+  const rootValues = richResolvedValues(doc, mayReadWidth ? richWithWidth(edited, answerWidth) : edited);
   const change = (key: string, v: RichData) => richAnswerMemory.set(stateKey, { [key]: v });
   // Layout props may depend on $width; a node the answer hides at this width is left out.
   const nodeAt = (id: string, values: RichValues): RichNode | undefined => {
@@ -1062,7 +1064,7 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
     }
   };
   return (
-    <div ref={measureAnswer} className="rich-answer" data-rich-answer>
+    <div ref={mayReadWidth ? measureAnswer : undefined} className="rich-answer" data-rich-answer>
       {doc.roots.map((id) => (
         <Fragment key={id}>{render(id)}</Fragment>
       ))}

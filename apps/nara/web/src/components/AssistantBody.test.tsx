@@ -963,4 +963,46 @@ describe('Answer components in assistant replies', () => {
     expect(cancel).toHaveBeenCalled();
     root = createRoot(container);
   });
+
+  it.each(['$width', '\\u0024width'])('skips root width measurement until %s appears in the block', (ref) => {
+    const callbacks = new Map<Element, (width: number) => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      private readonly targets = new Set<Element>();
+      constructor(private readonly notify: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.targets.add(target);
+        callbacks.set(target, (width) => {
+          this.notify([{ target, contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+        });
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+        callbacks.delete(target);
+      }
+      disconnect() {
+        for (const target of this.targets) callbacks.delete(target);
+        this.targets.clear();
+      }
+    });
+    const baseLine = JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'size', kind: 'text', props: { text: 'Size' } });
+    const baseText = `\`\`\`cindy-ui\n${baseLine}\n\`\`\``;
+    renderRow({ kind: 'assistant', key: 'm-width-opt', text: baseText }, { streaming: true });
+    const answerRoot = container.querySelector('[data-rich-answer]')!;
+    expect(callbacks.has(answerRoot)).toBe(false);
+
+    let width = 320;
+    Object.defineProperty(answerRoot, 'clientWidth', { get: () => width, configurable: true });
+    const patchLine = JSON.stringify({ seq: 2, op: 'patch', id: 'size', props: { value: { ref: '$width' } } }).replace('$width', ref);
+    renderRow({ kind: 'assistant', key: 'm-width-opt', text: `\`\`\`cindy-ui\n${baseLine}\n${patchLine}\n\`\`\`` });
+    expect(callbacks.has(answerRoot)).toBe(true);
+    expect(container.textContent).toContain('320');
+
+    width = 720;
+    act(() => callbacks.get(answerRoot)!(720));
+    expect(container.textContent).toContain('720');
+
+    renderRow({ kind: 'assistant', key: 'm-width-opt', text: baseText });
+    expect(callbacks.has(answerRoot)).toBe(false);
+    expect(container.textContent).toContain('Size');
+  });
 });
