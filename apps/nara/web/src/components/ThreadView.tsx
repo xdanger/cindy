@@ -10,7 +10,7 @@ import {
 } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { deriveThreadPlan } from '../agentPlan';
-import { localizeCodedError } from '../codedError';
+import { isTurnPermissionPolicyUnsupportedReason, localizeCodedError } from '../codedError';
 import { isConfirmedStreamingState, resolveComposerActionButton } from '../composerState';
 import { threadDraftSync } from '../draftSync';
 import { useExecutorPresence } from '../executorPresence';
@@ -106,7 +106,11 @@ import { useFileDropZone } from './useFileDropZone';
 import { useIdempotentSend } from './useIdempotentSend';
 import { runnerRouteKind } from './deviceVisuals';
 import { FeatureTabIcon } from './thread/FeatureTabIcon';
-import { hasAlternativeModelForError } from './thread/errorModelRecovery';
+import {
+  hasAlternativeModelForError,
+  isDifferentEngineRoute,
+  useTurnPolicyFailedRoute,
+} from './thread/errorModelRecovery';
 import { ThreadComposerDock, ThreadInteractionDock } from './thread/ThreadComposerDock';
 import { AgentNetUpgradeBanner, ThreadHeader } from './thread/ThreadHeader';
 import { ThreadQueueItemMenu } from './thread/ThreadQueueStrip';
@@ -1560,20 +1564,56 @@ export function ThreadView({
     setPermissionPickerOpen(false);
     setModelPickerOpen(true);
   }, [setPermissionPickerOpen, setModelPickerOpen]);
-  const hasAlternativeEngineForTailError =
+  const lastDisplayRow = displayRows[displayRows.length - 1];
+  const tailTurnPolicyErrorKey =
+    tailPendingSends.length === 0 &&
+    lastDisplayRow?.kind === 'item' &&
+    lastDisplayRow.item.kind === 'error' &&
+    isTurnPermissionPolicyUnsupportedReason(lastDisplayRow.item.reason)
+      ? `${activeThread.id}\u0000tail:${lastDisplayRow.item.key}`
+      : null;
+  const tailTurnPolicyFailedRoute = useTurnPolicyFailedRoute(
+    tailTurnPolicyErrorKey,
+    modelQueue.committedModelRoute,
+  );
+  const tailTurnPolicyRecovered =
+    tailTurnPolicyErrorKey !== null &&
+    modelSwitchIntent?.preparation !== 'failed' &&
+    isDifferentEngineRoute(
+      tailTurnPolicyFailedRoute,
+      modelQueue.effectiveModelRoute,
+      activeThread.executorId,
+    );
+  const hasActionableTailTurnPolicyError =
+    tailTurnPolicyErrorKey !== null &&
+    !tailTurnPolicyRecovered &&
     modelQueue.canSwitchModel &&
     !hideComposerForInteraction &&
     !taskMoveFence &&
     !inTurn &&
     !isStreaming &&
     !awaitingTurnStart &&
-    !inputProjection?.error &&
-    hasAlternativeModelForError({
-      items: modelQueue.modelCatalog.allItems,
-      currentRoute: modelQueue.effectiveModelRoute,
-      localDeviceId: activeThread.executorId,
-      requirement: 'different-engine',
-    });
+    !inputProjection?.error;
+  const hasAlternativeEngineForTailError = useMemo(
+    () =>
+      hasActionableTailTurnPolicyError &&
+      hasAlternativeModelForError({
+        catalog: modelQueue.modelCatalog,
+        selection: modelQueue.displayedModelSelection,
+        currentSource: modelQueue.currentModelSource,
+        currentRoute: tailTurnPolicyFailedRoute,
+        localDeviceId: activeThread.executorId,
+        requirement: 'different-engine',
+      }),
+    [
+      hasActionableTailTurnPolicyError,
+      modelQueue.modelCatalog,
+      modelQueue.displayedModelSelection,
+      modelQueue.currentModelSource,
+      tailTurnPolicyFailedRoute,
+      activeThread.executorId,
+    ],
+  );
   const onChooseAnotherModelForTailError = hasAlternativeEngineForTailError
     ? handleChooseAnotherModelFromError
     : undefined;

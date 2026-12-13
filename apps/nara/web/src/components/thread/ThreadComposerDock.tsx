@@ -1,8 +1,9 @@
-import type {
-  Dispatch,
-  MutableRefObject,
-  PointerEvent as ReactPointerEvent,
-  SetStateAction,
+import {
+  useMemo,
+  type Dispatch,
+  type MutableRefObject,
+  type PointerEvent as ReactPointerEvent,
+  type SetStateAction,
 } from 'react';
 import {
   AlertCircle,
@@ -67,7 +68,12 @@ import { PermissionPicker } from '../PermissionPicker';
 import { PlanDock } from '../PlanDock';
 import { SlashCommandPalette } from '../SlashCommandPalette';
 import { Spinner } from '../Spinner';
-import { hasAlternativeModelForError } from './errorModelRecovery';
+import {
+  hasAlternativeModelForError,
+  isDifferentEngineRoute,
+  useTurnPolicyFailedRoute,
+  type ErrorModelRecoveryRequirement,
+} from './errorModelRecovery';
 import { ThreadQueuedInputsStrip, type QueueMoveController } from './ThreadQueueStrip';
 import { formatErrorMessage } from './types';
 import type { useQueuedItemEditor } from './useQueuedItemEditor';
@@ -390,6 +396,7 @@ export function ThreadComposerDock({
     canSwitchModel,
     isReviewThread,
     isSshCodexThread,
+    committedModelRoute,
     effectiveModelRoute,
     currentModelSource,
     modelPickerOpen,
@@ -427,16 +434,48 @@ export function ThreadComposerDock({
   const isInputTurnPolicyUnsupported = isTurnPermissionPolicyUnsupportedReason(
     inputProjection?.errorReason,
   );
+  const liveTurnPolicyEpisodeKey = isInputTurnPolicyUnsupported
+    ? `${activeThread.id}\u0000live:${inputProjection?.recoveryClientId ?? ''}\u0000${inputProjection?.errorReason ?? ''}\u0000${inputProjection?.error ?? ''}`
+    : null;
+  const liveTurnPolicyFailedRoute = useTurnPolicyFailedRoute(
+    liveTurnPolicyEpisodeKey,
+    committedModelRoute,
+  );
+  const liveTurnPolicyRecovered =
+    liveTurnPolicyEpisodeKey !== null &&
+    modelSwitchIntent?.preparation !== 'failed' &&
+    isDifferentEngineRoute(liveTurnPolicyFailedRoute, effectiveModelRoute, activeThread.executorId);
   const isInputAcpModelNotOffered = isAcpModelNotOfferedError(inputProjection?.error);
-  const hasRecoveryAlternative =
-    canOpenModelPicker &&
-    (isInputTurnPolicyUnsupported || isInputAcpModelNotOffered) &&
-    hasAlternativeModelForError({
-      items: modelCatalog.allItems,
-      currentRoute: effectiveModelRoute,
-      localDeviceId: activeThread.executorId,
-      requirement: isInputTurnPolicyUnsupported ? 'different-engine' : 'different-route',
-    });
+  const recoveryRequirement: ErrorModelRecoveryRequirement | null =
+    isInputTurnPolicyUnsupported && !liveTurnPolicyRecovered
+      ? 'different-engine'
+      : isInputAcpModelNotOffered
+        ? 'different-route'
+        : null;
+  const recoveryCurrentRoute =
+    recoveryRequirement === 'different-engine' ? liveTurnPolicyFailedRoute : effectiveModelRoute;
+  const hasRecoveryAlternative = useMemo(
+    () =>
+      canOpenModelPicker &&
+      recoveryRequirement !== null &&
+      hasAlternativeModelForError({
+        catalog: modelCatalog,
+        selection: displayedModelSelection,
+        currentSource: currentModelSource,
+        currentRoute: recoveryCurrentRoute,
+        localDeviceId: activeThread.executorId,
+        requirement: recoveryRequirement,
+      }),
+    [
+      canOpenModelPicker,
+      recoveryRequirement,
+      modelCatalog,
+      displayedModelSelection,
+      currentModelSource,
+      recoveryCurrentRoute,
+      activeThread.executorId,
+    ],
+  );
   const showChooseAnotherModel =
     Boolean(inputProjection?.error) &&
     !autoContinueWait &&

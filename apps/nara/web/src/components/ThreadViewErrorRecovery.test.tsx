@@ -32,9 +32,14 @@ import type {
   SwitchThreadModelPayload,
   SwitchThreadModelResult,
   ThreadInputProjection,
+  ThreadModelSwitchIntent,
   UnifiedThread,
 } from '../types';
 import { ThreadView } from './ThreadView';
+import {
+  hasAlternativeModelForError,
+  normalizeAcpEngineIdentity,
+} from './thread/errorModelRecovery';
 
 function installJsdomPolyfills(): void {
   if (!Range.prototype.getClientRects) {
@@ -108,11 +113,15 @@ type SnapshotMode =
   | 'offline-only'
   | 'only-current-codex'
   | 'same-engine-codex'
-  | 'same-acp-plugin-other-model';
+  | 'same-acp-plugin-other-model'
+  | 'same-acp-plugin-variants'
+  | 'remote-same-acp-plugin'
+  | 'folded-duplicate-subscription'
+  | 'acp-and-codex';
 
 function makeDeviceSnapshot(mode: SnapshotMode = 'with-models'): DeviceConfigSnapshot {
   const codexModels =
-    mode === 'only-current-codex'
+    mode === 'only-current-codex' || mode === 'folded-duplicate-subscription'
       ? [
           {
             id: 'gpt-6.2-astra',
@@ -139,12 +148,19 @@ function makeDeviceSnapshot(mode: SnapshotMode = 'with-models'): DeviceConfigSna
           },
         ];
   const providers =
-    mode === 'with-models' || mode === 'only-current-codex' || mode === 'same-engine-codex'
+    mode === 'with-models' ||
+    mode === 'only-current-codex' ||
+    mode === 'same-engine-codex' ||
+    mode === 'folded-duplicate-subscription' ||
+    mode === 'acp-and-codex'
       ? [
           {
             id: 'openai',
             name: 'OpenAI',
             connected: true,
+            ...(mode === 'folded-duplicate-subscription'
+              ? { subscriptionAccountKeys: ['openai:acct-1'] }
+              : {}),
             agents: ['codex'],
             routing: { codex: { wireProtocol: 'openai-responses' } },
             models: { codex: codexModels },
@@ -167,7 +183,94 @@ function makeDeviceSnapshot(mode: SnapshotMode = 'with-models'): DeviceConfigSna
             defaultPermissionMode: 'ask',
           },
         ]
-      : [];
+      : mode === 'same-acp-plugin-variants'
+        ? [
+            {
+              key: 'demo:engine~abcdefgh',
+              providerId: 'acp-plugin:demo:engine~abcdefgh',
+              name: 'Demo Engine Account',
+              availability: { state: 'available' as const },
+              models: [{ id: 'premium', displayName: 'Premium', efforts: [] }],
+              permissionModes: [],
+              defaultPermissionMode: 'ask',
+            },
+            {
+              key: 'demo:engine@vendor',
+              providerId: 'acp-plugin:demo:engine@vendor',
+              name: 'Demo Engine Vendor',
+              availability: { state: 'available' as const },
+              models: [{ id: 'standard', displayName: 'Standard', efforts: [] }],
+              permissionModes: [],
+              defaultPermissionMode: 'ask',
+            },
+          ]
+        : mode === 'remote-same-acp-plugin' || mode === 'acp-and-codex'
+          ? [
+              {
+                key: 'demo:engine',
+                providerId: 'acp-plugin:demo:engine',
+                name: 'Demo Engine',
+                availability: { state: 'available' as const },
+                models: [{ id: 'premium', displayName: 'Premium', efforts: [] }],
+                permissionModes: [],
+                defaultPermissionMode: 'ask',
+              },
+            ]
+          : [];
+  const remoteCatalogs =
+    mode === 'offline-only'
+      ? [
+          {
+            deviceId: 'share:offline-1',
+            deviceName: 'Offline Share',
+            isShare: true,
+            offline: true,
+            providerLabel: 'Claude Max',
+            providers: [],
+            pluginEngines: [],
+          },
+        ]
+      : mode === 'remote-same-acp-plugin'
+        ? [
+            {
+              deviceId: 'dev-remote-2',
+              deviceName: 'Linux Box',
+              providers: [],
+              pluginEngines: [
+                {
+                  key: 'demo:engine',
+                  providerId: 'acp-plugin:demo:engine',
+                  name: 'Demo Engine',
+                  availability: { state: 'available' as const },
+                  remoteUse: { supported: true, enabled: true },
+                  models: [{ id: 'premium', displayName: 'Premium', efforts: [] }],
+                  permissionModes: [],
+                  defaultPermissionMode: 'ask',
+                },
+              ],
+            },
+          ]
+        : mode === 'folded-duplicate-subscription'
+          ? [
+              {
+                deviceId: 'dev-remote-2',
+                deviceName: 'Linux Box',
+                providers: [
+                  {
+                    id: 'openai',
+                    name: 'OpenAI',
+                    connected: true,
+                    remoteInvocationEnabled: true,
+                    subscriptionAccountKeys: ['openai:acct-1'],
+                    agents: ['codex'],
+                    routing: { codex: { wireProtocol: 'openai-responses' } },
+                    models: { codex: codexModels },
+                  },
+                ],
+                pluginEngines: [],
+              },
+            ]
+          : [];
   return {
     deviceId: 'dev-1',
     primaryLoaded: true,
@@ -183,20 +286,7 @@ function makeDeviceSnapshot(mode: SnapshotMode = 'with-models'): DeviceConfigSna
       agents: [{ id: 'codex', name: 'Codex' }],
       providers,
       pluginEngines,
-      remoteCatalogs:
-        mode === 'offline-only'
-          ? [
-              {
-                deviceId: 'share:offline-1',
-                deviceName: 'Offline Share',
-                isShare: true,
-                offline: true,
-                providerLabel: 'Claude Max',
-                providers: [],
-                pluginEngines: [],
-              },
-            ]
-          : [],
+      remoteCatalogs,
       workdirs: ['/work/cindy'],
     },
   };
@@ -243,6 +333,7 @@ describe('ThreadView error localization and model-switch recovery', () => {
     thread?: UnifiedThread;
     messages?: RawMessage[];
     inputProjection?: ThreadInputProjection | null;
+    modelSwitchIntent?: ThreadModelSwitchIntent | null;
     inTurn?: boolean;
     onSwitchModel?: (
       threadId: string,
@@ -265,7 +356,7 @@ describe('ThreadView error localization and model-switch recovery', () => {
             streaming={EMPTY_STREAMING}
             pendingInteractions={NO_INTERACTIONS}
             inputProjection={opts.inputProjection ?? null}
-            modelSwitchIntent={null}
+            modelSwitchIntent={opts.modelSwitchIntent ?? null}
             inTurn={opts.inTurn ?? false}
             awaitingTurnStart={false}
             covered={false}
@@ -709,5 +800,488 @@ describe('ThreadView error localization and model-switch recovery', () => {
     });
     expect(findErrorPills()).toHaveLength(0);
     expect(findRetryButton()).toBeNull();
+  });
+
+  it('rejects same-device ~account and @provider ACP variants for turn-policy errors but allows them for ACP startup errors', () => {
+    vi.spyOn(api, 'getDeviceConfigSnapshot').mockReturnValue(
+      makeDeviceSnapshot('same-acp-plugin-variants'),
+    );
+    const onSwitchModel = vi.fn(async () => ({
+      deferred: false,
+      kind: 'set-model' as const,
+      intent: null,
+    }));
+    const onRetryInputError = vi.fn(async () => undefined);
+
+    renderView({
+      thread: makeThread({
+        agentKind: 'acp',
+        model: 'premium',
+        providerId: 'acp-plugin:demo:engine',
+      }),
+      inputProjection: {
+        pendingQueue: [],
+        queuePaused: false,
+        turnInProgress: false,
+        error: 'raw backend error',
+        errorReason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask',
+        errorRetryText: 'retry me',
+      },
+      onSwitchModel,
+      onRetryInputError,
+    });
+    expect(findErrorPills()).toHaveLength(0);
+    expect(findRetryButton()).toBeNull();
+
+    renderView({
+      thread: makeThread({
+        agentKind: 'acp',
+        model: 'premium',
+        providerId: 'acp-plugin:demo:engine~abcdefgh',
+      }),
+      messages: [
+        {
+          id: 'err-variant-tail',
+          role: 'error',
+          content: JSON.stringify({
+            message: 'raw backend error',
+            reason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask',
+          }),
+        },
+      ],
+      onSwitchModel,
+    });
+    expect(
+      container.querySelector('[data-transcript-key="err-variant-tail"] .nara-input-error-pill'),
+    ).toBeNull();
+
+    renderView({
+      thread: makeThread({
+        agentKind: 'acp',
+        model: 'premium',
+        providerId: 'acp-plugin:demo:engine~abcdefgh',
+      }),
+      inputProjection: {
+        pendingQueue: [{ clientId: 'cid-acp-variant', text: 'retry me' }],
+        queuePaused: true,
+        turnInProgress: false,
+        error: `LAZY_CREATE_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE}`,
+        errorRetryText: 'retry me',
+      },
+      onSwitchModel,
+      onRetryInputError,
+    });
+    expect(findErrorPills()).toHaveLength(1);
+    expect(findRetryButton()).not.toBeNull();
+  });
+
+  it('offers Choose another model for turn-policy errors when the same ACP plugin is available on another online device', () => {
+    vi.spyOn(api, 'getDeviceConfigSnapshot').mockReturnValue(
+      makeDeviceSnapshot('remote-same-acp-plugin'),
+    );
+    const onSwitchModel = vi.fn(async () => ({
+      deferred: false,
+      kind: 'set-model' as const,
+      intent: null,
+    }));
+    const onRetryInputError = vi.fn(async () => undefined);
+
+    renderView({
+      thread: makeThread({
+        agentKind: 'acp',
+        model: 'premium',
+        providerId: 'acp-plugin:demo:engine',
+      }),
+      inputProjection: {
+        pendingQueue: [],
+        queuePaused: false,
+        turnInProgress: false,
+        error: 'raw backend error',
+        errorReason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask',
+        errorRetryText: 'retry me',
+      },
+      onSwitchModel,
+      onRetryInputError,
+    });
+    expect(findErrorPills()).toHaveLength(1);
+    expect(findRetryButton()).toBeNull();
+
+    renderView({
+      thread: makeThread({
+        agentKind: 'acp',
+        model: 'premium',
+        providerId: 'acp-plugin:demo:engine',
+      }),
+      messages: [
+        {
+          id: 'err-remote-tail',
+          role: 'error',
+          content: JSON.stringify({
+            message: 'raw backend error',
+            reason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask',
+          }),
+        },
+      ],
+      onSwitchModel,
+    });
+    expect(
+      container.querySelector('[data-transcript-key="err-remote-tail"] .nara-input-error-pill'),
+    ).not.toBeNull();
+  });
+
+  it('ignores duplicate subscription copies that ModelPicker folds out of the visible catalog', () => {
+    vi.spyOn(api, 'getDeviceConfigSnapshot').mockReturnValue(
+      makeDeviceSnapshot('folded-duplicate-subscription'),
+    );
+    const onSwitchModel = vi.fn(async () => ({
+      deferred: false,
+      kind: 'set-model' as const,
+      intent: null,
+    }));
+    const onRetryInputError = vi.fn(async () => undefined);
+
+    renderView({
+      thread: makeThread({
+        agentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+      }),
+      inputProjection: {
+        pendingQueue: [],
+        queuePaused: false,
+        turnInProgress: false,
+        error: 'raw backend error',
+        errorReason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask',
+        errorRetryText: 'retry me',
+      },
+      onSwitchModel,
+      onRetryInputError,
+    });
+    expect(findErrorPills()).toHaveLength(0);
+    expect(findRetryButton()).toBeNull();
+
+    renderView({
+      thread: makeThread({
+        agentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+      }),
+      messages: [
+        {
+          id: 'err-folded-tail',
+          role: 'error',
+          content: JSON.stringify({
+            message: 'raw backend error',
+            reason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask',
+          }),
+        },
+      ],
+      onSwitchModel,
+    });
+    expect(
+      container.querySelector('[data-transcript-key="err-folded-tail"] .nara-input-error-pill'),
+    ).toBeNull();
+
+    renderView({
+      thread: makeThread({
+        agentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+      }),
+      inputProjection: {
+        pendingQueue: [{ clientId: 'cid-folded-acp', text: 'retry me' }],
+        queuePaused: true,
+        turnInProgress: false,
+        error: `LAZY_CREATE_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE}`,
+        errorRetryText: 'retry me',
+      },
+      onSwitchModel,
+      onRetryInputError,
+    });
+    expect(findErrorPills()).toHaveLength(0);
+    expect(findRetryButton()).not.toBeNull();
+
+    renderView({
+      thread: makeThread({
+        agentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        agentDeviceId: 'dev-remote-2',
+      }),
+      inputProjection: {
+        pendingQueue: [],
+        queuePaused: false,
+        turnInProgress: false,
+        error: 'raw backend error',
+        errorReason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask',
+        errorRetryText: 'retry me',
+      },
+      onSwitchModel,
+      onRetryInputError,
+    });
+    expect(findErrorPills()).toHaveLength(0);
+    expect(findRetryButton()).toBeNull();
+
+    renderView({
+      thread: makeThread({
+        agentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        agentDeviceId: 'dev-remote-2',
+      }),
+      messages: [
+        {
+          id: 'err-folded-remote-tail',
+          role: 'error',
+          content: JSON.stringify({
+            message: 'raw backend error',
+            reason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask',
+          }),
+        },
+      ],
+      onSwitchModel,
+    });
+    expect(
+      container.querySelector(
+        '[data-transcript-key="err-folded-remote-tail"] .nara-input-error-pill',
+      ),
+    ).toBeNull();
+  });
+
+  it('retires turn-policy recovery CTA after switching to a different engine via deferred or immediate switch', () => {
+    vi.spyOn(api, 'getDeviceConfigSnapshot').mockReturnValue(makeDeviceSnapshot('acp-and-codex'));
+    const onSwitchModel = vi.fn(async () => ({
+      deferred: true,
+      kind: 'switch-agent' as const,
+      intent: null,
+    }));
+    const onRetryInputError = vi.fn(async () => undefined);
+    const acpThread = makeThread({
+      agentKind: 'acp',
+      model: 'premium',
+      providerId: 'acp-plugin:demo:engine',
+    });
+    const codexThread = makeThread({
+      agentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+    });
+    const deferredCodexIntent: ThreadModelSwitchIntent = {
+      targetAgentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+      agentDeviceId: null,
+      effort: 'high',
+      fastMode: false,
+    };
+    const tailError: RawMessage = {
+      id: 'err-retire-tail',
+      role: 'error',
+      content: JSON.stringify({
+        message: 'raw backend error',
+        reason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask',
+      }),
+    };
+
+    renderView({
+      thread: acpThread,
+      messages: [tailError],
+      onSwitchModel,
+    });
+    expect(
+      container.querySelector('[data-transcript-key="err-retire-tail"] .nara-input-error-pill'),
+    ).not.toBeNull();
+
+    renderView({
+      thread: acpThread,
+      messages: [tailError],
+      modelSwitchIntent: deferredCodexIntent,
+      onSwitchModel,
+    });
+    expect(
+      container.querySelector('[data-transcript-key="err-retire-tail"] .nara-input-error-pill'),
+    ).toBeNull();
+
+    renderView({
+      thread: acpThread,
+      messages: [tailError],
+      modelSwitchIntent: { ...deferredCodexIntent, preparation: 'failed' },
+      onSwitchModel,
+    });
+    expect(
+      container.querySelector('[data-transcript-key="err-retire-tail"] .nara-input-error-pill'),
+    ).not.toBeNull();
+
+    renderView({
+      thread: codexThread,
+      messages: [tailError],
+      onSwitchModel,
+    });
+    expect(
+      container.querySelector('[data-transcript-key="err-retire-tail"] .nara-input-error-pill'),
+    ).toBeNull();
+
+    renderView({
+      thread: acpThread,
+      messages: [tailError],
+      onSwitchModel,
+    });
+    expect(
+      container.querySelector('[data-transcript-key="err-retire-tail"] .nara-input-error-pill'),
+    ).not.toBeNull();
+
+    const liveProjection: ThreadInputProjection = {
+      pendingQueue: [],
+      queuePaused: false,
+      turnInProgress: false,
+      error: 'raw backend error',
+      errorReason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask',
+      errorRetryText: 'retry me',
+    };
+
+    renderView({
+      thread: acpThread,
+      inputProjection: liveProjection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    expect(findErrorPills()).toHaveLength(1);
+    expect(findRetryButton()).toBeNull();
+
+    renderView({
+      thread: acpThread,
+      inputProjection: liveProjection,
+      modelSwitchIntent: deferredCodexIntent,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    expect(findErrorPills()).toHaveLength(0);
+    expect(findRetryButton()).toBeNull();
+
+    renderView({
+      thread: codexThread,
+      inputProjection: liveProjection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    expect(findErrorPills()).toHaveLength(0);
+    expect(findRetryButton()).toBeNull();
+
+    renderView({
+      thread: acpThread,
+      inputProjection: liveProjection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    expect(findErrorPills()).toHaveLength(1);
+    expect(findRetryButton()).toBeNull();
+  });
+});
+
+describe('errorModelRecovery helpers', () => {
+  it('strips valid ~account and @provider ACP suffixes while preserving distinct engines and malformed ids', () => {
+    expect(normalizeAcpEngineIdentity('acp-plugin:demo:engine')).toBe('acp-plugin:demo:engine');
+    expect(normalizeAcpEngineIdentity('acp-plugin:demo:engine~abcd1234')).toBe(
+      'acp-plugin:demo:engine',
+    );
+    expect(normalizeAcpEngineIdentity('acp-plugin:demo:engine@vendor')).toBe(
+      'acp-plugin:demo:engine',
+    );
+    expect(normalizeAcpEngineIdentity('acp-plugin:demo:other@vendor')).toBe(
+      'acp-plugin:demo:other',
+    );
+    expect(normalizeAcpEngineIdentity('demo:engine')).toBe('demo:engine');
+    expect(normalizeAcpEngineIdentity('acp-plugin:demo:engine~bad')).toBe(
+      'acp-plugin:demo:engine~bad',
+    );
+    expect(normalizeAcpEngineIdentity('acp-plugin:demo:engine~abcd1234@vendor')).toBe(
+      'acp-plugin:demo:engine~abcd1234@vendor',
+    );
+    expect(normalizeAcpEngineIdentity('acp-plugin:demo:engine@bad host')).toBe(
+      'acp-plugin:demo:engine@bad host',
+    );
+  });
+
+  it('distinguishes execution devices and base ACP engine identities for different-engine recovery', () => {
+    const baseItem = {
+      id: 'plugin:acp-plugin:demo:engine:premium',
+      section: 'other' as const,
+      kind: 'plugin' as const,
+      providerId: 'acp-plugin:demo:engine',
+      providerName: 'Demo Engine',
+      modelId: 'premium',
+      displayName: 'Premium',
+      iconKind: 'other' as const,
+      harnesses: [
+        {
+          id: 'acp' as const,
+          label: 'Demo Engine',
+          wireModelId: 'premium',
+          efforts: [],
+          defaultEffort: '',
+          supportsFastMode: false,
+          supportsUltrafastMode: false,
+        },
+      ],
+      defaultHarness: 'acp' as const,
+      defaultEffort: '',
+      defaultSpeed: false as const,
+    };
+
+    expect(
+      hasAlternativeModelForError({
+        items: [{ ...baseItem, agentDeviceId: 'dev-1' }],
+        currentRoute: {
+          agentKind: 'acp',
+          model: 'premium',
+          providerId: 'acp-plugin:demo:engine',
+          agentDeviceId: null,
+        },
+        localDeviceId: 'dev-1',
+        requirement: 'different-engine',
+      }),
+    ).toBe(false);
+
+    expect(
+      hasAlternativeModelForError({
+        items: [{ ...baseItem, agentDeviceId: 'dev-2' }],
+        currentRoute: {
+          agentKind: 'acp',
+          model: 'premium',
+          providerId: 'acp-plugin:demo:engine~abcd1234',
+          agentDeviceId: null,
+        },
+        localDeviceId: 'dev-1',
+        requirement: 'different-engine',
+      }),
+    ).toBe(true);
+
+    expect(
+      hasAlternativeModelForError({
+        items: [{ ...baseItem, providerId: 'acp-plugin:demo:engine@vendor' }],
+        currentRoute: {
+          agentKind: 'acp',
+          model: 'premium',
+          providerId: 'acp-plugin:demo:engine~abcd1234',
+          agentDeviceId: null,
+        },
+        localDeviceId: 'dev-1',
+        requirement: 'different-engine',
+      }),
+    ).toBe(false);
+
+    expect(
+      hasAlternativeModelForError({
+        items: [{ ...baseItem, providerId: 'acp-plugin:other:engine@vendor' }],
+        currentRoute: {
+          agentKind: 'acp',
+          model: 'premium',
+          providerId: 'acp-plugin:demo:engine~abcd1234',
+          agentDeviceId: null,
+        },
+        localDeviceId: 'dev-1',
+        requirement: 'different-engine',
+      }),
+    ).toBe(true);
   });
 });
