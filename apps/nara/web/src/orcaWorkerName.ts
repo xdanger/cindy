@@ -41,9 +41,12 @@ function labelSuffix(role: string, label: string | null): string {
   if (!normalized || normalized === base) return '';
   const serial = normalized.startsWith(`${base}-`) ? normalized.slice(base.length + 1) : '';
   if (/^\d+$/.test(serial)) return ` ${serial}`;
-  const leftFromAnotherRole =
-    isPredefinedRole(role) && isPredefinedRole(normalized.replace(/-\d+$/, ''));
-  return leftFromAnotherRole ? '' : ` #${label}`;
+  return ` #${label}`;
+}
+
+function isLeftFromAnotherRole({ role, label }: OrcaWorkerIdentity): boolean {
+  const labelRole = label?.toLowerCase().replace(/-\d+$/, '') ?? '';
+  return isPredefinedRole(role) && labelRole !== role && isPredefinedRole(labelRole);
 }
 
 function sameText(a: string, b: string): boolean {
@@ -57,9 +60,11 @@ export function formatOrcaWorkerName<T extends OrcaWorkerNameSource & { id?: str
 ): string {
   const identity = readIdentity(worker);
   if (!identity) return worker.title.trim() || t('thread.untitled');
-  const suffixed = ({ role, label }: OrcaWorkerIdentity) =>
+  const fullRoleName = ({ role, label }: OrcaWorkerIdentity) =>
     `${orcaWorkerRoleName(role, t)}${labelSuffix(role, label)}`;
-  if (!team) return suffixed(identity);
+  if (!team) return fullRoleName(identity);
+  const suffixed = (own: OrcaWorkerIdentity) =>
+    isLeftFromAnotherRole(own) ? orcaWorkerRoleName(own.role, t) : fullRoleName(own);
 
   const members = [worker, ...team.filter((member) => member.id !== worker.id)].map((member) => ({
     identity: readIdentity(member),

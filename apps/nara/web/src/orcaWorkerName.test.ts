@@ -172,12 +172,14 @@ describe('formatOrcaWorkerName', () => {
   });
 
   it('keeps the suffix and leaves the Buddy out where the team is unknown', () => {
-    const [art, buddy] = rosterTeam([
+    const [art, buddy, switched] = rosterTeam([
       { role: '美术', label: 'art' },
       { role: 'developer', label: 'developer-2', bot: { name: 'Mimi' } },
+      { role: 'reviewer', label: 'developer' },
     ]);
     expect(formatOrcaWorkerName(art!, null, zh)).toBe('美术 #art');
     expect(formatOrcaWorkerName(buddy!, null, zh)).toBe('实现 2');
+    expect(formatOrcaWorkerName(switched!, null, zh)).toBe('审查 #developer');
   });
 
   it('follows the interface language', () => {
