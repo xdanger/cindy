@@ -28,7 +28,7 @@ export function GhostGrantInteractionCard({
   onCollapse?: () => void;
   onSubmit: (decision: unknown) => Promise<boolean>;
 }) {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const [allowDirs, setAllowDirs] = useState(false);
 
   useEffect(() => {
@@ -108,7 +108,7 @@ export function GhostGrantInteractionCard({
           const sizeLabel = formatByteSize(item.size);
           const metaParts = [
             item.isDirectory && typeof item.fileCount === 'number'
-              ? t('thread.interaction.fileCount', { count: item.fileCount })
+              ? tp(item.fileCount, 'thread.interaction.fileCountOne', 'thread.interaction.fileCount')
               : null,
             sizeLabel || null,
           ].filter(Boolean);
