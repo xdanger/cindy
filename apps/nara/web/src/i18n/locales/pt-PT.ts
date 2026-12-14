@@ -1090,6 +1090,7 @@ const ptPT: MessageCatalog = {
   'status.devices.platformMac': 'macOS',
   'status.devices.platformIos': 'iOS',
   'status.devices.platformAndroid': 'Android',
+  'status.devices.platformHarmony': 'HarmonyOS',
   'status.devices.platformWindows': 'Windows',
   'status.devices.platformLinux': 'Linux',
   'status.devices.platformWeb': 'Web',
