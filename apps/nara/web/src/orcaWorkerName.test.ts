@@ -92,6 +92,16 @@ describe('formatOrcaWorkerName', () => {
     expect(names(titleTeam(rows))).toEqual(expected);
   });
 
+  it('tells a custom role apart from the built-in role it is spelled like', () => {
+    const rows = [
+      { role: 'reviewer', label: 'reviewer' },
+      { role: 'Review', label: 'review' },
+    ];
+    const expected = ['Review #reviewer', 'Review #review'];
+    expect(names(rosterTeam(rows), translator('en'))).toEqual(expected);
+    expect(names(titleTeam(rows), translator('en'))).toEqual(expected);
+  });
+
   it('names a Buddy Worker after its Buddy, adding the role only to tell teammates apart', () => {
     const mimi = { id: 'b1', name: ' Mimi ' };
     expect(
@@ -148,6 +158,9 @@ describe('formatOrcaWorkerName', () => {
     expect(stale!.title).toBe('Worker · developer · developer-2');
     const [renamed] = rosterTeam([{ role: 'reviewer', label: 'frontend', title: 'Worker notes' }]);
     expect(formatOrcaWorkerName(renamed!, [renamed!], zh)).toBe('Worker notes');
+    const tooLongForARole = 'Worker · Fix the login flow on iOS and Android';
+    const [long] = rosterTeam([{ role: 'reviewer', label: 'frontend', title: tooLongForARole }]);
+    expect(formatOrcaWorkerName(long!, [long!], zh)).toBe(tooLongForARole);
   });
 
   it('reads a label off the title only when the last part can be one', () => {

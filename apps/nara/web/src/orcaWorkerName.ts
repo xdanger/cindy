@@ -13,7 +13,7 @@ export const ORCA_ROLE_LABEL_KEYS: Record<PredefinedRole, MessageKey> = {
   tester: 'orca.role.tester',
 };
 
-const GENERATED_WORKER_TITLE = /^Worker · (.+?)(?: · ([a-zA-Z0-9_-]+))?$/;
+const GENERATED_WORKER_TITLE = /^Worker · (.{1,32}?)(?: · ([a-zA-Z0-9_-]+))?$/;
 
 function isPredefinedRole(role: string): role is PredefinedRole {
   return (ORCA_PREDEFINED_WORKER_ROLES as readonly string[]).includes(role);
@@ -28,7 +28,9 @@ function readIdentity({ title, orcaWorkerIdentity }: OrcaWorkerNameSource): Orca
   const generated = GENERATED_WORKER_TITLE.exec(trimmed);
   if (trimmed && !generated) return null;
   if (orcaWorkerIdentity) return orcaWorkerIdentity;
-  return generated ? { role: generated[1]!, label: generated[2] ?? null } : null;
+  if (!generated) return null;
+  const role = generated[1]!;
+  return { role, label: generated[2] ?? createWorkerLabel(role, []) };
 }
 
 function labelSuffix(role: string, label: string | null): string {

@@ -213,7 +213,7 @@ describe('Orca collaboration projection and routing helpers', () => {
   });
 
   // Test value:
-  // - Production entry & observable result: `resolveWorkerThreadKey`, `resolveSelectedWorker`, `buildSyntheticWorkerThread`, `resolveOrcaLeadThreadKeyForWorker`, `parseOrcaRemoteLead`, `formatOrcaWorkerPillLabel`.
+  // - Production entry & observable result: `resolveWorkerThreadKey`, `resolveSelectedWorker`, `buildSyntheticWorkerThread`, `resolveOrcaLeadThreadKeyForWorker`, `parseOrcaRemoteLead`.
   // - Rule basis: Cross-device workers must route to `executionDevice.deviceId::remoteSessionId` instead of the Lead host's proxy session, and `?worker=` URLs must resolve deterministically.
   // - Coverage gap: No existing coverage for cross-device worker thread key resolution or synthetic thread hydration.
   // - Minimal failing input: Worker with `executionDevice: { deviceId: 'dev-b', remoteSessionId: 'remote-1', reachable: false }`.
