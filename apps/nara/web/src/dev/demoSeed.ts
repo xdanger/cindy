@@ -1,4 +1,5 @@
-import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
+import { orcaWorkerSessionTitle } from '@cindy/maker-shared/orca-team';
+import type { NaraOrcaTeamWorker } from '../orca';
 import type { UsageCostMoney } from '@cindy/maker-shared/usage-cost-details';
 import type {
   LogEntry,
@@ -65,7 +66,7 @@ export const DAY = 24 * HOUR;
 export function buildDemoSeed(scenario: DemoScenario, now: number): {
   runners: RunnerDevice[];
   records: Map<string, DemoThreadRecord>;
-  orcaWorkersByLead: Map<string, OrcaTeamWorker[]>;
+  orcaWorkersByLead: Map<string, NaraOrcaTeamWorker[]>;
   logs: LogEntry[];
 } {
   const allOffline = scenario === 'offline';
@@ -130,7 +131,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
   ];
 
   const records = new Map<string, DemoThreadRecord>();
-  const orcaWorkersByLead = new Map<string, OrcaTeamWorker[]>();
+  const orcaWorkersByLead = new Map<string, NaraOrcaTeamWorker[]>();
   if (scenario === 'empty' || scenario === 'login') {
     return { runners, records, orcaWorkersByLead, logs };
   }
@@ -444,7 +445,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
       executorId: 'runner-studio',
       executorName: 'MacBook Pro · Studio',
       executorOnline: !allOffline,
-      title: 'Worker · 美术',
+      title: 'Worker · 美术 · art',
       preview: '三张实机夜战截图已验收，画质与泛光层次一致。',
       workingDir: '/workspace/caocao-3d',
       projectDir: '/workspace/caocao-3d',
@@ -492,7 +493,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
       executorId: 'runner-studio',
       executorName: 'MacBook Pro · Studio',
       executorOnline: !allOffline,
-      title: 'Worker · 策划',
+      title: 'Worker · 策划 · design',
       preview: '正在核对夜战伏兵触发半径与火计伤害系数…',
       workingDir: '/workspace/caocao-3d',
       projectDir: '/workspace/caocao-3d',
@@ -555,7 +556,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
       agentKind: 'claude-code',
       model: 'claude-sonnet-5-5',
       effort: 'medium',
-      title: 'Worker · 美术',
+      title: 'Worker · 美术 · art',
     },
     {
       workerId: 'w-design',
@@ -567,9 +568,80 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
       agentKind: 'codex',
       model: 'codex/gpt-5.4',
       effort: 'high',
-      title: 'Worker · 策划',
+      title: 'Worker · 策划 · design',
     },
   ]);
+
+  const checkoutLead: UnifiedThread = {
+    id: 'runner-studio::sess-orca-checkout',
+    sessionId: 'sess-orca-checkout',
+    executorId: 'runner-studio',
+    executorName: 'MacBook Pro · Studio',
+    executorOnline: !allOffline,
+    title: 'Rework the checkout flow',
+    preview: 'Two reviewers are reading the new payment form.',
+    workingDir: '/workspace/cindy',
+    projectDir: '/workspace/cindy',
+    projectName: 'cindy',
+    agentKind: 'claude-code',
+    model: 'claude-opus-5-5',
+    providerId: 'anthropic',
+    effort: 'high',
+    fastMode: false,
+    orcaRole: 'lead',
+    status: 'active',
+    pinned: false,
+    running: false,
+    needsYou: false,
+    waitingOn: 'none',
+    pendingInteractionCount: 0,
+    createdAt: now - 60 * 60 * 1000,
+    updatedAt: now - 90_000,
+  };
+  const checkoutTeam = [
+    { role: 'developer', label: 'developer', preview: 'Payment form moved to the new layout.' },
+    { role: 'developer', label: 'developer-2', preview: 'Order summary now updates as you type.' },
+    { role: 'reviewer', label: 'frontend', preview: 'Reading the form validation.' },
+    { role: 'reviewer', label: 'backend', preview: 'Reading the payment webhook.' },
+    { role: 'tester', label: 'tester', buddyName: 'Clara', preview: 'Checked three declined cards.' },
+  ];
+  const checkoutThreads: UnifiedThread[] = checkoutTeam.map(({ role, label, preview }, index) => ({
+    ...checkoutLead,
+    id: `${checkoutLead.id}-w${index + 1}`,
+    sessionId: `${checkoutLead.sessionId}-w${index + 1}`,
+    title: orcaWorkerSessionTitle(role, label),
+    preview,
+    source: 'orca',
+    orcaRole: 'worker',
+    orcaLeadSessionId: checkoutLead.sessionId,
+    createdAt: checkoutLead.createdAt + (index + 1) * 60_000,
+  }));
+  for (const thread of [checkoutLead, ...checkoutThreads]) {
+    addRecord({
+      thread,
+      inTurn: false,
+      pendingInteractions: [],
+      messages: [
+        { id: `m-${thread.sessionId}`, role: 'assistant', content: thread.preview!, createdAt: thread.updatedAt },
+      ],
+    });
+  }
+  orcaWorkersByLead.set(
+    checkoutLead.id,
+    checkoutTeam.map(({ role, label, buddyName }, index) => ({
+      workerId: `w-checkout-${index + 1}`,
+      sessionId: checkoutThreads[index]!.sessionId,
+      role,
+      label,
+      ...(buddyName ? { buddyName } : {}),
+      status: 'idle',
+      focused: index === 0,
+      agentKind: 'claude-code',
+      model: checkoutLead.model,
+      effort: 'high',
+      title: checkoutThreads[index]!.title,
+    })),
+  );
 
   addRecord({
     thread: {

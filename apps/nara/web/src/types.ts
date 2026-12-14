@@ -143,6 +143,12 @@ export interface BuddyProfile {
   needsYou: boolean;
 }
 
+export interface OrcaWorkerIdentity {
+  role: string;
+  label: string | null;
+  buddyName?: string;
+}
+
 export interface OrcaRemoteLeadInfo {
   leadDeviceId: string;
   leadDeviceName?: string | null;
@@ -280,6 +286,7 @@ export interface UnifiedThread {
   };
   /** Derived sidebar projection on a Worker row: what the open Lead's roster reports about it. */
   orcaWorkerState?: 'done' | 'error' | 'unreachable' | null;
+  orcaWorkerIdentity?: OrcaWorkerIdentity;
   sideChatPromoted?: boolean;
   sideChatCreatedAt?: number;
   isAutomationThread?: boolean;

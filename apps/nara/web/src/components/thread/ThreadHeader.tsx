@@ -41,6 +41,7 @@ export interface ThreadHeaderProps {
   hasTaskMoveFence: boolean;
   chatSurfaceVisible: boolean;
   covered: boolean;
+  headerTitle?: string;
   leadingControl?: ReactNode;
   headerExtraAction?: ReactNode;
   rightSidebarButton?: {
@@ -95,6 +96,7 @@ export const ThreadHeader = memo(function ThreadHeader({
   hasTaskMoveFence,
   chatSurfaceVisible,
   covered,
+  headerTitle,
   leadingControl,
   headerExtraAction,
   rightSidebarButton,
@@ -129,7 +131,7 @@ export const ThreadHeader = memo(function ThreadHeader({
   onTabKeyDown,
 }: ThreadHeaderProps) {
   const { t } = useI18n();
-  const displayTitle = formatThreadDisplayTitle(activeThread.title, t);
+  const displayTitle = headerTitle ?? formatThreadDisplayTitle(activeThread.title, t);
   const archiveLabel =
     activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive');
 

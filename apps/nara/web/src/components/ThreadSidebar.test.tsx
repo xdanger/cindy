@@ -242,8 +242,8 @@ describe('Thread list keyboard navigation', () => {
     const [leadRow, runningRow, waitingRow] = threadRows();
     expect(threadRows().map((row) => row.querySelector('.nara-thread-title')?.textContent)).toEqual([
       'Ship the tree',
-      'reviewer',
-      'developer',
+      'Review',
+      'Develop',
     ]);
     expect(leadRow!.classList.contains('active')).toBe(false);
     expect(leadRow!.querySelector('.nara-thread-icon-wrap')?.classList.contains('running')).toBe(false);
@@ -298,6 +298,26 @@ describe('Thread list keyboard navigation', () => {
     expect(threadRows()[1]!.classList.contains('needs-you')).toBe(false);
     act(() => container.querySelector<HTMLButtonElement>('.nara-thread-tree-toggle')!.click());
     expect(threadRows()[0]!.classList.contains('needs-you')).toBe(true);
+  });
+
+  it('keeps a Lead in view when the search names one of its Workers as shown', () => {
+    const buddyWorker = makeThread({
+      id: 'w-buddy',
+      title: 'Worker · tester',
+      orcaRole: 'worker',
+      orcaWorkerIdentity: { role: 'tester', label: 'tester', buddyName: 'Mimi' },
+    });
+    const second = makeThread({ id: 'w-dev', title: 'Worker · developer · developer-2', orcaRole: 'worker' });
+    const lead = makeThread({ id: 'lead', title: 'Ship it', orcaRole: 'lead', orcaWorkers: [buddyWorker, second] });
+    const other = makeThread({ id: 'other', title: 'Unrelated' });
+    for (const searchQuery of ['mimi', 'develop 2', 'developer-2']) {
+      renderThreadSidebar({ threads: [lead, other], onSelectWorker: vi.fn(), searchOpen: true, searchQuery });
+      expect(threadRows().map((row) => row.querySelector('.nara-thread-title')?.textContent)).toEqual([
+        'Ship it',
+        'Mimi',
+        'Develop 2',
+      ]);
+    }
   });
 
   it('publishes the task order it shows, skipping collapsed groups, and withdraws it when unmounted', () => {

@@ -28,6 +28,7 @@ vi.mock('../useRunnerModelCatalog', () => ({
   },
 }));
 
+import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import { api } from '../api';
 import { I18nProvider } from '../i18n';
 import { buildModelPickerCatalog } from '../modelPicker';
@@ -435,5 +436,70 @@ describe('OrcaWorkerModal model choices', () => {
       (option) => option.textContent ?? '',
     );
     expect(labels.filter((label) => label.includes('Opus 5.5'))).toEqual(['Opus 5.5 · Claude']);
+  });
+});
+
+describe('OrcaWorkerModal roles', () => {
+  const type = async (input: HTMLInputElement, value: string) => {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flush();
+  };
+  const edit = async (role: string, label: string) => {
+    const onUpdateWorker = vi.fn(async () => undefined);
+    const worker = { workerId: 'w1', sessionId: 's1', role, label } as OrcaTeamWorker;
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <OrcaWorkerModal
+            mode={{ kind: 'edit', leadThreadId: 'dev-1::lead', worker }}
+            leadThread={LEAD}
+            existingWorkers={[worker]}
+            runners={RUNNERS}
+            onClose={vi.fn()}
+            onStartCollab={vi.fn(async () => undefined)}
+            onCreateWorker={vi.fn(async () => undefined)}
+            onUpdateWorker={onUpdateWorker}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    return { onUpdateWorker, inputs: [...container.querySelectorAll<HTMLInputElement>('input.nara-input')] };
+  };
+
+  it('creates the built-in role when its shown name is typed as a custom one', async () => {
+    const { onCreateWorker } = setup({ project: false, dialogue: false });
+    await flush();
+    await click(q('.nara-orca-role-add-chip'));
+    await type(q<HTMLInputElement>('.nara-orca-role-custom-input')!, ' develop ');
+    await submit();
+    expect(sentOptions(onCreateWorker)).toMatchObject({ role: 'developer', label: 'developer' });
+    await type(q<HTMLInputElement>('.nara-orca-role-custom-input')!, 'Copywriter');
+    await submit();
+    expect(sentOptions(onCreateWorker)).toMatchObject({ role: 'Copywriter', label: 'copywriter' });
+  });
+
+  it('edits a role by its shown name and leaves an untouched one alone', async () => {
+    const builtin = await edit('developer', 'developer');
+    expect(builtin.inputs[0]!.value).toBe('Develop');
+    await type(builtin.inputs[1]!, 'frontend');
+    await submit();
+    expect(builtin.onUpdateWorker).toHaveBeenLastCalledWith('dev-1::lead', 'w1', { label: 'frontend' });
+    await type(builtin.inputs[0]!, 'review');
+    await submit();
+    expect(builtin.onUpdateWorker).toHaveBeenLastCalledWith('dev-1::lead', 'w1', {
+      role: 'reviewer',
+      label: 'frontend',
+    });
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    const lookalike = await edit('Review', 'worker');
+    await type(lookalike.inputs[1]!, 'copy');
+    await submit();
+    expect(lookalike.onUpdateWorker).toHaveBeenLastCalledWith('dev-1::lead', 'w1', { label: 'copy' });
   });
 });
