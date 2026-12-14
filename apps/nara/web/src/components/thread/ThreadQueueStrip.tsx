@@ -129,8 +129,8 @@ export function ThreadQueuedInputsStrip({
             const isEditLockedElsewhere = Boolean(
               inputProjection.queueEditLocks?.includes(item.clientId),
             );
-            const isBusyThis =
-              isSteeringThis || isWithdrawingThis || isRemovingThis || isEditLockedElsewhere;
+            const isOperatingThis = isSteeringThis || isWithdrawingThis || isRemovingThis;
+            const isBusyThis = isOperatingThis || isEditLockedElsewhere;
             const canEditItem = !item.synthetic && !item.nonEditable && canWithdrawQueuedInput;
             const canSteerItem = !item.synthetic && !item.nonSteerable && canSteerQueuedInput;
             const canInlineRemoveEditable =
@@ -168,7 +168,7 @@ export function ThreadQueuedInputsStrip({
               hasFailedAttachments;
             const removeDisabled =
               queuePause.rowsLocked ||
-              isBusyThis ||
+              isOperatingThis ||
               withdrawingEditClientId !== null ||
               removingClientId !== null ||
               steeringClientId !== null;
@@ -235,7 +235,11 @@ export function ThreadQueuedInputsStrip({
                       aria-label={t('thread.queueMoreActions')}
                       aria-haspopup="menu"
                       aria-expanded={isMenuOpen}
-                      disabled={isBusyThis || queuePause.rowsLocked}
+                      disabled={
+                        queuePause.rowsLocked ||
+                        isOperatingThis ||
+                        (isEditLockedElsewhere && !canInlineRemoveEditable)
+                      }
                       onClick={(e) => {
                         if (isMenuOpen) {
                           setOpenQueueMenu(null);
@@ -249,7 +253,7 @@ export function ThreadQueuedInputsStrip({
                         });
                       }}
                     >
-                      {isBusyThis ? <Spinner size={12} /> : <ChevronDown size={13} />}
+                      {isOperatingThis ? <Spinner size={12} /> : <ChevronDown size={13} />}
                     </button>
                   ) : (
                     <div className="nara-queue-item-actions">
@@ -433,10 +437,14 @@ export function ThreadQueueItemMenu({
   const canMoveItem = queueMove.available && menuIndex >= 0 && menuIndex < menuMoveLimit;
   const canMoveUp = canMoveItem && menuIndex > 0;
   const canMoveDown = canMoveItem && menuIndex < menuMoveLimit - 1;
+  const isEditLocked = Boolean(inputProjection?.queueEditLocks?.includes(menuItem.clientId));
+  const isSteeringItem = Boolean(
+    inputProjection?.steeringQueueClientIds?.includes(menuItem.clientId),
+  );
   const moveDisabled =
     queuePause.rowsLocked ||
-    Boolean(inputProjection?.queueEditLocks?.includes(menuItem.clientId)) ||
-    Boolean(inputProjection?.steeringQueueClientIds?.includes(menuItem.clientId)) ||
+    isEditLocked ||
+    isSteeringItem ||
     queueMove.pending !== null ||
     steeringClientId !== null ||
     withdrawingEditClientId !== null ||
@@ -447,12 +455,16 @@ export function ThreadQueueItemMenu({
     Boolean(inputProjection?.steerUnsupported) ||
     queuePause.executionPaused ||
     queuePause.rowsLocked ||
+    isEditLocked ||
+    isSteeringItem ||
     steeringClientId !== null ||
     withdrawingEditClientId !== null ||
     removingClientId !== null;
   const editDisabled =
     !canEditItem ||
     queuePause.rowsLocked ||
+    isEditLocked ||
+    isSteeringItem ||
     sending ||
     withdrawingEditClientId !== null ||
     removingClientId !== null ||
@@ -462,6 +474,7 @@ export function ThreadQueueItemMenu({
   const removeDisabled =
     !canRemoveItem ||
     queuePause.rowsLocked ||
+    isSteeringItem ||
     withdrawingEditClientId !== null ||
     removingClientId !== null ||
     steeringClientId !== null;

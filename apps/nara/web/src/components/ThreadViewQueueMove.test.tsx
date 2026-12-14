@@ -124,6 +124,9 @@ describe('ThreadView queued message reorder', () => {
     thread?: UnifiedThread;
     inputProjection: ThreadInputProjection;
     onMove?: (clientId: string, anchorId: string, direction: 'up' | 'down') => Promise<void>;
+    onRemove?: (clientId: string) => Promise<void>;
+    onWithdraw?: React.ComponentProps<typeof ThreadView>['onWithdrawQueuedInput'];
+    onSteer?: React.ComponentProps<typeof ThreadView>['onSteerQueuedInput'];
   }) {
     act(() => {
       root.render(
@@ -144,8 +147,10 @@ describe('ThreadView queued message reorder', () => {
             onCloseTab={() => undefined}
             onSend={async () => undefined}
             onAbort={async () => undefined}
-            onRemoveQueuedInput={async () => undefined}
+            onRemoveQueuedInput={opts.onRemove ?? (async () => undefined)}
             onMoveQueuedInput={opts.onMove}
+            onWithdrawQueuedInput={opts.onWithdraw}
+            onSteerQueuedInput={opts.onSteer}
             onArchiveToggle={async () => undefined}
             onResolveInteraction={async () => undefined}
             modelSwitchIntent={null}
@@ -155,6 +160,28 @@ describe('ThreadView queued message reorder', () => {
     });
   }
 
+  function useTouchMenu() {
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query: string) =>
+        ({
+          matches: true,
+          media: query,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+          addListener: () => undefined,
+          removeListener: () => undefined,
+        }) as unknown as MediaQueryList,
+    );
+  }
+
+  const rowButton = (clientId: string, label: string) =>
+    moveButton(clientId, 'up')
+      ?.closest('[role="listitem"]')
+      ?.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  const menuItem = (label: string) =>
+    [...document.querySelectorAll<HTMLButtonElement>('.nara-queue-item-menu [role="menuitem"]')].find(
+      (el) => el.textContent === label,
+    );
   const moveButton = (clientId: string, direction: 'up' | 'down') =>
     container.querySelector<HTMLButtonElement>(
       `[data-queue-move="${direction}"][data-queue-move-id="${clientId}"]`,
@@ -329,17 +356,7 @@ describe('ThreadView queued message reorder', () => {
   });
 
   it('offers move earlier and later in the touch menu', async () => {
-    vi.spyOn(window, 'matchMedia').mockImplementation(
-      (query: string) =>
-        ({
-          matches: true,
-          media: query,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-          addListener: () => undefined,
-          removeListener: () => undefined,
-        }) as unknown as MediaQueryList,
-    );
+    useTouchMenu();
     const onMove = vi.fn(async () => undefined);
     render({ inputProjection: projection('a', 'b', 'c'), onMove });
     const trigger = container.querySelector<HTMLButtonElement>('[data-queue-menu-trigger="a"]');
@@ -366,5 +383,50 @@ describe('ThreadView queued message reorder', () => {
     const lockedItems = [...document.querySelectorAll<HTMLButtonElement>('.nara-queue-item-menu [role="menuitem"]')];
     const lockedMove = lockedItems.find((el) => el.textContent === 'Move earlier');
     expect(lockedMove?.disabled).toBe(true);
+  });
+
+  it('still removes a message another client left locked for editing', async () => {
+    const onMove = vi.fn(async () => undefined);
+    const onRemove = vi.fn(async () => undefined);
+    const onWithdraw = vi.fn(async () => undefined);
+    const onSteer = vi.fn(async () => undefined);
+    const locked = { ...projection('a', 'b'), queueEditLocks: ['a'] };
+    render({ inputProjection: locked, onMove, onRemove, onWithdraw, onSteer });
+
+    expect(rowButton('a', 'Edit')?.disabled).toBe(true);
+    expect(rowButton('a', 'Steer')?.disabled).toBe(true);
+    expect(moveButton('a', 'down')?.disabled).toBe(true);
+    expect(rowButton('a', 'Delete queued message')?.disabled).toBe(false);
+    await act(async () => rowButton('a', 'Delete queued message')!.click());
+    expect(onRemove).toHaveBeenCalledExactlyOnceWith('a');
+
+    render({
+      inputProjection: { ...locked, steeringQueueClientIds: ['a'] },
+      onMove,
+      onRemove,
+      onWithdraw,
+      onSteer,
+    });
+    expect(rowButton('a', 'Delete queued message')?.disabled).toBe(true);
+  });
+
+  it('offers only removal in the touch menu of a message locked for editing', async () => {
+    useTouchMenu();
+    const onRemove = vi.fn(async () => undefined);
+    render({
+      inputProjection: { ...projection('a', 'b'), queueEditLocks: ['a'] },
+      onMove: vi.fn(async () => undefined),
+      onRemove,
+      onWithdraw: vi.fn(async () => undefined),
+      onSteer: vi.fn(async () => undefined),
+    });
+    const trigger = container.querySelector<HTMLButtonElement>('[data-queue-menu-trigger="a"]')!;
+    expect(trigger.disabled).toBe(false);
+    act(() => trigger.click());
+    expect(menuItem('Edit')?.disabled).toBe(true);
+    expect(menuItem('Steer')?.disabled).toBe(true);
+    expect(menuItem('Move later')?.disabled).toBe(true);
+    await act(async () => menuItem('Delete queued message')!.click());
+    expect(onRemove).toHaveBeenCalledExactlyOnceWith('a');
   });
 });
