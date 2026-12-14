@@ -2955,6 +2955,8 @@ describe('BrowserNaraRuntime & review regressions', () => {
         if (channel === 'maker:input:set-edit-lock' || channel === 'maker:input:remove') {
           editCalls.push({ channel, args });
           return {
+            sessionId: 's-1',
+            ...(args[2] === true ? args[3] as { editLockId?: string } : {}),
             pendingQueue: channel === 'maker:input:remove' ? [] : [{ clientId: 'c-edit', text: 'Queued follow-up' }],
             queuePaused: false,
             turnInProgress: true,
@@ -3000,7 +3002,9 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(steeredUnsupported.inputProjection?.pendingQueue).toHaveLength(1);
 
       // 12. setQueuedInputEditLock & withdrawQueuedInput atomically cancel and remove the queued row
-      const lockedProj = await rt.setQueuedInputEditLock('dev-1::s-1', 'c-edit', true);
+      const lockedProj = await rt.setQueuedInputEditLock('dev-1::s-1', 'c-edit', true, 'lease-1');
+      expect(lockedProj?.editLockId).toBe('lease-1');
+      expect(editCalls[0]?.args).toEqual(['s-1', 'c-edit', true, { editLockId: 'lease-1' }]);
       expect(lockedProj?.queueEditLocks).toEqual(['c-edit']);
       const withdrawnRes = await rt.withdrawQueuedInput('dev-1::s-1', 'c-edit', { hadEditLock: true });
       expect(withdrawnRes.removed).toBe(true);

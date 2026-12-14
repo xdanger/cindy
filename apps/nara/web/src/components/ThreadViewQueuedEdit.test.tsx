@@ -23,7 +23,7 @@ vi.hoisted(() => {
 });
 
 import { REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
-import { api } from '../api';
+import { api, type NaraRuntimeEvent } from '../api';
 import { threadDraftSync } from '../draftSync';
 import { I18nProvider } from '../i18n';
 import type { StreamingState, ThreadInputProjection, UnifiedThread } from '../types';
@@ -282,7 +282,7 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     await flushMicrotasks();
 
     expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(1);
-    expect(onSetQueuedInputEditLock).toHaveBeenCalledWith('dev-1::s-1', 'q-old-1', true);
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledWith('dev-1::s-1', 'q-old-1', true, expect.any(String));
     expect(onWithdrawQueuedInput).toHaveBeenCalledWith('dev-1::s-1', 'q-old-1', { hadEditLock: true });
     expect(container.querySelector('.nara-editing-queue-bar')).toBeNull();
 
@@ -494,7 +494,13 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     expect(synced.attachments.map((a) => a.path)).toEqual(['xdt-oss-attach://fresh-key']);
   });
 
-  it('aborts withdrawal and releases edit lock when fetching a managed attachment returns HTTP error', async () => {
+  it.each([true, false])('recovers an interrupted unlock after leaving the view only with host acknowledgement (%s)', async (acknowledged) => {
+    let online = false;
+    const listeners = new Set<(event: NaraRuntimeEvent) => void>();
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((callback) => {
+      listeners.add(callback);
+      return () => { listeners.delete(callback); };
+    });
     const projectionWithManagedFile: ThreadInputProjection = {
       pendingQueue: [
         {
@@ -520,10 +526,14 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
       error: null,
       errorRetryText: null,
     };
-    const onSetQueuedInputEditLock = vi.fn(async (_tid: string, cid: string, locked: boolean) => ({
-      ...projectionWithManagedFile,
-      queueEditLocks: locked ? [cid] : [],
-    }));
+    const onSetQueuedInputEditLock = vi.fn(async (_tid: string, cid: string, locked: boolean, editLockId: string) => {
+      if (!locked && !online) throw Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' });
+      return {
+        ...projectionWithManagedFile,
+        ...(locked && acknowledged ? { editLockId } : {}),
+        queueEditLocks: locked ? [cid] : [],
+      };
+    });
     const onWithdrawQueuedInput = vi.fn();
     vi.spyOn(api, 'fetchRemoteMedia').mockResolvedValue({
       url: 'https://example.test/expired.png',
@@ -551,7 +561,15 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     await flushMicrotasks();
 
     expect(onWithdrawQueuedInput).not.toHaveBeenCalled();
-    expect(onSetQueuedInputEditLock).toHaveBeenCalledWith('dev-1::s-1', 'q-img-403', false);
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledWith('dev-1::s-1', 'q-img-403', false, expect.any(String));
+    act(() => root.render(null));
+    online = true;
+    for (const listener of listeners) listener({ type: 'link-accept', data: { deviceId: 'another-device' } });
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(2);
+    for (const listener of listeners) listener({ type: 'link-accept', data: { deviceId: 'dev-1' } });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(acknowledged ? 3 : 2);
+    expect(onSetQueuedInputEditLock.mock.calls.at(-1)?.[3]).toBe(onSetQueuedInputEditLock.mock.calls[0]?.[3]);
     expect(threadDraftSync.getDraft('user-1', 'dev-1::s-1').text).toBe('');
   });
 
@@ -595,6 +613,26 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
       sinceTimestamp: expect.any(Number),
     });
     expect(threadDraftSync.getDraft('user-1', 'dev-1::s-1').text).toBe('do not lose this prompt');
+  });
+
+  it('releases the persisted holder after reload and retries a timeout on the same connection', async () => {
+    vi.useFakeTimers();
+    sessionStorage.setItem('nara_pending_queue_withdrawals_v1:user-1', JSON.stringify([{
+      threadId: 'dev-1::s-1', executorId: 'dev-1', clientId: 'q-old', editLockId: 'original-lock',
+      text: 'queued', attachments: [], freshlyUploaded: [], scope: 'user-1', createdAt: 1000,
+    }]));
+    const onSetQueuedInputEditLock = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('timed out'), { code: 'INVOKE_TIMEOUT' }))
+      .mockResolvedValue(null);
+    renderView({
+      onSetQueuedInputEditLock,
+      onGetQueuedInputReceipt: vi.fn().mockResolvedValue({ state: 'pending', inputProjection: null }),
+    });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledExactlyOnceWith('dev-1::s-1', 'q-old', false, 'original-lock');
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(2);
+    expect(onSetQueuedInputEditLock.mock.calls[1]).toEqual(onSetQueuedInputEditLock.mock.calls[0]);
   });
 
   it('merges concurrent receipt recoveries including attachment-only prompts without overwriting earlier recovered prompts', async () => {

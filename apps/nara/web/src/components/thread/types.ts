@@ -145,7 +145,8 @@ export interface ThreadViewProps {
     threadId: string,
     clientId: string,
     locked: boolean,
-  ) => Promise<ThreadInputProjection | null>;
+    editLockId?: string,
+  ) => Promise<(ThreadInputProjection & { editLockId?: string }) | null>;
   onSteerQueuedInput?: (item: QueuedInputItem) => Promise<boolean>;
   onEditPendingCreation?: () => void;
   onRetryPendingCreation?: () => void;
@@ -194,6 +195,7 @@ export interface ApplyWithdrawnPromptArgs {
 
 export interface PendingQueueWithdrawalRecord {
   withdrawalId: string;
+  editLockId?: string;
   threadId: string;
   executorId: string;
   clientId: string;

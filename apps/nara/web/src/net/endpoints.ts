@@ -619,12 +619,20 @@ export const HOST_ENDPOINTS = {
     parse: applyProjection,
   }),
   setQueuedInputEditLock: threadEndpoint<
-    [threadId: string, clientId: string, locked: boolean],
-    ThreadInputProjection | null,
-    unknown
+    [threadId: string, clientId: string, locked: boolean, editLockId?: string],
+    (ThreadInputProjection & { editLockId?: string }) | null,
+    { sessionId?: string; editLockId?: string } | null
   >({
     channel: 'maker:input:set-edit-lock',
-    parse: applyProjection,
+    payload: (sessionId, clientId, locked, editLockId) =>
+      editLockId ? [sessionId, clientId, locked, { editLockId }] : [sessionId, clientId, locked],
+    parse: (raw, ctx) => {
+      if (raw?.sessionId && raw.sessionId !== ctx.sessionId) return null;
+      const projection = applyProjection(raw, ctx);
+      return projection && raw?.sessionId === ctx.sessionId && raw.editLockId === ctx.args[3] && raw.editLockId
+        ? { ...projection, editLockId: raw.editLockId }
+        : projection;
+    },
   }),
   getMessagesAroundClientId: threadEndpoint<
     [threadId: string, messageClientId: string, radius?: number],
