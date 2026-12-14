@@ -6,6 +6,7 @@
  * so any window opening a thread mid-turn immediately sees identical streaming text,
  * thinking blocks, tool calls, pending approvals, and queued input projection.
  */
+import { unwrapInteractionRequest } from '../interactionQuestionModel';
 import {
   createHostTurnTracker,
   MAX_RETIRED_HOST_TURN_RUNTIMES,
@@ -568,7 +569,11 @@ const MAX_TRACKED_THREADS = 80;
 const MAX_TRACKED_INTERACTION_CHANGES = 500;
 
 function interactionRequestId(item: PendingInteractionEntry): string {
-  return item.request?.requestId ?? item.requestId ?? '';
+  return unwrapInteractionRequest(item)?.requestId ?? '';
+}
+
+function interactionRevision(item: PendingInteractionEntry): number {
+  return unwrapInteractionRequest(item)?.revision ?? 0;
 }
 
 function interactionChangeKey(threadOrDeviceId: string, requestId: string): string {
@@ -643,7 +648,7 @@ export class ThreadLiveStateStore {
     const shown = current.flatMap((item) => {
       const fresh = listedById.get(interactionRequestId(item));
       if (!fresh) return changedSinceRead(item) ? [item] : [];
-      const ahead = (item.request?.revision ?? 0) - (fresh.request?.revision ?? 0);
+      const ahead = interactionRevision(item) - interactionRevision(fresh);
       return [ahead > 0 || (ahead === 0 && changedSinceRead(item)) ? item : fresh];
     });
     const shownIds = new Set(shown.map(interactionRequestId));
@@ -1666,7 +1671,7 @@ export class ThreadLiveStateStore {
           (x) => (x.request?.requestId ?? x.requestId) === req.requestId,
         );
         if (existing) {
-          const prevRev = existing.request?.revision;
+          const prevRev = unwrapInteractionRequest(existing)?.revision;
           const nextRev = req.revision;
           if (typeof prevRev === 'number' && typeof nextRev === 'number' && nextRev < prevRev) {
             return null;

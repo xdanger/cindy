@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { unwrapInteractionRequest } from '../interactionQuestionModel';
 import { decodeRemotePush } from './remoteEvents';
 import { ThreadLiveStateStore } from './threadLiveState';
 
@@ -2171,7 +2172,7 @@ describe('ThreadLiveStateStore questions that change while a read is in flight',
   });
 
   it('updates a revised question in place and keeps whichever revision is newer', () => {
-    for (const [listedRevision, expected] of [[1, 2], [3, 3]]) {
+    for (const [listedRevision, expected, flat] of [[1, 2, false], [3, 3, false], [1, 2, true], [3, 3, true]] as const) {
       const store = new ThreadLiveStateStore();
       const started = startRead(store);
       store.applyRemotePush('device-1', 'maker:interaction-request', {
@@ -2183,11 +2184,18 @@ describe('ThreadLiveStateStore questions that change while a read is in flight',
         {
           messages: [],
           inTurn: true,
-          pendingInteractions: [{ request: { requestId: 'setup', revision: listedRevision } }, { requestId: 'later' }],
+          pendingInteractions: [
+            flat
+              ? { requestId: 'setup', revision: listedRevision }
+              : { request: { requestId: 'setup', revision: listedRevision } },
+            { requestId: 'later' },
+          ],
         } as never,
         started,
       );
-      expect(pendingInteractions.map((item) => item.request?.revision ?? item.requestId)).toEqual([expected, 'later']);
+      expect(
+        pendingInteractions.map(unwrapInteractionRequest).map((item) => item?.revision ?? item?.requestId),
+      ).toEqual([expected, 'later']);
     }
   });
 
@@ -2196,6 +2204,20 @@ describe('ThreadLiveStateStore questions that change while a read is in flight',
     ask(store, 'a');
     ask(store, 'b');
     expect(finishRead(store, ['c', 'b', 'a'], startRead(store))).toEqual(['a', 'b', 'c']);
+  });
+
+  it('does not let an older push replace a newer listed question', () => {
+    const store = new ThreadLiveStateStore();
+    store.applyMessagesResponse(
+      threadId,
+      { messages: [], inTurn: true, pendingInteractions: [{ requestId: 'setup', revision: 3 }] } as never,
+      startRead(store),
+    );
+    store.applyRemotePush('device-1', 'maker:interaction-request', {
+      sessionId: 'session-1',
+      request: { kind: 'plugin_setup', requestId: 'setup', revision: 2 },
+    });
+    expect(store.getSnapshot(threadId)?.pendingInteractions).toEqual([{ requestId: 'setup', revision: 3 }]);
   });
 
   it('ignores a question with the same id on another computer', () => {
