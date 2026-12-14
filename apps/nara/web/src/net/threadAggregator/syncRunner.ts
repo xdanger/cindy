@@ -77,6 +77,7 @@ function handleRunnerSyncError(
     effectiveForce: boolean;
     myRunnerSyncSeq: number;
     suspendEpochBeforeOp: number;
+    hiddenSuspendSeqBeforeOp: number;
     controlDisabledEpochBeforeSync: number;
     error: unknown;
     batch: RunnerSyncBatchContext;
@@ -87,7 +88,12 @@ function handleRunnerSyncError(
   const errorCode = extractErrorCode(error);
   if (isSuspendInterruptibleSyncError(errorCode, message)) {
     const suspendEpochAfter = readSuspendWakeEpoch(ctx.controller);
-    if (suspendEpochAfter !== params.suspendEpochBeforeOp) {
+    const hiddenSuspendSeqAfter = ctx.controller.getHiddenSuspendSeq?.() ?? 0;
+    if (
+      suspendEpochAfter !== params.suspendEpochBeforeOp ||
+      (hiddenSuspendSeqAfter !== params.hiddenSuspendSeqBeforeOp &&
+        ctx.controller.getStatusSnapshot?.().status === 'online')
+    ) {
       if (effectiveForce) {
         ctx.pendingForceRefreshKeys.set(
           syncKey,
@@ -227,6 +233,7 @@ export async function syncSingleRunner(
     myRunnerSyncSeq,
   );
   let suspendEpochBeforeOp = readSuspendWakeEpoch(ctx.controller);
+  let hiddenSuspendSeqBeforeOp = ctx.controller.getHiddenSuspendSeq?.() ?? 0;
   try {
     await ctx.controller.ensureLink(runner.deviceId);
     if (isSuperseded()) {
@@ -239,6 +246,7 @@ export async function syncSingleRunner(
       presenceEpochBeforeFetch !== presenceEpochBeforeLink &&
       ctx.lastConnectable.get(runner.deviceId) === false;
     suspendEpochBeforeOp = readSuspendWakeEpoch(ctx.controller);
+    hiddenSuspendSeqBeforeOp = ctx.controller.getHiddenSuspendSeq?.() ?? 0;
     const priorInFlight = ctx.inFlightRunnerSyncCounts.get(runner.deviceId) ?? 0;
     hadPriorInFlightSync = priorInFlight > 0;
     patchSeqBeforeFetch = ctx.patchPushSeq;
@@ -410,6 +418,7 @@ export async function syncSingleRunner(
       effectiveForce,
       myRunnerSyncSeq,
       suspendEpochBeforeOp,
+      hiddenSuspendSeqBeforeOp,
       controlDisabledEpochBeforeSync,
       error,
       batch,

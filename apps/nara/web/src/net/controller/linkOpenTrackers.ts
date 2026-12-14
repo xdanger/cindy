@@ -263,10 +263,12 @@ export function createDispatchConnectionWatcher(onAnyAgentNetWrite: () => void) 
       queuedForAdopt = false;
       writtenConnectionId = connectionId;
     },
-    onQueued: () => {
+    onQueued: (forAdopt: boolean) => {
       onAnyAgentNetWrite();
       attemptWroteToAgentNet = true;
-      queuedForAdopt = true;
+      if (forAdopt || writtenConnectionId === undefined) {
+        queuedForAdopt = true;
+      }
     },
     onChannelAdopted: (connectionId: number) => {
       if (queuedForAdopt) {

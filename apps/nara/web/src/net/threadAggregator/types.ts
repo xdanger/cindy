@@ -65,6 +65,7 @@ export interface ThreadControllerPort {
   getLatestDirectorySnapshot?(): DirectorySnapshotInput | null;
   getSuspendWakeEpoch?(): number;
   checkSuspendWake?(): number;
+  getHiddenSuspendSeq?(): number;
   getStatusSnapshot?(): { status: string };
   ensureLink(deviceId: string): Promise<unknown>;
   subscribe(deviceId: string, topics: Topic[]): Promise<void>;

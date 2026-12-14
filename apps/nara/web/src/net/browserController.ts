@@ -226,6 +226,10 @@ export class BrowserNaraController {
     return this.state.suspendWakeEpoch;
   }
 
+  getHiddenSuspendSeq(): number {
+    return this.state.hiddenSuspendSeq;
+  }
+
   getLatestDirectorySnapshot(): {
     seq?: number;
     runners: RunnerDevice[];

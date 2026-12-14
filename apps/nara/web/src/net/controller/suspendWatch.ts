@@ -25,6 +25,7 @@ export function startSuspendWatch(ctx: ControllerContext): void {
     if (gap >= FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS) {
       if (isHidden) {
         ctx.detectedSuspendWhileHidden = true;
+        ctx.hiddenSuspendSeq += 1;
         ctx.pendingHiddenRelayProbe = true;
         if (gap >= HIDDEN_SUSPEND_EPOCH_THRESHOLD_MS) {
           ctx.suspendWakeEpoch += 1;
@@ -61,6 +62,7 @@ export function checkSuspendWakeBeforeTraffic(
   if (isHidden) {
     if (gap >= FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS) {
       ctx.detectedSuspendWhileHidden = true;
+      ctx.hiddenSuspendSeq += 1;
       ctx.pendingHiddenRelayProbe = true;
       if (gap >= HIDDEN_SUSPEND_EPOCH_THRESHOLD_MS) {
         ctx.suspendWakeEpoch += 1;
@@ -318,6 +320,7 @@ export function handleSessionSuspendWakeDetected(ctx: ControllerContext): void {
   if (isHidden) {
     const gap = ctx.lastSuspendTickAt !== null ? Math.max(0, now - ctx.lastSuspendTickAt) : 0;
     ctx.detectedSuspendWhileHidden = true;
+    ctx.hiddenSuspendSeq += 1;
     ctx.pendingHiddenRelayProbe = true;
     if (gap >= HIDDEN_SUSPEND_EPOCH_THRESHOLD_MS) {
       ctx.suspendWakeEpoch += 1;
