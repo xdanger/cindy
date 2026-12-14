@@ -146,8 +146,9 @@ function wrapAgentNetSocketSend(
           }
           const carrierId = ctx.peerConnectionId.get(env.dst);
           const adoptState = getAdoptState();
-          if ((adoptState.adoptingFrom === env.dst && !adoptState.adopted) || carrierId === undefined) {
-            noteAgentNetLinkOpenQueued(ctx, env.dst);
+          const midAdopt = adoptState.adoptingFrom === env.dst && !adoptState.adopted;
+          if (midAdopt || carrierId === undefined) {
+            noteAgentNetLinkOpenQueued(ctx, env.dst, midAdopt);
           } else {
             noteAgentNetLinkOpenWritten(ctx, env.dst, carrierId);
           }
@@ -441,12 +442,13 @@ export async function openOnPrimaryWithSessionGrace(
     payload: unknown;
     timeoutMs: number | undefined;
     primary: () => Promise<LinkAcceptPayload>;
+    options?: { preSend?: () => void };
     routed: RoutedDeviceLinkClient;
     sessionLinks: AgentNetSessionLinks;
     isCurrent: () => boolean;
   },
 ): Promise<LinkAcceptPayload> {
-  const { peer, payload, timeoutMs, primary, routed, sessionLinks, isCurrent } = params;
+  const { peer, payload, timeoutMs, primary, options, routed, sessionLinks, isCurrent } = params;
   const active =
     (payload && typeof payload === 'object'
       ? ctx.openLinkAttemptByPayload.get(payload)
@@ -484,7 +486,7 @@ export async function openOnPrimaryWithSessionGrace(
   }
   const finalRemaining = assertOpenEligible();
   if (sessionLinks.available(peer)) {
-    return sessionLinks.openLink(peer, payload, finalRemaining);
+    return sessionLinks.openLink(peer, payload, finalRemaining, options);
   }
   if (
     active?.isInSessionRecovery?.() &&
@@ -556,7 +558,7 @@ export function createControllerSessionLinks(
   });
 
   const rawSessionOpenLink = sessionLinks.openLink.bind(sessionLinks);
-  sessionLinks.openLink = (peer, payload, timeoutMs) => {
+  sessionLinks.openLink = (peer, payload, timeoutMs, options) => {
     const active =
       (payload && typeof payload === 'object'
         ? ctx.openLinkAttemptByPayload.get(payload)
@@ -572,7 +574,7 @@ export function createControllerSessionLinks(
     if (selectedSession !== null) {
       active?.onSessionTried?.(selectedSession);
     }
-    return rawSessionOpenLink(peer, payload, timeoutMs);
+    return rawSessionOpenLink(peer, payload, timeoutMs, options);
   };
 
   return sessionLinks;

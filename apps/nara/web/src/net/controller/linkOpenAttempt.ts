@@ -383,7 +383,20 @@ export async function openLinkAcrossReplacedConnections(
         if (willRouteToSession && sessionBeforeAttempt !== null) {
           dispatchMeta.onSessionTried(sessionBeforeAttempt);
         }
-        attempt = client.openLink(deviceId, attemptPayload, remainingBeforeSendMs);
+        attempt = client.openLink(deviceId, attemptPayload, remainingBeforeSendMs, {
+          preSend: () => {
+            const writtenConnectionId = connWatcher.getWrittenConnectionId();
+            const currentConnectionId = ctx.peerConnectionId.get(deviceId);
+            const carrierReplaced =
+              connWatcher.isReplaced() ||
+              (writtenConnectionId !== undefined &&
+                currentConnectionId !== undefined &&
+                currentConnectionId !== writtenConnectionId);
+            if (!isAttemptActive() || returnedAccepted || carrierReplaced) {
+              throw makeLinkInvalidatedError();
+            }
+          },
+        });
         attempt.then(
           (accepted) => {
             if (!isCurrentAttempt() || attemptAborted) {

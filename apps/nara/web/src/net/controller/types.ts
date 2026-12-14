@@ -61,7 +61,7 @@ export interface OpenLinkAttemptMeta {
 
 export interface LinkOpenConnectionWatcher {
   onWritten: (connectionId: number) => void;
-  onQueued: () => void;
+  onQueued: (forAdopt: boolean) => void;
   onChannelAdopted: (connectionId: number) => void;
   onReplaced: (replacedConnectionId: number) => void;
   onTransientClose: () => void;
@@ -294,6 +294,7 @@ export function createControllerState(auth: BrowserAuth, defaultMediaRetryDelayM
     lastSuspendTickAt: null as number | null,
     wasHiddenSinceLastTick: false,
     detectedSuspendWhileHidden: false,
+    hiddenSuspendSeq: 0,
     pendingHiddenRelayProbe: false,
     wasFrozen: false,
     suspendWakeEpoch: 0,

@@ -149,12 +149,13 @@ export async function startControllerInternal(
           ? mode
           : value?.capabilities?.includes('agent-net-node-v2') === true;
       },
-      openOnPrimary: (peer, payload, timeoutMs, primary) =>
+      openOnPrimary: (peer, payload, timeoutMs, primary, options) =>
         openOnPrimaryWithSessionGrace(ctx, {
           peer,
           payload,
           timeoutMs,
           primary,
+          options,
           routed,
           sessionLinks,
           isCurrent,

@@ -6255,7 +6255,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await vi.advanceTimersByTimeAsync(10_000);
       env.resetHostPeer('siena');
       const opensBeforeBudget = env.getHostLinkOpenCount('siena');
-      env.loseNextLinkOpens(2);
+      env.loseNextLinkOpens(4);
       fakeAnSocket.pathTo.mockReturnValue('direct');
       transport.connectFromHost('siena');
       let budgetResult: unknown;
@@ -6866,6 +6866,21 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await vi.advanceTimersByTimeAsync(5_000);
       expect(env.getHostLinkOpenCount('siena')).toBe(2);
       expect(env.getHostSubscribedTopics('siena')).toEqual([]);
+
+      env.resetHostPeer('siena');
+      env.loseNextLinkOpens(2);
+      let outageOpenSettled: unknown;
+      void controller
+        .ensureLink('siena')
+        .then((v) => (outageOpenSettled = v), (e) => (outageOpenSettled = e));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(outageOpenSettled).toBeUndefined();
+      transport.disconnected('siena', { emitOfflinePresence: true });
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(outageOpenSettled).toBeUndefined();
+      transport.connectedRelay('siena', { emitOnlinePresence: true });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(outageOpenSettled).toMatchObject({ appVersion: '0.1.151' });
     } finally {
       await controller.stop();
       openBindingsSpy.mockRestore();
@@ -7387,6 +7402,22 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       expect(freshSync.response.unhealthyRunners).toEqual([]);
       expect(freshSync.authoritativeRunnerIds).toEqual(['siena']);
 
+      env.setVisibility('hidden');
+      vi.setSystemTime(Date.now() + 25_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      env.resetHostPeer('siena');
+      (
+        controller.state as unknown as { invalidateAllPeerLinks: (opts: { preserveTopics: boolean }) => void }
+      ).invalidateAllPeerLinks({ preserveTopics: false });
+      env.loseNextLinkOpens(3);
+      const postGapSync = aggregator.syncAllDetailed({ status: 'active' });
+      await vi.advanceTimersByTimeAsync(31_000);
+      const postGapResult = await postGapSync;
+      expect(postGapResult.response.interruptedBySuspend).toBeUndefined();
+      expect(postGapResult.response.errors).toHaveLength(1);
+      env.setVisibility('visible');
+      await vi.advanceTimersByTimeAsync(200);
+
       // When `status !== 'online'` (no `recoverStaleOnlineConnections()` teardown), a 30s hidden
       // return still requires confirmed OS sleep (>=90s/freeze/persisted) to advance `suspendWakeEpoch`.
       await vi.advanceTimersByTimeAsync(2_000);
@@ -7494,7 +7525,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       env.setHoldSocketOpens(true);
       legacy.restartConnection('foreground-resume');
       expect(legacy.getStatus()).toBe('connecting');
-      env.loseNextLinkOpens(1);
+      env.loseNextLinkOpens(3);
 
       let sharedBudgetErr: unknown;
       void controller
@@ -7514,7 +7545,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       fakeAnSocket.connectSession.mockImplementationOnce(
         () => new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 7_000)),
       );
-      env.loseNextLinkOpens(1);
+      env.loseNextLinkOpens(3);
 
       let dialBudgetErr: unknown;
       void controller
@@ -11070,7 +11101,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           'v2-disabled',
           expect.anything(),
           expect.any(Number),
-          undefined,
+          expect.objectContaining({ preSend: expect.any(Function) }),
         );
         // Known V2 peer returning an UNSIGNED legacy link-accept is rejected fail-closed.
         await expect(controller3.ensureLink('v2-unsigned')).rejects.toMatchObject({

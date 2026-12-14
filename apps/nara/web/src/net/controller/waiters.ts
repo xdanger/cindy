@@ -39,9 +39,13 @@ export function noteAgentNetLinkOpenWritten(
   }
 }
 
-export function noteAgentNetLinkOpenQueued(ctx: ControllerContext, deviceId: string): void {
+export function noteAgentNetLinkOpenQueued(
+  ctx: ControllerContext,
+  deviceId: string,
+  forAdopt: boolean,
+): void {
   for (const watcher of [...(ctx.linkOpenConnectionReplaced.get(deviceId) ?? [])]) {
-    watcher.onQueued();
+    watcher.onQueued(forAdopt);
   }
 }
 
