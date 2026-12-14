@@ -24,7 +24,7 @@ import {
 import { useI18n, type MessageKey } from '../i18n';
 import { formatTokenRate, type LiveGeneration } from '../liveGeneration';
 import { meterLevels } from '../liveMeter';
-import type { ModelQuota } from '../modelQuota';
+import { quotaLevel, spentAccountBackup, type ModelQuota } from '../modelQuota';
 import type {
   CompactThreadChannel,
   CompactThreadResult,
@@ -33,7 +33,7 @@ import type {
   ThreadContextUsageResult,
 } from '../net/runtimeContract';
 import type { ThreadSessionUsageSnapshot } from '../net/threadLiveState';
-import { evenPaceRemaining, remainingPercent, usageLevel } from '../providerUsage';
+import { evenPaceRemaining, remainingPercent } from '../providerUsage';
 import { asRecord } from '../record';
 import {
   localizeCompactError,
@@ -65,7 +65,7 @@ import { useLiveTokenRate } from '../useLiveTokenRate';
 import { ActionModal } from './ActionModal';
 import { useHasThreadLiveGeneration, useThreadLiveGeneration } from './LiveTokenRate';
 import { formatTurnCostMoney } from './MessageActionBar';
-import { useSingleModelQuota, type SingleModelQuotaTarget } from './ModelQuota';
+import { QuotaBackupMark, useSingleModelQuota, type SingleModelQuotaTarget } from './ModelQuota';
 import { NaraLink } from './NaraLink';
 import { SidebarSection } from './SidebarSection';
 import { formatCountdown } from './usageCountdown';
@@ -265,6 +265,13 @@ function SidebarQuotaBlock({
   if (quota.accounts.length === 1) {
     const account = quota.accounts[0]!;
     const windows = account.windows;
+    const backup = spentAccountBackup(account);
+    const head = (
+      <div className="nara-rside-usage-block-head">
+        <span className="nara-rside-usage-sublabel">{t('thread.sidebar.usage.quota')}</span>
+        {backup && <QuotaBackupMark backup={backup} showAmount />}
+      </div>
+    );
     const useEffectiveSummary =
       windows.length === 0 ||
       account.cooling === true ||
@@ -277,9 +284,7 @@ function SidebarQuotaBlock({
           : null;
       return (
         <div className="nara-rside-usage-block">
-          <div className="nara-rside-usage-block-head">
-            <span className="nara-rside-usage-sublabel">{t('thread.sidebar.usage.quota')}</span>
-          </div>
+          {head}
           <div className={`nara-rside-quota-row ${account.level}`}>
             <span className="nara-rside-quota-name">{account.name ?? t('thread.sidebar.usage.quota')}</span>
             <span
@@ -312,13 +317,11 @@ function SidebarQuotaBlock({
 
     return (
       <div className="nara-rside-usage-block">
-        <div className="nara-rside-usage-block-head">
-          <span className="nara-rside-usage-sublabel">{t('thread.sidebar.usage.quota')}</span>
-        </div>
+        {head}
         <div className="nara-rside-quota-rows">
           {windows.map((window) => {
             const remaining = remainingPercent(window);
-            const level = usageLevel(remaining);
+            const level = quotaLevel(remaining, account.backup !== null);
             const pace = evenPaceRemaining(window, nowMs);
             const name = formatUsageWindowName(window, t, locale);
             const percent = formatUsagePercent(remaining, locale);
@@ -396,6 +399,7 @@ function SidebarQuotaBlock({
               ? formatCountdown(account.resetsAtMs - nowMs, t, locale)
               : null;
           const label = account.name ?? account.id;
+          const backup = spentAccountBackup(account);
           return (
             <div key={account.id} className={`nara-rside-quota-row ${account.level}`}>
               <span className="nara-rside-quota-name" title={label}>
@@ -413,7 +417,10 @@ function SidebarQuotaBlock({
                   <span className="nara-rside-meter-fill" style={{ width: `${account.remaining}%` }} />
                 )}
               </span>
-              <span className="nara-rside-quota-val">{percent}</span>
+              <span className="nara-rside-quota-val">
+                {backup && <QuotaBackupMark backup={backup} />}
+                {percent}
+              </span>
               <span
                 className={`nara-rside-quota-reset${account.level !== 'normal' ? ' is-urgent' : ''}`}
                 title={

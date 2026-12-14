@@ -182,6 +182,45 @@ describe('ModelPicker shows what each model has left', () => {
     expect(container.querySelector('.nara-model-quota-inline .nara-model-detail-quota')?.textContent).toContain('70%');
   });
 
+  it('marks a spent account its credits still cover, in the list only when it is the sole account', async () => {
+    const spent = (id: string, extra: Partial<UsageAccount> = {}): UsageAccount => {
+      const account = claudeRead('studio', 100, 100).accounts[0]!;
+      return { ...account, id, label: id, credits: 33_000, ...extra };
+    };
+    const show = async (accounts: UsageAccount[]) => {
+      act(() => root.unmount());
+      root = createRoot(container);
+      store.dispose();
+      store = testStore();
+      reads.byDevice.set('studio', { deviceId: 'studio', accounts, failedProviderIds: [], readAtMs: Date.now() });
+      render();
+      await openPicker();
+      const meter = row('Sonnet 4.5').querySelector<HTMLElement>('.nara-model-quota')!;
+      return {
+        label: meter.getAttribute('aria-label'),
+        meterMark: meter.querySelector('.nara-quota-backup') !== null,
+        rows: [...container.querySelectorAll<HTMLElement>('.nara-model-right .nara-model-detail-quota-row')].map((el) => [
+          el.querySelector('.nara-model-detail-quota-name')!.textContent,
+          el.querySelector('.nara-model-detail-quota-value')!.textContent,
+          el.querySelector('.nara-quota-backup')?.getAttribute('aria-label') ?? null,
+        ]),
+      };
+    };
+
+    const single = await show([spent('a')]);
+    expect(single.label).toMatch(/^0% left · Credits · 33,000 · Resets in/);
+    expect(single.meterMark).toBe(true);
+    expect(single.rows).toEqual([['a', '0%', 'Credits · 33,000']]);
+
+    const pool = await show([spent('a'), spent('b', { credits: null })]);
+    expect(pool.label).not.toContain('Credits');
+    expect(pool.meterMark).toBe(false);
+    expect(pool.rows).toEqual([
+      ['a', '0%', 'Credits · 33,000'],
+      ['b', '0%', null],
+    ]);
+  });
+
   it('reads only the computer the listed models run on', async () => {
     reads.byDevice.set('studio', claudeRead('studio', 30, 88));
     render({

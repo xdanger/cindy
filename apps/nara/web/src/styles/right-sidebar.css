@@ -862,6 +862,11 @@
   white-space: nowrap;
 }
 
+.nara-rside-usage-block-head > .nara-quota-backup {
+  flex-shrink: 0;
+  font-size: 0.6875rem;
+}
+
 .nara-rside-quota-rows {
   display: flex;
   flex-direction: column;
@@ -921,6 +926,7 @@
 }
 
 .nara-rside-quota-val {
+  min-width: 2.85em;
   color: var(--nara-fg);
   font-weight: 550;
   white-space: nowrap;

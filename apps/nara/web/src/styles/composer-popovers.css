@@ -524,9 +524,30 @@
   from { transform: scaleX(0); }
 }
 
+.nara-model-quota-value {
+  min-width: 2.85em;
+  text-align: right;
+}
+
 .nara-model-quota.warn .nara-model-quota-value,
 .nara-model-quota.error .nara-model-quota-value {
   color: var(--nara-model-quota-color);
+}
+
+.nara-quota-backup {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--nara-fg-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.nara-model-quota-value .nara-quota-backup,
+.nara-model-detail-quota-value .nara-quota-backup,
+.nara-rside-quota-val .nara-quota-backup {
+  margin-right: 3px;
+  vertical-align: -1.5px;
 }
 
 .nara-model-detail-quota {
@@ -562,6 +583,7 @@
 }
 
 .nara-model-detail-quota-value {
+  min-width: 2.85em;
   text-align: right;
   color: var(--nara-fg-secondary);
 }
