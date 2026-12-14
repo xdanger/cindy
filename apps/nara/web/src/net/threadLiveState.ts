@@ -639,18 +639,16 @@ export class ThreadLiveStateStore {
     const changedSinceRead = (item: PendingInteractionEntry) =>
       (this.interactionChangeSeqs.get(interactionChangeKey(threadId, interactionRequestId(item))) ?? 0) >
       startedAtInteractionSeq;
-    const changed = new Map(
-      current.filter(changedSinceRead).map((item) => [interactionRequestId(item), item] as const),
-    );
-    const kept = listed.flatMap((item) => {
-      if (!changedSinceRead(item)) return [item];
-      const id = interactionRequestId(item);
-      const pushed = changed.get(id);
-      changed.delete(id);
-      if (!pushed) return [];
-      return [(item.request?.revision ?? 0) > (pushed.request?.revision ?? 0) ? item : pushed];
+    const listedById = new Map(listed.map((item) => [interactionRequestId(item), item] as const));
+    const shown = current.flatMap((item) => {
+      const fresh = listedById.get(interactionRequestId(item));
+      if (!fresh) return changedSinceRead(item) ? [item] : [];
+      const ahead = (item.request?.revision ?? 0) - (fresh.request?.revision ?? 0);
+      return [ahead > 0 || (ahead === 0 && changedSinceRead(item)) ? item : fresh];
     });
-    return [...kept, ...changed.values()].map((item) => ({ ...item }));
+    const shownIds = new Set(shown.map(interactionRequestId));
+    const added = listed.filter((item) => !shownIds.has(interactionRequestId(item)) && !changedSinceRead(item));
+    return [...shown, ...added].map((item) => ({ ...item }));
   }
 
   private recordInteractionChange(threadOrDeviceId: string, requestId: string): void {

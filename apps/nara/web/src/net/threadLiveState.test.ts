@@ -2150,11 +2150,11 @@ describe('ThreadLiveStateStore questions that change while a read is in flight',
     startedAtInteractionSeq: store.getInteractionSeq(),
   });
 
-  it('keeps a question asked during the read and still adds the ones only the host listed', () => {
+  it('keeps a question asked during the read in front and adds the ones only the host listed', () => {
     const store = new ThreadLiveStateStore();
     const started = startRead(store);
     ask(store, 'new');
-    expect(finishRead(store, ['earlier'], started)).toEqual(['earlier', 'new']);
+    expect(finishRead(store, ['earlier', 'new'], started)).toEqual(['new', 'earlier']);
   });
 
   it.each([
@@ -2189,6 +2189,13 @@ describe('ThreadLiveStateStore questions that change while a read is in flight',
       );
       expect(pendingInteractions.map((item) => item.request?.revision ?? item.requestId)).toEqual([expected, 'later']);
     }
+  });
+
+  it('keeps the questions on screen in order when the host lists them differently', () => {
+    const store = new ThreadLiveStateStore();
+    ask(store, 'a');
+    ask(store, 'b');
+    expect(finishRead(store, ['c', 'b', 'a'], startRead(store))).toEqual(['a', 'b', 'c']);
   });
 
   it('ignores a question with the same id on another computer', () => {
