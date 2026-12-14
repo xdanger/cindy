@@ -9,9 +9,11 @@ import {
 } from 'react';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import { api } from '../../api';
+import { beginQueueEditLock, queueEditUnlock } from './queueEditLock';
 import { getManagedDesktopAttachmentUrl, type NaraSerializedAttachment } from '../../attachments';
 import type { MessageKey } from '../../i18n';
 import { randomUuid } from '../../net/browserCrypto';
+import { extractErrorCode } from '../../net/channelErrors';
 import { isUncertainDeliveryError } from '../../net/tabSyncHub';
 import { resolveQueuePauseState } from '../../queuePauseState';
 import type {
@@ -162,16 +164,11 @@ export function useQueuedItemEditor({
   const uncertainUnsentErrorRef = useRef<
     (UnsentInputMutation & { threadId: string; message: string }) | null
   >(null);
-  const pendingTempLockRef = useRef<{ threadId: string; clientId: string } | null>(null);
+  const pendingTempLockRef = useRef<ReturnType<typeof beginQueueEditLock> | null>(null);
   const editAbortControllerRef = useRef<AbortController | null>(null);
-  const uncertainEditLocksRef = useRef<Map<string, { threadId: string; clientId: string }>>(
-    new Map(),
-  );
   const uncertainWithdrawalsRef = useRef<Map<string, PendingQueueWithdrawalRecord>>(new Map());
   const reconcilingWithdrawalsRef = useRef<Set<string>>(new Set());
   const reconciledQueueStateRef = useRef<Map<string, string>>(new Map());
-  const onSetQueuedInputEditLockRef = useRef(onSetQueuedInputEditLock);
-  onSetQueuedInputEditLockRef.current = onSetQueuedInputEditLock;
   const onGetQueuedInputReceiptRef = useRef(onGetQueuedInputReceipt);
   onGetQueuedInputReceiptRef.current = onGetQueuedInputReceipt;
   const [openQueueMenu, setOpenQueueMenu] = useState<OpenQueueMenuState | null>(null);
@@ -221,61 +218,9 @@ export function useQueuedItemEditor({
     const pendingLock = pendingTempLockRef.current;
     if (pendingLock && (onlyIfNotThreadId === undefined || pendingLock.threadId !== onlyIfNotThreadId)) {
       pendingTempLockRef.current = null;
-      const lockKey = `${pendingLock.threadId}::${pendingLock.clientId}`;
-      void onSetQueuedInputEditLockRef.current
-        ?.(pendingLock.threadId, pendingLock.clientId, false)
-        .catch(() => {
-          uncertainEditLocksRef.current.set(lockKey, {
-            threadId: pendingLock.threadId,
-            clientId: pendingLock.clientId,
-          });
-        });
+      pendingLock.release();
     }
   }, []);
-
-  const releaseAllEditLocksOnUnmount = useCallback(() => {
-    editAbortControllerRef.current?.abort();
-    editAbortControllerRef.current = null;
-    const pendingLock = pendingTempLockRef.current;
-    if (pendingLock) {
-      pendingTempLockRef.current = null;
-      void onSetQueuedInputEditLockRef.current
-        ?.(pendingLock.threadId, pendingLock.clientId, false)
-        .catch(() => undefined);
-    }
-    if (uncertainEditLocksRef.current.size > 0) {
-      const pendingCleanup = [...uncertainEditLocksRef.current.values()];
-      uncertainEditLocksRef.current.clear();
-      for (const entry of pendingCleanup) {
-        void onSetQueuedInputEditLockRef.current
-          ?.(entry.threadId, entry.clientId, false)
-          .catch(() => undefined);
-      }
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!activeThread.executorOnline || !inputProjection?.queueEditLocks?.length) return;
-    const activeLocks = new Set(inputProjection.queueEditLocks);
-    for (const [key, entry] of uncertainEditLocksRef.current.entries()) {
-      if (entry.threadId !== activeThread.id) continue;
-      if (!activeLocks.has(entry.clientId)) {
-        uncertainEditLocksRef.current.delete(key);
-        continue;
-      }
-      if (pendingTempLockRef.current?.clientId === entry.clientId) {
-        continue;
-      }
-      void onSetQueuedInputEditLockRef.current
-        ?.(entry.threadId, entry.clientId, false)
-        .then((proj) => {
-          if (!proj?.queueEditLocks?.includes(entry.clientId)) {
-            uncertainEditLocksRef.current.delete(key);
-          }
-        })
-        .catch(() => undefined);
-    }
-  }, [activeThread.executorOnline, activeThread.id, inputProjection?.queueEditLocks]);
 
   const pendingQueueIdsKey = inputProjection
     ? inputProjection.pendingQueue.map((item) => item.clientId).join('\u0000')
@@ -380,15 +325,16 @@ export function useQueuedItemEditor({
           }
           if (receipt.state === 'pending') {
             reconciledQueueStateRef.current.set(key, `${activeThread.id}:in`);
-            const lockKey = `${rec.threadId}::${rec.clientId}`;
-            void onSetQueuedInputEditLockRef.current
-              ?.(rec.threadId, rec.clientId, false)
-              .catch(() => {
-                uncertainEditLocksRef.current.set(lockKey, {
-                  threadId: rec.threadId,
-                  clientId: rec.clientId,
-                });
-              });
+            if (onSetQueuedInputEditLock && accountScopeRef.current === scope) {
+              if (rec.editLockId) {
+                queueEditUnlock(rec.threadId, rec.clientId, scope, onSetQueuedInputEditLock, rec.editLockId).release();
+              } else if (rec.hadEditLock !== false && !rec.legacyUnlockSent) {
+                const updated = { ...rec, scope: rec.scope ?? scope, legacyUnlockSent: true };
+                uncertainWithdrawalsRef.current.set(key, updated);
+                savePendingWithdrawal(updated);
+                void onSetQueuedInputEditLock(rec.threadId, rec.clientId, false).catch(() => undefined);
+              }
+            }
           }
         })
         .catch(() => {
@@ -403,6 +349,7 @@ export function useQueuedItemEditor({
     activeThread.executorOnline,
     activeThread.id,
     pendingQueueIdsKey,
+    onSetQueuedInputEditLock,
     unsentClientIdsKey,
     sending,
     withdrawingEditClientId,
@@ -434,7 +381,9 @@ export function useQueuedItemEditor({
     const targetThreadId = activeThread.id;
     const targetExecutorId = activeThread.executorId;
     const editScope = accountScopeRef.current;
-    const pendingToken = { threadId: targetThreadId, clientId: item.clientId };
+    const pendingToken = onSetQueuedInputEditLock
+      ? beginQueueEditLock(targetThreadId, item.clientId, editScope, onSetQueuedInputEditLock)
+      : null;
     const lockKey = `${targetThreadId}::${item.clientId}`;
     const priorPending =
       uncertainWithdrawalsRef.current.get(lockKey) ??
@@ -446,6 +395,7 @@ export function useQueuedItemEditor({
     editAbortControllerRef.current = abortController;
     let maybeLocked = false;
     let hadEditLock = false;
+    let acknowledgedLockId: string | undefined;
     const freshlyUploaded: NaraSerializedAttachment[] = [];
     let keepFreshlyUploaded = false;
     let withdrawalIssued = false;
@@ -455,10 +405,23 @@ export function useQueuedItemEditor({
     setSendError(null);
     try {
       let sourceItem = item;
-      if (onSetQueuedInputEditLock) {
+      if (pendingToken) {
         pendingTempLockRef.current = pendingToken;
         maybeLocked = true;
-        const lockedProjection = await onSetQueuedInputEditLock(targetThreadId, item.clientId, true);
+        let lockedProjection: (ThreadInputProjection & { editLockId?: string }) | null;
+        try {
+          lockedProjection = await pendingToken.acquisition;
+        } catch (lockErr) {
+          if (extractErrorCode(lockErr) === 'PRECONDITION_FAILED') {
+            maybeLocked = false;
+            if (priorPending) {
+              uncertainWithdrawalsRef.current.set(lockKey, priorPending);
+              reconciledQueueStateRef.current.delete(lockKey);
+            }
+            return;
+          }
+          throw lockErr;
+        }
         if (
           abortController.signal.aborted ||
           pendingTempLockRef.current !== pendingToken ||
@@ -487,6 +450,7 @@ export function useQueuedItemEditor({
           }
           return;
         }
+        acknowledgedLockId = lockedProjection?.editLockId === pendingToken.editLockId ? pendingToken.editLockId : undefined;
         hadEditLock = Boolean(lockedProjection?.queueEditLocks?.includes(item.clientId));
         sourceItem = lockedRow;
       }
@@ -510,6 +474,7 @@ export function useQueuedItemEditor({
 
       pendingRecord = {
         withdrawalId: randomUuid(),
+        editLockId: acknowledgedLockId,
         threadId: targetThreadId,
         executorId: targetExecutorId,
         clientId: sourceItem.clientId,
@@ -648,20 +613,8 @@ export function useQueuedItemEditor({
       if (pendingTempLockRef.current === pendingToken) {
         pendingTempLockRef.current = null;
       }
-      if (maybeLocked) {
-        uncertainEditLocksRef.current.set(lockKey, {
-          threadId: targetThreadId,
-          clientId: item.clientId,
-        });
-        void onSetQueuedInputEditLockRef.current
-          ?.(targetThreadId, item.clientId, false)
-          .then((proj) => {
-            if (!proj?.queueEditLocks?.includes(item.clientId)) {
-              uncertainEditLocksRef.current.delete(lockKey);
-            }
-          })
-          .catch(() => undefined);
-      }
+      if (maybeLocked) pendingToken?.release();
+      else pendingToken?.finish();
       if (mountedRef.current) {
         setWithdrawingEditClientId((prev) => (prev === item.clientId ? null : prev));
       }
@@ -880,7 +833,7 @@ export function useQueuedItemEditor({
     setOpenQueueMenu,
     queueMenuRef,
     abortAndReleaseTempLock,
-    releaseAllEditLocksOnUnmount,
+    releaseAllEditLocksOnUnmount: abortAndReleaseTempLock,
     resetForThreadSwitch,
     handleEditQueuedItem,
     handleRemoveQueuedItem,

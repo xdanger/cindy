@@ -23,7 +23,7 @@ vi.hoisted(() => {
 });
 
 import { REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
-import { api } from '../api';
+import { api, type NaraRuntimeEvent } from '../api';
 import { threadDraftSync } from '../draftSync';
 import { I18nProvider } from '../i18n';
 import type { StreamingState, ThreadInputProjection, UnifiedThread } from '../types';
@@ -148,6 +148,7 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
       });
     }
     container?.remove();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -282,7 +283,9 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     await flushMicrotasks();
 
     expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(1);
-    expect(onSetQueuedInputEditLock).toHaveBeenCalledWith('dev-1::s-1', 'q-old-1', true);
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledWith('dev-1::s-1', 'q-old-1', true, {
+      editLockId: expect.any(String),
+    });
     expect(onWithdrawQueuedInput).toHaveBeenCalledWith('dev-1::s-1', 'q-old-1', { hadEditLock: true });
     expect(container.querySelector('.nara-editing-queue-bar')).toBeNull();
 
@@ -494,7 +497,13 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     expect(synced.attachments.map((a) => a.path)).toEqual(['xdt-oss-attach://fresh-key']);
   });
 
-  it('aborts withdrawal and releases edit lock when fetching a managed attachment returns HTTP error', async () => {
+  it.each([true, false])('recovers an interrupted unlock after leaving the view only with host acknowledgement (%s)', async (acknowledged) => {
+    let online = false;
+    const listeners = new Set<(event: NaraRuntimeEvent) => void>();
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((callback) => {
+      listeners.add(callback);
+      return () => { listeners.delete(callback); };
+    });
     const projectionWithManagedFile: ThreadInputProjection = {
       pendingQueue: [
         {
@@ -520,10 +529,16 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
       error: null,
       errorRetryText: null,
     };
-    const onSetQueuedInputEditLock = vi.fn(async (_tid: string, cid: string, locked: boolean) => ({
-      ...projectionWithManagedFile,
-      queueEditLocks: locked ? [cid] : [],
-    }));
+    const onSetQueuedInputEditLock = vi.fn(
+      async (_tid: string, cid: string, locked: boolean, opts?: { editLockId?: string }) => {
+        if (!locked && !online) throw Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' });
+        return {
+          ...projectionWithManagedFile,
+          ...(locked && acknowledged && opts?.editLockId ? { editLockId: opts.editLockId } : {}),
+          queueEditLocks: locked ? [cid] : [],
+        };
+      },
+    );
     const onWithdrawQueuedInput = vi.fn();
     vi.spyOn(api, 'fetchRemoteMedia').mockResolvedValue({
       url: 'https://example.test/expired.png',
@@ -551,7 +566,17 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     await flushMicrotasks();
 
     expect(onWithdrawQueuedInput).not.toHaveBeenCalled();
-    expect(onSetQueuedInputEditLock).toHaveBeenCalledWith('dev-1::s-1', 'q-img-403', false);
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledWith('dev-1::s-1', 'q-img-403', false, {
+      editLockId: expect.any(String),
+    });
+    act(() => root.render(null));
+    online = true;
+    for (const listener of listeners) listener({ type: 'link-accept', data: { deviceId: 'another-device' } });
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(2);
+    for (const listener of listeners) listener({ type: 'link-accept', data: { deviceId: 'dev-1' } });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(acknowledged ? 3 : 2);
+    expect(onSetQueuedInputEditLock.mock.calls.at(-1)?.[3]).toEqual(onSetQueuedInputEditLock.mock.calls[0]?.[3]);
     expect(threadDraftSync.getDraft('user-1', 'dev-1::s-1').text).toBe('');
   });
 
@@ -595,6 +620,270 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
       sinceTimestamp: expect.any(Number),
     });
     expect(threadDraftSync.getDraft('user-1', 'dev-1::s-1').text).toBe('do not lose this prompt');
+  });
+
+  it('releases the persisted holder after reload and retries a timeout on the same connection', async () => {
+    vi.useFakeTimers();
+    sessionStorage.setItem('nara_pending_queue_withdrawals_v1:user-1', JSON.stringify([{
+      threadId: 'dev-1::s-1', executorId: 'dev-1', clientId: 'q-old', editLockId: 'original-lock',
+      text: 'queued', attachments: [], freshlyUploaded: [], scope: 'user-1', createdAt: 1000,
+    }]));
+    const onSetQueuedInputEditLock = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('timed out'), { code: 'INVOKE_TIMEOUT' }))
+      .mockResolvedValue(null);
+    renderView({
+      onSetQueuedInputEditLock,
+      onGetQueuedInputReceipt: vi.fn().mockResolvedValue({ state: 'pending', inputProjection: null }),
+    });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledExactlyOnceWith('dev-1::s-1', 'q-old', false, {
+      editLockId: 'original-lock',
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(2);
+    expect(onSetQueuedInputEditLock.mock.calls[1]).toEqual(onSetQueuedInputEditLock.mock.calls[0]);
+  });
+
+  it('bounds retries when unlock itself emits link-accept before failing with PEER_RESET', async () => {
+    vi.useFakeTimers();
+    const listeners = new Set<(event: NaraRuntimeEvent) => void>();
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((callback) => {
+      listeners.add(callback);
+      return () => { listeners.delete(callback); };
+    });
+    sessionStorage.setItem('nara_pending_queue_withdrawals_v1:user-1', JSON.stringify([{
+      threadId: 'dev-1::s-1', executorId: 'dev-1', clientId: 'q-loop', editLockId: 'loop-lock',
+      text: 'queued', attachments: [], freshlyUploaded: [], scope: 'user-1', createdAt: 1000,
+    }]));
+    const onSetQueuedInputEditLock = vi.fn(async () => {
+      for (const listener of listeners) listener({ type: 'link-accept', data: { deviceId: 'dev-1' } });
+      throw Object.assign(new Error('peer reset'), { code: 'PEER_RESET' });
+    });
+    renderView({
+      onSetQueuedInputEditLock,
+      onGetQueuedInputReceipt: vi.fn().mockResolvedValue({ state: 'pending', inputProjection: null }),
+    });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(4);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(4);
+  });
+
+  it('retains an acknowledged unlock across CONTROLLER_NOT_STARTED until controller becomes online', async () => {
+    const listeners = new Set<(event: NaraRuntimeEvent) => void>();
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((callback) => {
+      listeners.add(callback);
+      return () => { listeners.delete(callback); };
+    });
+    sessionStorage.setItem('nara_pending_queue_withdrawals_v1:user-1', JSON.stringify([{
+      threadId: 'dev-1::s-1', executorId: 'dev-1', clientId: 'q-restart', editLockId: 'restart-lock',
+      text: 'queued', attachments: [], freshlyUploaded: [], scope: 'user-1', createdAt: 1000,
+    }]));
+    const onSetQueuedInputEditLock = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('controller stopped'), { code: 'CONTROLLER_NOT_STARTED' }))
+      .mockResolvedValue(null);
+    renderView({
+      onSetQueuedInputEditLock,
+      onGetQueuedInputReceipt: vi.fn().mockResolvedValue({ state: 'pending', inputProjection: null }),
+    });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(1);
+    act(() => root.render(null));
+    for (const listener of listeners) listener({ type: 'status', data: { status: 'online' } });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(2);
+    expect(onSetQueuedInputEditLock).toHaveBeenLastCalledWith('dev-1::s-1', 'q-restart', false, {
+      editLockId: 'restart-lock',
+    });
+  });
+
+  it('retains pre-dispatch leader handoff failures and releases when tab leadership stabilizes', async () => {
+    const listeners = new Set<(event: NaraRuntimeEvent) => void>();
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((callback) => {
+      listeners.add(callback);
+      return () => { listeners.delete(callback); };
+    });
+    sessionStorage.setItem('nara_pending_queue_withdrawals_v1:user-1', JSON.stringify([{
+      threadId: 'dev-1::s-1', executorId: 'dev-1', clientId: 'q-handoff', editLockId: 'handoff-lock',
+      text: 'queued', attachments: [], freshlyUploaded: [], scope: 'user-1', createdAt: 1000,
+    }]));
+    const onSetQueuedInputEditLock = vi.fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Tab leader changed before dispatch'), {
+          code: 'LEADER_CHANGED_BEFORE_DISPATCH',
+          uncertainDelivery: false,
+        }),
+      )
+      .mockResolvedValue(null);
+    renderView({
+      onSetQueuedInputEditLock,
+      onGetQueuedInputReceipt: vi.fn().mockResolvedValue({ state: 'pending', inputProjection: null }),
+    });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(1);
+    for (const listener of listeners) listener({ type: 'tab-leadership', data: 'standby' });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(2);
+    expect(onSetQueuedInputEditLock).toHaveBeenLastCalledWith('dev-1::s-1', 'q-handoff', false, {
+      editLockId: 'handoff-lock',
+    });
+  });
+
+  it('resumes exhausted backpressure unlock retries when a live projection still shows the lock', async () => {
+    vi.useFakeTimers();
+    const listeners = new Set<(event: NaraRuntimeEvent) => void>();
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((callback) => {
+      listeners.add(callback);
+      return () => { listeners.delete(callback); };
+    });
+    sessionStorage.setItem('nara_pending_queue_withdrawals_v1:user-1', JSON.stringify([{
+      threadId: 'dev-1::s-1', executorId: 'dev-1', clientId: 'q-bp', editLockId: 'bp-lock',
+      text: 'queued', attachments: [], freshlyUploaded: [], scope: 'user-1', createdAt: 1000,
+    }]));
+    let failCount = 0;
+    const onSetQueuedInputEditLock = vi.fn(async () => {
+      if (failCount++ < 4) throw Object.assign(new Error('backpressure'), { code: 'BACKPRESSURE' });
+      return null;
+    });
+    renderView({
+      onSetQueuedInputEditLock,
+      onGetQueuedInputReceipt: vi.fn().mockResolvedValue({ state: 'pending', inputProjection: null }),
+    });
+    await flushMicrotasks();
+    await act(async () => { await vi.advanceTimersByTimeAsync(7000); });
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(4);
+    for (const listener of listeners) {
+      listener({
+        type: 'thread-live-state',
+        data: {
+          threadId: 'dev-1::s-1',
+          streaming: EMPTY_STREAMING,
+          inTurn: true,
+          pendingInteractions: [],
+          inputProjection: {
+            pendingQueue: [{ clientId: 'q-bp', text: 'queued' }],
+            queuePaused: false,
+            turnInProgress: true,
+            queueEditLocks: ['q-bp'],
+            error: null,
+            errorRetryText: null,
+          },
+          updatedAt: 2000,
+        },
+      });
+    }
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(5);
+  });
+
+  it('deduplicates pending unlock jobs for the same edit holder across remounts', async () => {
+    const listeners = new Set<(event: NaraRuntimeEvent) => void>();
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((callback) => {
+      listeners.add(callback);
+      return () => { listeners.delete(callback); };
+    });
+    sessionStorage.setItem('nara_pending_queue_withdrawals_v1:user-1', JSON.stringify([{
+      threadId: 'dev-1::s-1', executorId: 'dev-1', clientId: 'q-dedup', editLockId: 'dedup-lock',
+      text: 'queued', attachments: [], freshlyUploaded: [], scope: 'user-1', createdAt: 1000,
+    }]));
+    let online = false;
+    const onSetQueuedInputEditLock = vi.fn(async () => {
+      if (!online) throw Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' });
+      return null;
+    });
+    const receipt = vi.fn().mockResolvedValue({ state: 'pending', inputProjection: null });
+    renderView({ onSetQueuedInputEditLock, onGetQueuedInputReceipt: receipt });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(1);
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    renderView({ onSetQueuedInputEditLock, onGetQueuedInputReceipt: receipt });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(1);
+
+    online = true;
+    for (const listener of listeners) listener({ type: 'link-accept', data: { deviceId: 'dev-1' } });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(2);
+  });
+
+  it('treats host PRECONDITION_FAILED on edit-lock acquisition as a stale row without showing an error or unlocking', async () => {
+    const onSetQueuedInputEditLock = vi.fn().mockRejectedValue(
+      Object.assign(new Error('Queued message is no longer editable'), { code: 'PRECONDITION_FAILED' }),
+    );
+    const onWithdrawQueuedInput = vi.fn();
+    renderView({
+      inputProjection: {
+        pendingQueue: [{ clientId: 'q-stale', text: 'already dispatched' }],
+        queuePaused: false,
+        turnInProgress: true,
+        error: null,
+        errorRetryText: null,
+      },
+      onSetQueuedInputEditLock,
+      onWithdrawQueuedInput,
+    });
+    await flushMicrotasks();
+
+    const editBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Edit"]');
+    await act(async () => {
+      editBtn!.click();
+      await Promise.resolve();
+    });
+    await flushMicrotasks();
+
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(1);
+    expect(onWithdrawQueuedInput).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('Queued message is no longer editable');
+  });
+
+  it('performs a single legacy unlock without background retries for pre-upgrade records lacking editLockId', async () => {
+    const listeners = new Set<(event: NaraRuntimeEvent) => void>();
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((callback) => {
+      listeners.add(callback);
+      return () => { listeners.delete(callback); };
+    });
+    sessionStorage.setItem('nara_pending_queue_withdrawals_v1:user-1', JSON.stringify([
+      {
+        threadId: 'dev-1::s-1', executorId: 'dev-1', clientId: 'q-legacy',
+        text: 'legacy queued', attachments: [], freshlyUploaded: [], hadEditLock: true,
+        scope: 'user-1', createdAt: 1000,
+      },
+      {
+        threadId: 'dev-1::s-1', executorId: 'dev-1', clientId: 'q-unlocked',
+        text: 'never locked', attachments: [], freshlyUploaded: [], hadEditLock: false,
+        scope: 'user-1', createdAt: 1001,
+      },
+    ]));
+    const onSetQueuedInputEditLock = vi.fn().mockRejectedValue(
+      Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' }),
+    );
+    const receipt = vi.fn().mockResolvedValue({ state: 'pending', inputProjection: null });
+    renderView({
+      onSetQueuedInputEditLock,
+      onGetQueuedInputReceipt: receipt,
+    });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledExactlyOnceWith('dev-1::s-1', 'q-legacy', false);
+    act(() => root.unmount());
+    for (const listener of listeners) listener({ type: 'link-accept', data: { deviceId: 'dev-1' } });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(1);
+
+    root = createRoot(container);
+    renderView({
+      onSetQueuedInputEditLock,
+      onGetQueuedInputReceipt: receipt,
+    });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(1);
   });
 
   it('merges concurrent receipt recoveries including attachment-only prompts without overwriting earlier recovered prompts', async () => {

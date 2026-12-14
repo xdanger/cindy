@@ -520,8 +520,9 @@ export function createSharedThreadInputActions(
       targetThreadId: string,
       clientId: string,
       locked: boolean,
+      options?: { editLockId?: string },
     ) => {
-      const proj = await api.setQueuedInputEditLock(targetThreadId, clientId, locked);
+      const proj = await api.setQueuedInputEditLock(targetThreadId, clientId, locked, options);
       if (proj) applyInputProjection(targetThreadId, proj);
       return proj;
     },
