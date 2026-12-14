@@ -1,3 +1,4 @@
+import { isThreadOnDevice } from './threadKey';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import { createHostTurnTracker } from '@cindy/maker-shared';
 import { applyLivePlanRewrite, type LivePlanRewrite } from './agentPlan';
@@ -905,7 +906,10 @@ export class ThreadSessionStore {
 
     if (push.kind === 'interaction-dismissed') {
       const matches =
-        push.threadId === activeId || (callbacks.matchMissingThreadKeyOnDismiss === true && push.threadId === null);
+        push.threadId === activeId ||
+        (callbacks.matchMissingThreadKeyOnDismiss === true &&
+          push.threadId === null &&
+          isThreadOnDevice(activeId, push.deviceId));
       if (!matches) return false;
       if (callbacks.bumpInteractionLiveRev) this.liveRevision += 1;
       this.freshRevision += 1;

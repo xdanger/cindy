@@ -56,3 +56,7 @@ export function parseOrcaRemoteLead(raw: unknown): OrcaRemoteLeadInfo | null {
         : null,
   };
 }
+
+export function isThreadOnDevice(threadKey: string, deviceId: string): boolean {
+  return threadKey.startsWith(`${deviceId}::`);
+}
