@@ -1941,7 +1941,7 @@ describe('BrowserNaraController device naming & rename', () => {
         },
         {
           dev: 'legacy-peer',
-          req: { url: 'cindy-media://blobs/legacy-large.gif' },
+          req: { url: 'cindy-media://blobs/legacy-large.gif', prepareOnly: false },
         },
       ]);
 
@@ -2287,7 +2287,7 @@ describe('BrowserNaraController device naming & rename', () => {
       ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
       expect(noStreamCalls).toEqual([
         { url: 'cindy-media://blobs/full.png', prepareOnly: true },
-        { url: 'cindy-media://blobs/full.png' },
+        { url: 'cindy-media://blobs/full.png', prepareOnly: false },
       ]);
 
       // 1b. Known Agent-Net peer already on an active legacy Device Link fails closed BEFORE even the initial prepareOnly RPC
@@ -3293,7 +3293,7 @@ describe('BrowserNaraController device naming & rename', () => {
       expect(recovered.url).toBe('https://oss.example/signed/fresh.mp4');
       expect(legacyInvokeArgs).toEqual([
         { url: 'cindy-media://blobs/stale.mp4', prepareOnly: true },
-        { url: 'cindy-media://blobs/stale.mp4', skipCache: true },
+        { url: 'cindy-media://blobs/stale.mp4', skipCache: true, prepareOnly: false },
       ]);
 
       // (6) Non-Agent-Net presigned OSS download above 128 MiB succeeds when maxBytes is unset
@@ -3658,7 +3658,7 @@ describe('BrowserNaraController device naming & rename', () => {
         expect(closedConns).toContain(`conn-${errCode}`);
         expect(mediaCalls).toEqual([
           { url: 'cindy-media://blobs/video-13m.mp4', prepareOnly: true },
-          { url: 'cindy-media://blobs/video-13m.mp4' },
+          { url: 'cindy-media://blobs/video-13m.mp4', prepareOnly: false },
         ]);
         expect(recovered.mimeType).toContain('video/mp4');
         expect(recovered.size).toBe(payloadBytes.byteLength);
@@ -3699,7 +3699,7 @@ describe('BrowserNaraController device naming & rename', () => {
       ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
       expect(plaintextFallbackCalls).toEqual([
         { url: 'cindy-media://blobs/plain-reject.mp4', prepareOnly: true },
-        { url: 'cindy-media://blobs/plain-reject.mp4' },
+        { url: 'cindy-media://blobs/plain-reject.mp4', prepareOnly: false },
       ]);
       plaintextFallbackSpy.mockRestore();
 
@@ -12837,7 +12837,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         );
         expect(fallbackPreflightPayloads).toEqual([
           { url: 'cindy-media://blobs/bounded-fallback.png', prepareOnly: true },
-          { url: 'cindy-media://blobs/bounded-fallback.png', thumbnail: true },
+          { url: 'cindy-media://blobs/bounded-fallback.png', prepareOnly: false, thumbnail: true },
         ]);
         expect(boundedFallbackThumb.url).toBe(`data:image/webp;base64,${btoa('SMOL')}`);
         fallbackPreflightSpy.mockRestore();

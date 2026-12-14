@@ -42,6 +42,10 @@ const { createMemoryStorage } = vi.hoisted(() => {
 });
 
 import { BrowserNaraRuntime, type NaraRuntimeEvent } from './browserRuntime';
+import {
+  REMOTE_MEDIA_FETCH_RPC_TIMEOUT_MS,
+  REMOTE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS,
+} from './runtime/constants';
 import { NaraLocalCache } from './localCache';
 import { TabConnectionLeader } from './tabLeader';
 import {
@@ -4307,6 +4311,132 @@ describe('cross-tab RPC errors', () => {
     } finally {
       rtFollower.dispose();
       rtLeader.dispose();
+    }
+  });
+
+  it('keeps follower-tab remote media fetch alive across a 100s fallback upload and aborts leader past outer RPC timeout', async () => {
+    vi.useFakeTimers();
+    const origFetch = globalThis.fetch;
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    let urlCounter = 0;
+    const revokedUrls: string[] = [];
+    URL.createObjectURL = vi.fn(() => `blob:slow-fallback-${++urlCounter}`);
+    URL.revokeObjectURL = vi.fn((u: string) => {
+      revokedUrls.push(u);
+    });
+    const payloadBytes = new Uint8Array([1, 2, 3, 4, 5]);
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(payloadBytes, {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream' },
+        }),
+    ) as typeof fetch;
+
+    const rtLeader = createStubbedRuntime({
+      tabId: 'win-media-leader',
+      userId: 'u-media',
+      channelPrefix: 'hub_media_timeout_test',
+    });
+    const rtFollower = createStubbedRuntime({
+      tabId: 'win-media-follower',
+      userId: 'u-media',
+      channelPrefix: 'hub_media_timeout_test',
+    });
+    vi.spyOn(rtLeader.controller, 'listDevices').mockResolvedValue([runner]);
+    vi.spyOn(rtLeader.controller, 'ensureLink').mockResolvedValue({} as never);
+    vi.spyOn(rtLeader.controller, 'subscribe').mockResolvedValue(undefined);
+    vi.spyOn(rtLeader.controller, 'unsubscribe').mockResolvedValue(undefined);
+
+    try {
+      const leaderBoot = rtLeader.bootstrap();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await leaderBoot;
+      expect(rtLeader.getTabLeadership()).toBe('leader');
+
+      const followerBoot = rtFollower.bootstrap();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await followerBoot;
+      expect(rtFollower.getTabLeadership()).toBe('standby');
+
+      const leaderSignals: Array<AbortSignal | undefined> = [];
+      vi.spyOn(rtLeader.controller, 'fetchRemoteMedia')
+        .mockImplementationOnce(
+          (_devId, _url, opts) =>
+            new Promise((resolve, reject) => {
+              leaderSignals.push(opts?.signal);
+              const timer = setTimeout(() => {
+                resolve({
+                  url: 'https://oss.example/signed/slow-upload.bin',
+                  mimeType: 'application/octet-stream',
+                  size: payloadBytes.byteLength,
+                });
+              }, 100_000);
+              opts?.signal?.addEventListener(
+                'abort',
+                () => {
+                  clearTimeout(timer);
+                  reject(opts.signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+                },
+                { once: true },
+              );
+            }),
+        )
+        .mockImplementationOnce(
+          (_devId, _url, opts) =>
+            new Promise((_resolve, reject) => {
+              leaderSignals.push(opts?.signal);
+              opts?.signal?.addEventListener(
+                'abort',
+                () => {
+                  reject(opts.signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+                },
+                { once: true },
+              );
+            }),
+        );
+
+      const slowFetchPromise = rtFollower.fetchRemoteMedia(
+        'dev-1',
+        'cindy-media://blobs/slow-fallback.bin',
+        { thumbnail: false },
+      );
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(leaderSignals).toHaveLength(1);
+      expect(leaderSignals[0]?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      const slowResult = await slowFetchPromise;
+      expect(slowResult.url).toBe('blob:slow-fallback-1');
+      expect(slowResult.mimeType).toBe('application/octet-stream');
+      expect(slowResult.size).toBe(payloadBytes.byteLength);
+      slowResult.revoke?.();
+      expect(revokedUrls).toContain('blob:slow-fallback-1');
+
+      expect(REMOTE_MEDIA_FETCH_RPC_TIMEOUT_MS).toBeGreaterThan(
+        REMOTE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS,
+      );
+
+      const hungFetchPromise = rtFollower.fetchRemoteMedia(
+        'dev-1',
+        'cindy-media://blobs/hung-fallback.bin',
+        { thumbnail: false },
+      );
+      const hungRejection = expect(hungFetchPromise).rejects.toMatchObject({
+        code: 'RPC_TIMEOUT',
+      });
+      await vi.advanceTimersByTimeAsync(REMOTE_MEDIA_FETCH_RPC_TIMEOUT_MS + 100);
+      await hungRejection;
+      expect(leaderSignals).toHaveLength(2);
+      expect(leaderSignals[1]?.aborted).toBe(true);
+    } finally {
+      rtFollower.dispose();
+      rtLeader.dispose();
+      globalThis.fetch = origFetch;
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      vi.useRealTimers();
     }
   });
 });
