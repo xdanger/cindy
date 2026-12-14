@@ -14,6 +14,11 @@ import {
 import { fetchMediaViaFilePeer } from './filePeerTransfer';
 import { fetchControllerRemoteMedia } from './mediaTransfer';
 import { fetchRemoteMedia as fetchRuntimeRemoteMedia } from '../runtime/media';
+import {
+  REMOTE_MEDIA_FETCH_RPC_TIMEOUT_MS,
+  REMOTE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS,
+  REMOTE_MEDIA_VIDEO_COMPAT_RPC_TIMEOUT_MS,
+} from '../runtime/constants';
 import type { BrowserRuntimeContext } from '../runtime/context';
 import type { ControllerContext } from './types';
 
@@ -389,7 +394,10 @@ describe('filePeerTransfer watchdog and videoCompat routing', () => {
       'fetchRemoteMediaBlob',
       ['dev-1', webmUrl, expect.objectContaining({ thumbnail: false, videoCompat: 'mp4' })],
       expect.any(Function),
-      expect.objectContaining({ timeoutMs: 135_000 }),
+      expect.objectContaining({ timeoutMs: REMOTE_MEDIA_VIDEO_COMPAT_RPC_TIMEOUT_MS }),
+    );
+    expect(REMOTE_MEDIA_VIDEO_COMPAT_RPC_TIMEOUT_MS).toBeGreaterThan(
+      REMOTE_MEDIA_FETCH_RPC_TIMEOUT_MS,
     );
   });
 
@@ -467,7 +475,10 @@ describe('filePeerTransfer watchdog and videoCompat routing', () => {
     const proxyArgs = runOrProxy.mock.calls[0]?.[1] as [string, string, Record<string, unknown>];
     const proxyOpts = runOrProxy.mock.calls[0]?.[3] as { timeoutMs?: number };
     expect('videoCompat' in proxyArgs[2]).toBe(false);
-    expect(proxyOpts.timeoutMs).toBe(90_000);
+    expect(proxyOpts.timeoutMs).toBe(REMOTE_MEDIA_FETCH_RPC_TIMEOUT_MS);
+    expect(REMOTE_MEDIA_FETCH_RPC_TIMEOUT_MS).toBeGreaterThan(
+      REMOTE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS,
+    );
     remoteMediaCache.clear();
   });
 });

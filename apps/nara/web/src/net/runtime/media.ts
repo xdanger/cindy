@@ -1,5 +1,9 @@
 import type { FilePeerVideoCompat } from '@cindy/device-link';
 import { resolvePeerVideoCompat } from '../../videoCompat';
+import {
+  REMOTE_MEDIA_FETCH_RPC_TIMEOUT_MS,
+  REMOTE_MEDIA_VIDEO_COMPAT_RPC_TIMEOUT_MS,
+} from './constants';
 import type { BrowserRuntimeContext } from './context';
 import { createRuntimeError } from './helpers';
 import {
@@ -125,7 +129,10 @@ export async function fetchRemoteMedia(
           }
         },
         {
-          timeoutMs: effectiveVideoCompat === 'mp4' ? 135_000 : 90_000,
+          timeoutMs:
+            effectiveVideoCompat === 'mp4'
+              ? REMOTE_MEDIA_VIDEO_COMPAT_RPC_TIMEOUT_MS
+              : REMOTE_MEDIA_FETCH_RPC_TIMEOUT_MS,
           signal,
           retryOnFailover: true,
         },
