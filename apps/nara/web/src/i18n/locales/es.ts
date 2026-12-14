@@ -143,7 +143,7 @@ const es: MessageCatalog = {
   'buddy.settings.err.duplicateName': 'Otro amigo en este equipo ya usa ese nombre',
   'buddy.settings.err.conflict': 'La configuración cambió en otro lugar. Inténtalo de nuevo.',
   'buddy.settings.err.conflictSynced': 'Se sincronizaron cambios más recientes desde otro dispositivo. Revisa tus ediciones y vuelve a guardar.',
-  'buddy.settings.err.unsupported': 'Actualiza Cindy en este equipo para gestionar los ajustes del amigo.',
+  'buddy.settings.err.unsupported': 'Actualiza Cindy en {device} para gestionar los ajustes del amigo.',
   'buddy.settings.err.notFound': 'El amigo ya no está disponible',
   'buddy.settings.err.generic': 'No se pudieron actualizar los ajustes del amigo',
   'buddy.settings.err.tooLarge': 'El contenido es demasiado grande para guardarse',

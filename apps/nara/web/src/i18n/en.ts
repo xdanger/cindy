@@ -141,7 +141,7 @@ export const en = {
   'buddy.settings.err.duplicateName': 'Another buddy on this computer already uses that name',
   'buddy.settings.err.conflict': 'Settings changed elsewhere. Try again.',
   'buddy.settings.err.conflictSynced': 'Updated with newer changes from another device. Review your edits and save again.',
-  'buddy.settings.err.unsupported': 'Update Cindy on this computer to manage buddy settings.',
+  'buddy.settings.err.unsupported': 'Update Cindy on {device} to manage buddy settings.',
   'buddy.settings.err.notFound': 'Buddy is no longer available',
   'buddy.settings.err.generic': 'Could not update buddy settings',
   'buddy.settings.err.tooLarge': 'Content is too large to save',

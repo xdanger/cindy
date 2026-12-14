@@ -143,7 +143,7 @@ const ja: MessageCatalog = {
   'buddy.settings.err.duplicateName': 'このパソコンに同じ名前の仲間が既に存在します',
   'buddy.settings.err.conflict': '別の場所で設定が更新されました。もう一度お試しください。',
   'buddy.settings.err.conflictSynced': '別デバイスでの新しい変更をバックグラウンドで同期しました。内容を確認してもう一度保存してください。',
-  'buddy.settings.err.unsupported': '仲間の設定を管理するには、このパソコンの Cindy を更新してください。',
+  'buddy.settings.err.unsupported': '仲間の設定を管理するには、{device} の Cindy を更新してください。',
   'buddy.settings.err.notFound': '仲間は利用できなくなりました',
   'buddy.settings.err.generic': '仲間の設定を更新できませんでした',
   'buddy.settings.err.tooLarge': '内容が大きすぎるため保存できません',

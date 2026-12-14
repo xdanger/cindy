@@ -143,7 +143,7 @@ const zhHansLzh: MessageCatalog = {
   'buddy.settings.err.duplicateName': '此机已有同名之同伴',
   'buddy.settings.err.conflict': '设置已更于他处，请复试。',
   'buddy.settings.err.conflictSynced': '已暗取他处新改，请核所拟而后复存。',
-  'buddy.settings.err.unsupported': '请先更新此机之 Cindy，再理同伴规制。',
+  'buddy.settings.err.unsupported': '请先更新 {device} 之 Cindy，再理同伴规制。',
   'buddy.settings.err.notFound': '此同伴已不可得',
   'buddy.settings.err.generic': '未能更新同伴规制',
   'buddy.settings.err.tooLarge': '所书过长，逾可存之限',

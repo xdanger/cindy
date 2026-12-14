@@ -143,7 +143,7 @@ const ptBR: MessageCatalog = {
   'buddy.settings.err.duplicateName': 'Outro amigo neste computador já usa esse nome',
   'buddy.settings.err.conflict': 'As configurações foram alteradas em outro lugar. Tente novamente.',
   'buddy.settings.err.conflictSynced': 'Alterações mais recentes de outro dispositivo foram sincronizadas em segundo plano. Revise suas edições e salve novamente.',
-  'buddy.settings.err.unsupported': 'Atualize a Cindy neste computador para gerenciar as configurações do amigo.',
+  'buddy.settings.err.unsupported': 'Atualize a Cindy em {device} para gerenciar as configurações do amigo.',
   'buddy.settings.err.notFound': 'Este amigo não está mais disponível',
   'buddy.settings.err.generic': 'Não foi possível atualizar as configurações do amigo',
   'buddy.settings.err.tooLarge': 'O conteúdo é grande demais para ser salvo',

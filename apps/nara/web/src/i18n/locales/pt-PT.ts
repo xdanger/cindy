@@ -143,7 +143,7 @@ const ptPT: MessageCatalog = {
   'buddy.settings.err.duplicateName': 'Outro amigo neste computador já usa esse nome',
   'buddy.settings.err.conflict': 'As definições foram alteradas noutro local. Tente novamente.',
   'buddy.settings.err.conflictSynced': 'Foram sincronizadas alterações mais recentes noutro dispositivo. Reveja as suas edições e guarde novamente.',
-  'buddy.settings.err.unsupported': 'Atualize a Cindy neste computador para gerir as definições do amigo.',
+  'buddy.settings.err.unsupported': 'Atualize a Cindy em {device} para gerir as definições do amigo.',
   'buddy.settings.err.notFound': 'Este amigo já não está disponível',
   'buddy.settings.err.generic': 'Não foi possível atualizar as definições do amigo',
   'buddy.settings.err.tooLarge': 'O conteúdo é demasiado grande para ser guardado',

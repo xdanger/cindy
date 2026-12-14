@@ -143,7 +143,7 @@ const zhCN: MessageCatalog = {
   'buddy.settings.err.duplicateName': '这台电脑上已有同名伙伴',
   'buddy.settings.err.conflict': '设置已在别处更新，请重试。',
   'buddy.settings.err.conflictSynced': '已在后台同步其他设备上的较新修改，请核对当前内容后再次保存。',
-  'buddy.settings.err.unsupported': '请先在这台电脑上更新 Cindy 再管理伙伴设置。',
+  'buddy.settings.err.unsupported': '请先在 {device} 上更新 Cindy 再管理伙伴设置。',
   'buddy.settings.err.notFound': '伙伴已不可用',
   'buddy.settings.err.generic': '无法更新伙伴设置',
   'buddy.settings.err.tooLarge': '内容过大，超出可保存上限',

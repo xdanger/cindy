@@ -143,7 +143,7 @@ const ko: MessageCatalog = {
   'buddy.settings.err.duplicateName': '이 컴퓨터에 같은 이름의 동반자가 이미 있습니다',
   'buddy.settings.err.conflict': '다른 곳에서 설정이 변경되었습니다. 다시 시도하세요.',
   'buddy.settings.err.conflictSynced': '다른 기기의 최신 변경 사항을 백그라운드에서 동기화했습니다. 편집 내용을 확인한 뒤 다시 저장하세요.',
-  'buddy.settings.err.unsupported': '동반자 설정을 관리하려면 이 컴퓨터의 Cindy를 업데이트하세요.',
+  'buddy.settings.err.unsupported': '동반자 설정을 관리하려면 {device}의 Cindy를 업데이트하세요.',
   'buddy.settings.err.notFound': '동반자를 더 이상 사용할 수 없습니다',
   'buddy.settings.err.generic': '동반자 설정을 업데이트할 수 없습니다',
   'buddy.settings.err.tooLarge': '내용이 너무 커서 저장할 수 없습니다',

@@ -143,7 +143,7 @@ const fr: MessageCatalog = {
   'buddy.settings.err.duplicateName': 'Un autre ami sur cet ordinateur porte déjà ce nom',
   'buddy.settings.err.conflict': 'Les paramètres ont été modifiés ailleurs. Réessayez.',
   'buddy.settings.err.conflictSynced': 'Des modifications plus récentes ont été synchronisées en arrière-plan. Vérifiez vos modifications et enregistrez à nouveau.',
-  'buddy.settings.err.unsupported': 'Mettez à jour Cindy sur cet ordinateur pour gérer les paramètres de l’ami.',
+  'buddy.settings.err.unsupported': 'Mettez à jour Cindy sur {device} pour gérer les paramètres de l’ami.',
   'buddy.settings.err.notFound': 'Cet ami n’est plus disponible',
   'buddy.settings.err.generic': 'Impossible de mettre à jour les paramètres de l’ami',
   'buddy.settings.err.tooLarge': 'Le contenu est trop volumineux pour être enregistré',
