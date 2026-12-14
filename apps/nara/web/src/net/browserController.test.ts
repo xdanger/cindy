@@ -12837,7 +12837,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         );
         expect(fallbackPreflightPayloads).toEqual([
           { url: 'cindy-media://blobs/bounded-fallback.png', prepareOnly: true },
-          { url: 'cindy-media://blobs/bounded-fallback.png', thumbnail: true },
+          { url: 'cindy-media://blobs/bounded-fallback.png', prepareOnly: false, thumbnail: true },
         ]);
         expect(boundedFallbackThumb.url).toBe(`data:image/webp;base64,${btoa('SMOL')}`);
         fallbackPreflightSpy.mockRestore();

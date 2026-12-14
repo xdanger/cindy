@@ -156,7 +156,7 @@ describe('filePeerTransfer watchdog and videoCompat routing', () => {
     expect(closeCalls).toEqual(['conn-slow']);
     expect(mediaFetchCalls).toHaveLength(2);
     expect(mediaFetchCalls[0]).toMatchObject({ prepareOnly: true });
-    expect(mediaFetchCalls[1]).not.toHaveProperty('prepareOnly');
+    expect(mediaFetchCalls[1]).toMatchObject({ prepareOnly: false });
   });
 
   it('aborts stalled file-peer transfer after 15s and does not reopen an explicitly closed peer on close', async () => {
