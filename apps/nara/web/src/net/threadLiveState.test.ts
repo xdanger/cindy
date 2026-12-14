@@ -2122,3 +2122,63 @@ describe('ThreadLiveStateStore background tool wait status', () => {
     expect(newTool?.backgroundToolWait).toBeNull();
   });
 });
+
+describe('ThreadLiveStateStore questions that change while a read is in flight', () => {
+  const threadId = 'device-1::session-1';
+  const ask = (store: ThreadLiveStateStore, requestId: string) =>
+    store.applyRemotePush('device-1', 'maker:interaction-request', {
+      sessionId: 'session-1',
+      request: { kind: 'ask_user_question', requestId, questions: [] },
+    });
+  const dismiss = (store: ThreadLiveStateStore, payload: Record<string, unknown>) =>
+    store.applyRemotePush('device-1', 'maker:interaction-dismissed', payload);
+  const finishRead = (
+    store: ThreadLiveStateStore,
+    listed: string[],
+    started: { startedAtSeq: number; startedAtInteractionSeq: number },
+    extra: Record<string, unknown> = {},
+  ) =>
+    store
+      .applyMessagesResponse(
+        threadId,
+        { messages: [], inTurn: true, pendingInteractions: listed.map((requestId) => ({ requestId })), ...extra } as never,
+        started,
+      )
+      .pendingInteractions.map((item) => item.request?.requestId ?? item.requestId);
+  const startRead = (store: ThreadLiveStateStore) => ({
+    startedAtSeq: store.getEventSeq(threadId),
+    startedAtInteractionSeq: store.getInteractionSeq(),
+  });
+
+  it('keeps a question asked during the read and still adds the ones only the host listed', () => {
+    const store = new ThreadLiveStateStore();
+    const started = startRead(store);
+    ask(store, 'new');
+    expect(finishRead(store, ['earlier'], started)).toEqual(['earlier', 'new']);
+  });
+
+  it.each([
+    ['with its thread', { sessionId: 'session-1', requestId: 'answered' }],
+    ['without its thread', { requestId: 'answered' }],
+  ])('does not bring back a question dismissed %s during the read', (_case, payload) => {
+    for (const known of [true, false]) {
+      const store = new ThreadLiveStateStore();
+      if (known) ask(store, 'answered');
+      const started = startRead(store);
+      dismiss(store, payload);
+      expect(finishRead(store, ['answered', 'open'], started)).toEqual(['open']);
+    }
+  });
+
+  it('lets the next read clear a question the host no longer lists', () => {
+    const store = new ThreadLiveStateStore();
+    ask(store, 'stale');
+    expect(finishRead(store, [], startRead(store))).toEqual([]);
+  });
+
+  it('keeps known questions when the host list could not be read', () => {
+    const store = new ThreadLiveStateStore();
+    ask(store, 'open');
+    expect(finishRead(store, [], startRead(store), { pendingInteractionsKnown: false })).toEqual(['open']);
+  });
+});

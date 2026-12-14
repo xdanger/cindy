@@ -1027,6 +1027,39 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt3.dispose();
     });
 
+    it('returns questions as they stand when a slow thread read finishes', async () => {
+      const rt = stubAuthedRuntime(createSharedInMemoryIdb(), { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+      let finishHistory!: (rows: unknown[]) => void;
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:messages:list') return new Promise((resolve) => (finishHistory = resolve));
+        if (channel === 'maker:get-pending-interactions') return [{ requestId: 'answered', kind: 'permission' }];
+        if (channel === 'local-db:sessions:get') return { id: 's-ask', status: 'active' };
+        if (channel === 'maker:session-in-turn') return true;
+        return null;
+      });
+      const push = (channel: string, payload: unknown) =>
+        (rt.controller.state as unknown as { emit: (ev: unknown) => void }).emit({
+          type: 'remote-push',
+          data: { deviceId: 'dev-1', channel, payload },
+        });
+
+      const read = rt.getThreadMessages('dev-1::s-ask');
+      await vi.waitFor(() => expect(typeof finishHistory).toBe('function'));
+      push('maker:interaction-request', {
+        sessionId: 's-ask',
+        request: { kind: 'ask_user_question', requestId: 'new', questions: [] },
+      });
+      push('maker:interaction-dismissed', { sessionId: 's-ask', requestId: 'answered' });
+      finishHistory([{ id: 'm1', role: 'user', content: 'hi', createdAt: 1000 }]);
+
+      const ids = (items: Array<{ request?: { requestId: string }; requestId?: string }> | undefined) =>
+        items?.map((item) => item.request?.requestId ?? item.requestId);
+      expect(ids((await read).pendingInteractions)).toEqual(['new']);
+      expect(ids(rt.peekThreadLiveState('dev-1::s-ask')?.pendingInteractions)).toEqual(['new']);
+      rt.dispose();
+    });
+
     it('rejects stale overlapping getThreadMessages responses, seeds cache by merging mid-fetch pushes, clears stale control state, and bounds push history to 120 messages', async () => {
       const sharedIdb = createSharedInMemoryIdb();
       const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
