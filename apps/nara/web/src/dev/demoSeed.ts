@@ -445,7 +445,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
       executorId: 'runner-studio',
       executorName: 'MacBook Pro · Studio',
       executorOnline: !allOffline,
-      title: 'Worker · 美术',
+      title: 'Worker · 美术 · art',
       preview: '三张实机夜战截图已验收，画质与泛光层次一致。',
       workingDir: '/workspace/caocao-3d',
       projectDir: '/workspace/caocao-3d',
@@ -493,7 +493,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
       executorId: 'runner-studio',
       executorName: 'MacBook Pro · Studio',
       executorOnline: !allOffline,
-      title: 'Worker · 策划',
+      title: 'Worker · 策划 · design',
       preview: '正在核对夜战伏兵触发半径与火计伤害系数…',
       workingDir: '/workspace/caocao-3d',
       projectDir: '/workspace/caocao-3d',
@@ -556,7 +556,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
       agentKind: 'claude-code',
       model: 'claude-sonnet-5-5',
       effort: 'medium',
-      title: 'Worker · 美术',
+      title: 'Worker · 美术 · art',
     },
     {
       workerId: 'w-design',
@@ -568,7 +568,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
       agentKind: 'codex',
       model: 'codex/gpt-5.4',
       effort: 'high',
-      title: 'Worker · 策划',
+      title: 'Worker · 策划 · design',
     },
   ]);
 

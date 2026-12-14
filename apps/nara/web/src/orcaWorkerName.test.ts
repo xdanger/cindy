@@ -156,17 +156,17 @@ describe('formatOrcaWorkerName', () => {
     const [stale] = rosterTeam([{ role: 'reviewer', label: 'frontend', title: 'Worker · developer · developer-2' }]);
     expect(formatOrcaWorkerName(stale!, [stale!], zh)).toBe('审查 #frontend');
     expect(stale!.title).toBe('Worker · developer · developer-2');
-    const [renamed] = rosterTeam([{ role: 'reviewer', label: 'frontend', title: 'Worker notes' }]);
-    expect(formatOrcaWorkerName(renamed!, [renamed!], zh)).toBe('Worker notes');
-    const tooLongForARole = 'Worker · Fix the login flow on iOS and Android';
-    const [long] = rosterTeam([{ role: 'reviewer', label: 'frontend', title: tooLongForARole }]);
-    expect(formatOrcaWorkerName(long!, [long!], zh)).toBe(tooLongForARole);
+    for (const title of ['Worker notes', 'Worker · Fix checkout', 'Worker · reviewer · Checkout flow']) {
+      const renamed = [{ role: 'reviewer', label: 'frontend', title }];
+      expect(names(rosterTeam(renamed))).toEqual([title]);
+      expect(names(titleTeam(renamed))).toEqual([title]);
+    }
   });
 
   it('reads a label off the title only when the last part can be one', () => {
     const only = (title: string) => names([{ id: 'w', title } as UnifiedThread]);
     expect(only('Worker · developer · Front_End-1')).toEqual(['实现 #Front_End-1']);
-    expect(only('Worker · 前端 · 样式')).toEqual(['前端 · 样式']);
+    expect(only('Worker · 前端 · 样式')).toEqual(['Worker · 前端 · 样式']);
     expect(only('Worker · UI · copy · ui-copy')).toEqual(['UI · copy']);
     expect(only('')).toEqual([zh('thread.untitled')]);
   });
