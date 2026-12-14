@@ -169,7 +169,8 @@ export function OrcaWorkerModal({
     };
   }, [isEdit, isSshLead, leadThread.executorId, mode.leadThreadId, leadUnreachable]);
 
-  // Query execution devices supported by the Lead's runner (never offered for SSH Leads).
+  const reachableDeviceIds = JSON.stringify(runners.filter((runner) => runner.online && runner.remoteControlEnabled)
+    .map((runner) => runner.deviceId).sort());
   useEffect(() => {
     if (isEdit || isSshLead || leadUnreachable) {
       setExecutionDevices([]);
@@ -192,7 +193,7 @@ export function OrcaWorkerModal({
     return () => {
       cancelled = true;
     };
-  }, [isEdit, isSshLead, leadThread.executorId, leadUnreachable]);
+  }, [isEdit, isSshLead, leadThread.executorId, leadUnreachable, reachableDeviceIds]);
 
   const targetExecutorId = isEdit ? leadThread.executorId : executionDeviceId || leadThread.executorId;
   const remoteExecId =
@@ -457,11 +458,10 @@ export function OrcaWorkerModal({
     const defaultProviderId = preset?.providerId ?? (!remoteExecId && defaultAgent === 'acp' ? leadThread.providerId : undefined);
     const effectiveAgent = chosenModel?.agent ?? preset?.agent ?? defaultAgent;
     const modelFields = chosenModel
-      ? { model: chosenModel.modelId, providerId: chosenModel.providerId ?? undefined, agentDeviceId: null }
+      ? { model: chosenModel.modelId, providerId: chosenModel.providerId ?? undefined, ...(!remoteExecId && { agentDeviceId: null }) }
       : {
           ...(preset && { model: preset.model, effort: preset.effort }),
           ...(defaultProviderId && { providerId: defaultProviderId }),
-          ...(preset && selectedDevice?.supportsAgentDevice && { agentDeviceId: null }),
         };
     const trimmedTask = task.trim() || undefined;
     const explicitPermission =

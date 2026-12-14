@@ -83,7 +83,7 @@ function setup(
   runners: RunnerDevice[] = RUNNERS,
 ) {
   vi.spyOn(api, 'listOrcaExecutionDevices').mockResolvedValue([
-    { deviceId: 'dev-2', name: 'Linux box', platform: 'linux', supported: true },
+    { deviceId: 'dev-2', name: 'Linux box', platform: 'linux', supported: true, supportsAgentDevice: true },
     { deviceId: 'dev-3', name: 'Laptop', platform: 'darwin', supported: true },
   ]);
   vi.spyOn(api, 'readOrcaWorkerProjectSupport').mockReturnValue(Promise.resolve(support));
@@ -107,14 +107,14 @@ function setup(
     };
   });
   const onCreateWorker = vi.fn(async () => undefined);
-  act(() => {
+  const renderRunners = (currentRunners: RunnerDevice[]) => act(() => {
     root.render(
       <I18nProvider>
         <OrcaWorkerModal
           mode={{ kind: 'create', leadThreadId: 'dev-1::lead' }}
           leadThread={LEAD}
           existingWorkers={[]}
-          runners={runners}
+          runners={currentRunners}
           onClose={vi.fn()}
           onStartCollab={vi.fn(async () => undefined)}
           onCreateWorker={onCreateWorker}
@@ -123,7 +123,8 @@ function setup(
       </I18nProvider>,
     );
   });
-  return { onCreateWorker, context, probe, list };
+  renderRunners(runners);
+  return { onCreateWorker, context, probe, list, renderRunners };
 }
 
 const q = <T extends Element>(selector: string) => container.querySelector<T>(selector);
@@ -178,10 +179,28 @@ describe('OrcaWorkerModal execution device reachability', () => {
     expect(q<HTMLSelectElement>('.nara-orca-task-toolbar select')?.selectedOptions[0]?.textContent).toContain('team-model · High');
     await submit();
     expect(sentOptions(onCreateWorker)).toMatchObject({ agent: 'acp', model: 'team-model', providerId: 'acp-plugin:test:engine', effort: 'high', executionDeviceId: 'dev-2' });
+    expect(sentOptions(onCreateWorker)).not.toHaveProperty('agentDeviceId');
     await selectDevice('dev-1');
     await submit();
     expect(sentOptions(onCreateWorker)).toMatchObject({ agent: 'claude-code' });
     expect(sentOptions(onCreateWorker)).not.toHaveProperty('model');
+  });
+
+  it('rediscovers the selected runner when it reconnects after the Lead', async () => {
+    const { renderRunners, onCreateWorker } = setup({ project: false, dialogue: false });
+    await flush();
+    await selectDevice('dev-2');
+    renderRunners([]);
+    await flush();
+    vi.mocked(api.listOrcaExecutionDevices).mockResolvedValueOnce([]);
+    renderRunners([RUNNERS[0]!]);
+    await flush();
+    await submit();
+    expect(onCreateWorker).not.toHaveBeenCalled();
+    renderRunners(RUNNERS);
+    await flush();
+    await submit();
+    expect(sentOptions(onCreateWorker)).toMatchObject({ executionDeviceId: 'dev-2' });
   });
 
   it('shows unreachable devices as disabled, never reads their models and blocks submit', async () => {
@@ -427,6 +446,42 @@ describe('OrcaWorkerModal model choices', () => {
       (option) => option.textContent ?? '',
     );
     expect(labels.filter((label) => label.includes('Opus 5.5'))).toEqual(['Opus 5.5 · Claude']);
+  });
+
+  it('remembers the manual model on its runner and blocks submission if that model disappears', async () => {
+    catalogState.catalog = buildModelPickerCatalog({
+      deviceId: 'dev-2',
+      workdirs: [],
+      agents: [{ id: 'codex', name: 'Codex' }],
+      providers: [{
+        id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'],
+        routing: { codex: { wireProtocol: 'openai-responses' } },
+        models: { codex: [{ id: 'test-model', name: 'Test model', efforts: [] }] },
+      }],
+    });
+    const { renderRunners, onCreateWorker } = setup({ project: false, dialogue: false });
+    await flush();
+    await selectDevice('dev-2');
+    const picker = q<HTMLSelectElement>('.nara-orca-task-toolbar select')!;
+    const key = picker.options[1]!.value;
+    act(() => {
+      picker.value = key;
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await selectDevice('dev-1');
+    expect(picker.value).toBe('');
+    await selectDevice('dev-2');
+    expect(picker.value).toBe(key);
+    await submit();
+    expect(sentOptions(onCreateWorker)).toMatchObject({ model: 'test-model', executionDeviceId: 'dev-2', agent: 'codex' });
+    expect(sentOptions(onCreateWorker)).not.toHaveProperty('agentDeviceId');
+    catalogState.catalog = { allItems: [] };
+    renderRunners(RUNNERS);
+    await flush();
+    expect(picker.selectedOptions[0]?.disabled).toBe(true);
+    expect(q<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+    await submit();
+    expect(onCreateWorker).toHaveBeenCalledTimes(1);
   });
 
   it('lists one choice when the duplicate connection holds a favorite for the same model', async () => {
