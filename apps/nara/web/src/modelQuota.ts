@@ -33,6 +33,10 @@ export interface ModelQuotaTarget {
   displayName: string;
 }
 
+export type QuotaBackup =
+  | { kind: 'credits'; amount: number | null }
+  | { kind: 'prepaid'; usd: number };
+
 export interface ModelQuotaAccount {
   id: string;
   name: string | null;
@@ -40,6 +44,7 @@ export interface ModelQuotaAccount {
   resetsAtMs: number | null;
   level: UsageLevel;
   cooling?: boolean;
+  backup: QuotaBackup | null;
   windows: UsageWindow[];
 }
 
@@ -91,11 +96,18 @@ function fallbackPluginSelection(
   };
 }
 
-function isBacked(account: UsageAccount): boolean {
-  return account.creditsUnlimited || (account.credits ?? 0) > 0 || (account.prepaidUsd ?? 0) > 0;
+function backupOf(account: UsageAccount): QuotaBackup | null {
+  if (account.creditsUnlimited) return { kind: 'credits', amount: null };
+  if (account.credits !== null && account.credits > 0) return { kind: 'credits', amount: account.credits };
+  if (account.prepaidUsd !== null && account.prepaidUsd > 0) return { kind: 'prepaid', usd: account.prepaidUsd };
+  return null;
 }
 
-function levelOf(remaining: number, backed: boolean): UsageLevel {
+export function spentAccountBackup(account: ModelQuotaAccount): QuotaBackup | null {
+  return account.remaining <= 0 && !account.cooling ? account.backup : null;
+}
+
+export function quotaLevel(remaining: number, backed: boolean): UsageLevel {
   return backed ? 'normal' : usageLevel(remaining);
 }
 
@@ -309,7 +321,7 @@ export function modelQuota(
       family: account.providerId,
       plan: account.capacityPlan ?? null,
       capacity: account.capacity ?? null,
-      hasCreditsBackup: isBacked(account),
+      hasCreditsBackup: backupOf(account) !== null,
       ...(usage !== undefined
         ? { usage, model }
         : account.family === 'plugin'
@@ -329,13 +341,15 @@ export function modelQuota(
     if (!account) continue;
     const cooling = coolingUntil(account, target, nowMs);
     const remaining = cooling === null ? Math.round(member.usableNowPercent) : 0;
+    const backup = backupOf(account);
     rows.push({
       id: account.id,
       name: account.label ?? account.identity,
       remaining,
       resetsAtMs: cooling === null ? memberResetMs(member) : coolingResetMs(member, cooling),
-      level: levelOf(remaining, isBacked(account)),
+      level: quotaLevel(remaining, backup !== null),
       ...(cooling !== null ? { cooling: true } : {}),
+      backup,
       windows: accountWindowsForModel(account, usageByAccountId.get(account.id), model, nowMs),
     });
   }
@@ -343,7 +357,7 @@ export function modelQuota(
   const remaining = rows.every((row) => row.remaining <= 0) ? 0 : Math.round(pool.usableNowPercent);
   return {
     remaining,
-    level: levelOf(remaining, pool.hasBackup),
+    level: quotaLevel(remaining, pool.hasBackup),
     resetsAtMs: rows.length === 1 ? rows[0]!.resetsAtMs : null,
     weighted: rows.length > 1 && pool.hasWeightedCapacity,
     accounts: rows,

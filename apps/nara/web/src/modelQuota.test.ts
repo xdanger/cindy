@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
-import { modelQuota } from './modelQuota';
+import { modelQuota, spentAccountBackup } from './modelQuota';
 import {
   codexUsage,
   kimiUsage,
@@ -9,6 +9,7 @@ import {
   singleUsage,
   type UsageAccount,
   type UsagePluginEngine,
+  xaiUsage,
 } from './providerUsage';
 
 const NOW = Date.parse('2026-12-03T12:00:00Z');
@@ -132,6 +133,49 @@ describe('modelQuota', () => {
 
     expect(modelQuota(accounts, { providerId: 'openai', modelId: 'gpt-6.2-sol', displayName: 'Sol' }, NOW))
       .toMatchObject({ remaining: 5, level: 'normal' });
+  });
+
+  it('names what keeps a spent account working, and nothing while it has room, is unbacked or cools down', () => {
+    const astra = { providerId: 'openai', modelId: 'gpt-6.2-astra', displayName: 'Astra' };
+    const codex = (usedPercent: number, credits: Record<string, unknown> | null, extra: Partial<UsageAccount> = {}) => [
+      {
+        ...singleUsage(
+          codexUsage(
+            provider('openai'),
+            {
+              appServerBuckets: {
+                codex: { limitId: 'codex', secondary: { usedPercent, windowMinutes: 10_080, resetsAt: sec(NOW + DAY) } },
+              },
+              ...(credits ? { credits } : {}),
+            },
+            NOW,
+          ),
+          DEVICE,
+        ),
+        ...extra,
+      },
+    ];
+    const funded = { hasCredits: true, unlimited: false, balance: '33000' };
+    const read = (accounts: UsageAccount[], target = astra) => {
+      const quota = modelQuota(accounts, target, NOW)!;
+      return { level: quota.level, backup: spentAccountBackup(quota.accounts[0]!) };
+    };
+
+    expect(read(codex(100, funded))).toEqual({ level: 'normal', backup: { kind: 'credits', amount: 33_000 } });
+    expect(read(codex(100, { hasCredits: true, unlimited: true, balance: null }))).toEqual({
+      level: 'normal',
+      backup: { kind: 'credits', amount: null },
+    });
+    expect(
+      read(
+        [singleUsage(xaiUsage(provider('xai'), { creditUsagePercent: 100, resetsAt: sec(NOW + DAY), prepaidBalance: 18.4, updatedAt: NOW }, NOW), DEVICE)],
+        { providerId: 'xai', modelId: 'grok-5', displayName: 'Grok 5' },
+      ),
+    ).toEqual({ level: 'normal', backup: { kind: 'prepaid', usd: 18.4 } });
+    expect(read(codex(95, funded))).toEqual({ level: 'normal', backup: null });
+    expect(read(codex(100, { hasCredits: true, unlimited: false, balance: '0' }))).toEqual({ level: 'error', backup: null });
+    expect(read(codex(100, null))).toEqual({ level: 'error', backup: null });
+    expect(read(codex(100, funded, { coolingScopes: { '': NOW + 5 * MIN } })).backup).toBeNull();
   });
 
   it('keeps an Antigravity model on its own group, Gemini apart from Claude and GPT', () => {
