@@ -139,6 +139,15 @@ describe('formatOrcaWorkerName', () => {
     }
   });
 
+  it('names a Worker from the roster when the host sends neither a title nor a label', () => {
+    const workers = parseNaraOrcaTeamWorkers([
+      { id: 'w0', sessionId: 's0', role: '美术' },
+      { id: 'w1', sessionId: 's1', role: 'developer' },
+      { id: 'w2', sessionId: 's2', role: '策划', bot: { name: 'Mimi' } },
+    ]);
+    expect(names(buildRosterWorkerThreads(lead, workers, () => undefined, []))).toEqual(['美术', '实现', 'Mimi']);
+  });
+
   it('appends the label when two names still read the same', () => {
     expect(
       names(

@@ -4,6 +4,7 @@
  */
 import { readOrcaWorkerModelIdentity } from '@cindy/device-link/orca-remote-worker';
 import {
+  createWorkerLabel,
   orcaWorkerSessionTitle,
   parseOrcaTeamWorkers,
   type OrcaTeamWorker,
@@ -347,7 +348,7 @@ export function buildSyntheticWorkerThread(
     executorId,
     executorName,
     executorOnline,
-    title: worker.title?.trim() || orcaWorkerSessionTitle(worker.role, worker.label ?? worker.role),
+    title: worker.title?.trim() || orcaWorkerSessionTitle(worker.role, worker.label ?? createWorkerLabel(worker.role, [])),
     preview: null,
     workingDir: workerWorkingDir,
     projectDir: workerProjectDir,
