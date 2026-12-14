@@ -148,6 +148,18 @@ describe('formatOrcaWorkerName', () => {
     expect(names(buildRosterWorkerThreads(lead, workers, () => undefined, []))).toEqual(['美术', '实现', 'Mimi']);
   });
 
+  it('treats a title that is just the roster role as generated', () => {
+    expect(
+      names(
+        rosterTeam([
+          { role: '美术', label: 'art', title: 'Worker · 美术' },
+          { role: '策划', label: 'worker', title: 'Worker · 策划', bot: { name: 'Mimi' } },
+          { role: '策划', label: 'worker-2', title: 'Worker · 夜战' },
+        ]),
+      ),
+    ).toEqual(['美术', 'Mimi', 'Worker · 夜战']);
+  });
+
   it('appends the label when two names still read the same', () => {
     expect(
       names(

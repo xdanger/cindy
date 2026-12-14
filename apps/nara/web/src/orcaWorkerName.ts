@@ -1,4 +1,8 @@
-import { createWorkerLabel, ORCA_PREDEFINED_WORKER_ROLES } from '@cindy/maker-shared/orca-team';
+import {
+  createWorkerLabel,
+  ORCA_PREDEFINED_WORKER_ROLES,
+  orcaWorkerSessionTitle,
+} from '@cindy/maker-shared/orca-team';
 import type { I18nContextValue, MessageKey } from './i18n';
 import type { OrcaWorkerIdentity, UnifiedThread } from './types';
 
@@ -26,8 +30,11 @@ export function orcaWorkerRoleName(role: string, t: Translate): string {
 function readIdentity({ title, orcaWorkerIdentity }: OrcaWorkerNameSource): OrcaWorkerIdentity | null {
   const trimmed = title.trim();
   const generated = GENERATED_WORKER_TITLE.exec(trimmed);
-  if (trimmed && !generated) return null;
-  if (orcaWorkerIdentity) return orcaWorkerIdentity;
+  if (orcaWorkerIdentity) {
+    const { role } = orcaWorkerIdentity;
+    const namedAfterRole = trimmed === orcaWorkerSessionTitle(role, role);
+    return !trimmed || generated || namedAfterRole ? orcaWorkerIdentity : null;
+  }
   if (!generated) return null;
   const [, role, label, roleAndLabel] = generated;
   return roleAndLabel
