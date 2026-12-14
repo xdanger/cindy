@@ -2202,6 +2202,19 @@ describe('ThreadLiveStateStore questions that change while a read is in flight',
     expect(finishRead(store, ['same'], started)).toEqual(['same']);
   });
 
+  it('dismisses a question without its thread only on the computer that sent it', () => {
+    const store = new ThreadLiveStateStore();
+    store.applyRemotePush('device-2', 'maker:interaction-request', {
+      sessionId: 'session-9',
+      request: { kind: 'ask_user_question', requestId: 'same', questions: [] },
+    });
+    ask(store, 'same');
+    const started = startRead(store);
+    dismiss(store, { requestId: 'same' });
+    expect(finishRead(store, ['same'], started)).toEqual([]);
+    expect(store.getSnapshot('device-2::session-9')?.pendingInteractions).toHaveLength(1);
+  });
+
   it('lets the next read clear a question the host no longer lists', () => {
     const store = new ThreadLiveStateStore();
     ask(store, 'stale');

@@ -1364,17 +1364,9 @@ export class ThreadLiveStateStore {
       if (push.threadId) {
         return this.markInteractionResolved(push.threadId, push.requestId);
       }
+      const sessionId = this.findSessionIdForInteraction(push.deviceId, push.requestId);
+      if (sessionId) return this.markInteractionResolved(`${push.deviceId}::${sessionId}`, push.requestId);
       this.recordInteractionChange(push.deviceId, push.requestId);
-      for (const entry of this.entries.values()) {
-        const filtered = entry.pendingInteractions.filter(
-          (x) => (x.request?.requestId ?? x.requestId) !== push.requestId,
-        );
-        if (filtered.length !== entry.pendingInteractions.length) {
-          entry.pendingInteractions = filtered;
-          entry.updatedAt = Date.now();
-          return cloneSnapshot(entry);
-        }
-      }
       return null;
     }
 
