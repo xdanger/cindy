@@ -28,7 +28,7 @@ vi.mock('../useRunnerModelCatalog', () => ({
   },
 }));
 
-import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
+import { DEFAULT_ORCA_COLLABORATION_SETTINGS, type OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import { api } from '../api';
 import { I18nProvider } from '../i18n';
 import { buildModelPickerCatalog } from '../modelPicker';
@@ -152,6 +152,7 @@ const selectDevice = async (deviceId: string) => {
 const sentOptions = (mock: ReturnType<typeof vi.fn>) => mock.mock.calls.at(-1)?.[1] as Record<string, unknown>;
 
 beforeEach(() => {
+  vi.spyOn(api, 'getOrcaCollaborationSettings').mockResolvedValue(DEFAULT_ORCA_COLLABORATION_SETTINGS);
   catalogReads.length = 0;
   catalogState.catalog = { allItems: [] };
   container = document.createElement('div');
@@ -166,6 +167,23 @@ afterEach(() => {
 });
 
 describe('OrcaWorkerModal execution device reachability', () => {
+  it('uses the Lead remote worker preset including its provider and effort only on another computer', async () => {
+    vi.mocked(api.getOrcaCollaborationSettings).mockResolvedValue({
+      ...DEFAULT_ORCA_COLLABORATION_SETTINGS,
+      remoteWorkerModel: { agent: 'acp', model: 'team-model', providerId: 'acp-plugin:test:engine', effort: 'high' },
+    });
+    const { onCreateWorker } = setup({ project: false, dialogue: false });
+    await flush();
+    await selectDevice('dev-2');
+    expect(q<HTMLSelectElement>('.nara-orca-task-toolbar select')?.selectedOptions[0]?.textContent).toContain('team-model · High');
+    await submit();
+    expect(sentOptions(onCreateWorker)).toMatchObject({ agent: 'acp', model: 'team-model', providerId: 'acp-plugin:test:engine', effort: 'high', executionDeviceId: 'dev-2' });
+    await selectDevice('dev-1');
+    await submit();
+    expect(sentOptions(onCreateWorker)).toMatchObject({ agent: 'claude-code' });
+    expect(sentOptions(onCreateWorker)).not.toHaveProperty('model');
+  });
+
   it('shows unreachable devices as disabled, never reads their models and blocks submit', async () => {
     const { onCreateWorker, list } = setup({ project: false, dialogue: false });
     await flush();

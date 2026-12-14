@@ -148,6 +148,7 @@ export function AppModals(props: AppModalsProps) {
     <>
       {orcaModalMode && activeThread && orcaModalMode.leadThreadId === activeThread.id && (
         <OrcaWorkerModal
+          key={orcaModalMode.leadThreadId}
           mode={orcaModalMode}
           leadThread={activeThread}
           existingWorkers={orcaTeam.workers}

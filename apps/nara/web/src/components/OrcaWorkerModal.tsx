@@ -18,6 +18,7 @@ import {
   normalizeOrcaWorkerRole,
   ORCA_PREDEFINED_WORKER_ROLES,
   resolveOrcaWorkerRoleName,
+  type OrcaRemoteWorkerDefault,
   type OrcaTeamWorker,
   type OrcaWorkerPermissionMode,
 } from '@cindy/maker-shared/orca-team';
@@ -119,8 +120,8 @@ export function OrcaWorkerModal({
     isEdit ? (mode.worker.label ?? '') : '',
   );
   const [task, setTask] = useState('');
-  const [agent, setAgent] = useState<WorkerModalAgent>(() => defaultAgentForLead(leadThread));
-  const [selectedModelKey, setSelectedModelKey] = useState<string>('');
+  const [modelKeys, setModelKeys] = useState<Record<string, string>>({});
+  const [remoteDefault, setRemoteDefault] = useState<OrcaRemoteWorkerDefault>();
   // Default follows the runner's configured Worker permission preference (omitted on wire).
   const [permissionChoice, setPermissionChoice] = useState<WorkerPermissionChoice>('default');
   const [executionDeviceId, setExecutionDeviceId] = useState<string>(leadThread.executorId);
@@ -170,15 +171,19 @@ export function OrcaWorkerModal({
 
   // Query execution devices supported by the Lead's runner (never offered for SSH Leads).
   useEffect(() => {
-    if (isEdit || isSshLead) {
+    if (isEdit || isSshLead || leadUnreachable) {
       setExecutionDevices([]);
+      setRemoteDefault(undefined);
       return;
     }
     let cancelled = false;
-    void api
-      .listOrcaExecutionDevices(leadThread.executorId)
-      .then((devices) => {
+    void Promise.all([
+      api.listOrcaExecutionDevices(leadThread.executorId),
+      api.getOrcaCollaborationSettings(leadThread.executorId).catch(() => undefined),
+    ])
+      .then(([devices, settings]) => {
         if (cancelled) return;
+        setRemoteDefault(settings?.remoteWorkerModel);
         setExecutionDevices(devices.filter((d) => d.supported && d.deviceId !== leadThread.executorId));
       })
       .catch(() => {
@@ -187,15 +192,20 @@ export function OrcaWorkerModal({
     return () => {
       cancelled = true;
     };
-  }, [isEdit, isSshLead, leadThread.executorId]);
+  }, [isEdit, isSshLead, leadThread.executorId, leadUnreachable]);
 
   const targetExecutorId = isEdit ? leadThread.executorId : executionDeviceId || leadThread.executorId;
   const remoteExecId =
     !isSshLead && executionDeviceId && executionDeviceId !== leadThread.executorId
       ? executionDeviceId
       : undefined;
+  const selectedDevice = executionDevices.find((device) => device.deviceId === remoteExecId);
+  const selectedModelKey = modelKeys[targetExecutorId] ?? '';
+  const preset = remoteExecId ? remoteDefault : undefined;
+  const defaultAgent = defaultAgentForLead(leadThread);
+  const needsRemoteAcpModel = Boolean(remoteExecId && !preset && !selectedModelKey && defaultAgent === 'acp');
   const executionUnreachable =
-    !isEdit && (leadUnreachable || !isRunnerReachable(runners, targetExecutorId));
+    !isEdit && (leadUnreachable || !isRunnerReachable(runners, targetExecutorId) || Boolean(remoteExecId && !selectedDevice));
   const { catalog, runnerMeta } = useRunnerModelCatalog({
     executorId: targetExecutorId,
     enabled: !isEdit && Boolean(targetExecutorId) && !executionUnreachable,
@@ -224,7 +234,7 @@ export function OrcaWorkerModal({
     onError: setErrorMsg,
   });
   const executionDeviceName =
-    executionDevices.find((device) => device.deviceId === remoteExecId)?.name ?? leadThread.executorName;
+    selectedDevice?.name ?? runners.find((device) => device.deviceId === remoteExecId)?.name ?? remoteExecId ?? leadThread.executorName;
 
   useEffect(() => {
     setDirChoice(null);
@@ -440,29 +450,19 @@ export function OrcaWorkerModal({
       .filter((v): v is string => typeof v === 'string' && v.length > 0);
     const derivedLabel = createWorkerLabel(validatedRole.value, existingLabels);
     const chosenModel = modelChoices.find((m) => m.key === selectedModelKey) ?? null;
-    // Preserve ACP identity for ACP Leads when inheriting default model on the Lead host.
-    const inheritedAcp =
-      !chosenModel &&
-      !remoteExecId &&
-      leadThread.agentKind === 'acp' &&
-      Boolean(leadThread.providerId);
-    if (!chosenModel && remoteExecId && agent === 'acp') {
+    if (needsRemoteAcpModel) {
       setErrorMsg(t('orca.modal.modelLabel'));
       return;
     }
-    const effectiveAgent: WorkerModalAgent = chosenModel
-      ? chosenModel.agent
-      : inheritedAcp
-        ? 'acp'
-        : agent;
-    const effectiveProviderId = chosenModel
-      ? chosenModel.providerId ?? undefined
-      : inheritedAcp
-        ? leadThread.providerId ?? undefined
-        : undefined;
-    // When choosing an explicit model hosted on the task computer, pass `agentDeviceId: null`
-    // so a Lead whose Agent runs on another computer does not override the chosen local model.
-    const explicitAgentDeviceId = chosenModel ? null : undefined;
+    const defaultProviderId = preset?.providerId ?? (!remoteExecId && defaultAgent === 'acp' ? leadThread.providerId : undefined);
+    const effectiveAgent = chosenModel?.agent ?? preset?.agent ?? defaultAgent;
+    const modelFields = chosenModel
+      ? { model: chosenModel.modelId, providerId: chosenModel.providerId ?? undefined, agentDeviceId: null }
+      : {
+          ...(preset && { model: preset.model, effort: preset.effort }),
+          ...(defaultProviderId && { providerId: defaultProviderId }),
+          ...(preset && selectedDevice?.supportsAgentDevice && { agentDeviceId: null }),
+        };
     const trimmedTask = task.trim() || undefined;
     const explicitPermission =
       permissionChoice === 'default' ? undefined : permissionChoice;
@@ -499,9 +499,7 @@ export function OrcaWorkerModal({
           role: validatedRole.value,
           label: derivedLabel,
           ...(trimmedTask ? { delegateTask: trimmedTask } : {}),
-          ...(chosenModel ? { model: chosenModel.modelId } : {}),
-          ...(effectiveProviderId ? { providerId: effectiveProviderId } : {}),
-          ...(explicitAgentDeviceId !== undefined ? { agentDeviceId: explicitAgentDeviceId } : {}),
+          ...modelFields,
           ...(explicitPermission ? { workerPermissionMode: explicitPermission } : {}),
           ...(remoteExecId ? { executionDeviceId: remoteExecId } : {}),
           ...dirFields,
@@ -512,9 +510,7 @@ export function OrcaWorkerModal({
           label: derivedLabel,
           agent: effectiveAgent,
           ...(trimmedTask ? { initialTask: trimmedTask } : {}),
-          ...(chosenModel ? { model: chosenModel.modelId } : {}),
-          ...(effectiveProviderId ? { providerId: effectiveProviderId } : {}),
-          ...(explicitAgentDeviceId !== undefined ? { agentDeviceId: explicitAgentDeviceId } : {}),
+          ...modelFields,
           ...(explicitPermission ? { workerPermissionMode: explicitPermission } : {}),
           ...(remoteExecId ? { executionDeviceId: remoteExecId } : {}),
           ...dirFields,
@@ -844,18 +840,21 @@ export function OrcaWorkerModal({
                     aria-label={t('orca.modal.modelLabel')}
                     value={selectedModelKey}
                     onChange={(e) => {
-                      const val = e.target.value;
-                      setSelectedModelKey(val);
-                      const picked = modelChoices.find((m) => m.key === val);
-                      setAgent(picked ? picked.agent : defaultAgentForLead(leadThread));
+                      const key = e.target.value;
+                      setModelKeys((previous) => ({ ...previous, [targetExecutorId]: key }));
                     }}
                     disabled={submitting}
                   >
                     <option value="">
-                      {executionDeviceId !== leadThread.executorId && agent === 'acp'
+                      {preset
+                        ? t('orca.modal.modelDefault', { agent: [preset.model, preset.effort && t(`newThread.effort.${preset.effort}`)].filter(Boolean).join(' · ') })
+                        : remoteExecId && defaultAgent === 'acp'
                         ? t('orca.modal.modelLabel')
-                        : t('orca.modal.modelDefault', { agent: agentDisplayName(agent) })}
+                        : t('orca.modal.modelDefault', { agent: agentDisplayName(defaultAgent) })}
                     </option>
+                    {unresolvedModel && (
+                      <option disabled value={selectedModelKey}>{t('automations.failure.modelUnavailable')}</option>
+                    )}
                     {modelChoices.map((choice) => (
                       <option key={choice.key} value={choice.key}>
                         {choice.label}
@@ -865,7 +864,7 @@ export function OrcaWorkerModal({
                 </div>
               </div>
 
-              {!isSshLead && executionDevices.length > 0 && (
+              {!isSshLead && (executionDevices.length > 0 || remoteExecId) && (
                 <label className="nara-orca-field">
                   <span className="nara-orca-field-label">{t('orca.modal.deviceLabel')}</span>
                   <select
@@ -873,8 +872,6 @@ export function OrcaWorkerModal({
                     value={executionDeviceId}
                     onChange={(e) => {
                       setExecutionDeviceId(e.target.value);
-                      setSelectedModelKey('');
-                      setAgent(defaultAgentForLead(leadThread));
                     }}
                     disabled={submitting}
                   >
@@ -885,6 +882,9 @@ export function OrcaWorkerModal({
                           })
                         : t('orca.modal.deviceCurrent', { name: leadThread.executorName })}
                     </option>
+                    {remoteExecId && !selectedDevice && (
+                      <option disabled value={remoteExecId}>{t('orca.modal.deviceUnreachable', { name: executionDeviceName })}</option>
+                    )}
                     {executionDevices.map((device) => {
                       const reachable = isRunnerReachable(runners, device.deviceId);
                       return (
@@ -983,10 +983,7 @@ export function OrcaWorkerModal({
                   (!isEdit && executionUnreachable) ||
                 (!isEdit && projectLookupPending && !remoteExecId) ||
                 (!isEdit && (unresolvedModel || leadProjectMissing)) ||
-                  (!isEdit &&
-                    executionDeviceId !== leadThread.executorId &&
-                    agent === 'acp' &&
-                    !selectedModelKey)
+                  (!isEdit && needsRemoteAcpModel)
                 }
               >
                 {!isEdit && (submitting || (projectLookupPending && !remoteExecId)) ? (

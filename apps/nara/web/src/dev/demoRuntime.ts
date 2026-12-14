@@ -2690,7 +2690,7 @@ function createDemoController(
         return null;
       }
       case 'maker:collaboration-settings:get':
-        return DEFAULT_ORCA_COLLABORATION_SETTINGS;
+        return { ...DEFAULT_ORCA_COLLABORATION_SETTINGS, remoteWorkerModel: { agent: 'codex', model: 'gpt-5.3-codex', effort: 'high' } };
       case 'maker:plugins:get-state':
         return { effectiveEnabled: scenario !== 'offline', collabWorkspaceKind: args[2] };
       case ORCA_EXECUTION_DEVICES_CHANNEL:
