@@ -30,6 +30,7 @@ import type { AuthState, RunnerDevice } from '../types';
 import { ModelBrandIcon } from './ModelPicker';
 import { formatCountdown } from './usageCountdown';
 import {
+  formatMoney,
   formatUsageDateTime as formatDateTime,
   formatUsagePercent as formatPercent,
   formatUsageWindowName,
@@ -77,20 +78,6 @@ function formatAgo(sinceMs: number, nowMs: number, locale: SupportedLocale): str
 
 function formatUpdatedAgo(updatedAtMs: number | null, nowMs: number, locale: SupportedLocale): string | null {
   return updatedAtMs !== null && updatedAtMs > 0 ? formatAgo(updatedAtMs, nowMs, locale) : null;
-}
-
-function formatMoney(value: number, symbol: string, locale: SupportedLocale): string {
-  if (value > 0 && value < 0.01) {
-    return `<${symbol}${formatLocalizedNumber(0.01, locale, {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    })}`;
-  }
-  const digits = value >= 100 ? 0 : 2;
-  return `${symbol}${formatLocalizedNumber(value, locale, {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  })}`;
 }
 
 /** ISO day → local calendar label; parsed as a plain date so no timezone shifts it. */

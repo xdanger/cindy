@@ -28,7 +28,14 @@ export const DEMO_USAGE_PROVIDERS: Readonly<Record<string, readonly Record<strin
   'runner-studio': [
     oauthProvider('anthropic', 'Anthropic'),
     oauthProvider('openai', 'OpenAI'),
-    oauthProvider('xai', 'xAI', { auth: { method: 'oauth', native: 'xai' } }),
+    oauthProvider('xai', 'xAI', {
+      auth: { method: 'oauth', native: 'xai' },
+      agents: ['pi'],
+      routing: { pi: {} },
+      models: {
+        pi: [{ id: 'grok-5', name: 'Grok 5', group: 'xai', efforts: ['low', 'high'], defaultEffort: 'high', contextWindow: 256_000 }],
+      },
+    }),
     {
       id: 'kimi-code',
       name: 'Kimi Code',
@@ -144,6 +151,37 @@ function claudeExtra(now: number, id: string, identity: string, used: number, re
   };
 }
 
+function codexMember(
+  now: number,
+  id: string,
+  used: number,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    id,
+    paused: false,
+    running: 0,
+    status: 'ready',
+    identity: `${id}@acme.dev`,
+    accountKey: `codex-${id}`,
+    planType: 'pro',
+    usage: {
+      codex: {
+        planType: 'pro',
+        buckets: {
+          codex: {
+            limitId: 'codex',
+            limitName: 'Codex',
+            updatedAt: now - 20_000,
+            secondary: { usedPercent: used, windowMinutes: 10_080, resetsAt: (now + 2 * DAY + 3 * HOUR) / 1000 },
+          },
+        },
+        ...extra,
+      },
+    },
+  };
+}
+
 function demoInvoke(now: number): UsageInvoke {
   return async (deviceId, channel, args) => {
     const request = (args[0] ?? {}) as { providerId?: string };
@@ -247,7 +285,7 @@ function demoInvoke(now: number): UsageInvoke {
                       limitName: 'Codex',
                       updatedAt: now - 20_000,
                       primary: { usedPercent: 22, windowMinutes: 300, resetsAt: (now + 3 * HOUR + 6 * MIN) / 1000 },
-                      secondary: { usedPercent: 91, windowMinutes: 10_080, resetsAt: (now + 1 * DAY + 5 * HOUR) / 1000 },
+                      secondary: { usedPercent: 100, windowMinutes: 10_080, resetsAt: (now + 1 * DAY + 5 * HOUR) / 1000 },
                     },
                     'gpt-6.2-sol': {
                       limitId: 'gpt-6.2-sol',
@@ -257,7 +295,7 @@ function demoInvoke(now: number): UsageInvoke {
                       secondary: { usedPercent: 36, windowMinutes: 10_080, resetsAt: (now + 4 * DAY) / 1000 },
                     },
                   },
-                  credits: { hasCredits: true, unlimited: false, balance: '1250' },
+                  credits: { hasCredits: true, unlimited: false, balance: '33000' },
                 },
               },
             },
@@ -270,6 +308,10 @@ function demoInvoke(now: number): UsageInvoke {
           kind: 'openai',
           configured: true,
           accounts: [
+            codexMember(now, 'ops', 100, { credits: { hasCredits: true, unlimited: true, balance: null } }),
+            codexMember(now, 'ci', 100),
+            codexMember(now, 'build', 95, { credits: { hasCredits: true, unlimited: false, balance: '120' } }),
+            codexMember(now, 'qa', 38),
             { id: 'team', paused: false, running: 0, status: 'signed-out', identity: 'team@acme.dev', planType: 'team' },
           ],
         };
@@ -279,7 +321,7 @@ function demoInvoke(now: number): UsageInvoke {
     if (channel === 'maker:usage:xai-subscription') {
       return {
         planLabel: 'SuperGrok',
-        creditUsagePercent: 12,
+        creditUsagePercent: 100,
         resetsAt: (now + 5 * DAY + 3 * HOUR) / 1000,
         prepaidBalance: 18.4,
         updatedAt: now - 3 * MIN,

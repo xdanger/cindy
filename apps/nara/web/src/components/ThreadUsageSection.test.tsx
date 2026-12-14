@@ -401,6 +401,120 @@ describe('ThreadUsageSection', () => {
     expect(container.textContent).toContain('+1 more');
   });
 
+  it('shows a spent window that credits or a prepaid balance still cover as working, and says what pays', async () => {
+    const nowMs = Date.now();
+    const weekWindow = (usedPercent: number): UsageAccount['windows'][number] => ({
+      id: 'week',
+      kind: 'week',
+      label: null,
+      group: null,
+      usedPercent,
+      resetsAtMs: nowMs + 2 * 24 * 60 * 60 * 1000,
+      windowMinutes: 10_080,
+    });
+    const sessionWindow = (usedPercent: number): UsageAccount['windows'][number] => ({
+      ...weekWindow(usedPercent),
+      id: 'session',
+      kind: 'session',
+      windowMinutes: 300,
+    });
+    const account = (id: string, extra: Partial<UsageAccount>): UsageAccount => ({
+      id,
+      family: 'codex',
+      providerId: 'openai',
+      brand: 'Codex',
+      label: id,
+      identity: null,
+      plan: 'Pro',
+      status: 'ready',
+      pooled: false,
+      windows: [weekWindow(100)],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: nowMs,
+      devices: [{ id: 'dev-1', name: 'Studio' }],
+      accountKeys: [],
+      ...extra,
+    });
+    const usage = makeBaseUsage({
+      modelTarget: {
+        harness: 'codex',
+        providerId: 'openai',
+        modelId: 'gpt-6.2-astra',
+        displayName: 'GPT-6.2 Astra',
+        quotaDeviceId: 'dev-1',
+      },
+    });
+    const show = async (...accounts: UsageAccount[]) => {
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <ProviderUsageScopeContext.Provider value={makeQuotaScope(accounts)}>
+              <ThreadUsageSection usage={usage} collapsed={false} onToggle={vi.fn()} isMobile={false} onClose={vi.fn()} />
+            </ProviderUsageScopeContext.Provider>
+          </I18nProvider>,
+        );
+      });
+      await flushAsync();
+      const rows = [...container.querySelectorAll<HTMLElement>('.nara-rside-quota-row')];
+      const markOf = (el: Element | null | undefined) => {
+        const mark = el?.querySelector('.nara-quota-backup');
+        return mark ? [mark.getAttribute('aria-label'), mark.textContent] : null;
+      };
+      return {
+        head: markOf(rows[0]!.closest('.nara-rside-usage-block')!.querySelector('.nara-rside-usage-block-head')),
+        rows: rows.map((row) => ({
+          level: ['warn', 'error'].find((level) => row.classList.contains(level)) ?? 'normal',
+          value: row.querySelector('.nara-rside-quota-val')!.textContent,
+          urgent: row.querySelector('.is-urgent') !== null,
+          mark: markOf(row),
+        })),
+      };
+    };
+    const calm = (value: string) => ({ level: 'normal', value, urgent: false, mark: null });
+
+    expect(await show(account('a', { credits: 33_000, windows: [sessionWindow(22), weekWindow(100)] }))).toEqual({
+      head: ['Credits · 33,000', '33K'],
+      rows: [calm('78%'), calm('0%')],
+    });
+    expect(await show(account('a', { credits: 33_000, windows: [sessionWindow(100), weekWindow(100)] }))).toEqual({
+      head: ['Credits · 33,000', '33K'],
+      rows: [calm('0%'), calm('0%')],
+    });
+    expect(await show(account('a', { creditsUnlimited: true }))).toEqual({
+      head: ['Credits · Unlimited', '∞'],
+      rows: [calm('0%')],
+    });
+    expect(await show(account('a', { prepaidUsd: 18.4 }))).toEqual({
+      head: ['Prepaid balance · $18.40', '$18.40'],
+      rows: [calm('0%')],
+    });
+    expect(await show(account('a', { credits: 33_000, windows: [weekWindow(95)] }))).toEqual({
+      head: null,
+      rows: [calm('5%')],
+    });
+    expect((await show(account('a', { credits: 33_000, coolingScopes: { '': nowMs + 10 * 60 * 1000 } }))).head).toBeNull();
+    expect(await show(account('a', { windows: [sessionWindow(22), weekWindow(100)] }))).toEqual({
+      head: null,
+      rows: [calm('78%'), { level: 'error', value: '0%', urgent: true, mark: null }],
+    });
+    expect(
+      await show(
+        account('a', { pooled: true, credits: 33_000 }),
+        account('b', { pooled: true }),
+        account('c', { pooled: true, windows: [weekWindow(40)] }),
+      ),
+    ).toEqual({
+      head: null,
+      rows: [
+        { level: 'normal', value: '0%', urgent: false, mark: ['Credits · 33,000', ''] },
+        { level: 'error', value: '0%', urgent: true, mark: null },
+        calm('60%'),
+      ],
+    });
+  });
+
   it('shows collapsed summary without firing detail fetches and hides when completely empty', async () => {
     const usage = makeBaseUsage();
     act(() => {

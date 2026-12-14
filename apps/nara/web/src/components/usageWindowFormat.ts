@@ -49,6 +49,20 @@ export function formatUsagePercent(value: number, locale: SupportedLocale): stri
   });
 }
 
+export function formatMoney(value: number, symbol: string, locale: SupportedLocale): string {
+  if (value > 0 && value < 0.01) {
+    return `<${symbol}${formatLocalizedNumber(0.01, locale, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+  }
+  const digits = value >= 100 ? 0 : 2;
+  return `${symbol}${formatLocalizedNumber(value, locale, {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })}`;
+}
+
 export function formatUsageDateTime(ms: number, locale: SupportedLocale): string {
   try {
     return new Intl.DateTimeFormat(modernLocaleOf(locale), {
