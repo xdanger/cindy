@@ -950,7 +950,7 @@ function ReviewCard({
 }
 
 function VoiceCallCard({ card }: { card: TranscriptSystemCard }) {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const record = readVoiceCallFromCardData(card.data);
   if (!record) {
@@ -971,7 +971,7 @@ function VoiceCallCard({ card }: { card: TranscriptSystemCard }) {
   const visibleTurns = record.turns.filter((turn) => turn.text.trim().length > 0);
   const metaParts = [
     durationMs > 0 ? formatSystemDuration(durationMs) : null,
-    visibleTurns.length > 0 ? t('systemCard.voiceCall.turns', { count: visibleTurns.length }) : null,
+    visibleTurns.length > 0 ? tp(visibleTurns.length, 'systemCard.voiceCall.turnsOne', 'systemCard.voiceCall.turns') : null,
   ].filter(Boolean);
 
   return (
@@ -1246,7 +1246,7 @@ function CindyMakeCard({
   card: TranscriptSystemCard;
   executorId: string;
 }) {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const [expanded, setExpanded] = useState(card.cardType !== 'cindy-make-doctor');
   const data = card.data;
 
@@ -1299,7 +1299,7 @@ function CindyMakeCard({
       card.fallbackText ||
       (!failed && !busy && !needsCheck ? t('systemCard.make.completeDesc') : '');
     const meta = [
-      changedFiles !== undefined ? t('systemCard.make.changedFiles', { count: changedFiles }) : null,
+      changedFiles !== undefined ? tp(changedFiles, 'systemCard.make.changedFilesOne', 'systemCard.make.changedFiles') : null,
       branch || null,
       commit || null,
     ].filter(Boolean);

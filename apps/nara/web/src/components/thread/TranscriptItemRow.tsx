@@ -535,7 +535,7 @@ function AutoResumeRow({
   pending: boolean;
   info: AutoResumeCardInfo;
 }) {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
   const railRef = useRef<HTMLDivElement>(null);
@@ -638,9 +638,11 @@ function AutoResumeRow({
                 )}
                 {showSessionTotal && (
                   <span>
-                    {t('thread.autoResume.detailSessionTotal', {
-                      count: info.sessionTotal!,
-                    })}
+                    {tp(
+                      info.sessionTotal!,
+                      'thread.autoResume.detailSessionTotalOne',
+                      'thread.autoResume.detailSessionTotal',
+                    )}
                   </span>
                 )}
               </div>

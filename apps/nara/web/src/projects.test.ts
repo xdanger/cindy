@@ -200,6 +200,13 @@ describe('projects', () => {
     expect(filterProjects(projects, 'APP').map((project) => project.dir)).toEqual(['/work/app']);
     expect(filterProjects(projects, '/srv').map((project) => project.dir)).toEqual(['/srv/site']);
     expect(filterProjects(projects, 'build').map((project) => project.dir)).toEqual(['/srv/site']);
+
+    const stored = '/work/Résumé'.normalize('NFD');
+    const decomposed = [{ ...projects[0]!, name: 'app', dir: stored }];
+    expect(filterProjects(decomposed, 'résumé'.normalize('NFC')).map((project) => project.dir)).toEqual([stored]);
+    expect(
+      filterProjects([{ ...projects[0]!, dir: stored.normalize('NFC') }], 'résumé'.normalize('NFD')),
+    ).toHaveLength(1);
   });
 
   it('gives a project a link that names its device but not its directory', () => {

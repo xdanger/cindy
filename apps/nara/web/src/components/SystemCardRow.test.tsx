@@ -915,6 +915,98 @@ describe('Chat origin & summary cards', () => {
     expect(hunkHeader?.textContent).toBe('@@ -1,2 +1,3 @@ function run()');
   });
 
+  it('counts one changed file, turn, generated file and hidden file in the singular', () => {
+    const mediaContext = { executorId: 'dev-1', executorOnline: true, workingDir: '/workspace/cindy' };
+    const renderCounts = (count: number) =>
+      render(
+        <>
+          <SystemCardRow
+            itemKey="make"
+            executorId="dev-1"
+            executorOnline
+            card={{ cardType: 'cindy-make-complete', data: { changedFiles: count } }}
+          />
+          <SystemCardRow
+            itemKey="call"
+            executorId="dev-1"
+            executorOnline
+            card={{
+              cardType: 'voice-call',
+              data: {
+                record: {
+                  version: 1,
+                  callId: 'c1',
+                  startedAt: 1_000,
+                  endedAt: 61_000,
+                  turns: Array.from({ length: count }, (_, index) => ({
+                    id: `t${index}`,
+                    role: 'user',
+                    text: 'Ship tonight?',
+                    createdAt: 2_000,
+                    complete: true,
+                  })),
+                  handoffs: [],
+                },
+              },
+            }}
+          />
+          <GeneratedFilesCard
+            files={Array.from({ length: count }, (_, index) => ({
+              path: `report-${index}.md`,
+              name: `report-${index}.md`,
+              ext: 'md',
+            }))}
+            mediaContext={mediaContext}
+          />
+          <TurnChangesCard
+            summary={{
+              id: 'cs-counts',
+              sessionId: 'sess-1',
+              anchorClientId: 'u1',
+              provider: 'claude-code',
+              providerTurnId: null,
+              cwd: '/workspace/cindy',
+              state: 'complete',
+              workspaceState: 'applied',
+              isReversible: true,
+              incompleteReasons: [],
+              createdAt: 1,
+              completedAt: 2,
+              files: [{ id: 'f1', path: 'src/a.ts', oldPath: null, status: 'modified', additions: 1, deletions: 0 }],
+              fileCount: count + 1,
+              additions: 1,
+              deletions: 0,
+            }}
+            mediaContext={mediaContext}
+            onLoadDetail={vi.fn().mockResolvedValue(null)}
+          />
+        </>,
+      );
+    const readCounts = (container: HTMLElement) => {
+      act(() => container.querySelector<HTMLButtonElement>('.nara-turnchanges-toggle')!.click());
+      return {
+        make: container.querySelector('[data-system-card="cindy-make-complete"]')!.textContent,
+        call: container.querySelector('[data-system-card="voice-call"]')!.textContent,
+        generated: container.querySelector('.nara-genfiles')!.getAttribute('aria-label'),
+        hidden: container.querySelector('.nara-turnchanges-note')!.textContent,
+      };
+    };
+
+    const one = readCounts(renderCounts(1));
+    expect(one.make).toMatch(/1 file changed$/);
+    expect(one.call).toMatch(/1 turn$/);
+    expect(one.generated).toBe('1 generated file');
+    expect(one.hidden).toBe('+1 more file');
+
+    act(() => activeRoot?.unmount());
+    activeContainer?.remove();
+    const two = readCounts(renderCounts(2));
+    expect(two.make).toMatch(/2 files changed$/);
+    expect(two.call).toMatch(/2 turns$/);
+    expect(two.generated).toBe('2 generated files');
+    expect(two.hidden).toBe('+2 more files');
+  });
+
   it('localizes known context-usage category names and tooltips while preserving unknown categories', async () => {
     await loadLocaleCatalog('zh-CN');
     localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');

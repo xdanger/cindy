@@ -140,7 +140,7 @@ const ThreadFilesSection = memo(function ThreadFilesSection({
   onOpenFile: (target: FilePreviewTarget) => void;
   onClose: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   if (files.length === 0 && omittedFileCount <= 0) return null;
 
   return (
@@ -221,7 +221,7 @@ const ThreadFilesSection = memo(function ThreadFilesSection({
       )}
       {omittedFileCount > 0 && (
         <div className="nara-rside-files-note">
-          {t('turnChanges.moreFiles', { count: omittedFileCount })}
+          {tp(omittedFileCount, 'turnChanges.moreFilesOne', 'turnChanges.moreFiles')}
         </div>
       )}
     </SidebarSection>

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from '../ime';
+import { nameMatchKey } from '../nameMatch';
 import { MOBILE_BREAKPOINT_PX } from '../responsive';
 import type { RunnerDevice } from '../types';
 import { platformLabelKey } from './deviceVisuals';
@@ -239,7 +240,7 @@ export function filterWorkdirDirs(
   resolveDirName?: (dir: string) => string | null | undefined,
 ): string[] {
   const trimmedQuery = query.trim();
-  const q = trimmedQuery.toLowerCase();
+  const q = nameMatchKey(trimmedQuery);
   if (!q) return [...dirs];
   const getDisplayName = (dir: string) =>
     resolveDirName?.(dir)?.trim() || formatWorkdirDisplay(dir).basename;
@@ -247,10 +248,10 @@ export function filterWorkdirDirs(
     const { basename, shortPath } = formatWorkdirDisplay(dir);
     const displayName = getDisplayName(dir);
     return (
-      dir.toLowerCase().includes(q) ||
-      displayName.toLowerCase().includes(q) ||
-      basename.toLowerCase().includes(q) ||
-      shortPath.toLowerCase().includes(q)
+      nameMatchKey(dir).includes(q) ||
+      nameMatchKey(displayName).includes(q) ||
+      nameMatchKey(basename).includes(q) ||
+      nameMatchKey(shortPath).includes(q)
     );
   });
   // Keep an exact path match at the top, then (for non-explicit paths) a unique exact
@@ -262,7 +263,7 @@ export function filterWorkdirDirs(
   } else if (exactPathIndex < 0 && !isExplicitPathWorkdirQuery(trimmedQuery)) {
     const exactLabelIndices: number[] = [];
     for (let i = 0; i < matches.length; i += 1) {
-      if (getDisplayName(matches[i]!).toLowerCase() === q) {
+      if (nameMatchKey(getDisplayName(matches[i]!)) === q) {
         exactLabelIndices.push(i);
       }
     }
@@ -302,10 +303,10 @@ export function resolveWorkdirEnterSelection(opts: {
     return trimmedQuery;
   }
 
-  const q = trimmedQuery.toLowerCase();
+  const q = nameMatchKey(trimmedQuery);
   const exactLabelMatches = opts.filteredDirs.filter((dir) => {
     const label = opts.resolveDirName?.(dir)?.trim() || formatWorkdirDisplay(dir).basename;
-    return label.toLowerCase() === q;
+    return nameMatchKey(label) === q;
   });
   if (exactLabelMatches.length === 1) {
     return exactLabelMatches[0]!;
