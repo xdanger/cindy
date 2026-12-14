@@ -11,7 +11,7 @@ import {
 } from '@cindy/maker-shared/orca-team';
 import { collapseWorktreeDir, extractProjectBasename } from './net/projectNaming';
 import { makeThreadKey, parseOrcaRemoteLead, parseThreadKey } from './threadKey';
-import type { RunnerDevice, UnifiedThread } from './types';
+import type { OrcaWorkerIdentity, RunnerDevice, UnifiedThread } from './types';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
 
 export { parseOrcaRemoteLead };
@@ -242,6 +242,14 @@ export function getOrcaWorkerRouteIds(worker: OrcaTeamWorker): string[] {
   );
 }
 
+export function readOrcaWorkerIdentity(worker: NaraOrcaTeamWorker): OrcaWorkerIdentity {
+  return {
+    role: worker.role,
+    label: worker.label,
+    ...(worker.buddyName ? { buddyName: worker.buddyName } : {}),
+  };
+}
+
 /**
  * The Worker a `?worker=` route names, or null when the route names none or one that is not on
  * the roster. Nothing is picked on the user's behalf: without a Worker the Lead is what shows.
@@ -402,11 +410,7 @@ export function buildRosterWorkerThreads(
           : worker.status === 'done'
             ? 'done'
             : null,
-    orcaWorkerIdentity: {
-      role: worker.role,
-      label: worker.label,
-      ...(worker.buddyName ? { buddyName: worker.buddyName } : {}),
-    },
+    orcaWorkerIdentity: readOrcaWorkerIdentity(worker),
   }));
 }
 

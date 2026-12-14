@@ -608,7 +608,7 @@ describe('InlineNaraLink / InternalLinkChip', () => {
 
     const chips = Array.from(host.querySelectorAll<HTMLAnchorElement>('a.nara-internal-link'));
     expect(chips).toHaveLength(5);
-    expect(chips[3]!.querySelector('.nara-internal-link-meta')?.textContent).toBe('Review #frontend');
+    expect(chips[3]!.querySelector('.nara-internal-link-meta')?.textContent).toBe('Mimi');
     expect(chips[0]!.classList.contains('is-custom-label')).toBe(false);
     expect(chips[0]!.querySelector('.nara-internal-link-meta')?.textContent).toBe('美术');
     expect(chips[0]!.querySelector('.nara-internal-link-icon')?.getAttribute('data-status')).toBe('running');
@@ -625,5 +625,56 @@ describe('InlineNaraLink / InternalLinkChip', () => {
     expect(readSelectionContent(range, host).markdown).toBe(
       `See [Check \\[a\\] \\\\ b\\] syntax](${bracketThreadUrl})`,
     );
+  });
+
+  it('names linked Workers like their rows, telling teammates apart', () => {
+    const origin = window.location.origin;
+    const lead = makeThread({ id: 'dev-1::lead', executorId: 'dev-1', sessionId: 'lead', title: 'Ship it' });
+    const worker = (id: string, title: string) =>
+      makeThread({ id: `dev-1::${id}`, executorId: 'dev-1', sessionId: id, title, orcaRole: 'worker' });
+    const otherLead = makeThread({
+      id: 'dev-1::lead-2',
+      executorId: 'dev-1',
+      sessionId: 'lead-2',
+      title: 'Closed lead',
+      orcaWorkers: [worker('s-a', 'Worker · 审校 · worker'), worker('s-b', 'Worker · 审校 · worker-2')],
+    });
+    const threads = [...otherLead.orcaWorkers!, lead, otherLead];
+    const catalog = createInternalLinkCatalog({
+      statusMode: 'active',
+      lookupLiveThread: (id) => threads.find((thread) => thread.id === id),
+      threadById: new Map(threads.map((thread) => [thread.id, thread])),
+      getCachedThreads: () => [],
+      threads,
+      activeOrcaRoster: {
+        leadThreadId: lead.id,
+        workers: [
+          { workerId: 'w-1', sessionId: 's-1', role: 'reviewer', label: 'reviewer' },
+          { workerId: 'w-2', sessionId: 's-2', role: 'Review', label: 'review' },
+        ] as NaraOrcaTeamWorker[],
+      },
+      buddies: [],
+      schedules: [],
+      projects: [],
+      projectCatalogs: new Map(),
+      runners: [],
+      threadTabsByThread: {},
+    });
+
+    renderNode(
+      <MarkdownProse
+        text={[
+          `${origin}/threads/dev-1/lead?worker=w-1`,
+          `${origin}/threads/dev-1/lead?worker=w-2`,
+          `${origin}/threads/dev-1/lead-2?worker=s-a`,
+          `${origin}/threads/dev-1/lead-2?worker=s-b`,
+        ].join(' ')}
+      />,
+      { catalog },
+    );
+
+    expect(
+      Array.from(host.querySelectorAll('.nara-internal-link-meta'), (meta) => meta.textContent),
+    ).toEqual(['Review #reviewer', 'Review #review', '审校', '审校 2']);
   });
 });

@@ -17,7 +17,6 @@ import {
   Puzzle,
   Settings,
 } from 'lucide-react';
-import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import {
   formatAutomationDisplayName,
   formatThreadDisplayTitle,
@@ -32,8 +31,10 @@ import {
 import { BUILTIN_CINDY_BUDDY_ID } from '../net/buddies';
 import {
   getOrcaWorkerRouteIds,
+  readOrcaWorkerIdentity,
   resolveOrcaLeadThreadKeyForWorker,
   resolveWorkerThreadKey,
+  type NaraOrcaTeamWorker,
 } from '../orca';
 import { formatOrcaWorkerName, type OrcaWorkerNameSource } from '../orcaWorkerName';
 import { buildProjects, type ProjectSummary } from '../projects';
@@ -79,7 +80,11 @@ export interface ResolvedInternalProject {
   dir: string;
 }
 
+type InternalWorkerTeam = readonly (OrcaWorkerNameSource & { id: string })[];
+
 export interface ResolvedInternalWorker extends OrcaWorkerNameSource {
+  id: string;
+  team: InternalWorkerTeam | null;
   thread?: UnifiedThread;
   live: boolean;
 }
@@ -100,7 +105,7 @@ export interface InternalLinkCatalogSource {
   threadById: ReadonlyMap<string, UnifiedThread>;
   getCachedThreads: (status: 'active' | 'archived') => readonly UnifiedThread[];
   threads: readonly UnifiedThread[];
-  activeOrcaRoster?: { leadThreadId: string; workers: readonly OrcaTeamWorker[] } | null;
+  activeOrcaRoster?: { leadThreadId: string; workers: readonly NaraOrcaTeamWorker[] } | null;
   buddies: readonly BuddyProfile[];
   schedules: readonly UnifiedSchedule[];
   projects: readonly ProjectSummary[];
@@ -171,44 +176,36 @@ export function createInternalLinkCatalog(source: InternalLinkCatalogSource): In
       if (roster && roster.workers.length > 0) {
         const leadExecutorId = parseThreadKey(roster.leadThreadId)?.executorId;
         if (leadExecutorId) {
-          for (const rosterWorker of roster.workers) {
-            const targetKey = resolveWorkerThreadKey(leadExecutorId, rosterWorker);
-            const targetEntry = lookupThreadEntry(targetKey);
-            const orcaWorkerIdentity = { role: rosterWorker.role, label: rosterWorker.label };
-            const resolved: ResolvedInternalWorker = targetEntry
-              ? {
-                  title: targetEntry.thread.title.trim(),
-                  orcaWorkerIdentity,
-                  thread: targetEntry.thread,
-                  live: targetEntry.live,
-                }
-              : {
-                  title: rosterWorker.title?.trim() ?? '',
-                  orcaWorkerIdentity,
-                  live: false,
-                };
+          const team = roster.workers.map((rosterWorker) => {
+            const id = resolveWorkerThreadKey(leadExecutorId, rosterWorker);
+            const targetEntry = lookupThreadEntry(id);
+            return {
+              id,
+              title: (targetEntry?.thread.title ?? rosterWorker.title ?? '').trim(),
+              orcaWorkerIdentity: readOrcaWorkerIdentity(rosterWorker),
+              thread: targetEntry?.thread,
+              live: targetEntry?.live ?? false,
+            };
+          });
+          roster.workers.forEach((rosterWorker, index) => {
             for (const alias of getOrcaWorkerRouteIds(rosterWorker)) {
-              recordAlias(roster.leadThreadId, alias, resolved);
+              recordAlias(roster.leadThreadId, alias, { ...team[index]!, team });
             }
-          }
+          });
         }
       }
-      const recordThread = (leadThreadId: string, worker: UnifiedThread) => {
+      const recordThread = (leadThreadId: string, worker: UnifiedThread, team: InternalWorkerTeam | null) => {
         const liveWorker = source.lookupLiveThread(worker.id);
-        const resolved: ResolvedInternalWorker = liveWorker
-          ? {
-              title: liveWorker.title.trim(),
-              orcaWorkerIdentity: worker.orcaWorkerIdentity,
-              thread: liveWorker,
-              live: true,
-            }
-          : {
-              title: worker.title.trim(),
-              orcaWorkerIdentity: worker.orcaWorkerIdentity,
-              thread: worker,
-              live: false,
-            };
-        recordAlias(leadThreadId, worker.sessionId, resolved);
+        const thread = liveWorker ?? worker;
+        recordAlias(leadThreadId, worker.sessionId, {
+          id: worker.id,
+          title: thread.title.trim(),
+          orcaWorkerIdentity:
+            worker.orcaWorkerIdentity ?? team?.find((member) => member.id === worker.id)?.orcaWorkerIdentity,
+          team,
+          thread,
+          live: Boolean(liveWorker),
+        });
       };
       const pools: Iterable<UnifiedThread>[] = [
         source.threads,
@@ -219,12 +216,12 @@ export function createInternalLinkCatalog(source: InternalLinkCatalogSource): In
         for (const thread of pool) {
           if (thread.orcaWorkers) {
             for (const worker of thread.orcaWorkers) {
-              recordThread(thread.id, worker);
+              recordThread(thread.id, worker, thread.orcaWorkers);
             }
           }
           const leadKey = resolveOrcaLeadThreadKeyForWorker(thread);
           if (leadKey) {
-            recordThread(leadKey, thread);
+            recordThread(leadKey, thread, lookupThreadEntry(leadKey)?.thread.orcaWorkers ?? null);
           }
         }
       }
@@ -457,7 +454,9 @@ function resolveThreadTarget(
     catalogWorker ??
     (inlineWorker
       ? {
+          id: inlineWorker.id,
           title: inlineWorker.title.trim(),
+          team: entry?.thread.orcaWorkers ?? null,
           orcaWorkerIdentity: inlineWorker.orcaWorkerIdentity,
           thread: inlineWorker,
           live: Boolean(entry?.live),
@@ -471,7 +470,7 @@ function resolveThreadTarget(
   const status = statusThread && statusLive && !archived ? linkedTaskStatus(statusThread) : null;
   const workerLabel =
     workerEntry && (workerEntry.title || workerEntry.orcaWorkerIdentity)
-      ? formatOrcaWorkerName(workerEntry, null, t)
+      ? formatOrcaWorkerName(workerEntry, workerEntry.team, t)
       : undefined;
   return { entry, workerLabel, status };
 }
