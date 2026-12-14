@@ -5,6 +5,7 @@ import {
   type MessageDispatchRoute,
   type MessageRoute,
 } from '@cindy/maker-shared/message-source';
+import type { RunnerMetaResponse } from './types';
 
 export type HandoffCoverage = 'complete' | 'condensed';
 
@@ -22,6 +23,8 @@ export interface AgentSwitchDivider {
   toModel: string | null;
   fromProviderId: string | null;
   toProviderId: string | null;
+  fromProviderDeviceId: string | null;
+  toProviderDeviceId: string | null;
   relocation: { deviceId: string | null; deviceName: string | null } | null;
   quotaRebalance: boolean;
   handoff: string;
@@ -36,6 +39,8 @@ export interface ContextRebuildDivider {
   handoff: string;
   handoffCoverage: HandoffCoverage | null;
 }
+
+export type RouteProviderNameLookup = (deviceId: string, providerId: string) => string | null;
 
 export type RouteDivider = AgentSwitchDivider | ContextRebuildDivider;
 
@@ -88,6 +93,8 @@ function parseAgentSwitch(
     toModel: readText(data.toModel),
     fromProviderId: readText(data.fromProviderId),
     toProviderId: readText(data.toProviderId),
+    fromProviderDeviceId: readText(data.fromProviderDeviceId),
+    toProviderDeviceId: readText(data.toProviderDeviceId),
     relocation,
     quotaRebalance: data.switchReason === 'quota-rebalance',
     handoff: readHandoff(data.handoff),
@@ -154,6 +161,19 @@ export function isEnglishSourceHandoff(handoff: string): boolean {
 
 export function displayRouteModel(engine: RouteEngine, model: string | null, defaultModelName: string): string | null {
   return engine.agentKind === 'acp' && model === PLUGIN_ENGINE_DEFAULT_MODEL ? defaultModelName : model;
+}
+
+export function createRouteProviderNameLookup(
+  executorId: string,
+  providers: RunnerMetaResponse['providers'] | undefined,
+  remoteCatalogs: RunnerMetaResponse['remoteCatalogs'],
+): RouteProviderNameLookup {
+  return (deviceId, providerId) => {
+    const source =
+      deviceId === executorId ? providers : remoteCatalogs?.find((catalog) => catalog.deviceId === deviceId)?.providers;
+    const provider = source?.map(asRecord).find((entry) => entry?.id === providerId && entry.removed !== true);
+    return readText(provider?.name);
+  };
 }
 
 export function readFallbackDispatchRoute(agentMeta: unknown): FallbackDispatchRoute | null {

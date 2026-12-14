@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import { ArrowLeftRight, ChevronRight, RefreshCw, TriangleAlert } from 'lucide-react';
 import { messageDispatchRouteLabel } from '@cindy/maker-shared/message-source';
+import { formatTurnModelChange } from '@cindy/maker-shared/model-route';
 import { useI18n, type MessageKey } from '../i18n';
 import {
   displayRouteModel,
@@ -9,11 +10,13 @@ import {
   type FallbackDispatchRoute,
   type RouteDivider,
   type RouteEngine,
+  type RouteProviderNameLookup,
 } from '../routeDivider';
 
 type TranslateFn = (key: MessageKey, params?: Record<string, string | number>) => string;
 
 export const RouteDeviceNameContext = createContext<(deviceId: string) => string | null>(() => null);
+export const RouteProviderNameContext = createContext<RouteProviderNameLookup>(() => null);
 
 function engineLabel(engine: RouteEngine, t: TranslateFn): string {
   if (engine.agentKind === 'acp') return engine.engineName ?? t('thread.pluginEngine');
@@ -31,7 +34,26 @@ function relocationLabel(divider: AgentSwitchDivider, t: TranslateFn): string | 
   return divider.quotaRebalance ? `${place} · ${t('thread.agentSwitch.quotaRebalance')}` : place;
 }
 
-function describeDivider(divider: RouteDivider, t: TranslateFn) {
+function modelChangeLabel(
+  divider: AgentSwitchDivider,
+  fromModel: string | null,
+  toModel: string | null,
+  providerName: RouteProviderNameLookup,
+): string {
+  if (divider.fromProviderId === divider.toProviderId) return formatTurnModelChange({ fromModel, toModel });
+  const provider = (id: string | null, deviceId: string | null) => (id && deviceId && providerName(deviceId, id)) || id;
+  const fromProvider = provider(divider.fromProviderId, divider.fromProviderDeviceId);
+  const toProvider = provider(divider.toProviderId, divider.toProviderDeviceId);
+  const distinct = fromProvider !== toProvider;
+  return formatTurnModelChange({
+    fromModel,
+    toModel,
+    fromProviderId: distinct ? fromProvider : divider.fromProviderId,
+    toProviderId: distinct ? toProvider : divider.toProviderId,
+  });
+}
+
+function describeDivider(divider: RouteDivider, t: TranslateFn, providerName: RouteProviderNameLookup) {
   if (divider.type === 'context-rebuild') {
     const coverage =
       divider.handoffCoverage === 'complete'
@@ -77,7 +99,7 @@ function describeDivider(divider: RouteDivider, t: TranslateFn) {
     to = [to, divider.toProviderId].filter(Boolean).join(' · ');
   }
   const label = divider.modelOnly
-    ? `${displayRouteModel(divider.from, divider.fromModel, defaultModel) ?? ''} → ${toModel ?? ''}`
+    ? modelChangeLabel(divider, displayRouteModel(divider.from, divider.fromModel, defaultModel), toModel, providerName)
     : relocationLabel(divider, t) ?? (from === to ? to : t('thread.agentSwitch.label', { from, to }));
   const badge =
     divider.badge === 'fallback'
@@ -112,9 +134,10 @@ export function RouteDividerRow({
   divider: RouteDivider;
 }) {
   const { t } = useI18n();
+  const providerName = useContext(RouteProviderNameContext);
   const [expanded, setExpanded] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const { label, model, note, toggleHint, handoffTitle } = describeDivider(divider, t);
+  const { label, model, note, toggleHint, handoffTitle } = describeDivider(divider, t, providerName);
   const fullLabel = [label, model, note].filter(Boolean).join(' · ');
   const handoff = divider.handoff;
   const workLogCount =

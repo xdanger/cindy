@@ -19,8 +19,8 @@ vi.hoisted(() => {
 });
 
 import { I18nProvider, loadLocaleCatalog } from '../i18n';
-import { FallbackRouteNotice, RouteDeviceNameContext, RouteDividerRow } from './RouteDivider';
-import { parseRouteDivider, type RouteDivider } from '../routeDivider';
+import { FallbackRouteNotice, RouteDeviceNameContext, RouteDividerRow, RouteProviderNameContext } from './RouteDivider';
+import { createRouteProviderNameLookup, parseRouteDivider, type RouteDivider } from '../routeDivider';
 
 let activeRoot: Root | null = null;
 let activeContainer: HTMLDivElement | null = null;
@@ -51,6 +51,8 @@ const engineSwitch: RouteDivider = {
   toModel: 'gpt-5.5',
   fromProviderId: null,
   toProviderId: 'openai',
+  fromProviderDeviceId: null,
+  toProviderDeviceId: null,
   relocation: null,
   quotaRebalance: false,
   handoff: '',
@@ -69,10 +71,53 @@ describe('RouteDividerRow', () => {
 
   it('shows a model-only change as from → to without repeating the model', () => {
     const container = render(
-      <RouteDividerRow itemKey="mc" divider={{ ...engineSwitch, modelOnly: true, fromModel: 'opus', toModel: 'sonnet', badge: null }} />,
+      <RouteDividerRow itemKey="mc" divider={{ ...engineSwitch, modelOnly: true, fromModel: 'opus', toModel: 'sonnet', toProviderId: null, badge: null }} />,
     );
     expect(container.querySelector('.nara-route-divider')?.getAttribute('aria-label')).toBe('opus → sonnet');
     expect(container.querySelector('.nara-route-divider-model')).toBeNull();
+  });
+
+  it.each([
+    ['provider only', {}, 'OpenAI · gpt-5.5 → Work key · gpt-5.5'],
+    ['both', { toModel: 'gpt-6' }, 'OpenAI · gpt-5.5 → Work key · gpt-6'],
+    ['model only', { toModel: 'gpt-6', toProviderId: 'openai' }, 'gpt-5.5 → gpt-6'],
+    ['from the default provider', { fromProviderId: null }, 'gpt-5.5 → Work key · gpt-5.5'],
+    ['each side on its own computer', { toProviderId: 'studio-key', toProviderDeviceId: 'dev-2' }, 'OpenAI · gpt-5.5 → Studio key · gpt-5.5'],
+    ['same id on another computer', { fromProviderDeviceId: 'dev-2' }, 'openai · gpt-5.5 → Work key · gpt-5.5'],
+    ['unknown computer', { toProviderDeviceId: 'dev-3' }, 'OpenAI · gpt-5.5 → work-key · gpt-5.5'],
+    ['no recorded computer', { fromProviderDeviceId: null, toProviderDeviceId: null }, 'openai · gpt-5.5 → work-key · gpt-5.5'],
+    ['two providers sharing a name', { toProviderId: 'openai-2' }, 'openai · gpt-5.5 → openai-2 · gpt-5.5'],
+  ])('labels a model change by what differs: %s', (_case, change, label) => {
+    const providerName = createRouteProviderNameLookup(
+      'dev-1',
+      [
+        { id: 'openai', name: 'OpenAI' },
+        { id: 'openai-2', name: 'OpenAI' },
+        { id: 'work-key', name: 'Work key' },
+      ],
+      [{ deviceId: 'dev-2', deviceName: 'Studio', providers: [{ id: 'studio-key', name: 'Studio key' }], pluginEngines: [] }],
+    );
+    const container = render(
+      <RouteProviderNameContext.Provider value={providerName}>
+        <RouteDividerRow
+          itemKey="mc"
+          divider={{
+            ...engineSwitch,
+            modelOnly: true,
+            fromModel: 'gpt-5.5',
+            toModel: 'gpt-5.5',
+            fromProviderId: 'openai',
+            toProviderId: 'work-key',
+            fromProviderDeviceId: 'dev-1',
+            toProviderDeviceId: 'dev-1',
+            badge: null,
+            ...change,
+          }}
+        />
+      </RouteProviderNameContext.Provider>,
+    );
+    expect(container.querySelector('.nara-route-divider')?.getAttribute('aria-label')).toBe(label);
+    expect(container.querySelector('.nara-route-divider-label')?.textContent).toBe(label);
   });
 
   it('names the connections when the engine stays the same', () => {
@@ -106,7 +151,17 @@ describe('RouteDividerRow', () => {
     const container = render(
       <RouteDividerRow
         itemKey="mc"
-        divider={{ ...engineSwitch, modelOnly: true, from: acp, to: acp, fromModel: 'default', toModel: 'gemini-pro', badge: null }}
+        divider={{
+          ...engineSwitch,
+          modelOnly: true,
+          from: acp,
+          to: acp,
+          fromModel: 'default',
+          toModel: 'gemini-pro',
+          fromProviderId: 'acp-plugin:gemini:engine',
+          toProviderId: 'acp-plugin:gemini:engine',
+          badge: null,
+        }}
       />,
     );
     expect(container.querySelector('.nara-route-divider')?.getAttribute('aria-label')).toBe('Default model → gemini-pro');
