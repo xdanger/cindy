@@ -1,4 +1,4 @@
-import { Fragment, type ComponentProps, type ReactNode } from 'react';
+import { Fragment, useMemo, type ComponentProps, type ReactNode } from 'react';
 import { AlertCircle, ArrowDown, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
@@ -16,6 +16,7 @@ import type { MessageSenderHome } from '../../orca';
 import type { PendingSend } from '../../pendingSends';
 import { isRelayFoldOpen, relayElementKey, type RelayFoldRow } from '../../relayFold';
 import { RichAnswerHostProvider } from '../../richAnswerHost';
+import { createRouteProviderNameLookup } from '../../routeDivider';
 import type { StartedTask } from '../../startedTaskReceipt';
 import { buildMessageShareUrl } from '../../threadContextMenuModel';
 import type { GeneratedFileEntry, TranscriptItem, TranscriptToolMedia } from '../../transcriptModel';
@@ -28,7 +29,7 @@ import { ToolMediaStrip } from '../DesktopMediaViews';
 import { GeneratedFilesCard } from '../GeneratedFilesCard';
 import { MarkdownResizedContext } from '../MarkdownProse';
 import { RelayFold } from '../RelayFold';
-import { RouteDeviceNameContext } from '../RouteDivider';
+import { RouteDeviceNameContext, RouteProviderNameContext } from '../RouteDivider';
 import { Spinner } from '../Spinner';
 import { StartedTaskLinks } from '../StartedTaskLinks';
 import { TurnChangesCard } from '../TurnChangesCard';
@@ -236,7 +237,14 @@ export function ThreadTranscriptPane({
   helpers,
   scroll,
 }: ThreadTranscriptPaneProps) {
-  const { switchingModel, switchingPermission } = modelQueue;
+  const { switchingModel, switchingPermission, threadRunnerMeta } = modelQueue;
+  const { executorId } = activeThread;
+  const providers = threadRunnerMeta?.providers;
+  const remoteCatalogs = threadRunnerMeta?.remoteCatalogs;
+  const routeProviderName = useMemo(
+    () => createRouteProviderNameLookup(executorId, providers, remoteCatalogs),
+    [executorId, providers, remoteCatalogs],
+  );
   const { unsentActions, handleMutateUnsent: onMutateUnsent } = queueEditor;
   const {
     transcriptActionMeta,
@@ -516,6 +524,7 @@ export function ThreadTranscriptPane({
           <RichAnswerHostProvider value={answerHost}>
             <MarkdownResizedContext.Provider value={onReplyResized}>
               <RouteDeviceNameContext.Provider value={routeDeviceName}>
+              <RouteProviderNameContext.Provider value={routeProviderName}>
               <div className="nara-thread-column">
                 {hasMoreOlder &&
                   !loadingOlder &&
@@ -599,6 +608,7 @@ export function ThreadTranscriptPane({
                   )
                 )}
               </div>
+              </RouteProviderNameContext.Provider>
               </RouteDeviceNameContext.Provider>
             </MarkdownResizedContext.Provider>
           </RichAnswerHostProvider>

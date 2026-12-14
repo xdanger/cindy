@@ -369,4 +369,73 @@ describe('ThreadView model display with browser-local model name cache', () => {
       vi.useRealTimers();
     }
   });
+
+  it('names the connections of a provider-only change from the catalog of each computer', () => {
+    const meta: RunnerMetaResponse = {
+      ...makeRunnerMeta(),
+      remoteCatalogs: [
+        {
+          deviceId: 'dev-2',
+          deviceName: 'Studio',
+          providers: [{ id: 'work-key', name: 'Work key' }],
+          pluginEngines: [],
+        },
+      ],
+    };
+    vi.spyOn(api, 'getDeviceConfigSnapshot').mockReturnValue({
+      primaryLoaded: true,
+      coreReady: true,
+      hasStalePrimary: false,
+      remoteCatalogsFresh: true,
+      hasStaleWorkdirs: false,
+      meta,
+    } as ReturnType<typeof api.getDeviceConfigSnapshot>);
+    act(() => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <ThreadView
+            accountScope="cn:u-route"
+            featureTabs={[]}
+            activeTabId="chat"
+            activeThread={{ ...makePendingThread(), running: false }}
+            messages={[
+              {
+                id: 'mc',
+                role: 'assistant',
+                content: '',
+                agentMeta: {
+                  modelChange: {
+                    fromModel: 'claude-opus-5-5',
+                    toModel: 'claude-opus-5-5',
+                    modelOnly: true,
+                    fromProviderId: 'anthropic',
+                    toProviderId: 'work-key',
+                    fromProviderDeviceId: 'dev-1',
+                    toProviderDeviceId: 'dev-2',
+                  },
+                },
+              },
+            ]}
+            streaming={EMPTY_STREAMING}
+            pendingInteractions={[]}
+            inputProjection={null}
+            inTurn={false}
+            loadingMessages={false}
+            shortcuts={{ sendMessage: '⌘↩', closeTab: '⌘W' }}
+            onSelectTab={() => undefined}
+            onCloseTab={() => undefined}
+            onSend={async () => undefined}
+            onAbort={async () => undefined}
+            onArchiveToggle={async () => undefined}
+            onResolveInteraction={async () => undefined}
+            modelSwitchIntent={null}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.querySelector('.nara-route-divider')?.getAttribute('aria-label')).toBe(
+      'Anthropic · claude-opus-5-5 → Work key · claude-opus-5-5',
+    );
+  });
 });

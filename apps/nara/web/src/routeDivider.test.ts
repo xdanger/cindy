@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseRouteDivider, readFallbackDispatchRoute } from './routeDivider';
+import { createRouteProviderNameLookup, parseRouteDivider, readFallbackDispatchRoute } from './routeDivider';
 import { buildTranscriptItems } from './transcriptModel';
 
 const agentSwitchContent = {
@@ -33,6 +33,8 @@ describe('route dividers in the transcript', () => {
       toModel: 'gpt-5.5',
       fromProviderId: null,
       toProviderId: 'openai',
+      fromProviderDeviceId: null,
+      toProviderDeviceId: null,
       relocation: null,
       quotaRebalance: false,
       handoff: 'Summary of the work so far',
@@ -173,6 +175,27 @@ describe('route dividers in the transcript', () => {
     expect(items[1]?.kind === 'route_divider' && items[1].collapsedClientIds).toBeUndefined();
   });
 
+  it('keeps the computer each provider of a model change ran on', () => {
+    expect(
+      parseRouteDivider('assistant', '', {
+        modelChange: {
+          fromModel: 'gpt-5.5',
+          toModel: 'gpt-5.5',
+          modelOnly: true,
+          fromProviderId: 'openai',
+          toProviderId: 'work-key',
+          fromProviderDeviceId: 'dev-1',
+          toProviderDeviceId: 'dev-2',
+        },
+      }),
+    ).toMatchObject({
+      fromProviderId: 'openai',
+      toProviderId: 'work-key',
+      fromProviderDeviceId: 'dev-1',
+      toProviderDeviceId: 'dev-2',
+    });
+  });
+
   it('takes the engine of a model-only change from its row', () => {
     const divider = parseRouteDivider(
       'assistant',
@@ -221,5 +244,31 @@ describe('fallback dispatch route on a sent message', () => {
   it('ignores malformed snapshots', () => {
     expect(readFallbackDispatchRoute({ dispatchRoute: { ...actual, providerId: 1, selected: { ...actual, model: 'k' } } })).toBeNull();
     expect(readFallbackDispatchRoute(null)).toBeNull();
+  });
+});
+
+describe('route provider names', () => {
+  const lookup = createRouteProviderNameLookup(
+    'dev-1',
+    [
+      { id: 'openai', name: 'OpenAI' },
+      { id: 'gone', name: 'Old key', removed: true },
+      { id: 'blank', name: ' ' },
+    ],
+    [{ deviceId: 'dev-2', deviceName: 'Studio', providers: [{ id: 'work-key', name: 'Work key' }], pluginEngines: [] }],
+  );
+
+  it('names a provider only from the computer it belongs to', () => {
+    expect(lookup('dev-1', 'openai')).toBe('OpenAI');
+    expect(lookup('dev-2', 'work-key')).toBe('Work key');
+    expect(lookup('dev-2', 'openai')).toBeNull();
+    expect(lookup('dev-1', 'work-key')).toBeNull();
+  });
+
+  it('has no name for an unknown computer, a removed provider, a blank name or a catalog that is not loaded', () => {
+    expect(lookup('dev-3', 'openai')).toBeNull();
+    expect(lookup('dev-1', 'gone')).toBeNull();
+    expect(lookup('dev-1', 'blank')).toBeNull();
+    expect(createRouteProviderNameLookup('dev-1', undefined, undefined)('dev-1', 'openai')).toBeNull();
   });
 });

@@ -817,6 +817,7 @@ export function useThreadModelSwitchQueue({
     showPermissionMenu,
     modelCatalog,
     loadingModelCatalog,
+    threadRunnerMeta,
     agentCapabilities: threadRunnerMeta?.agentCapabilities,
     committedModelRoute,
     effectiveModelRoute,
