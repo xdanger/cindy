@@ -1,3 +1,4 @@
+import { isThreadOnDevice } from './threadKey';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import type { ClassifiedActivityPhase } from './pwa';
@@ -334,8 +335,9 @@ export class LiveInteractionIds {
     this.byThread.set(threadId, ids);
   }
 
-  dismiss(requestId: string): void {
+  dismiss(deviceId: string, requestId: string): void {
     for (const [threadId, ids] of this.byThread) {
+      if (!isThreadOnDevice(threadId, deviceId)) continue;
       if (ids.delete(requestId) && ids.size === 0) this.byThread.delete(threadId);
     }
   }

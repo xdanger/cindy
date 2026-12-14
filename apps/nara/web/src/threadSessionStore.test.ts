@@ -415,6 +415,14 @@ describe('ThreadSessionStore', () => {
 
     expect(
       store.applyRemotePush(
+        { deviceId: 'dev-2', channel: 'maker:interaction-dismissed', payload: { requestId: 'r-1' } },
+        makeCallbacks({ matchMissingThreadKeyOnDismiss: true }),
+      ),
+    ).toBe(false);
+    expect(store.getSnapshot().pendingInteractions).toHaveLength(1);
+
+    expect(
+      store.applyRemotePush(
         {
           deviceId: 'dev-1',
           channel: 'maker:interaction-dismissed',

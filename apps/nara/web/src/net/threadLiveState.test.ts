@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { unwrapInteractionRequest } from '../interactionQuestionModel';
 import { decodeRemotePush } from './remoteEvents';
 import { ThreadLiveStateStore } from './threadLiveState';
 
@@ -2120,5 +2121,138 @@ describe('ThreadLiveStateStore background tool wait status', () => {
       },
     });
     expect(newTool?.backgroundToolWait).toBeNull();
+  });
+});
+
+describe('ThreadLiveStateStore questions that change while a read is in flight', () => {
+  const threadId = 'device-1::session-1';
+  const ask = (store: ThreadLiveStateStore, requestId: string) =>
+    store.applyRemotePush('device-1', 'maker:interaction-request', {
+      sessionId: 'session-1',
+      request: { kind: 'ask_user_question', requestId, questions: [] },
+    });
+  const dismiss = (store: ThreadLiveStateStore, payload: Record<string, unknown>) =>
+    store.applyRemotePush('device-1', 'maker:interaction-dismissed', payload);
+  const finishRead = (
+    store: ThreadLiveStateStore,
+    listed: string[],
+    started: { startedAtSeq: number; startedAtInteractionSeq: number },
+    extra: Record<string, unknown> = {},
+  ) =>
+    store
+      .applyMessagesResponse(
+        threadId,
+        { messages: [], inTurn: true, pendingInteractions: listed.map((requestId) => ({ requestId })), ...extra } as never,
+        started,
+      )
+      .pendingInteractions.map((item) => item.request?.requestId ?? item.requestId);
+  const startRead = (store: ThreadLiveStateStore) => ({
+    startedAtSeq: store.getEventSeq(threadId),
+    startedAtInteractionSeq: store.getInteractionSeq(),
+  });
+
+  it('keeps a question asked during the read in front and adds the ones only the host listed', () => {
+    const store = new ThreadLiveStateStore();
+    const started = startRead(store);
+    ask(store, 'new');
+    expect(finishRead(store, ['earlier', 'new'], started)).toEqual(['new', 'earlier']);
+  });
+
+  it.each([
+    ['with its thread', { sessionId: 'session-1', requestId: 'answered' }],
+    ['without its thread', { requestId: 'answered' }],
+  ])('does not bring back a question dismissed %s during the read', (_case, payload) => {
+    for (const known of [true, false]) {
+      const store = new ThreadLiveStateStore();
+      if (known) ask(store, 'answered');
+      const started = startRead(store);
+      dismiss(store, payload);
+      expect(finishRead(store, ['answered', 'open'], started)).toEqual(['open']);
+    }
+  });
+
+  it('updates a revised question in place and keeps whichever revision is newer', () => {
+    for (const [listedRevision, expected, flat] of [[1, 2, false], [3, 3, false], [1, 2, true], [3, 3, true]] as const) {
+      const store = new ThreadLiveStateStore();
+      const started = startRead(store);
+      store.applyRemotePush('device-1', 'maker:interaction-request', {
+        sessionId: 'session-1',
+        request: { kind: 'plugin_setup', requestId: 'setup', revision: 2 },
+      });
+      const { pendingInteractions } = store.applyMessagesResponse(
+        threadId,
+        {
+          messages: [],
+          inTurn: true,
+          pendingInteractions: [
+            flat
+              ? { requestId: 'setup', revision: listedRevision }
+              : { request: { requestId: 'setup', revision: listedRevision } },
+            { requestId: 'later' },
+          ],
+        } as never,
+        started,
+      );
+      expect(
+        pendingInteractions.map(unwrapInteractionRequest).map((item) => item?.revision ?? item?.requestId),
+      ).toEqual([expected, 'later']);
+    }
+  });
+
+  it('keeps the questions on screen in order when the host lists them differently', () => {
+    const store = new ThreadLiveStateStore();
+    ask(store, 'a');
+    ask(store, 'b');
+    expect(finishRead(store, ['c', 'b', 'a'], startRead(store))).toEqual(['a', 'b', 'c']);
+  });
+
+  it('does not let an older push replace a newer listed question', () => {
+    const store = new ThreadLiveStateStore();
+    store.applyMessagesResponse(
+      threadId,
+      { messages: [], inTurn: true, pendingInteractions: [{ requestId: 'setup', revision: 3 }] } as never,
+      startRead(store),
+    );
+    store.applyRemotePush('device-1', 'maker:interaction-request', {
+      sessionId: 'session-1',
+      request: { kind: 'plugin_setup', requestId: 'setup', revision: 2 },
+    });
+    expect(store.getSnapshot(threadId)?.pendingInteractions).toEqual([{ requestId: 'setup', revision: 3 }]);
+  });
+
+  it('ignores a question with the same id on another computer', () => {
+    const store = new ThreadLiveStateStore();
+    const started = startRead(store);
+    store.applyRemotePush('device-2', 'maker:interaction-dismissed', { requestId: 'same' });
+    store.applyRemotePush('device-2', 'maker:interaction-request', {
+      sessionId: 'session-9',
+      request: { kind: 'ask_user_question', requestId: 'same', questions: [] },
+    });
+    expect(finishRead(store, ['same'], started)).toEqual(['same']);
+  });
+
+  it('dismisses a question without its thread only on the computer that sent it', () => {
+    const store = new ThreadLiveStateStore();
+    store.applyRemotePush('device-2', 'maker:interaction-request', {
+      sessionId: 'session-9',
+      request: { kind: 'ask_user_question', requestId: 'same', questions: [] },
+    });
+    ask(store, 'same');
+    const started = startRead(store);
+    dismiss(store, { requestId: 'same' });
+    expect(finishRead(store, ['same'], started)).toEqual([]);
+    expect(store.getSnapshot('device-2::session-9')?.pendingInteractions).toHaveLength(1);
+  });
+
+  it('lets the next read clear a question the host no longer lists', () => {
+    const store = new ThreadLiveStateStore();
+    ask(store, 'stale');
+    expect(finishRead(store, [], startRead(store))).toEqual([]);
+  });
+
+  it('keeps known questions when the host list could not be read', () => {
+    const store = new ThreadLiveStateStore();
+    ask(store, 'open');
+    expect(finishRead(store, [], startRead(store), { pendingInteractionsKnown: false })).toEqual(['open']);
   });
 });

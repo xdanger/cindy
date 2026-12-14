@@ -1,7 +1,7 @@
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import { reconcileLegacySessionErrorDeadline } from '@cindy/maker-shared/session-activity';
 import { parseThreadTaskMove } from '../../taskMoveRecord';
-import { parseOrcaRemoteLead } from '../../threadKey';
+import { isThreadOnDevice, parseOrcaRemoteLead } from '../../threadKey';
 import { nextActivityCompletionToken, nextUnreadAttention } from '../../threadMarkRead';
 import type { UnifiedThread } from '../../types';
 import { collapseWorktreeDir } from '../projectNaming';
@@ -549,6 +549,7 @@ function applyInteractionRequestPush(
 
 function applyInteractionDismissedPush(
   ctx: ThreadAggregatorContext,
+  deviceId: string,
   threadId: string | null,
   reqId: string,
 ): boolean {
@@ -556,7 +557,7 @@ function applyInteractionDismissedPush(
   const matchedKeys = new Set<string>();
   let changed = false;
   for (const [key, set] of ctx.liveInteractions.entries()) {
-    if (set.delete(reqId)) {
+    if (isThreadOnDevice(key, deviceId) && set.delete(reqId)) {
       if (set.size === 0) {
         ctx.liveInteractions.delete(key);
       }
@@ -988,7 +989,7 @@ export function applyRemotePush(ctx: ThreadAggregatorContext, push: DecodedRemot
     case 'interaction-request':
       return applyInteractionRequestPush(ctx, push.deviceId, push.threadId, push.requestId);
     case 'interaction-dismissed':
-      return applyInteractionDismissedPush(ctx, push.threadId, push.requestId);
+      return applyInteractionDismissedPush(ctx, push.deviceId, push.threadId, push.requestId);
     case 'session-patched':
       return push.threadId
         ? applySessionPatchedPush(ctx, push.deviceId, push.threadId, push.patch, push.status)

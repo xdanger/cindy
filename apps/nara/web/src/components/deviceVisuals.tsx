@@ -62,6 +62,8 @@ export function platformLabelKey(platform: string): string | null {
       return 'status.devices.platformIos';
     case 'android':
       return 'status.devices.platformAndroid';
+    case 'harmonyos':
+      return 'status.devices.platformHarmony';
     case 'win32':
     case 'windows':
     case 'win':
@@ -84,6 +86,7 @@ export function DevicePlatformGlyph({ platform, size = 15 }: { platform: string;
         </svg>
       );
     case 'ios':
+    case 'harmonyos':
       return <Smartphone size={size} strokeWidth={1.85} aria-hidden="true" />;
     case 'win32':
       return (

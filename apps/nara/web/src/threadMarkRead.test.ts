@@ -68,25 +68,33 @@ describe('unread attention', () => {
 describe('LiveInteractionIds', () => {
   it('keeps a thread blocked until every outstanding request is dismissed or the turn runs again', () => {
     const live = new LiveInteractionIds();
-    live.add('t-1', 'r-1');
-    live.add('t-1', 'r-2');
-    live.add('t-2', 'r-3');
-    live.dismiss('r-1');
-    expect(live.has('t-1')).toBe(true);
-    live.dismiss('r-2');
-    expect(live.has('t-1')).toBe(false);
-    expect(live.has('t-2')).toBe(true);
-    live.clear('t-2');
-    expect(live.has('t-2')).toBe(false);
+    live.add('dev-1::t-1', 'r-1');
+    live.add('dev-1::t-1', 'r-2');
+    live.add('dev-1::t-2', 'r-3');
+    live.dismiss('dev-1', 'r-1');
+    expect(live.has('dev-1::t-1')).toBe(true);
+    live.dismiss('dev-1', 'r-2');
+    expect(live.has('dev-1::t-1')).toBe(false);
+    expect(live.has('dev-1::t-2')).toBe(true);
+    live.clear('dev-1::t-2');
+    expect(live.has('dev-1::t-2')).toBe(false);
   });
 
   it('only lets a request without an id clear when the turn runs again', () => {
     const live = new LiveInteractionIds();
-    live.add('t-1', null);
-    live.dismiss('r-1');
-    expect(live.has('t-1')).toBe(true);
-    live.clear('t-1');
-    expect(live.has('t-1')).toBe(false);
+    live.add('dev-1::t-1', null);
+    live.dismiss('dev-1', 'r-1');
+    expect(live.has('dev-1::t-1')).toBe(true);
+    live.clear('dev-1::t-1');
+    expect(live.has('dev-1::t-1')).toBe(false);
+  });
+
+  it('only dismisses requests from the computer that sent the event', () => {
+    const live = new LiveInteractionIds();
+    live.add('dev-1::t-1', 'same');
+    live.add('dev-2::t-1', 'same');
+    live.dismiss('dev-2', 'same');
+    expect([live.has('dev-1::t-1'), live.has('dev-2::t-1')]).toEqual([true, false]);
   });
 });
 

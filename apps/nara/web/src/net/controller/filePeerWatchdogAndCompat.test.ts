@@ -282,6 +282,39 @@ describe('filePeerTransfer watchdog and videoCompat routing', () => {
     expect(abortCalls).toHaveLength(1);
   });
 
+  it('drops reads still queued after a cancelled transfer but still closes the connection', async () => {
+    const queued: Record<string, () => void> = {};
+    const ctx = makeMockControllerContext({
+      sessionInvoke: async (_deviceId, payload, _timeoutMs, options) => {
+        const { action } = payload.args[0] as { action: string };
+        queued[action] = options!.preSend!;
+        if (action === 'stream-open') return { ok: true, result: { connection: 'conn-1' } };
+        if (action === 'open') {
+          return { ok: true, result: { ticket: 't-1', size: FILE_PEER_WRITE_BATCH_BYTES * 4, mimeType: 'video/mp4' } };
+        }
+        if (action === 'stream-read') return new Promise(() => undefined);
+        return { ok: true, result: null };
+      },
+      controllerInvoke: async () => ({
+        transferRequired: true,
+        size: FILE_PEER_WRITE_BATCH_BYTES * 4,
+        mimeType: 'video/mp4',
+      }),
+    });
+    const caller = new AbortController();
+    const transfer = fetchControllerRemoteMedia(ctx, 'dev-1', 'cindy-media://blobs/queued.mp4', {
+      thumbnail: false,
+      signal: caller.signal,
+    }).catch((err: unknown) => err);
+
+    await vi.waitFor(() => expect(queued['stream-read']).toBeDefined());
+    expect(queued['stream-read']).not.toThrow();
+    caller.abort();
+    await transfer;
+    expect(queued['stream-read']).toThrow();
+    expect(queued.close).not.toThrow();
+  });
+
   it('forwards videoCompat mp4 through prepareOnly, file-peer open, OSS fallback, and follower proxy while skipping incompatible sent cache', async () => {
     const webmUrl = 'cindy-media://blobs/clip.webm';
     sentMediaPreviewCache.register([webmUrl], new Blob(['webm'], { type: 'video/webm' }), 'video/webm');

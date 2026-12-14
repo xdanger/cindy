@@ -4496,6 +4496,8 @@ describe('BrowserThreadAggregator in-flight maker:list-active activity race', ()
       expect(h.pendingActive).toHaveLength(1);
     });
 
+    h.agg.applyRemotePush('dev-2', 'maker:interaction-dismissed', { requestId: 'req-2' });
+    expect(h.agg.getCachedThread('dev-1::s1')?.pendingInteractionCount).toBe(2);
     h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', { requestId: 'req-1' });
     h.pendingActive.shift()!.resolve([
       {

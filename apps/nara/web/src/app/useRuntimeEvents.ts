@@ -59,7 +59,7 @@ import {
   type CoalescedSyncScheduler,
   type HeartbeatBackoffState,
 } from '../syncDiagnostics';
-import { parseThreadKey } from '../threadKey';
+import { isThreadOnDevice, parseThreadKey } from '../threadKey';
 import {
   nextActivityCompletionToken,
   nextUnreadAttention,
@@ -1774,11 +1774,12 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
       if (push.kind === 'interaction-dismissed') {
         const reqId = push.requestId;
         const activeId = store.getTargetThreadId();
-        liveInteractionIds.dismiss(reqId);
+        liveInteractionIds.dismiss(deviceId, reqId);
         if (!store.applyRemotePush(push, pushCallbacks)) {
           store.freshRevision += 1;
         }
-        const dismissedThreadId = push.threadId ?? activeId;
+        const dismissedThreadId =
+          push.threadId ?? (activeId && isThreadOnDevice(activeId, deviceId) ? activeId : null);
         let remainingCount = 0;
         if (dismissedThreadId && dismissedThreadId === activeId) {
           remainingCount = store.getSnapshot().pendingInteractions.length;

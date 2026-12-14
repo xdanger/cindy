@@ -4,6 +4,7 @@ import { groupRunnersByOnline } from './StatusView';
 import {
   formatLastSeenKey,
   latencyQuality,
+  platformLabelKey,
   runnerRouteKind,
   runnerStateKind,
 } from './deviceVisuals';
@@ -90,5 +91,10 @@ describe('StatusView device card helpers', () => {
     expect(runnerRouteKind(makeRunner({ deviceId: 'a', path: null }))).toBe('e2ee');
     expect(runnerRouteKind(makeRunner({ deviceId: 'a', online: false }))).toBe('e2ee');
     expect(runnerRouteKind(makeRunner({ deviceId: 'a', transport: 'device-link' }))).toBe('link');
+  });
+
+  it('labels HarmonyOS devices', () => {
+    expect(platformLabelKey('harmonyos')).toBe('status.devices.platformHarmony');
+    expect(platformLabelKey('haiku')).toBeNull();
   });
 });

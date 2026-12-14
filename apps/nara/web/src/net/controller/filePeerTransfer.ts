@@ -141,7 +141,10 @@ export function fetchMediaViaFilePeer(
       throw new Error('FILE_PEER_UNAVAILABLE');
     }
 
-    const invokeOnPinnedSession = async <T = unknown>(args: unknown[]): Promise<T> => {
+    const invokeOnPinnedSession = async <T = unknown>(
+      args: unknown[],
+      assertWanted?: () => void,
+    ): Promise<T> => {
       if (!isSameSession()) {
         throw new Error('FILE_PEER_UNAVAILABLE');
       }
@@ -156,6 +159,7 @@ export function fetchMediaViaFilePeer(
               if (!isSameSession()) {
                 throw new Error('FILE_PEER_UNAVAILABLE');
               }
+              assertWanted?.();
             },
           },
         );
@@ -285,6 +289,11 @@ export function fetchMediaViaFilePeer(
           signal.addEventListener('abort', onCallerAbort, { once: true });
         }
       }
+      let receiving = true;
+      const assertReceiving = () => {
+        transferAbort.signal.throwIfAborted();
+        if (!receiving) throw new Error('FILE_PEER_UNAVAILABLE');
+      };
       const watch = createFileTransferWatchdog(Date.now, { totalBytes: size });
       let watchdogError: Error | null = null;
       const checkWatchdog = () => {
@@ -315,7 +324,7 @@ export function fetchMediaViaFilePeer(
               offset: next,
               maxBytes: Math.max(1, bytes),
             },
-          ]);
+          ], assertReceiving);
           data.catch(() => undefined);
           queue.push({ offset: next, bytes, data });
           next += bytes;
@@ -356,6 +365,7 @@ export function fetchMediaViaFilePeer(
           fill();
         }
       } finally {
+        receiving = false;
         clearInterval(watchdogTimer);
         signal?.removeEventListener('abort', onCallerAbort);
       }

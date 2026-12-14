@@ -1,3 +1,4 @@
+import { readListedInteractions } from '../threadLiveState';
 import type { BrowserRuntimeContext } from './context';
 import { computeThreadsSnapshotFingerprint, type OlderAnchorRevalidationEntry } from './helpers';
 import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 } from '@cindy/device-link';
@@ -197,14 +198,23 @@ export async function getThreadMessages(runtime: BrowserRuntimeContext, threadId
     const startHistoryGen = runtime.threadHistoryGeneration.get(threadId) ?? 0;
     const startedAtSeq = runtime.liveThreads.getEventSeq(threadId);
     const startedAtUsageSeq = runtime.liveThreads.getUsageSeq(threadId);
+    const startedAtInteractionSeq = runtime.liveThreads.getInteractionSeq();
     runtime.beginThreadOp(threadId);
     try {
-      const liveResult = await runtime.runOrProxy(
+      const response = await runtime.runOrProxy(
         'getThreadMessages',
         [threadId, limit],
         () => runtime.facade.getThreadMessages(threadId, limit),
         { retryOnFailover: true },
       );
+      const liveResult: ThreadMessagesResponse = {
+        ...response,
+        pendingInteractions: runtime.liveThreads.reconcilePendingInteractions(
+          threadId,
+          readListedInteractions(response),
+          startedAtInteractionSeq,
+        ),
+      };
       if (
         runtime.scopeGeneration === startGen &&
         (runtime.threadHistoryGeneration.get(threadId) ?? 0) === startHistoryGen
@@ -227,6 +237,7 @@ export async function getThreadMessages(runtime: BrowserRuntimeContext, threadId
           runtime.liveThreads.applyMessagesResponse(threadId, liveResult, {
             startedAtSeq,
             startedAtUsageSeq,
+            startedAtInteractionSeq,
           });
         }
       }
@@ -247,6 +258,7 @@ export async function getThreadMessagesForCaller(runtime: BrowserRuntimeContext,
   const boundedLimit = Math.min(Math.max(1, limit), 100);
   const startedAtSeq = runtime.liveThreads.getEventSeq(threadId);
   const startedAtUsageSeq = runtime.liveThreads.getUsageSeq(threadId);
+  const startedAtInteractionSeq = runtime.liveThreads.getInteractionSeq();
   const inflightKey = `${startGen}:${threadId}:${boundedLimit}:${startedAtSeq}`;
   const existingRead = runtime.inFlightThreadMessageReads.get(inflightKey);
   if (existingRead && !existingRead.joinedTabs.has(callerTabId)) {
@@ -389,7 +401,11 @@ export async function getThreadMessagesForCaller(runtime: BrowserRuntimeContext,
         session,
         sessionKnown: !sessionFetchFailed,
         messages: mergedList,
-        pendingInteractions,
+        pendingInteractions: runtime.liveThreads.reconcilePendingInteractions(
+          threadId,
+          pendingFetchFailed ? null : (pendingInteractions ?? []),
+          startedAtInteractionSeq,
+        ),
         pendingInteractionsKnown: !pendingFetchFailed,
         inTurn,
         hasMoreOlder,
@@ -477,6 +493,7 @@ export async function getThreadMessagesForCaller(runtime: BrowserRuntimeContext,
         const liveSnap = runtime.liveThreads.applyMessagesResponse(threadId, liveResult, {
           startedAtSeq,
           startedAtUsageSeq,
+          startedAtInteractionSeq,
         });
         runtime.emit({ type: 'thread-live-state', data: liveSnap });
         if (startScope && runtime.activeScope === startScope) {
