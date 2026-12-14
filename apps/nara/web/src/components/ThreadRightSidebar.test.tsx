@@ -217,7 +217,7 @@ describe('ThreadRightSidebar', () => {
   });
 
   it('shows omitted file count note when turn summaries are truncated', () => {
-    act(() => {
+    const renderOmitted = (omittedFileCount: number) => act(() => {
       root.render(
         <I18nProvider>
           <ThreadRightSidebar
@@ -232,7 +232,7 @@ describe('ThreadRightSidebar', () => {
             permissionLabel={null}
             prEntries={[]}
             files={sampleFiles}
-            omittedFileCount={12}
+            omittedFileCount={omittedFileCount}
             mediaContext={{
               executorId: 'dev-1',
               executorOnline: true,
@@ -250,9 +250,13 @@ describe('ThreadRightSidebar', () => {
       );
     });
 
+    renderOmitted(12);
     const aside = container.querySelector<HTMLElement>('aside#rside-omitted')!;
     expect(aside.querySelector('.nara-rside-section-count')!.textContent).toBe('2+');
     expect(aside.querySelector('.nara-rside-files-note')!.textContent).toBe('+12 more files');
+
+    renderOmitted(1);
+    expect(aside.querySelector('.nara-rside-files-note')!.textContent).toBe('+1 more file');
   });
 
   it('orders sections as PRs, Usage, Files, Details and persists per-section collapse state', () => {

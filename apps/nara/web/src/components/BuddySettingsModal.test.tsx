@@ -51,7 +51,7 @@ vi.mock('../useRunnerModelCatalog', () => ({
 
 import { I18nProvider } from '../i18n';
 import * as buddySettingsClient from '../net/buddySettings';
-import type { BuddySettingsSnapshot } from '../net/buddySettings';
+import { BuddySettingsError, type BuddySettingsSnapshot } from '../net/buddySettings';
 import type { BuddyProfile, RunnerDevice } from '../types';
 import { BuddySettingsModal } from './BuddySettingsModal';
 
@@ -202,6 +202,35 @@ describe('BuddySettingsModal', () => {
 
     expect(container.textContent).toContain('Computer is offline');
     expect(buddySettingsClient.loadBuddySettings).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['settings cannot be read', () => Promise.reject(new BuddySettingsError('UNSUPPORTED_CAPABILITY', 'raw'))],
+    ['nothing can be edited', () => Promise.resolve(makeSnapshot({}, { mode: 'unsupported' }))],
+  ])('names the computer to update when %s', async (_case, load) => {
+    vi.mocked(buddySettingsClient.loadBuddySettings).mockImplementation(load);
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <BuddySettingsModal
+            buddy={BUDDY}
+            buddyId={BUDDY.id}
+            section="profile"
+            runners={[RUNNER]}
+            onSectionChange={vi.fn()}
+            onDeviceChange={vi.fn()}
+            onBuddyUpdated={vi.fn()}
+            onBuddyDeleted={vi.fn()}
+            onToast={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.querySelector('.nara-buddy-settings-state-title')!.textContent).toBe(
+      'Update Cindy on MacBook Pro · Studio to manage buddy settings.',
+    );
   });
 
   it('edits and saves buddy profile fields and preset avatar', async () => {

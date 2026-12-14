@@ -586,11 +586,11 @@ export function BuddySettingsModal({
       if (isRevisionConflictError(code, message)) return t('buddy.settings.err.conflict');
       if (code === 'PRECONDITION_FAILED') return t('buddy.settings.err.unavailableNow');
       if (code === 'INVALID_PARAMS') return t('buddy.settings.err.invalidInput');
-      if (code === 'UNSUPPORTED_CAPABILITY') return t('buddy.settings.err.unsupported');
+      if (code === 'UNSUPPORTED_CAPABILITY') return t('buddy.settings.err.unsupported', { device: targetDeviceName });
       if (code === 'NOT_FOUND') return t('buddy.settings.err.notFound');
       return t('buddy.settings.err.generic');
     },
-    [t],
+    [t, targetDeviceName],
   );
 
   const handleSettingsConflict = useCallback(
@@ -1397,7 +1397,7 @@ export function BuddySettingsModal({
         <div className="nara-buddy-settings-state">
           <AlertCircle size={18} aria-hidden="true" />
           <div className="nara-buddy-settings-state-title">
-            {t('buddy.settings.err.unsupported')}
+            {t('buddy.settings.err.unsupported', { device: targetDeviceName })}
           </div>
         </div>
       );

@@ -566,5 +566,12 @@ describe('AutoResumeRow rendering', () => {
     expect(host.textContent).toContain('socket hang up');
     expect(host.textContent).toContain('Attempt 1/3');
     expect(host.textContent).toContain('2 reconnects');
+
+    renderItem({
+      kind: 'auto_resume',
+      key: 'r-static',
+      info: { hasFoldedError: true, error: 'socket hang up', attempt: 1, maxAttempts: 3, sessionTotal: 1 },
+    });
+    expect(host.textContent).toMatch(/1 reconnect$/);
   });
 });

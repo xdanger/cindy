@@ -41,14 +41,14 @@ export function GeneratedFilesCard({
   mediaContext: DesktopMediaContext;
   onOpenFile?: (target: FilePreviewTarget) => void;
 }) {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   if (files.length === 0) return null;
 
   return (
     <div
       className="nara-genfiles"
       data-testid="generated-files-card"
-      aria-label={t('generatedFiles.title', { count: files.length })}
+      aria-label={tp(files.length, 'generatedFiles.titleOne', 'generatedFiles.title')}
     >
       <div className="nara-genfiles-strip">
         {files.map((file) => {
