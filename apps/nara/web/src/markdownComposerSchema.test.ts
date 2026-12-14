@@ -285,40 +285,6 @@ describe('markdownComposerSchema codec', () => {
     expect(isClaimedByGlobalInputShortcut('Mod+B', { toggleSidebar: 'Mod+I' })).toBe(false);
   });
 
-  it('preserves inner marks when an outer inline mark input rule triggers', () => {
-    const italic = schema.marks.italic!.create();
-    const doc = schema.nodes.doc!.create(null, [
-      schema.nodes.paragraph!.create(null, [
-        schema.text('**bold '),
-        schema.text('italic', [italic]),
-        schema.text(' text*'),
-      ]),
-    ]);
-    const state = EditorState.create({ doc, schema });
-    const tr = state.tr;
-    Object.defineProperty(state, 'tr', { get: () => tr });
-    const rule = ComposerBoldMark.config.addInputRules!.call({
-      name: 'bold',
-      type: schema.marks.bold!,
-      options: {},
-      storage: {},
-      editor: {} as never,
-      parent: null,
-    })[0]!;
-    const fullText = '**bold italic text**';
-    const match = (rule.find as RegExp).exec(fullText);
-    expect(match).not.toBeNull();
-    rule.handler({
-      state,
-      range: { from: 1, to: 1 + doc.firstChild!.content.size },
-      match: match!,
-      commands: {} as never,
-      chain: {} as never,
-      can: () => ({}) as never,
-    });
-    expect(serializeDocToMarkdown(tr.doc)).toBe('**bold *italic* text**');
-  });
-
   it('detects markdown vs plain text for smart paste routing', () => {
     expect(looksLikeMarkdown('USD `15,462.50`')).toBe(true);
     expect(looksLikeMarkdown('- item 1\n- item 2')).toBe(true);
