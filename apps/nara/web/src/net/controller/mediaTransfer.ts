@@ -182,6 +182,7 @@ export async function fetchControllerRemoteMedia(
     const fetched = await invokeMediaFetchWithLateCleanup(
       {
         url,
+        prepareOnly: false,
         ...(includeThumbnail ? { thumbnail: true } : {}),
         ...(skipCache ? { skipCache: true } : {}),
         ...(videoCompat ? { videoCompat } : {}),
