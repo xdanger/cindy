@@ -1385,6 +1385,23 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
         createdAt: now - 41.5 * 60 * 1000,
       },
       {
+        id: 'm-long-provider',
+        role: 'assistant',
+        content: '',
+        agentMeta: {
+          modelChange: {
+            fromModel: 'claude-sonnet-4-5',
+            toModel: 'claude-sonnet-4-5',
+            modelOnly: true,
+            fromProviderId: 'anthropic',
+            toProviderId: 'anthropic-work',
+            fromProviderDeviceId: 'runner-studio',
+            toProviderDeviceId: 'runner-studio',
+          },
+        },
+        createdAt: now - 41.25 * 60 * 1000,
+      },
+      {
         id: 'm-long-model',
         role: 'assistant',
         content: '',

@@ -488,4 +488,79 @@ describe('Projects page', () => {
     type(container.querySelector<HTMLInputElement>('.nara-new-project-path input')!, '~/a\\b');
     expect(options()).toEqual(['New folder “a\\b”']);
   });
+
+  it.each(['darwin', 'linux'])('opens a folder stored decomposed by the name as typed on %s', async (platform) => {
+    vi.useFakeTimers();
+    const typed = 'プロジェクト';
+    const stored = typed.normalize('NFD');
+    const list = vi.spyOn(api, 'listRunnerDirectory').mockImplementation(async (_deviceId, path) =>
+      path === '~'
+        ? {
+            path: '/home/dev',
+            parent: '/home',
+            entries: [`${stored} 2`, stored, 'Work'].map((name) => ({ name, path: `/home/dev/${name}` })),
+          }
+        : { path, parent: '/home/dev', entries: [] },
+    );
+    const settings = { ...CATALOGS.get('dev-mac')!.settings!, platform };
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <NewProjectModal
+            runners={[{ ...RUNNERS[0]!, platform }]}
+            catalogs={new Map([['dev-mac', { ...CATALOGS.get('dev-mac')!, settings }]])}
+            onClose={vi.fn()}
+            onCreated={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    const settle = async () => {
+      act(() => void vi.advanceTimersByTime(200));
+      await flush();
+    };
+    await settle();
+
+    const path = container.querySelector<HTMLInputElement>('.nara-new-project-path input')!;
+    const options = () =>
+      [...container.querySelectorAll('.nara-new-project-folders [role="option"]')].map((row) => row.textContent);
+    type(path, `~/${typed.slice(0, 3)}`);
+    expect(options()).toEqual([`${stored} 2`, stored, `New folder “${typed.slice(0, 3)}”`]);
+    type(path, `~/${typed}`);
+    expect(options()).toEqual([stored, `${stored} 2`]);
+
+    act(() => void path.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+    await settle();
+    expect(list).toHaveBeenLastCalledWith('dev-mac', `/home/dev/${stored}`);
+  });
+
+  it('puts the folder whose stored name is exactly as typed ahead of its lookalike', async () => {
+    vi.useFakeTimers();
+    const typed = 'résumé';
+    const lookalike = typed.normalize('NFD');
+    vi.spyOn(api, 'listRunnerDirectory').mockResolvedValue({
+      path: '/home/dev',
+      parent: '/home',
+      entries: [lookalike, 'Résumé', typed].map((name) => ({ name, path: `/home/dev/${name}` })),
+    });
+    const settings = { ...CATALOGS.get('dev-mac')!.settings!, platform: 'linux' };
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <NewProjectModal
+            runners={[{ ...RUNNERS[0]!, platform: 'linux' }]}
+            catalogs={new Map([['dev-mac', { ...CATALOGS.get('dev-mac')!, settings }]])}
+            onClose={vi.fn()}
+            onCreated={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    act(() => void vi.advanceTimersByTime(200));
+    await flush();
+    type(container.querySelector<HTMLInputElement>('.nara-new-project-path input')!, `~/${typed}`);
+    expect(
+      [...container.querySelectorAll('.nara-new-project-folders [role="option"]')].map((row) => row.textContent),
+    ).toEqual([typed, lookalike, 'Résumé']);
+  });
 });

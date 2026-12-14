@@ -6,6 +6,7 @@ import { useI18n } from '../i18n';
 import type { RunnerDirectoryListing } from '../types';
 import { formatWorkdirDisplay } from './ComposerPickers';
 import { isImeComposing } from '../ime';
+import { nameMatchKey } from '../nameMatch';
 import { ProjectError } from './ProjectError';
 
 function separatorOf(path: string): '/' | '\\' {
@@ -135,12 +136,14 @@ export function useFolderPathBrowser({
 
   const rows = useMemo<Row[]>(() => {
     if (!current) return [];
-    const needle = filter.toLowerCase();
-    const named = current.entries.filter((entry) => entry.name.toLowerCase().includes(needle));
+    const needle = nameMatchKey(filter);
+    const named = current.entries.filter((entry) => nameMatchKey(entry.name).includes(needle));
+    const sameName = (a: string, b: string) =>
+      caseSensitive ? a.normalize('NFC') === b.normalize('NFC') : nameMatchKey(a) === nameMatchKey(b);
     const rank = (entryName: string) => {
       if (filter && entryName === filter) return -2;
-      if (filter && !caseSensitive && entryName.toLowerCase() === needle) return -1;
-      return (entryName.toLowerCase().startsWith(needle) ? 0 : 2) + (entryName.startsWith('.') && !needle.startsWith('.') ? 1 : 0);
+      if (filter && sameName(entryName, filter)) return -1;
+      return (nameMatchKey(entryName).startsWith(needle) ? 0 : 2) + (entryName.startsWith('.') && !needle.startsWith('.') ? 1 : 0);
     };
     const folders = named
       .map((entry, index) => ({ entry, index }))
@@ -152,9 +155,7 @@ export function useFolderPathBrowser({
           (drive): Row => ({ kind: 'drive', id: `drive:${drive.path}`, name: drive.name, path: drive.path, current: drive.current }),
         );
     const wanted = filter.trim();
-    const exists = current.entries.some((entry) =>
-      caseSensitive ? entry.name === wanted : entry.name.toLowerCase() === wanted.toLowerCase(),
-    );
+    const exists = current.entries.some((entry) => sameName(entry.name, wanted));
     const create: Row[] =
       allowCreate && isFolderName(wanted, windows) && !exists ? [{ kind: 'create', id: 'create', name: wanted }] : [];
     return [...drives, ...folders, ...create];

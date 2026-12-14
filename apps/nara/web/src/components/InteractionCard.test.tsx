@@ -112,11 +112,16 @@ describe('InteractionCard and transcript history cards', () => {
             size: 2048,
             mimeType: 'image/png',
           },
+          { name: 'one', absPath: '/Users/demo/one', size: 0, isDirectory: true, fileCount: 1 },
+          { name: 'two', absPath: '/Users/demo/two', size: 0, isDirectory: true, fileCount: 2 },
         ],
       },
     };
     renderNode(<InteractionCard entry={entry} onResolve={onResolve} />);
 
+    expect(
+      [...container.querySelectorAll('.nara-icard-file-row')].slice(1).map((row) => row.textContent),
+    ).toEqual([expect.stringMatching(/1 file(?!s)/), expect.stringMatching(/2 files/)]);
     expect(container.textContent).toContain('GitHub requests file access');
     expect(container.textContent).toContain('/Users/demo/Desktop/report.png');
     expect(container.textContent).toContain('2.0 KB');

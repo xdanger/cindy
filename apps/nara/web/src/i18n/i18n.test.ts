@@ -164,6 +164,19 @@ describe('Nara i18n', () => {
       translatePlural('en', 2, 'automations.thread.indicatorCountOne', 'automations.thread.indicatorCount'),
     ).toBe('2 automations');
 
+    expect(
+      (['de', 'es', 'fr', 'pt-BR', 'pt-PT', 'zh-CN'] as const).map((locale) =>
+        translatePlural(locale, 1, 'turnChanges.moreFilesOne', 'turnChanges.moreFiles'),
+      ),
+    ).toEqual([
+      '+1 weitere Datei',
+      '+1 archivo más',
+      '+1 autre fichier',
+      '+1 arquivo',
+      '+1 ficheiro',
+      '另有 1 个文件',
+    ]);
+
     expect(formatLocalizedBytes(0, 'en')).toBe('0 B');
     expect(formatLocalizedBytes(1536, 'en')).toBe('1.5 KB');
     expect(formatLocalizedBytes(1536, 'de')).toBe('1,5 KB');

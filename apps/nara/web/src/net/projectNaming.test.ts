@@ -201,6 +201,20 @@ describe('projectNaming (aligned with Cindy Desktop)', () => {
       }),
     ).toBe('/Users/dev/Work/cindy/cindy');
 
+    const decomposedDir = '/Users/dev/Work/アプリ/プロジェクト'.normalize('NFD');
+    const decomposedLabel = () => 'アプリ/プロジェクト'.normalize('NFD');
+    const decomposedFiltered = filterWorkdirDirs([decomposedDir], 'アプリ/プロジェクト', decomposedLabel);
+    expect(decomposedFiltered).toEqual([decomposedDir]);
+    expect(
+      resolveWorkdirEnterSelection({
+        query: 'アプリ/プロジェクト',
+        filteredDirs: decomposedFiltered,
+        showCustomRow: true,
+        showNoDirRow: false,
+        resolveDirName: decomposedLabel,
+      }),
+    ).toBe(decomposedDir);
+
     // Unmatched custom path still selects the literal typed path
     expect(
       resolveWorkdirEnterSelection({

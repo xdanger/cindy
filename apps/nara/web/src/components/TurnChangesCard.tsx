@@ -278,7 +278,7 @@ export function TurnChangesCard({
             })}
             {omittedCount > 0 && (
               <div className="nara-turnchanges-note">
-                {t('turnChanges.moreFiles', { count: omittedCount })}
+                {tp(omittedCount, 'turnChanges.moreFilesOne', 'turnChanges.moreFiles')}
               </div>
             )}
           </div>
