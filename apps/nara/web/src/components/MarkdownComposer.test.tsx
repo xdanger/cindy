@@ -1863,3 +1863,245 @@ describe('MarkdownComposer IME draft sync guard', () => {
     }
   });
 });
+
+function typeEditorChunk(editor: any, chunk: string): void {
+  const { from, to } = editor.state.selection;
+  const handled =
+    editor.view.someProp('handleTextInput', (handler: any) =>
+      handler(editor.view, from, to, chunk, () => editor.state.tr.insertText(chunk, from, to)),
+    ) === true;
+  if (!handled) {
+    editor.view.dispatch(editor.state.tr.insertText(chunk, from, to));
+  }
+}
+
+function typeEditorCharacters(editor: any, text: string): void {
+  for (const ch of Array.from(text)) {
+    typeEditorChunk(editor, ch);
+  }
+}
+
+describe('MarkdownComposer input rules', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    installProseMirrorJsdomPolyfills();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    root.unmount();
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  async function mountControlledComposer(initialValue = '') {
+    let latestValue = initialValue;
+    const onChangeValues: string[] = [];
+
+    function ControlledHarness() {
+      const [val, setVal] = useState(initialValue);
+      return (
+        <MarkdownComposer
+          value={val}
+          onChange={(next) => {
+            latestValue = next;
+            onChangeValues.push(next);
+            setVal(next);
+          }}
+        />
+      );
+    }
+
+    root.render(<ControlledHarness />);
+    await flushUi();
+
+    const editorEl = container.querySelector('.ProseMirror') as (HTMLElement & { editor?: any }) | null;
+    expect(editorEl?.editor).toBeTruthy();
+
+    return {
+      editorEl: editorEl!,
+      editor: editorEl!.editor,
+      getValue: () => latestValue,
+      onChangeValues,
+    };
+  }
+
+  it.each([
+    {
+      name: 'inline code',
+      typed: '`foo`',
+      tag: 'code',
+      innerText: 'foo',
+      expectedMarkdown: '`foo`',
+      followUpMarkdown: '`foo` bar',
+    },
+    {
+      name: 'bold',
+      typed: '**bold**',
+      tag: 'strong',
+      innerText: 'bold',
+      expectedMarkdown: '**bold**',
+      followUpMarkdown: '**bold** bar',
+    },
+    {
+      name: 'italic',
+      typed: '*italic*',
+      tag: 'em',
+      innerText: 'italic',
+      expectedMarkdown: '*italic*',
+      followUpMarkdown: '*italic* bar',
+    },
+    {
+      name: 'strikethrough',
+      typed: '~~strike~~',
+      tag: 's',
+      innerText: 'strike',
+      expectedMarkdown: '~~strike~~',
+      followUpMarkdown: '~~strike~~ bar',
+    },
+  ])(
+    'strips both delimiters and exits mark for $name input rule',
+    async ({ typed, tag, innerText, expectedMarkdown, followUpMarkdown }) => {
+      const { editorEl, editor, getValue } = await mountControlledComposer();
+
+      typeEditorCharacters(editor, typed);
+      await flushUi();
+
+      const markEl = editorEl.querySelector(tag);
+      expect(markEl?.textContent).toBe(innerText);
+      expect(editorEl.querySelector('p')?.textContent).toBe(innerText);
+      expect(getValue()).toBe(expectedMarkdown);
+
+      typeEditorCharacters(editor, ' bar');
+      await flushUi();
+
+      expect(editorEl.querySelector(tag)?.textContent).toBe(innerText);
+      expect(editorEl.querySelector('p')?.textContent).toBe(`${innerText} bar`);
+      expect(getValue()).toBe(followUpMarkdown);
+    },
+  );
+
+  it('preserves prefixes, surrogate pairs, trailing text, selection replacement, and multi-char input', async () => {
+    const { editorEl, editor, getValue } = await mountControlledComposer();
+
+    typeEditorCharacters(editor, 'a`foo😀` 这是*斜体* (~~old~~)');
+    await flushUi();
+
+    expect(editorEl.querySelector('code')?.textContent).toBe('foo😀');
+    expect(editorEl.querySelector('em')?.textContent).toBe('斜体');
+    expect(editorEl.querySelector('s')?.textContent).toBe('old');
+    expect(getValue()).toBe('a`foo😀` 这是*斜体* (~~old~~)');
+
+    editor.commands.clearContent();
+    typeEditorCharacters(editor, '`mid tail');
+    editor.commands.setTextSelection(5);
+    typeEditorChunk(editor, '`');
+    await flushUi();
+
+    expect(editorEl.querySelector('code')?.textContent).toBe('mid');
+    expect(getValue()).toBe('`mid` tail');
+
+    editor.commands.clearContent();
+    typeEditorCharacters(editor, '`repX');
+    editor.commands.setTextSelection({ from: 5, to: 6 });
+    typeEditorChunk(editor, '`');
+    await flushUi();
+
+    expect(editorEl.querySelector('code')?.textContent).toBe('rep');
+    expect(getValue()).toBe('`rep`');
+
+    editor.commands.clearContent();
+    typeEditorChunk(editor, '`multi`');
+    await flushUi();
+
+    expect(editorEl.querySelector('code')?.textContent).toBe('multi');
+    expect(getValue()).toBe('`multi`');
+  });
+
+  it('preserves inner marks when outer bold input rule triggers and skips inside code', async () => {
+    const { editorEl, editor, getValue } = await mountControlledComposer();
+
+    typeEditorCharacters(editor, '**bold *italic* text**');
+    await flushUi();
+
+    expect(editorEl.querySelector('strong')?.textContent).toBe('bold italic text');
+    expect(editorEl.querySelector('em')?.textContent).toBe('italic');
+    expect(getValue()).toBe('**bold *italic* text**');
+
+    editor.commands.clearContent();
+    typeEditorCharacters(editor, '```ts ');
+    typeEditorCharacters(editor, '`raw` **raw**');
+    await flushUi();
+
+    expect(editorEl.querySelector('pre code')?.textContent).toBe('`raw` **raw**');
+    expect(editorEl.querySelector('strong')).toBeNull();
+    expect(getValue()).toBe('```ts\n`raw` **raw**\n```');
+  });
+
+  it('supports Backspace undoInputRule and history undo after inline code conversion', async () => {
+    const { editorEl, editor, getValue } = await mountControlledComposer();
+
+    typeEditorCharacters(editor, '`foo`');
+    await flushUi();
+
+    expect(editorEl.querySelector('code')?.textContent).toBe('foo');
+
+    editor.view.dom.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }),
+    );
+    await flushUi();
+
+    expect(editorEl.querySelector('code')).toBeNull();
+    expect(editor.state.doc.textContent).toBe('`foo`');
+
+    editor.commands.clearContent();
+    typeEditorCharacters(editor, '`bar`');
+    await flushUi();
+
+    expect(editorEl.querySelector('code')?.textContent).toBe('bar');
+    expect(getValue()).toBe('`bar`');
+
+    editor.commands.undo();
+    await flushUi();
+
+    expect(editorEl.querySelector('code')).toBeNull();
+    expect(editor.state.doc.textContent).toBe('`bar`');
+  });
+
+  it('converts inline code cleanly on compositionend, applyInputRules, and block input rules', async () => {
+    const { editorEl, editor, getValue } = await mountControlledComposer();
+
+    editor.view.dispatch(editor.state.tr.insertText('`中文`'));
+    editor.view.dom.dispatchEvent(new Event('compositionend', { bubbles: true }));
+    await flushUi();
+
+    expect(editorEl.querySelector('code')?.textContent).toBe('中文');
+    expect(getValue()).toBe('`中文`');
+
+    editor.commands.clearContent();
+    editor.commands.insertContent('`cmd`', { applyInputRules: true });
+    await flushUi();
+
+    expect(editorEl.querySelector('code')?.textContent).toBe('cmd');
+    expect(getValue()).toBe('`cmd`');
+
+    for (const [typed, selector] of [
+      ['# ', 'h1'],
+      ['> ', 'blockquote'],
+      ['- ', 'ul'],
+      ['1. ', 'ol'],
+      ['```ts ', 'pre'],
+    ] as const) {
+      editor.commands.clearContent();
+      typeEditorCharacters(editor, typed);
+      await flushUi();
+
+      expect(editorEl.querySelector(selector)).not.toBeNull();
+      expect(editor.state.doc.textContent).toBe('');
+    }
+  });
+});

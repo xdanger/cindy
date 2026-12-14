@@ -27,15 +27,12 @@ function createInlineMarkInputRule(options: {
       const codeMark = state.schema.marks.code;
       if (codeMark && state.doc.rangeHasMark(from, to, codeMark)) return null;
 
-      const closeInDoc = Math.max(0, options.closeLen - 1);
       const innerStart = from + options.openLen;
-      const innerEnd = to - closeInDoc;
+      const innerEnd = to - options.closeLen;
       if (innerStart >= innerEnd) return null;
 
       const { tr } = state;
-      if (closeInDoc > 0) {
-        tr.delete(innerEnd, to);
-      }
+      tr.delete(innerEnd, to);
       tr.addMark(innerStart, innerEnd, options.type.create());
       tr.delete(from, innerStart);
       tr.removeStoredMark(options.type);
