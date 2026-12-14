@@ -325,8 +325,15 @@ export function useQueuedItemEditor({
           }
           if (receipt.state === 'pending') {
             reconciledQueueStateRef.current.set(key, `${activeThread.id}:in`);
-            if (rec.editLockId && onSetQueuedInputEditLock && accountScopeRef.current === scope) {
-              queueEditUnlock(rec.threadId, rec.clientId, scope, onSetQueuedInputEditLock, rec.editLockId).release();
+            if (onSetQueuedInputEditLock && accountScopeRef.current === scope) {
+              if (rec.editLockId) {
+                queueEditUnlock(rec.threadId, rec.clientId, scope, onSetQueuedInputEditLock, rec.editLockId).release();
+              } else if (rec.hadEditLock !== false && !rec.legacyUnlockSent) {
+                const updated = { ...rec, scope: rec.scope ?? scope, legacyUnlockSent: true };
+                uncertainWithdrawalsRef.current.set(key, updated);
+                savePendingWithdrawal(updated);
+                void onSetQueuedInputEditLock(rec.threadId, rec.clientId, false).catch(() => undefined);
+              }
             }
           }
         })

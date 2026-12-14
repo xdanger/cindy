@@ -196,6 +196,7 @@ export interface ApplyWithdrawnPromptArgs {
 export interface PendingQueueWithdrawalRecord {
   withdrawalId: string;
   editLockId?: string;
+  legacyUnlockSent?: boolean;
   threadId: string;
   executorId: string;
   clientId: string;

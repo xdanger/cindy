@@ -844,6 +844,48 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     expect(container.textContent).not.toContain('Queued message is no longer editable');
   });
 
+  it('performs a single legacy unlock without background retries for pre-upgrade records lacking editLockId', async () => {
+    const listeners = new Set<(event: NaraRuntimeEvent) => void>();
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((callback) => {
+      listeners.add(callback);
+      return () => { listeners.delete(callback); };
+    });
+    sessionStorage.setItem('nara_pending_queue_withdrawals_v1:user-1', JSON.stringify([
+      {
+        threadId: 'dev-1::s-1', executorId: 'dev-1', clientId: 'q-legacy',
+        text: 'legacy queued', attachments: [], freshlyUploaded: [], hadEditLock: true,
+        scope: 'user-1', createdAt: 1000,
+      },
+      {
+        threadId: 'dev-1::s-1', executorId: 'dev-1', clientId: 'q-unlocked',
+        text: 'never locked', attachments: [], freshlyUploaded: [], hadEditLock: false,
+        scope: 'user-1', createdAt: 1001,
+      },
+    ]));
+    const onSetQueuedInputEditLock = vi.fn().mockRejectedValue(
+      Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' }),
+    );
+    const receipt = vi.fn().mockResolvedValue({ state: 'pending', inputProjection: null });
+    renderView({
+      onSetQueuedInputEditLock,
+      onGetQueuedInputReceipt: receipt,
+    });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledExactlyOnceWith('dev-1::s-1', 'q-legacy', false);
+    act(() => root.unmount());
+    for (const listener of listeners) listener({ type: 'link-accept', data: { deviceId: 'dev-1' } });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(1);
+
+    root = createRoot(container);
+    renderView({
+      onSetQueuedInputEditLock,
+      onGetQueuedInputReceipt: receipt,
+    });
+    await flushMicrotasks();
+    expect(onSetQueuedInputEditLock).toHaveBeenCalledTimes(1);
+  });
+
   it('merges concurrent receipt recoveries including attachment-only prompts without overwriting earlier recovered prompts', async () => {
     const recoveredFile = {
       name: 'diagram.png',
