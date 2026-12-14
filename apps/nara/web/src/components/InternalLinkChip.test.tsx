@@ -19,6 +19,7 @@ vi.hoisted(() => {
 });
 
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
+import type { NaraOrcaTeamWorker } from '../orca';
 import { I18nProvider } from '../i18n';
 import { ArchivedThreadLookupContext, KnownThreadLookupContext } from '../messageLinks';
 import { makeProjectId } from '../projects';
@@ -550,6 +551,14 @@ describe('InlineNaraLink / InternalLinkChip', () => {
       sessionId: 'proxy-sess-art',
       executionDevice: { deviceId: 'dev-remote', remoteSessionId: 'remote-sess-9' },
     } as OrcaTeamWorker;
+    const reviewer = {
+      workerId: 'w-review',
+      label: 'frontend',
+      role: 'reviewer',
+      buddyName: 'Mimi',
+      sessionId: 'sess-review',
+      title: null,
+    } as NaraOrcaTeamWorker;
     const migratedBuddy = {
       id: 'dev-new::bot-tap',
       botId: 'bot-tap',
@@ -568,7 +577,7 @@ describe('InlineNaraLink / InternalLinkChip', () => {
       threadById: new Map(liveThreads.map((t) => [t.id, t])),
       getCachedThreads: () => [],
       threads: liveThreads,
-      activeOrcaRoster: { leadThreadId: lead.id, workers: [rosterWorker] },
+      activeOrcaRoster: { leadThreadId: lead.id, workers: [rosterWorker, reviewer] },
       buddies: [migratedBuddy],
       schedules: [],
       projects: [],
@@ -583,13 +592,14 @@ describe('InlineNaraLink / InternalLinkChip', () => {
 
     const encodedWorkerUrl = `${origin}/threads/dev-lead/lead-1?worker=%E7%BE%8E%E6%9C%AF`;
     const rosterSessionUrl = `${origin}/threads/dev-lead/lead-1?worker=proxy-sess-art`;
+    const reviewerUrl = `${origin}/threads/dev-lead/lead-1?worker=w-review`;
     const staleBuddyUrl = `${origin}/buddies/dev-old/bot-tap`;
     const bracketThreadUrl = `${origin}/threads/dev-lead/lead-1`;
 
     renderNode(
       <>
         <MarkdownProse
-          text={`[${origin}/threads/dev-lead/lead-1?worker=美术](${encodedWorkerUrl}) ${rosterSessionUrl} ${staleBuddyUrl}`}
+          text={`[${origin}/threads/dev-lead/lead-1?worker=美术](${encodedWorkerUrl}) ${rosterSessionUrl} ${staleBuddyUrl} ${reviewerUrl}`}
         />
         <UserMessageMarkdown text={`See ${bracketThreadUrl}`} />
       </>,
@@ -597,7 +607,8 @@ describe('InlineNaraLink / InternalLinkChip', () => {
     );
 
     const chips = Array.from(host.querySelectorAll<HTMLAnchorElement>('a.nara-internal-link'));
-    expect(chips).toHaveLength(4);
+    expect(chips).toHaveLength(5);
+    expect(chips[3]!.querySelector('.nara-internal-link-meta')?.textContent).toBe('Review #frontend');
     expect(chips[0]!.classList.contains('is-custom-label')).toBe(false);
     expect(chips[0]!.querySelector('.nara-internal-link-meta')?.textContent).toBe('美术');
     expect(chips[0]!.querySelector('.nara-internal-link-icon')?.getAttribute('data-status')).toBe('running');

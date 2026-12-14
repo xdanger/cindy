@@ -527,6 +527,7 @@ export function filterThreads(
     searchQuery: string;
     now?: number;
     resolveTitle?: (thread: UnifiedThread) => string;
+    resolveWorkerName?: (worker: UnifiedThread, team: readonly UnifiedThread[]) => string;
   },
 ): UnifiedThread[] {
   const now = opts.now ?? Date.now();
@@ -556,7 +557,9 @@ export function filterThreads(
         const proj = deriveThreadProject(t);
         const displayTitle = opts.resolveTitle ? opts.resolveTitle(t) : t.title;
         // A Lead's Workers are rows under it, so a search for one finds its Lead.
-        const workersText = (t.orcaWorkers ?? []).map((w) => `${w.title} ${w.preview ?? ''}`).join(' ');
+        const workersText = (t.orcaWorkers ?? [])
+          .map((w, _index, team) => `${opts.resolveWorkerName?.(w, team) ?? ''} ${w.title} ${w.preview ?? ''}`)
+          .join(' ');
         const hay = `${displayTitle} ${t.title} ${t.preview ?? ''} ${proj.label} ${t.workingDir ?? ''} ${workersText}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }

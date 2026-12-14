@@ -17,6 +17,7 @@ import {
   normalizeOrcaWorkerLabel,
   normalizeOrcaWorkerRole,
   ORCA_PREDEFINED_WORKER_ROLES,
+  resolveOrcaWorkerRoleName,
   type OrcaTeamWorker,
   type OrcaWorkerPermissionMode,
 } from '@cindy/maker-shared/orca-team';
@@ -28,8 +29,9 @@ import {
 } from '@cindy/model-providers';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { api } from '../api';
-import { useI18n, type MessageKey } from '../i18n';
+import { useI18n } from '../i18n';
 import { listedModelCatalog } from '../modelPicker';
+import { ORCA_ROLE_LABEL_KEYS, orcaWorkerRoleName } from '../orcaWorkerName';
 import { useRunnerModelCatalog } from '../useRunnerModelCatalog';
 import {
   ORCA_WORKER_DIRECTORY_REFUSAL_KEYS,
@@ -58,12 +60,6 @@ export type OrcaWorkerModalMode =
 
 type WorkerModalAgent = 'claude-code' | 'codex' | 'pi' | 'acp';
 type WorkerPermissionChoice = 'default' | OrcaWorkerPermissionMode;
-
-const PREDEFINED_ROLE_LABEL_KEYS: Record<(typeof ORCA_PREDEFINED_WORKER_ROLES)[number], MessageKey> = {
-  reviewer: 'orca.role.reviewer',
-  developer: 'orca.role.developer',
-  tester: 'orca.role.tester',
-};
 
 function defaultAgentForLead(leadThread: UnifiedThread): WorkerModalAgent {
   if (leadThread.agentKind === 'codex') return 'codex';
@@ -115,9 +111,8 @@ export function OrcaWorkerModal({
   const isStart = mode.kind === 'start';
   const isSshLead = Boolean(leadThread.remoteHostId?.trim());
 
-  const [role, setRole] = useState<string>(() =>
-    isEdit ? mode.worker.role : ORCA_PREDEFINED_WORKER_ROLES[0],
-  );
+  const [savedRoleName] = useState(() => (isEdit ? orcaWorkerRoleName(mode.worker.role, t) : null));
+  const [role, setRole] = useState<string>(() => savedRoleName ?? ORCA_PREDEFINED_WORKER_ROLES[0]);
   const [customRoleOpen, setCustomRoleOpen] = useState(false);
   const [customRoleInput, setCustomRoleInput] = useState('');
   const [labelInput, setLabelInput] = useState<string>(() =>
@@ -382,7 +377,15 @@ export function OrcaWorkerModal({
     selectedModelKey,
   ]);
 
-  const effectiveRole = customRoleOpen ? customRoleInput.trim() : role.trim();
+  const roleFromInput = (input: string) =>
+    resolveOrcaWorkerRoleName(input, (preset) => orcaWorkerRoleName(preset, t));
+  const effectiveRole = isEdit
+    ? role.trim() === savedRoleName
+      ? mode.worker.role
+      : roleFromInput(role)
+    : customRoleOpen
+      ? roleFromInput(customRoleInput)
+      : role;
   const unresolvedModel =
     selectedModelKey !== '' && !modelChoices.some((choice) => choice.key === selectedModelKey);
   const leadProjectMissing =
@@ -777,7 +780,7 @@ export function OrcaWorkerModal({
                         }}
                         disabled={submitting}
                       >
-                        {t(PREDEFINED_ROLE_LABEL_KEYS[preset])}
+                        {t(ORCA_ROLE_LABEL_KEYS[preset])}
                       </button>
                     );
                   })}

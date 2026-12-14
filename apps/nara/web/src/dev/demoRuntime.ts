@@ -44,6 +44,7 @@ import {
 } from '@cindy/maker-shared/mcp-apps';
 import {
   DEFAULT_ORCA_COLLABORATION_SETTINGS,
+  orcaWorkerSessionTitle,
   type OrcaTeamWorker,
 } from '@cindy/maker-shared/orca-team';
 import {
@@ -92,6 +93,7 @@ import type {
   RejoinDeviceResult,
 } from '../net/runtimeContract';
 import { TabConnectionLeader } from '../net/tabLeader';
+import type { NaraOrcaTeamWorker } from '../orca';
 import { ORCA_WORKER_PROJECT_CONTEXT_CHANNEL } from '../orcaWorkerProject';
 import { REGION_PUBLIC_ENDPOINTS } from '../regionEndpoints';
 import { compareThreadsByRecency } from '../threadFilters';
@@ -266,7 +268,7 @@ function serializeSessionRow(rec: DemoThreadRecord): Record<string, unknown> {
   };
 }
 
-function serializeOrcaWorker(worker: OrcaTeamWorker): Record<string, unknown> {
+function serializeOrcaWorker(worker: NaraOrcaTeamWorker): Record<string, unknown> {
   return {
     id: worker.workerId,
     sessionId: worker.sessionId,
@@ -283,6 +285,7 @@ function serializeOrcaWorker(worker: OrcaTeamWorker): Record<string, unknown> {
       agentDeviceId: worker.agentDeviceId ?? null,
     },
     session: { title: worker.title ?? null },
+    ...(worker.buddyName ? { bot: { name: worker.buddyName } } : {}),
     ...(worker.executionDevice ? { executionDevice: worker.executionDevice } : {}),
   };
 }
@@ -1202,7 +1205,7 @@ function createDemoController(
       agentKind: workerAgent,
       model: options.model ?? leadRec.thread.model ?? 'claude-opus-5-5',
       effort: options.effort ?? leadRec.thread.effort ?? 'high',
-      title: `Worker · ${options.role}`,
+      title: orcaWorkerSessionTitle(options.role, options.label ?? options.role),
       ...(isRemote
         ? {
             executionDevice: {
@@ -1221,7 +1224,7 @@ function createDemoController(
         executorId: targetExecutorId,
         executorName: targetRunner?.name ?? leadRec.thread.executorName,
         executorOnline: targetRunner?.online ?? leadRec.thread.executorOnline,
-        title: worker.title ?? `Worker · ${options.role}`,
+        title: worker.title ?? orcaWorkerSessionTitle(options.role, options.label ?? options.role),
         preview: trimmedTask || null,
         ...demoWorkerPlacement(options, leadRec.thread),
         agentKind: options.agent,
@@ -2771,7 +2774,7 @@ function createDemoController(
           if (w.workerId !== workerId) return w;
           const nextRole = role?.trim() || w.role;
           const nextLabel = label?.trim() || w.label;
-          return { ...w, role: nextRole, label: nextLabel, title: `Worker · ${nextRole}` };
+          return { ...w, role: nextRole, label: nextLabel, title: orcaWorkerSessionTitle(nextRole, nextLabel ?? nextRole) };
         });
       }
       case 'maker:worker:archive': {

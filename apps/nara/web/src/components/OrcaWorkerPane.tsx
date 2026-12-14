@@ -4,12 +4,12 @@ import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import type { ComposerSendMode, ShortcutBindings } from '../shortcuts';
 import { formatThreadDisplayTitle, useI18n } from '../i18n';
 import {
-  formatOrcaWorkerPillLabel,
   getOrcaWorkerRouteIds,
   messageSenderAnchor,
   resolveMessageSenderHome,
   resolveMessageSenderTarget,
 } from '../orca';
+import { formatOrcaWorkerName } from '../orcaWorkerName';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
 import type { WebPluginAuthIdentity } from '../net/pluginOauthClient';
 import type { ReadReceiptGate } from '../readReceipt';
@@ -129,6 +129,7 @@ export function OrcaWorkerPane({
   leadThread,
   worker,
   workerThread,
+  teamThreads,
   pending,
   threadById,
   runners,
@@ -160,6 +161,7 @@ export function OrcaWorkerPane({
   worker: OrcaTeamWorker | null;
   /** Null until the route's Worker is found on the team. */
   workerThread: UnifiedThread | null;
+  teamThreads: readonly UnifiedThread[];
   /** Why `workerThread` is still null: the team is on its way, could not be fetched, or cannot be asked. */
   pending: 'loading' | 'unavailable' | 'offline';
   threadById: ReadonlyMap<string, UnifiedThread>;
@@ -234,6 +236,7 @@ export function OrcaWorkerPane({
     }
   };
 
+  const workerName = workerThread ? formatOrcaWorkerName(workerThread, teamThreads, t) : '';
   const leadTitle = formatThreadDisplayTitle(leadThread.title, t);
   const canManage = Boolean(worker && leadThread.executorOnline && controllerOnline);
   // The drawer's tree is the way around on a phone; the header there has no room for a second title.
@@ -316,6 +319,7 @@ export function OrcaWorkerPane({
           isMobile={isMobile}
           covered={covered}
           chatHidden={workerChatCovered}
+          headerTitle={workerName}
           leadingControl={header}
           rightSidebar={rightSidebar}
           headerExtraAction={
@@ -379,9 +383,7 @@ export function OrcaWorkerPane({
 
       {confirmArchiveWorker && (
         <OrcaConfirmDialog
-          title={t('orca.action.archiveConfirmTitle', {
-            name: formatOrcaWorkerPillLabel(confirmArchiveWorker),
-          })}
+          title={t('orca.action.archiveConfirmTitle', { name: workerName })}
           description={t('orca.action.archiveConfirmDesc')}
           cancelLabel={t('common.cancel')}
           confirmLabel={t('orca.action.archiveWorker')}

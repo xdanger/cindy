@@ -86,6 +86,7 @@ export interface ThreadViewProps {
   covered?: boolean;
   panelCovered?: boolean;
   chatHidden?: boolean;
+  headerTitle?: string;
   leadingControl?: ReactNode;
   headerExtraAction?: ReactNode;
   rightSidebar?: ThreadRightSidebarController;

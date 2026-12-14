@@ -73,7 +73,8 @@ import {
 } from '../threadFilters';
 import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListNavigation';
 import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
-import { formatOrcaWorkerRowTitle, loadCollapsedOrcaLeads, saveCollapsedOrcaLeads } from '../orca';
+import { loadCollapsedOrcaLeads, saveCollapsedOrcaLeads } from '../orca';
+import { formatOrcaWorkerName } from '../orcaWorkerName';
 import { useSidebarScrollAnchor } from '../sidebarScrollAnchor';
 import { useExecutorPresence } from '../executorPresence';
 import { threadRowHref, threadRowLinkProps } from '../threadRowLink';
@@ -481,6 +482,10 @@ export function ThreadSidebar({
     (thread: UnifiedThread) => formatThreadDisplayTitle(thread.title, t),
     [t],
   );
+  const resolveWorkerName = useCallback(
+    (worker: UnifiedThread, team: readonly UnifiedThread[]) => formatOrcaWorkerName(worker, team, t),
+    [t],
+  );
 
   const [timeCutoffTick, setTimeCutoffTick] = useState(0);
 
@@ -545,8 +550,9 @@ export function ThreadSidebar({
         searchQuery: effectiveSearchQuery,
         now: filterNow,
         resolveTitle: resolveThreadTitle,
+        resolveWorkerName,
       }),
-    [threads, filters, effectiveSearchQuery, filterNow, resolveThreadTitle],
+    [threads, filters, effectiveSearchQuery, filterNow, resolveThreadTitle, resolveWorkerName],
   );
 
   const needsYouCount = useMemo(
@@ -573,6 +579,7 @@ export function ThreadSidebar({
       searchQuery: effectiveSearchQuery,
       now: filterNow,
       resolveTitle: resolveThreadTitle,
+      resolveWorkerName,
     });
     const facets = listProjectFacets(
       matching,
@@ -598,7 +605,7 @@ export function ThreadSidebar({
       }
     }
     return facets;
-  }, [menuOpen, openSubmenu, threads, filter, filters, effectiveSearchQuery, hasSearchQuery, filterNow, resolveThreadTitle]);
+  }, [menuOpen, openSubmenu, threads, filter, filters, effectiveSearchQuery, hasSearchQuery, filterNow, resolveThreadTitle, resolveWorkerName]);
 
   const waitingCounts = useMemo(() => {
     if (!menuOpen || openSubmenu !== 'waiting') {
@@ -611,10 +618,11 @@ export function ThreadSidebar({
         searchQuery: effectiveSearchQuery,
         now: filterNow,
         resolveTitle: resolveThreadTitle,
+        resolveWorkerName,
       }),
       filterNow,
     );
-  }, [menuOpen, openSubmenu, threads, filter, filters, effectiveSearchQuery, filterNow, resolveThreadTitle]);
+  }, [menuOpen, openSubmenu, threads, filter, filters, effectiveSearchQuery, filterNow, resolveThreadTitle, resolveWorkerName]);
 
   const pinnedThreads = useMemo(
     () => (statusMode === 'active' ? visibleThreads.filter((th) => th.pinned) : []),
@@ -775,8 +783,7 @@ export function ThreadSidebar({
     ]
       .filter(Boolean)
       .join(' ');
-    const displayTitle =
-      formatOrcaWorkerRowTitle(worker.title) || formatThreadDisplayTitle(worker.title, t);
+    const displayTitle = resolveWorkerName(worker, lead.orcaWorkers ?? []);
     hoverEntries.set(worker.id, { thread: worker, displayTitle });
     return (
       <div

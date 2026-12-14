@@ -266,6 +266,7 @@ export function ThreadView({
   covered = false,
   panelCovered = false,
   chatHidden = false,
+  headerTitle,
   leadingControl,
   headerExtraAction,
   rightSidebar,
@@ -1725,6 +1726,7 @@ export function ThreadView({
         hasTaskMoveFence={Boolean(taskMoveFence)}
         chatSurfaceVisible={chatSurfaceVisible}
         covered={covered}
+        headerTitle={headerTitle}
         leadingControl={leadingControl}
         headerExtraAction={headerExtraAction}
         rightSidebarButton={rightSidebarButton}

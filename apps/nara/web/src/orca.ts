@@ -3,7 +3,11 @@
  * are its child rows in the thread list; opening one shows its conversation in place of the Lead's.
  */
 import { readOrcaWorkerModelIdentity } from '@cindy/device-link/orca-remote-worker';
-import { parseOrcaTeamWorkers, type OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
+import {
+  orcaWorkerSessionTitle,
+  parseOrcaTeamWorkers,
+  type OrcaTeamWorker,
+} from '@cindy/maker-shared/orca-team';
 import { collapseWorktreeDir, extractProjectBasename } from './net/projectNaming';
 import { makeThreadKey, parseOrcaRemoteLead, parseThreadKey } from './threadKey';
 import type { RunnerDevice, UnifiedThread } from './types';
@@ -13,23 +17,29 @@ export { parseOrcaRemoteLead };
 
 export type NaraOrcaTeamWorker = OrcaTeamWorker & {
   hasLiveModelIdentity?: boolean;
+  buddyName?: string;
 };
 
 export function parseNaraOrcaTeamWorkers(value: unknown): NaraOrcaTeamWorker[] {
   const parsed = parseOrcaTeamWorkers(value);
   if (!Array.isArray(value) || parsed.length === 0) return parsed;
-  const rawFlags: boolean[] = [];
+  const hostExtras: Pick<NaraOrcaTeamWorker, 'hasLiveModelIdentity' | 'buddyName'>[] = [];
   for (const item of value) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const row = item as Record<string, unknown>;
     const workerId = typeof row.id === 'string' && row.id.trim() ? row.id.trim() : null;
     const sessionId = typeof row.sessionId === 'string' && row.sessionId.trim() ? row.sessionId.trim() : null;
     if (!workerId || !sessionId) continue;
-    rawFlags.push(readOrcaWorkerModelIdentity(row.modelIdentity) != null);
+    const botName = (row.bot as { name?: unknown } | null | undefined)?.name;
+    const buddyName = typeof botName === 'string' ? botName.trim() : '';
+    hostExtras.push({
+      hasLiveModelIdentity: readOrcaWorkerModelIdentity(row.modelIdentity) != null,
+      ...(buddyName ? { buddyName } : {}),
+    });
   }
   return parsed.map((worker, index) => ({
     ...worker,
-    hasLiveModelIdentity: rawFlags[index] === true,
+    ...hostExtras[index],
   }));
 }
 
@@ -245,23 +255,6 @@ export function resolveSelectedWorker(
 }
 
 /**
- * Concise name for a Worker, for places that have its roster record.
- */
-export function formatOrcaWorkerPillLabel(
-  worker: Pick<OrcaTeamWorker, 'role' | 'label'>,
-): string {
-  const role = worker.role?.trim();
-  const label = worker.label?.trim();
-  if (role && label && role.toLowerCase() !== label.toLowerCase()) {
-    // When role is custom/CJK and label is a slug (e.g. role "美术", label "worker"), prefer role.
-    // When multiple workers share a predefined role (e.g. developer / developer-2), show label.
-    if (/-\d+$/.test(label)) return label;
-    return role;
-  }
-  return role || label || 'Worker';
-}
-
-/**
  * Synthesizes a valid `UnifiedThread` for an Orca Worker when it isn't yet present in the
  * runner's synced `threads` cache (e.g. freshly created or cross-device execution runner).
  */
@@ -354,7 +347,7 @@ export function buildSyntheticWorkerThread(
     executorId,
     executorName,
     executorOnline,
-    title: worker.title?.trim() || formatOrcaWorkerPillLabel(worker),
+    title: worker.title?.trim() || orcaWorkerSessionTitle(worker.role, worker.label ?? worker.role),
     preview: null,
     workingDir: workerWorkingDir,
     projectDir: workerProjectDir,
@@ -380,21 +373,6 @@ export function buildSyntheticWorkerThread(
     createdAt: leadThread.createdAt,
     updatedAt: Date.now(),
   };
-}
-
-const GENERATED_WORKER_TITLE_PREFIX = 'Worker · ';
-
-/**
- * A Worker row's title under its Lead. The host names a Worker's thread `Worker · <role>`; the
- * row already sits among the Lead's Workers, so only the role is left. A title the user gave it
- * stays as written.
- */
-export function formatOrcaWorkerRowTitle(title: string | null | undefined): string {
-  const trimmed = title?.trim() ?? '';
-  if (trimmed.length > GENERATED_WORKER_TITLE_PREFIX.length && trimmed.startsWith(GENERATED_WORKER_TITLE_PREFIX)) {
-    return trimmed.slice(GENERATED_WORKER_TITLE_PREFIX.length);
-  }
-  return trimmed;
 }
 
 /**
@@ -423,6 +401,11 @@ export function buildRosterWorkerThreads(
           : worker.status === 'done'
             ? 'done'
             : null,
+    orcaWorkerIdentity: {
+      role: worker.role,
+      label: worker.label,
+      ...(worker.buddyName ? { buddyName: worker.buddyName } : {}),
+    },
   }));
 }
 

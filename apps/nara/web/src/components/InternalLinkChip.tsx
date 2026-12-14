@@ -31,11 +31,11 @@ import {
 } from '../messageLinks';
 import { BUILTIN_CINDY_BUDDY_ID } from '../net/buddies';
 import {
-  formatOrcaWorkerPillLabel,
   getOrcaWorkerRouteIds,
   resolveOrcaLeadThreadKeyForWorker,
   resolveWorkerThreadKey,
 } from '../orca';
+import { formatOrcaWorkerName, type OrcaWorkerNameSource } from '../orcaWorkerName';
 import { buildProjects, type ProjectSummary } from '../projects';
 import {
   isHashOnlyHref,
@@ -79,8 +79,7 @@ export interface ResolvedInternalProject {
   dir: string;
 }
 
-export interface ResolvedInternalWorker {
-  title: string;
+export interface ResolvedInternalWorker extends OrcaWorkerNameSource {
   thread?: UnifiedThread;
   live: boolean;
 }
@@ -175,14 +174,17 @@ export function createInternalLinkCatalog(source: InternalLinkCatalogSource): In
           for (const rosterWorker of roster.workers) {
             const targetKey = resolveWorkerThreadKey(leadExecutorId, rosterWorker);
             const targetEntry = lookupThreadEntry(targetKey);
+            const orcaWorkerIdentity = { role: rosterWorker.role, label: rosterWorker.label };
             const resolved: ResolvedInternalWorker = targetEntry
               ? {
-                  title: targetEntry.thread.title.trim() || formatOrcaWorkerPillLabel(rosterWorker),
+                  title: targetEntry.thread.title.trim(),
+                  orcaWorkerIdentity,
                   thread: targetEntry.thread,
                   live: targetEntry.live,
                 }
               : {
-                  title: formatOrcaWorkerPillLabel(rosterWorker),
+                  title: rosterWorker.title?.trim() ?? '',
+                  orcaWorkerIdentity,
                   live: false,
                 };
             for (const alias of getOrcaWorkerRouteIds(rosterWorker)) {
@@ -194,8 +196,18 @@ export function createInternalLinkCatalog(source: InternalLinkCatalogSource): In
       const recordThread = (leadThreadId: string, worker: UnifiedThread) => {
         const liveWorker = source.lookupLiveThread(worker.id);
         const resolved: ResolvedInternalWorker = liveWorker
-          ? { title: liveWorker.title.trim(), thread: liveWorker, live: true }
-          : { title: worker.title.trim(), thread: worker, live: false };
+          ? {
+              title: liveWorker.title.trim(),
+              orcaWorkerIdentity: worker.orcaWorkerIdentity,
+              thread: liveWorker,
+              live: true,
+            }
+          : {
+              title: worker.title.trim(),
+              orcaWorkerIdentity: worker.orcaWorkerIdentity,
+              thread: worker,
+              live: false,
+            };
         recordAlias(leadThreadId, worker.sessionId, resolved);
       };
       const pools: Iterable<UnifiedThread>[] = [
@@ -428,6 +440,7 @@ function resolveThreadTarget(
   resolveThread: (threadId: string) => ResolvedInternalThread | undefined,
   catalog: InternalLinkCatalog | null,
   isArchived: (threadId: string) => boolean,
+  t: (key: MessageKey) => string,
 ): {
   entry: ResolvedInternalThread | undefined;
   workerLabel: string | undefined;
@@ -443,7 +456,12 @@ function resolveThreadTarget(
   const workerEntry: ResolvedInternalWorker | undefined =
     catalogWorker ??
     (inlineWorker
-      ? { title: inlineWorker.title.trim(), thread: inlineWorker, live: Boolean(entry?.live) }
+      ? {
+          title: inlineWorker.title.trim(),
+          orcaWorkerIdentity: inlineWorker.orcaWorkerIdentity,
+          thread: inlineWorker,
+          live: Boolean(entry?.live),
+        }
       : undefined);
   const statusThread = route.workerId ? workerEntry?.thread : entry?.thread;
   const statusLive = route.workerId ? Boolean(workerEntry?.live) : Boolean(entry?.live);
@@ -451,7 +469,11 @@ function resolveThreadTarget(
     ? isArchived(statusThread.id) || statusThread.status === 'archived'
     : true;
   const status = statusThread && statusLive && !archived ? linkedTaskStatus(statusThread) : null;
-  return { entry, workerLabel: workerEntry?.title || undefined, status };
+  const workerLabel =
+    workerEntry && (workerEntry.title || workerEntry.orcaWorkerIdentity)
+      ? formatOrcaWorkerName(workerEntry, null, t)
+      : undefined;
+  return { entry, workerLabel, status };
 }
 
 function formatThreadMeta(
@@ -526,6 +548,7 @@ function describeInternalLink(
         resolveThread,
         catalog,
         isArchived,
+        t,
       );
       const label = entry
         ? formatThreadDisplayTitle(entry.thread.title, t)
@@ -557,6 +580,7 @@ function describeInternalLink(
           resolveThread,
           catalog,
           isArchived,
+          t,
         );
         const label = entry
           ? formatThreadDisplayTitle(entry.thread.title, t)

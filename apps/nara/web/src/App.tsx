@@ -2230,6 +2230,7 @@ export function App() {
                             leadThread={activeThread}
                             worker={orca.orcaTeam.selectedWorker}
                             workerThread={orca.orcaWorkerViewThread}
+                            teamThreads={orca.activeLeadWorkerThreads}
                             pending={orca.orcaWorkerPending}
                             threadById={threadById}
                             runners={runners}

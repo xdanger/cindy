@@ -4,8 +4,6 @@ import {
   attachOrcaWorkers,
   buildRosterWorkerThreads,
   buildSyntheticWorkerThread,
-  formatOrcaWorkerPillLabel,
-  formatOrcaWorkerRowTitle,
   listSyncedWorkerThreads,
   parseNaraOrcaTeamWorkers,
   parseOrcaRemoteLead,
@@ -247,9 +245,6 @@ describe('Orca collaboration projection and routing helpers', () => {
     expect(resolveSelectedWorker([localWorker, remoteWorker], undefined)).toBeNull();
     expect(resolveSelectedWorker([localWorker, remoteWorker], 's-archived')).toBeNull();
 
-    expect(formatOrcaWorkerPillLabel(localWorker)).toBe('美术');
-    expect(formatOrcaWorkerPillLabel(remoteWorker)).toBe('developer-2');
-
     const lead = makeThread({ id: 'dev-a::lead-1', orcaRole: 'lead' });
     const runners: RunnerDevice[] = [
       {
@@ -391,8 +386,8 @@ describe('Orca collaboration projection and routing helpers', () => {
       ['dev-a::s-w1', 'done', null],
       ['dev-b::s-real-b', 'unreachable', 'latest'],
     ]);
-    expect(rows.map((t) => formatOrcaWorkerRowTitle(t.title))).toEqual([
-      'developer',
+    expect(rows.map((t) => t.title)).toEqual([
+      'Worker · developer',
       'Renamed by the user',
     ]);
 
