@@ -619,17 +619,20 @@ export const HOST_ENDPOINTS = {
     parse: applyProjection,
   }),
   setQueuedInputEditLock: threadEndpoint<
-    [threadId: string, clientId: string, locked: boolean, editLockId?: string],
+    [threadId: string, clientId: string, locked: boolean, options?: { editLockId?: string }],
     (ThreadInputProjection & { editLockId?: string }) | null,
     { sessionId?: string; editLockId?: string } | null
   >({
     channel: 'maker:input:set-edit-lock',
-    payload: (sessionId, clientId, locked, editLockId) =>
-      editLockId ? [sessionId, clientId, locked, { editLockId }] : [sessionId, clientId, locked],
+    normalizeArgs: (threadId, clientId, locked, options) =>
+      options?.editLockId
+        ? [threadId, clientId, locked, { editLockId: options.editLockId }]
+        : [threadId, clientId, locked],
     parse: (raw, ctx) => {
       if (raw?.sessionId && raw.sessionId !== ctx.sessionId) return null;
       const projection = applyProjection(raw, ctx);
-      return projection && raw?.sessionId === ctx.sessionId && raw.editLockId === ctx.args[3] && raw.editLockId
+      const editLockId = ctx.args[3]?.editLockId;
+      return projection && raw?.sessionId === ctx.sessionId && editLockId && raw.editLockId === editLockId
         ? { ...projection, editLockId: raw.editLockId }
         : projection;
     },

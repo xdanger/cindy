@@ -145,7 +145,7 @@ export interface ThreadViewProps {
     threadId: string,
     clientId: string,
     locked: boolean,
-    editLockId?: string,
+    options?: { editLockId?: string },
   ) => Promise<(ThreadInputProjection & { editLockId?: string }) | null>;
   onSteerQueuedInput?: (item: QueuedInputItem) => Promise<boolean>;
   onEditPendingCreation?: () => void;

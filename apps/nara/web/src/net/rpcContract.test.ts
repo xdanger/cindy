@@ -378,6 +378,7 @@ describe('declarative host endpoints', () => {
     );
     const host = {
       controller: { invoke, ensureLink },
+      liveThreads: { applyInputProjection: vi.fn(() => null) },
       emit,
       runOrProxy,
     } as unknown as EndpointHost;
@@ -528,6 +529,47 @@ describe('declarative host endpoints', () => {
       ['dev-1::lead'],
       expect.any(Function),
       { retryOnFailover: true, timeoutMs: 90_000 },
+    );
+
+    const setEditLock = createEndpointInvoker(
+      'setQueuedInputEditLock',
+      HOST_ENDPOINTS.setQueuedInputEditLock as never,
+      timeouts,
+    );
+    const editLeader = makeHost({
+      invokeImpl: async () => ({
+        sessionId: 's1',
+        editLockId: 'lease-1',
+        pendingQueue: [],
+        queuePaused: false,
+        turnInProgress: true,
+        error: null,
+        errorRetryText: null,
+      }),
+    });
+    await expect(
+      setEditLock(editLeader.host, 'dev-1::s1', 'c1', true, { editLockId: 'lease-1' }),
+    ).resolves.toMatchObject({ editLockId: 'lease-1' });
+    expect(editLeader.runOrProxy).toHaveBeenLastCalledWith(
+      'setQueuedInputEditLock',
+      ['dev-1::s1', 'c1', true, { editLockId: 'lease-1' }],
+      expect.any(Function),
+    );
+    expect(editLeader.invoke).toHaveBeenLastCalledWith(
+      'dev-1',
+      'maker:input:set-edit-lock',
+      ['s1', 'c1', true, { editLockId: 'lease-1' }],
+    );
+    await setEditLock(editLeader.host, 'dev-1::s1', 'c1', false);
+    expect(editLeader.runOrProxy).toHaveBeenLastCalledWith(
+      'setQueuedInputEditLock',
+      ['dev-1::s1', 'c1', false],
+      expect.any(Function),
+    );
+    expect(editLeader.invoke).toHaveBeenLastCalledWith(
+      'dev-1',
+      'maker:input:set-edit-lock',
+      ['s1', 'c1', false],
     );
   });
 });

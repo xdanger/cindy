@@ -3002,7 +3002,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(steeredUnsupported.inputProjection?.pendingQueue).toHaveLength(1);
 
       // 12. setQueuedInputEditLock & withdrawQueuedInput atomically cancel and remove the queued row
-      const lockedProj = await rt.setQueuedInputEditLock('dev-1::s-1', 'c-edit', true, 'lease-1');
+      const lockedProj = await rt.setQueuedInputEditLock('dev-1::s-1', 'c-edit', true, { editLockId: 'lease-1' });
       expect(lockedProj?.editLockId).toBe('lease-1');
       expect(editCalls[0]?.args).toEqual(['s-1', 'c-edit', true, { editLockId: 'lease-1' }]);
       expect(lockedProj?.queueEditLocks).toEqual(['c-edit']);

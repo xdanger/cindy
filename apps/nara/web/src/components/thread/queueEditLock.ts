@@ -3,6 +3,7 @@ import { classifySyncErrorCode } from '../../diagnosticsClassifiers';
 import { randomUuid } from '../../net/browserCrypto';
 import { extractErrorCode } from '../../net/channelErrors';
 import { isUncertainDeliveryError } from '../../net/tabSyncHub';
+import { isLocalControllerNotReadyError } from '../../net/threadAggregator/normalize';
 import { asRecord } from '../../record';
 import { parseThreadKey } from '../../threadKey';
 import type { ThreadViewProps } from './types';
@@ -12,6 +13,8 @@ const retryable = new Set([
   'SYNC_PEER_RESET', 'SYNC_NETWORK_ERROR', 'SYNC_BACKPRESSURE',
 ]);
 
+const MAX_RETRIES = 3;
+
 export function beginQueueEditLock(
   threadId: string,
   clientId: string,
@@ -19,7 +22,7 @@ export function beginQueueEditLock(
   setLock: NonNullable<ThreadViewProps['onSetQueuedInputEditLock']>,
 ) {
   const editLockId = randomUuid();
-  const acquisition = setLock(threadId, clientId, true, editLockId);
+  const acquisition = setLock(threadId, clientId, true, { editLockId });
   const cleanup = queueEditUnlock(threadId, clientId, scope, setLock, editLockId, acquisition);
   return { threadId, acquisition, editLockId, ...cleanup };
 }
@@ -36,10 +39,12 @@ export function queueEditUnlock(
   let finished = false;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let attempts = 0;
+  let linkAcceptWakes = 0;
   let acknowledged = !acquisition;
   let releasing = false;
+  let inFlight = false;
   let pending = false;
-  let readyGeneration = 0;
+  let externalReadyDuringFlight = false;
 
   const unsubscribe = api.subscribeEvents((event) => {
     if (event.type === 'auth') {
@@ -47,11 +52,25 @@ export function queueEditUnlock(
       return;
     }
     const data = asRecord(event.data);
-    if (data?.deviceId === deviceId && (event.type === 'link-accept' ||
-      (event.type === 'presence' && data?.becameConnectable === true))) {
-      readyGeneration++;
+    const isExternalReady =
+      (event.type === 'presence' && data?.deviceId === deviceId && data?.becameConnectable === true) ||
+      (event.type === 'status' && data?.status === 'online');
+    const isLinkAccept = event.type === 'link-accept' && data?.deviceId === deviceId;
+    if (!isExternalReady && !isLinkAccept) return;
+    if (inFlight) {
+      if (isExternalReady) externalReadyDuringFlight = true;
+      return;
+    }
+    if (!pending) return;
+    if (isExternalReady) {
       attempts = 0;
-      if (pending) void unlock();
+      linkAcceptWakes = 0;
+      void unlock();
+      return;
+    }
+    if (linkAcceptWakes < MAX_RETRIES) {
+      linkAcceptWakes++;
+      void unlock();
     }
   });
 
@@ -63,23 +82,38 @@ export function queueEditUnlock(
   }
 
   async function unlock() {
-    if (finished) return;
+    if (finished || inFlight) return;
     pending = false;
+    inFlight = true;
+    externalReadyDuringFlight = false;
     clearTimeout(retryTimer);
-    const generation = readyGeneration;
+    retryTimer = undefined;
     try {
-      await setLock(threadId, clientId, false, editLockId);
+      await setLock(threadId, clientId, false, { editLockId });
+      inFlight = false;
       finish();
     } catch (error) {
+      inFlight = false;
       const code = classifySyncErrorCode(String(error), extractErrorCode(error));
-      if (!acknowledged || (!isUncertainDeliveryError(error) && !retryable.has(code))) {
+      if (
+        !acknowledged ||
+        (!isUncertainDeliveryError(error) &&
+          !isLocalControllerNotReadyError(error) &&
+          !retryable.has(code))
+      ) {
         finish();
         return;
       }
       if (finished) return;
       pending = true;
-      if (readyGeneration !== generation) void unlock();
-      else if (attempts < 3) retryTimer = setTimeout(unlock, 1000 * 2 ** attempts++);
+      if (externalReadyDuringFlight) {
+        externalReadyDuringFlight = false;
+        attempts = 0;
+        linkAcceptWakes = 0;
+        void unlock();
+      } else if (attempts < MAX_RETRIES) {
+        retryTimer = setTimeout(unlock, 1000 * 2 ** attempts++);
+      }
     }
   }
 
