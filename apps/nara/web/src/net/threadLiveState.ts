@@ -571,6 +571,10 @@ function interactionRequestId(item: PendingInteractionEntry): string {
   return item.request?.requestId ?? item.requestId ?? '';
 }
 
+function interactionChangeKey(threadOrDeviceId: string, requestId: string): string {
+  return JSON.stringify([threadOrDeviceId.split('::')[0], requestId]);
+}
+
 interface ThreadUsageSeqs {
   max: number;
   contextTokens: number;
@@ -582,6 +586,13 @@ interface ThreadUsageSeqs {
 }
 
 type ThreadUsageField = Exclude<keyof ThreadUsageSeqs, 'max'>;
+
+export function readListedInteractions(
+  data: Pick<ThreadMessagesResponse, 'pendingInteractions' | 'pendingInteractionsKnown'>,
+): PendingInteractionEntry[] | null {
+  if (data.pendingInteractionsKnown === false) return null;
+  return Array.isArray(data.pendingInteractions) ? data.pendingInteractions : [];
+}
 
 export class ThreadLiveStateStore {
   private readonly entries = new Map<string, ThreadLiveSnapshot>();
@@ -620,21 +631,33 @@ export class ThreadLiveStateStore {
 
   reconcilePendingInteractions(
     threadId: string,
-    listed: PendingInteractionEntry[],
+    listed: PendingInteractionEntry[] | null,
     startedAtInteractionSeq: number,
   ): PendingInteractionEntry[] {
-    const changedSinceRead = (item: PendingInteractionEntry) =>
-      (this.interactionChangeSeqs.get(interactionRequestId(item)) ?? 0) > startedAtInteractionSeq;
     const current = this.entries.get(threadId)?.pendingInteractions ?? [];
-    return [...listed.filter((item) => !changedSinceRead(item)), ...current.filter(changedSinceRead)].map((item) => ({
-      ...item,
-    }));
+    if (!listed) return current.map((item) => ({ ...item }));
+    const changedSinceRead = (item: PendingInteractionEntry) =>
+      (this.interactionChangeSeqs.get(interactionChangeKey(threadId, interactionRequestId(item))) ?? 0) >
+      startedAtInteractionSeq;
+    const changed = new Map(
+      current.filter(changedSinceRead).map((item) => [interactionRequestId(item), item] as const),
+    );
+    const kept = listed.flatMap((item) => {
+      if (!changedSinceRead(item)) return [item];
+      const id = interactionRequestId(item);
+      const pushed = changed.get(id);
+      changed.delete(id);
+      if (!pushed) return [];
+      return [(item.request?.revision ?? 0) > (pushed.request?.revision ?? 0) ? item : pushed];
+    });
+    return [...kept, ...changed.values()].map((item) => ({ ...item }));
   }
 
-  private recordInteractionChange(requestId: string): void {
+  private recordInteractionChange(threadOrDeviceId: string, requestId: string): void {
+    const key = interactionChangeKey(threadOrDeviceId, requestId);
     this.nextInteractionSeq += 1;
-    this.interactionChangeSeqs.delete(requestId);
-    this.interactionChangeSeqs.set(requestId, this.nextInteractionSeq);
+    this.interactionChangeSeqs.delete(key);
+    this.interactionChangeSeqs.set(key, this.nextInteractionSeq);
     if (this.interactionChangeSeqs.size > MAX_TRACKED_INTERACTION_CHANGES) {
       const oldest = this.interactionChangeSeqs.keys().next().value;
       if (oldest !== undefined) this.interactionChangeSeqs.delete(oldest);
@@ -1183,13 +1206,11 @@ export class ThreadLiveStateStore {
       entry.turnSettled = false;
     }
     if (!hasNewerLiveEvents && nextInTurn) this.bumpTurnVersion(threadId);
-    if (data.pendingInteractionsKnown !== false) {
-      entry.pendingInteractions = this.reconcilePendingInteractions(
-        threadId,
-        Array.isArray(data.pendingInteractions) ? data.pendingInteractions : [],
-        opts?.startedAtInteractionSeq ?? this.nextInteractionSeq,
-      );
-    }
+    entry.pendingInteractions = this.reconcilePendingInteractions(
+      threadId,
+      readListedInteractions(data),
+      opts?.startedAtInteractionSeq ?? this.nextInteractionSeq,
+    );
     const sessionAuthoritative = data.sessionKnown !== false;
     if (!sessionAuthoritative) {
       if (!entry.sessionUsage) {
@@ -1275,7 +1296,7 @@ export class ThreadLiveStateStore {
   }
 
   markInteractionResolved(threadId: string, requestId: string): ThreadLiveSnapshot | null {
-    this.recordInteractionChange(requestId);
+    this.recordInteractionChange(threadId, requestId);
     const entry = this.entries.get(threadId);
     if (!entry) return null;
     const next = entry.pendingInteractions.filter(
@@ -1343,7 +1364,7 @@ export class ThreadLiveStateStore {
       if (push.threadId) {
         return this.markInteractionResolved(push.threadId, push.requestId);
       }
-      this.recordInteractionChange(push.requestId);
+      this.recordInteractionChange(push.deviceId, push.requestId);
       for (const entry of this.entries.values()) {
         const filtered = entry.pendingInteractions.filter(
           (x) => (x.request?.requestId ?? x.requestId) !== push.requestId,
@@ -1666,7 +1687,7 @@ export class ThreadLiveStateStore {
         } else {
           entry.pendingInteractions = [...entry.pendingInteractions, { request: req }];
         }
-        if (req.requestId) this.recordInteractionChange(req.requestId);
+        if (req.requestId) this.recordInteractionChange(push.threadId, req.requestId);
         entry.updatedAt = Date.now();
         this.bumpEventSeq(push.threadId);
         return cloneSnapshot(entry);

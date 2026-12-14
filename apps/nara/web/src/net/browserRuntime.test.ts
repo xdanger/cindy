@@ -1031,9 +1031,17 @@ describe('BrowserNaraRuntime & review regressions', () => {
       const rt = stubAuthedRuntime(createSharedInMemoryIdb(), { userId: 'user-a', region: 'cn' });
       await rt.bootstrap();
       let finishHistory!: (rows: unknown[]) => void;
+      let historyReads = 0;
+      let listing: unknown[] | null = [{ requestId: 'answered', kind: 'permission' }];
       vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
-        if (channel === 'local-db:messages:list') return new Promise((resolve) => (finishHistory = resolve));
-        if (channel === 'maker:get-pending-interactions') return [{ requestId: 'answered', kind: 'permission' }];
+        if (channel === 'local-db:messages:list') {
+          historyReads += 1;
+          return new Promise((resolve) => (finishHistory = resolve));
+        }
+        if (channel === 'maker:get-pending-interactions') {
+          if (!listing) throw new Error('offline');
+          return listing;
+        }
         if (channel === 'local-db:sessions:get') return { id: 's-ask', status: 'active' };
         if (channel === 'maker:session-in-turn') return true;
         return null;
@@ -1057,6 +1065,14 @@ describe('BrowserNaraRuntime & review regressions', () => {
         items?.map((item) => item.request?.requestId ?? item.requestId);
       expect(ids((await read).pendingInteractions)).toEqual(['new']);
       expect(ids(rt.peekThreadLiveState('dev-1::s-ask')?.pendingInteractions)).toEqual(['new']);
+
+      listing = null;
+      const retry = rt.getThreadMessages('dev-1::s-ask');
+      await vi.waitFor(() => expect(historyReads).toBe(2));
+      finishHistory([{ id: 'm1', role: 'user', content: 'hi', createdAt: 1000 }]);
+      const failed = await retry;
+      expect(failed.pendingInteractionsKnown).toBe(false);
+      expect(ids(failed.pendingInteractions)).toEqual(['new']);
       rt.dispose();
     });
 

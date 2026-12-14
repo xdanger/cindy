@@ -1,3 +1,4 @@
+import { readListedInteractions } from '../threadLiveState';
 import type { BrowserRuntimeContext } from './context';
 import { computeThreadsSnapshotFingerprint, type OlderAnchorRevalidationEntry } from './helpers';
 import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 } from '@cindy/device-link';
@@ -210,7 +211,7 @@ export async function getThreadMessages(runtime: BrowserRuntimeContext, threadId
         ...response,
         pendingInteractions: runtime.liveThreads.reconcilePendingInteractions(
           threadId,
-          response.pendingInteractions ?? [],
+          readListedInteractions(response),
           startedAtInteractionSeq,
         ),
       };
@@ -402,7 +403,7 @@ export async function getThreadMessagesForCaller(runtime: BrowserRuntimeContext,
         messages: mergedList,
         pendingInteractions: runtime.liveThreads.reconcilePendingInteractions(
           threadId,
-          pendingInteractions ?? [],
+          pendingFetchFailed ? null : (pendingInteractions ?? []),
           startedAtInteractionSeq,
         ),
         pendingInteractionsKnown: !pendingFetchFailed,

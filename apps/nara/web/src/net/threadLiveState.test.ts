@@ -2170,6 +2170,38 @@ describe('ThreadLiveStateStore questions that change while a read is in flight',
     }
   });
 
+  it('updates a revised question in place and keeps whichever revision is newer', () => {
+    for (const [listedRevision, expected] of [[1, 2], [3, 3]]) {
+      const store = new ThreadLiveStateStore();
+      const started = startRead(store);
+      store.applyRemotePush('device-1', 'maker:interaction-request', {
+        sessionId: 'session-1',
+        request: { kind: 'plugin_setup', requestId: 'setup', revision: 2 },
+      });
+      const { pendingInteractions } = store.applyMessagesResponse(
+        threadId,
+        {
+          messages: [],
+          inTurn: true,
+          pendingInteractions: [{ request: { requestId: 'setup', revision: listedRevision } }, { requestId: 'later' }],
+        } as never,
+        started,
+      );
+      expect(pendingInteractions.map((item) => item.request?.revision ?? item.requestId)).toEqual([expected, 'later']);
+    }
+  });
+
+  it('ignores a question with the same id on another computer', () => {
+    const store = new ThreadLiveStateStore();
+    const started = startRead(store);
+    store.applyRemotePush('device-2', 'maker:interaction-dismissed', { requestId: 'same' });
+    store.applyRemotePush('device-2', 'maker:interaction-request', {
+      sessionId: 'session-9',
+      request: { kind: 'ask_user_question', requestId: 'same', questions: [] },
+    });
+    expect(finishRead(store, ['same'], started)).toEqual(['same']);
+  });
+
   it('lets the next read clear a question the host no longer lists', () => {
     const store = new ThreadLiveStateStore();
     ask(store, 'stale');
