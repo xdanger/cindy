@@ -367,6 +367,15 @@ describe('Multi-window Leader-Hub sync (BrowserNaraRuntime + TabSyncHub + Thread
     rtB.dispose();
   });
 
+  it.each(['INVOKE_TIMEOUT', 'PEER_RESET', 'LINK_NOT_OPEN'])('uses the socket write state for %s', (code) => {
+    expect(isUncertainDeliveryError({ code, inFlight: true })).toBe(true);
+    expect(isUncertainDeliveryError(Object.assign(new Error('timed out'), { code, inFlight: false }))).toBe(false);
+  });
+
+  it('recognizes a timeout before opening the control link', () => {
+    expect(isUncertainDeliveryError(Object.assign(new Error('Control link open timed out'), { code: 'INVOKE_TIMEOUT' }))).toBe(false);
+  });
+
   // Basis: Review regressions — `isUncertainDeliveryError` distinguishes in-flight leader failover
   // from pre-dispatch rejection, and `ThreadLiveStateStore.hydrateAll` preserves newer live events
   // that arrived after `baselineSeqs`.

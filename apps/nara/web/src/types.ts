@@ -633,7 +633,7 @@ export interface ThreadInputProjection {
   errorPersistId?: string | null;
   errorInstanceId?: string | null;
   tailRecovery?: AgentInputTailRecovery | null;
-  queueSnapshot?: { host: string; sequence: number } | null;
+  queueSnapshot?: { host: string; sequence: number; dispatchClientId?: string } | null;
   autoResumeRecovery?: ModelRetryProgress;
   autoResumePending?: AutoResumeCardInfo;
   usageLimitWait?: UsageLimitWait;

@@ -22,7 +22,7 @@ import {
   threadDraftSync,
 } from '../../draftSync';
 import { randomUuid } from '../../net/browserCrypto';
-import type { PendingSend } from '../../pendingSends';
+import { SEND_RECEIPT_DELAY_MS, type PendingSend } from '../../pendingSends';
 import type { ThreadInputProjection, UnifiedThread } from '../../types';
 import type { useComposerAttachments } from '../ComposerAttachments';
 import type { MarkdownComposerHandle } from '../MarkdownComposer';
@@ -30,6 +30,7 @@ import {
   EMPTY_STASHED_DRAFTS,
   type ApplyWithdrawnPromptArgs,
   type InFlightSubmission,
+  type ThreadViewProps,
 } from './types';
 import {
   dispatchToActiveApplyWithdrawn,
@@ -575,7 +576,9 @@ export function usePendingSendsReconcile({
   activeThreadId,
   pendingSendKey,
   storedPendingSends,
-  visiblePendingSends,
+  retained,
+  inputProjection,
+  onGetQueuedInputReceipt,
   historyClientIds,
   draftBridge,
 }: {
@@ -583,24 +586,61 @@ export function usePendingSendsReconcile({
   activeThreadId: string;
   pendingSendKey: string;
   storedPendingSends: readonly PendingSend[] | undefined;
-  visiblePendingSends: readonly PendingSend[];
+  retained: readonly PendingSend[];
+  inputProjection: ThreadInputProjection | null;
+  onGetQueuedInputReceipt: ThreadViewProps['onGetQueuedInputReceipt'];
   historyClientIds: ReadonlySet<string>;
   draftBridge: ReturnType<typeof useThreadDraftBridge>;
 }) {
   const { updatePendingSends, inFlightSubmissionRef, sendingRef, historyConfirmedSendsRef } =
     draftBridge;
   useEffect(() => {
-    if (!storedPendingSends || visiblePendingSends.length === storedPendingSends.length) return;
-    const settled = new Set(
-      storedPendingSends
-        .filter((entry) => !visiblePendingSends.includes(entry))
-        .map((entry) => entry.clientId),
-    );
-    updatePendingSends(pendingSendKey, (list) => {
-      const next = list.filter((entry) => !settled.has(entry.clientId));
-      return next.length === list.length ? list : next;
-    });
-  }, [pendingSendKey, storedPendingSends, visiblePendingSends, updatePendingSends]);
+    if (storedPendingSends && retained !== storedPendingSends) {
+      updatePendingSends(pendingSendKey, (list) => list === storedPendingSends ? retained : list);
+    }
+  }, [pendingSendKey, storedPendingSends, retained, updatePendingSends]);
+
+  const getReceipt = useRef(onGetQueuedInputReceipt);
+  getReceipt.current = onGetQueuedInputReceipt;
+  const checks = useRef(new Map<string, number>());
+  useEffect(() => () => {
+    checks.current.forEach((timer) => window.clearTimeout(timer));
+    checks.current.clear();
+  }, [pendingSendKey]);
+
+  useEffect(() => {
+    const waiting = new Set(retained.filter(({ clientId, acked }) =>
+      acked && !inputProjection?.pendingQueue.some((item) => item.clientId === clientId) &&
+      !inputProjection?.unsentInputs?.some((row) => row.item.clientId === clientId),
+    ).map((entry) => entry.clientId));
+    for (const [clientId, timer] of checks.current) {
+      if (waiting.has(clientId)) continue;
+      window.clearTimeout(timer);
+      checks.current.delete(clientId);
+    }
+    for (const clientId of waiting) {
+      if (!getReceipt.current || checks.current.has(clientId)) continue;
+      const schedule = (attempt: number) => {
+        const timer = window.setTimeout(async () => {
+          const receipt = await getReceipt.current?.(activeThreadId, clientId).catch(() => null);
+          if (checks.current.get(clientId) !== timer) return;
+          if (receipt?.state === 'removed') {
+            updatePendingSends(pendingSendKey, (list) =>
+              list.filter((entry) => entry.clientId !== clientId),
+            );
+          } else if (receipt?.state === 'accepted') {
+            updatePendingSends(pendingSendKey, (list) =>
+              list.map((entry) => entry.clientId === clientId ? { ...entry, observed: true } : entry),
+            );
+          } else if (attempt < 2) {
+            schedule(attempt + 1);
+          }
+        }, SEND_RECEIPT_DELAY_MS * 2 ** attempt);
+        checks.current.set(clientId, timer);
+      };
+      schedule(0);
+    }
+  }, [activeThreadId, pendingSendKey, retained, inputProjection, updatePendingSends]);
 
   useEffect(() => {
     const inFlight = inFlightSubmissionRef.current;

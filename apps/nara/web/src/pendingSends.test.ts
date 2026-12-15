@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { normalizeInputProjection } from './inputProjection';
 import type { NaraSerializedAttachment } from './attachments';
-import { createPendingSend, isPendingSendSettled } from './pendingSends';
+import { createPendingSend, presentPendingSends } from './pendingSends';
 
 const IMAGE: NaraSerializedAttachment = {
   id: 'a-1',
@@ -44,20 +45,35 @@ describe('createPendingSend', () => {
   });
 });
 
-describe('isPendingSendSettled', () => {
-  const base = { pendingQueue: [], unsentInputs: [], steeringQueueClientIds: [] };
+describe('presentPendingSends', () => {
+  const send = createPendingSend({ clientId: 'c', mode: 'enqueue', text: 'before', attachments: [] })!;
+  const queue = [{ clientId: 'c', text: 'edited' }];
+  const projection = normalizeInputProjection({ pendingQueue: queue })!;
 
-  it('stays pending until any source shows the input', () => {
-    expect(isPendingSendSettled('c-1', base, new Set())).toBe(false);
-    expect(isPendingSendSettled('c-1', null, new Set())).toBe(false);
+  it('retains edited queue items until history and shows them during dispatch', () => {
+    const queued = presentPendingSends([send], projection, new Set());
+    expect(queued.retained[0]?.userItem.text).toBe('edited');
+    expect(queued.tailPendingSends).toHaveLength(0);
+    expect(queued.queuedPendingSends).toHaveLength(0);
+    const dispatch = normalizeInputProjection({
+      pendingQueue: queue,
+      queueSnapshot: { host: 'host', sequence: 3, dispatchClientId: 'c' },
+    });
+    expect(dispatch?.queueSnapshot?.dispatchClientId).toBe('c');
+    const handingOff = presentPendingSends(queued.retained, dispatch, new Set());
+    expect(handingOff.tailPendingSends).toEqual(queued.retained);
+    expect(handingOff.composerProjection?.pendingQueue).toEqual([]);
+    expect(presentPendingSends(queued.retained, null, new Set()).tailPendingSends).toEqual(queued.retained);
+    expect(presentPendingSends(queued.retained, projection, new Set(['c'])).retained).toEqual([]);
   });
 
-  it.each([
-    ['history', base, new Set(['c-1'])],
-    ['queue', { ...base, pendingQueue: [{ clientId: 'c-1', text: 'x' }] }, new Set<string>()],
-    ['steering', { ...base, steeringQueueClientIds: ['c-1'] }, new Set<string>()],
-    ['unsent', { ...base, unsentInputs: [{ generation: 'g', item: { clientId: 'c-1', text: 'x' } }] }, new Set<string>()],
-  ])('settles once %s has it', (_source, projection, history) => {
-    expect(isPendingSendSettled('c-1', projection, history)).toBe(true);
+  it('keeps idle sends in the transcript unless the queue pauses', () => {
+    const idle = { ...send, mode: 'send' as const };
+    const view = presentPendingSends([idle], projection, new Set());
+    expect(view.composerProjection?.pendingQueue).toEqual([]);
+    expect(view.tailPendingSends).toHaveLength(1);
+    const paused = presentPendingSends([idle], { ...projection, queuePaused: true }, new Set());
+    expect(paused.composerProjection?.pendingQueue).toEqual(queue);
+    expect(paused.tailPendingSends).toHaveLength(0);
   });
 });

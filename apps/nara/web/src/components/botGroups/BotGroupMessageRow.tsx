@@ -18,6 +18,7 @@ import {
 } from '@cindy/maker-shared/botGroupChat';
 import { splitBotGroupMentionSegments } from '@cindy/maker-shared/botGroupMentions';
 import { formatBotTimelineClock } from '@cindy/maker-shared/botTimeline';
+import type { PendingBotGroupSend } from '../../useBotGroupChat';
 import { api } from '../../api';
 import {
   categorizeAttachment,
@@ -353,6 +354,7 @@ function taskStateLabel(state: string, t: ReturnType<typeof useI18n>['t']): stri
 export function BotGroupMessageRow({
   group,
   message,
+  pending,
   continued,
   mentionLabels,
   executorId,
@@ -374,6 +376,7 @@ export function BotGroupMessageRow({
 }: {
   group: BotGroupRemoteChatData;
   message: BotGroupMessageView;
+  pending?: PendingBotGroupSend;
   continued: boolean;
   mentionLabels: readonly string[];
   executorId: string | null;
@@ -487,7 +490,8 @@ export function BotGroupMessageRow({
   if (isSelf) {
     return (
       <div
-        className={`nara-bg-msg is-self ${continued ? 'is-continued' : ''} ${highlighted ? 'is-locate-flash' : ''}`}
+        aria-busy={pending && !pending.acked || undefined}
+        className={`nara-bg-msg is-self ${pending ? 'is-pending' : ''} ${pending?.acked ? 'is-acked' : ''} ${continued ? 'is-continued' : ''} ${highlighted ? 'is-locate-flash' : ''}`}
         data-bot-group-msg-id={message.id}
       >
         <div className="nara-msg-user-row nara-bg-self-row">
@@ -495,7 +499,7 @@ export function BotGroupMessageRow({
             {!continued && <div className="nara-bg-self-meta">{timeLabel}</div>}
             <div className="nara-bg-self-bubble-wrap">
               {quotable && (
-                <div className="nara-bg-msg-actions">
+                <div className="nara-bg-msg-actions" inert={Boolean(pending)}>
                   <button
                     type="button"
                     className="nara-icon-btn nara-bg-msg-action-btn"

@@ -13,7 +13,7 @@ import {
 import type { MessageKey } from '../../i18n';
 import { randomUuid } from '../../net/browserCrypto';
 import { isUncertainDeliveryError } from '../../net/tabSyncHub';
-import { ACKED_PENDING_SEND_TTL_MS, createPendingSend } from '../../pendingSends';
+import { createPendingSend } from '../../pendingSends';
 import { INPUT_RETAINED_UNSENT_ERROR_CODE } from '../../runtimeErrorCodes';
 import type { SlashCommandRange } from '../../slashCommands';
 import type { RawMessage, UnifiedThread } from '../../types';
@@ -325,7 +325,6 @@ export function useThreadSubmit({
           ? list.map((entry) => (entry.clientId === clientId ? { ...entry, acked: true } : entry))
           : list,
       );
-      window.setTimeout(dropPendingSend, ACKED_PENDING_SEND_TTL_MS);
       settleAccepted();
       if (isViewingTarget()) {
         scrollToBottom('auto');

@@ -175,9 +175,11 @@ function copySanitizedRpcErrorExtra(
  */
 export function isUncertainDeliveryError(err: unknown): boolean {
   if (err && typeof err === 'object') {
-    const rec = err as { code?: unknown; uncertainDelivery?: unknown };
+    const rec = err as { code?: unknown; uncertainDelivery?: unknown; inFlight?: unknown };
     if (rec.uncertainDelivery === true) return true;
     if (rec.uncertainDelivery === false) return false;
+    if (typeof rec.inFlight === 'boolean') return rec.inFlight;
+    if (rec.code === 'INVOKE_TIMEOUT') return false;
     if (rec.code === 'RPC_TIMEOUT' || rec.code === 'LEADER_CHANGED') return true;
   }
   const msg = err instanceof Error ? err.message : String(err ?? '');

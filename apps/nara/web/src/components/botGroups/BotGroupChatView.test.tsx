@@ -182,9 +182,13 @@ describe('BuddyStrip and BotGroupChatView', () => {
     vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
     vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
     vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
-    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async (deviceId, req) =>
-      demo.handleGet(deviceId, req),
-    );
+    let releaseRefresh: (() => void) | undefined;
+    const refresh = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+    let holdRefresh = false;
+    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async (deviceId, req) => {
+      if (holdRefresh) await refresh;
+      return demo.handleGet(deviceId, req);
+    });
     const invokeSpy = vi
       .spyOn(api, 'remoteResourceInvoke')
       .mockImplementation(async (deviceId, req) => demo.handleInvoke(deviceId, req));
@@ -234,6 +238,15 @@ describe('BuddyStrip and BotGroupChatView', () => {
     });
     expect(container.querySelector('.nara-bg-members-popover')).not.toBeNull();
 
+    act(() => container.querySelector<HTMLButtonElement>('button.nara-bg-msg-action-btn')!.click());
+    vi.spyOn(api, 'uploadAttachment').mockResolvedValue({
+      id: 'test-file', name: 'coffee.txt', originalName: 'coffee.txt', ext: 'txt',
+      mimeType: 'text/plain', category: 'text', path: '/coffee.txt', sha256: 'abc', size: 5,
+    });
+    const picker = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(picker, 'files', { value: [new File(['beans'], 'coffee.txt')] });
+    await act(async () => { picker.dispatchEvent(new Event('change', { bubbles: true })); });
+    holdRefresh = true;
     const textarea = container.querySelector<HTMLTextAreaElement>('textarea.nara-bg-textarea');
     expect(textarea).not.toBeNull();
 
@@ -272,6 +285,15 @@ describe('BuddyStrip and BotGroupChatView', () => {
     });
     await flushUi(6);
 
+    const pending = container.querySelector('.nara-bg-msg.is-pending.is-acked');
+    expect(pending?.querySelector('.nara-bg-quote-block')).toBeTruthy();
+    expect(pending?.querySelector('.nara-bg-attachments')?.textContent).toContain('coffee.txt');
+    expect(pending?.querySelector('.nara-bg-mention-token')?.textContent).toContain('Cindy');
+    await act(async () => { releaseRefresh?.(); });
+    await flushUi(2);
+    expect(container.querySelector('.nara-bg-msg.is-pending')).toBeNull();
+    expect(pending?.isConnected).toBe(true);
+    expect(pending?.textContent).toContain('bring coffee');
     expect(
       invokeSpy.mock.calls.some(
         ([, req]) =>
@@ -300,7 +322,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
         sendCallIndex += 1;
         sentInputs.push((req.input as Record<string, unknown>) ?? {});
         if (sendCallIndex === 1) {
-          throw new Error('RPC timeout');
+          throw Object.assign(new Error('no response after first socket write'), { code: 'INVOKE_TIMEOUT', inFlight: true });
         }
         if (sendCallIndex === 2) {
           return demo.handleInvoke(deviceId, req);

@@ -71,6 +71,7 @@ interface DraftAttachmentItem {
   uploading: boolean;
   uploaded: NaraSerializedAttachment | null;
   failed: boolean;
+  protectedUpload?: boolean;
 }
 
 interface SavedFailedDraft {
@@ -178,7 +179,7 @@ export const BotGroupComposer = forwardRef<
         ac.abort();
       }
       if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-      if (discardRemote && item.uploaded) {
+      if (discardRemote && item.uploaded && !item.protectedUpload) {
         void api.discardUploadedAttachment(item.uploaded).catch(() => undefined);
       }
     }
@@ -618,7 +619,7 @@ export const BotGroupComposer = forwardRef<
       clientId: reusedClientId,
     });
     if (!mountedRef.current) {
-      disposeAttachmentItems(prevDraftAttachments, false);
+      disposeAttachmentItems(prevDraftAttachments, !result.ok && !result.uncertain);
       return;
     }
     setSendingGroups((prev) => {
@@ -644,9 +645,11 @@ export const BotGroupComposer = forwardRef<
     }
 
     const nextRetry = result.uncertain ? { signature, clientId: result.clientId } : null;
-    const restoredAttachments = result.uncertain ? prevDraftAttachments : [];
+    const restoredAttachments = result.uncertain
+      ? prevDraftAttachments.map((item) => ({ ...item, protectedUpload: true }))
+      : [];
     if (!result.uncertain) {
-      disposeAttachmentItems(prevDraftAttachments, false);
+      disposeAttachmentItems(prevDraftAttachments, true);
     }
 
     if (activeGroupIdRef.current === submitGroupId) {

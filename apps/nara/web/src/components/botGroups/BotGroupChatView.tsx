@@ -115,6 +115,7 @@ export function BotGroupChatView({
     actionErrorKey,
     busyAction,
     pendingSends,
+    messageKeys,
     clearActionError,
     sendMessage,
     stopRound,
@@ -363,7 +364,7 @@ export function BotGroupChatView({
       joinedFirstId = '';
     };
 
-    for (const msg of visibleMessages) {
+    for (const msg of [...visibleMessages, ...pendingSends.map((send) => send.message)]) {
       if (msg.kind === 'notice' && msg.authorKind === 'system' && msg.noticeCode === 'member-joined') {
         if (!joinedFirstId) joinedFirstId = msg.id;
         const name = msg.authorName.trim() || msg.content.trim();
@@ -406,7 +407,7 @@ export function BotGroupChatView({
 
       blocks.push({
         kind: 'message',
-        key: msg.id,
+        key: messageKeys.get(msg.id) ?? msg.id,
         message: msg,
         continued: sameAuthor,
       });
@@ -414,7 +415,7 @@ export function BotGroupChatView({
     }
     flushJoined();
     return blocks;
-  }, [group, visibleMessages, locale, initialReadSeq]);
+  }, [group, visibleMessages, locale, initialReadSeq, pendingSends, messageKeys]);
 
   const waitingPlan = useMemo(
     () => group?.plans.find((plan) => plan.status === 'waiting') ?? null,
@@ -517,6 +518,7 @@ export function BotGroupChatView({
                       key={block.key}
                       group={group}
                       message={block.message}
+                      pending={pendingSends.find((send) => send.message === block.message)}
                       continued={block.continued}
                       mentionLabels={mentionLabels}
                       executorId={activeDeviceId}
@@ -547,16 +549,6 @@ export function BotGroupChatView({
                 })}
               </RichAnswerHostProvider>
             )}
-
-            {pendingSends.map((pending) => (
-              <div key={pending.clientId} className="nara-bg-msg is-self is-pending">
-                <div className="nara-msg-user-row nara-bg-self-row nara-pending-send-row">
-                  <div className="nara-msg-user-bubble nara-bg-self-bubble">
-                    <div className="nara-bg-plain-text">{pending.text}</div>
-                  </div>
-                </div>
-              </div>
-            ))}
 
             {group && waitingPlan && (
               <BotGroupPlanFollowUpRow
