@@ -890,14 +890,31 @@ function createDemoController(
         }
       }
     },
-    (deviceId, botId, sessionId, name) => {
+    (deviceId, botId, sessionId, name, ready) => {
       const base =
         records.get('runner-studio::sess-buddy-cindy-main') ??
         buildDemoSeed('default', Date.now()).records.get('runner-studio::sess-buddy-cindy-main');
       if (!base) return;
       const id = makeThreadKey(deviceId, sessionId),
         at = Date.now();
-      const greeting = '👋 ' + name;
+      const greeting = ready ? '👋 ' + name : '';
+      const message: RawMessage = {
+        id: 'welcome-' + botId,
+        role: 'assistant',
+        content: greeting,
+        createdAt: at,
+      };
+      const existing = records.get(id);
+      if (existing) {
+        if (ready) {
+          existing.messages.push(message);
+          existing.thread.preview = greeting;
+          existing.thread.updatedAt = at;
+          existing.thread.needsYou = true;
+          pushRemote(deviceId, 'local-db:messages:created', { sessionId, message });
+        }
+        return;
+      }
       records.set(id, {
         thread: {
           ...base.thread,
@@ -908,7 +925,7 @@ function createDemoController(
           companionId: botId,
           title: name,
           preview: greeting,
-          needsYou: true,
+          needsYou: ready,
           workingDir: null,
           projectDir: null,
           projectName: null,
@@ -917,7 +934,7 @@ function createDemoController(
         },
         inTurn: false,
         pendingInteractions: [],
-        messages: [{ id: 'welcome-' + botId, role: 'assistant', content: greeting, createdAt: at }],
+        messages: ready ? [message] : [],
       });
     },
   );

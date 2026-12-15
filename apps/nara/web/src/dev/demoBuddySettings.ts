@@ -247,7 +247,13 @@ export function createDemoBuddySettings(
     sessionIds: readonly string[],
     options?: { keepLocalProject: boolean; retainHistory?: boolean; botName: string },
   ) => void,
-  onReady?: (deviceId: string, botId: string, sessionId: string, name: string) => void,
+  onConversation?: (
+    deviceId: string,
+    botId: string,
+    sessionId: string,
+    name: string,
+    ready: boolean,
+  ) => void,
 ) {
   let bots = createSeedBots(scenario, now);
   const count = typeof window==='undefined'?null:new URLSearchParams(window.location.search).get('buddies');
@@ -271,12 +277,10 @@ export function createDemoBuddySettings(
     setTimeout(() => {
       if (!bots.includes(bot)) return;
       bot.stage = fail ? 'failed' : 'ready';
-      if (!fail) {
-        bot.lastReplyAt = Date.now();
-        bot.canonicalSessionId = 'session-' + bot.id;
-        bot.sessions = [{ id: bot.canonicalSessionId }];
-        onReady?.(device, bot.id, bot.canonicalSessionId, bot.name);
-      }
+      bot.canonicalSessionId = 'session-' + bot.id;
+      bot.sessions = [{ id: bot.canonicalSessionId }];
+      if (!fail) bot.lastReplyAt = Date.now();
+      onConversation?.(device, bot.id, bot.canonicalSessionId, bot.name, !fail);
       onChanged(device);
     }, 2500);
   };

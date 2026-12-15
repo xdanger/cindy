@@ -147,7 +147,8 @@ export async function invitationStage(
   const data = resource?.blocks?.find((b) => b.id === 'invitation')?.data as
     { stage?: string } | undefined;
   if (data?.stage === 'failed') return 'failed';
+  if (data?.stage && data.stage !== 'ready') return 'preparing';
   if (resource?.links.some((l) => l.rel === 'conversation' && l.target.kind === 'session'))
     return 'ready';
-  return data?.stage ? 'preparing' : null;
+  return null;
 }

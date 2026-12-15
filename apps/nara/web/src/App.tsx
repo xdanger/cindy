@@ -62,6 +62,7 @@ import {
 import {
   BUILTIN_CINDY_BUDDY_ID,
   LAST_BUDDY_STORAGE_KEY,
+  isBuddyMainThread,
   listThreadsForBuddy,
   pickDefaultBuddy,
   removeBuddyMemberFromList,
@@ -892,7 +893,10 @@ export function App() {
       : (buddies[0] ?? null);
   }, [effectiveBackgroundRoute, activeBuddyId, buddies, creation.roster]);
   const preparingBuddy =
-    effectiveBackgroundRoute.kind === 'buddy' && activeBuddy && !effectiveBackgroundRoute.threadId
+    effectiveBackgroundRoute.kind === 'buddy' &&
+    activeBuddy &&
+    (!effectiveBackgroundRoute.threadId ||
+      isBuddyMainThread(activeBuddy, effectiveBackgroundRoute.threadId))
       ? creation.stages[activeBuddy.id]
       : undefined;
   const activeBuddyThreads = useMemo(

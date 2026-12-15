@@ -21,8 +21,8 @@ const locale = 'zh-CN';
 const input = { name: 'Nara', avatarImageBase64: 'abc', requestId: 'abc-def-0123456789' };
 
 function setup(scenario: 'default' | 'legacy' = 'default') {
-  const ready = vi.fn();
-  const bots = createDemoBuddySettings(scenario, Date.now(), vi.fn(), undefined, ready);
+  const conversation = vi.fn();
+  const bots = createDemoBuddySettings(scenario, Date.now(), vi.fn(), undefined, conversation);
   const groups = createDemoBotGroups(scenario, vi.fn(), bots.listRawBots);
   const transport: BuddySettingsTransport = {
     remoteResourceManifest: async (id) => {
@@ -35,7 +35,7 @@ function setup(scenario: 'default' | 'legacy' = 'default') {
         ? groups.handleInvoke(id, req)
         : bots.handleInvoke(id, req),
   };
-  return { transport, ready, groups, bots };
+  return { transport, conversation, groups, bots };
 }
 afterEach(() => {
   vi.useRealTimers();
@@ -72,7 +72,7 @@ describe('remote creation', () => {
   });
   it('refreshes a spent form once, keeping the same request id and a single result', async () => {
     vi.useFakeTimers();
-    const { transport, ready, bots } = setup();
+    const { transport, conversation, bots } = setup();
     const get = vi.spyOn(transport, 'remoteResourceGet');
     const form = await readBuddyCreateForm(device, locale, transport);
     const id = await createBuddy(device, locale, form, input, transport);
@@ -81,12 +81,12 @@ describe('remote creation', () => {
     expect(bots.listRawBots(device).filter((row) => row.id === id)).toHaveLength(1);
     expect(await invitationStage(device, id, locale, transport)).toBe('preparing');
     await vi.advanceTimersByTimeAsync(3000);
-    expect(ready).toHaveBeenCalledOnce();
+    expect(conversation).toHaveBeenCalledOnce();
     expect(await invitationStage(device, id, locale, transport)).toBe('ready');
   });
   it('retries a failed invitation through settings without creating another buddy', async () => {
     vi.useFakeTimers();
-    const { transport, ready } = setup();
+    const { transport, conversation, bots } = setup();
     const id = await createBuddy(
       device,
       locale,
@@ -95,10 +95,17 @@ describe('remote creation', () => {
       transport,
     );
     await vi.advanceTimersByTimeAsync(3000);
+    const session = () => bots.listRawBots(device).find((bot) => bot.id === id)?.canonicalSessionId;
+    const existing = session();
+    expect(existing).toBeTruthy();
+    expect(conversation).toHaveBeenCalledWith(device, id, existing, 'demo-fail', false);
     expect(await invitationStage(device, id, locale, transport)).toBe('failed');
     await retryBuddyInvitation(device, id, locale, transport);
+    expect(session()).toBe(existing);
+    expect(await invitationStage(device, id, locale, transport)).toBe('preparing');
     await vi.advanceTimersByTimeAsync(3000);
-    expect(ready).toHaveBeenCalledOnce();
+    expect(conversation).toHaveBeenCalledTimes(2);
+    expect(conversation).toHaveBeenLastCalledWith(device, id, existing, 'demo-fail', true);
     expect(await invitationStage(device, id, locale, transport)).toBe('ready');
   });
   it('rejects invalid portraits and asks for a model when no default is available', async () => {
