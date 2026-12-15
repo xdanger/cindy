@@ -280,4 +280,19 @@ describe('RichAnswer narrow fixed-height layout relaxation', () => {
     expect(box.hasAttribute('data-narrow-auto-height')).toBe(false);
     expect(box.style.height).toBe('56px');
   });
+
+  it('locates a rejected create between readable components without enabling actions', () => {
+    const source = [
+      JSON.stringify({ seq: 1, op: 'create', id: 'a', kind: 'text', props: { text: 'Visible first' } }),
+      JSON.stringify({ seq: 2, op: 'create', id: 'bad', props: { text: 'Dropped' } }),
+      JSON.stringify({ seq: 3, op: 'create', id: 'b', kind: 'text', props: { text: 'Visible last' } }),
+    ].join('\n');
+    renderRich(source, 'line-diagnostic');
+    expect(container.textContent).toContain('Visible first');
+    expect(container.textContent).toContain('Visible last');
+    expect(container.textContent).not.toContain('Dropped');
+    const status = container.querySelector<HTMLElement>('[role="status"]');
+    expect(status?.textContent).toContain('Line 2 · seq=2 · id=bad · Missing kind');
+    expect(container.querySelector('button')).toBeNull();
+  });
 });
