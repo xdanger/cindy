@@ -1807,4 +1807,211 @@ describe('Thread list keyboard navigation', () => {
       vi.useRealTimers();
     }
   });
+
+  it('displays creator Buddy avatar, status dots, hover attribution, mobile tooltip, and keeps non-Buddy rows unchanged', () => {
+    vi.useFakeTimers();
+    try {
+      const cindy: BuddyProfile = {
+        id: 'buddy:cindy',
+        botId: 'bot-cindy',
+        executorId: 'mac-1',
+        executorName: 'siena',
+        executorOnline: true,
+        name: 'Cindy',
+        description: null,
+        avatar: 'cindy://avatar/preset/cindy',
+        avatarColor: 'violet',
+        status: 'active',
+        canonicalSessionId: 's-cindy-main',
+        canonicalThreadId: 'mac-1::s-cindy-main',
+        sessionIds: ['s-cindy-main'],
+        lastActivityAt: 10_000,
+        running: false,
+        needsYou: false,
+      };
+      const runningTask = makeThread({
+        id: 't-buddy-run',
+        title: 'Buddy running task',
+        running: true,
+        updatedAt: 5_000,
+        createdBySession: { sessionId: 's-cindy-main', botId: 'bot-cindy' },
+      });
+      const needsYouTask = makeThread({
+        id: 't-buddy-needs',
+        title: 'Buddy needs input',
+        needsYou: true,
+        updatedAt: 4_000,
+        createdBySession: { sessionId: 's-cindy-main', botId: 'bot-cindy' },
+      });
+      const offlineRunningTask = makeThread({
+        id: 't-buddy-offline',
+        title: 'Offline Buddy task',
+        executorOnline: false,
+        running: true,
+        updatedAt: 3_000,
+        createdBySession: { sessionId: 's-cindy-main', botId: 'bot-cindy' },
+      });
+      const plainTask = makeThread({
+        id: 't-plain',
+        title: 'Plain user task',
+        updatedAt: 2_000,
+      });
+
+      renderThreadSidebar({
+        threads: [runningTask, needsYouTask, offlineRunningTask, plainTask],
+        buddies: [cindy],
+        filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+      });
+
+      const wraps = [...container.querySelectorAll<HTMLElement>('.nara-thread-row-wrap')];
+      expect(wraps).toHaveLength(4);
+
+      const runIcon = wraps[0]!.querySelector('.nara-thread-icon-wrap')!;
+      expect(runIcon.classList.contains('has-buddy-avatar')).toBe(true);
+      expect(runIcon.getAttribute('role')).toBe('img');
+      expect(runIcon.getAttribute('aria-label')).toBe('Created by Cindy');
+      expect(runIcon.querySelector('.nara-buddy-avatar')).not.toBeNull();
+      expect(runIcon.querySelector('.nara-thread-crystal')).toBeNull();
+      expect(runIcon.querySelector('.nara-thread-avatar-dot.running')).not.toBeNull();
+
+      const needsIcon = wraps[1]!.querySelector('.nara-thread-icon-wrap')!;
+      expect(needsIcon.querySelector('.nara-thread-avatar-dot.needs-you')).not.toBeNull();
+
+      const offlineIcon = wraps[2]!.querySelector('.nara-thread-icon-wrap')!;
+      expect(offlineIcon.classList.contains('offline')).toBe(true);
+      expect(offlineIcon.querySelector('.nara-thread-avatar-dot')).toBeNull();
+
+      const plainIcon = wraps[3]!.querySelector('.nara-thread-icon-wrap')!;
+      expect(plainIcon.classList.contains('has-buddy-avatar')).toBe(false);
+      expect(plainIcon.getAttribute('role')).toBeNull();
+      expect(plainIcon.querySelector('.nara-buddy-avatar')).toBeNull();
+      expect(plainIcon.querySelector('.nara-thread-crystal')).not.toBeNull();
+
+      act(() => {
+        wraps[0]!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+      });
+      act(() => {
+        vi.advanceTimersByTime(450);
+      });
+      const hoverCard = document.body.querySelector('.nara-thread-hover-card')!;
+      expect(hoverCard.textContent).toContain('Created by');
+      expect(hoverCard.textContent).toContain('Cindy');
+      expect(hoverCard.querySelector('.nara-thread-hover-buddy .nara-buddy-avatar')).not.toBeNull();
+
+      act(() => {
+        wraps[0]!.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }));
+      });
+
+      renderThreadSidebar({
+        threads: [runningTask, plainTask],
+        buddies: [cindy],
+        isMobile: true,
+        filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+      });
+      const mobileRows = [...container.querySelectorAll<HTMLAnchorElement>('a.nara-thread-row')];
+      expect(mobileRows[0]!.title).toContain('Created by Cindy');
+      expect(mobileRows[1]!.title).not.toContain('Created by');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves creator Buddy avatar during inline rename, on scheduled tasks, and omits it on Orca workers', () => {
+    const cindy: BuddyProfile = {
+      id: 'buddy:cindy',
+      botId: 'bot-cindy',
+      executorId: 'mac-1',
+      executorName: 'siena',
+      executorOnline: true,
+      name: 'Cindy',
+      description: null,
+      avatar: null,
+      avatarColor: 'blue',
+      status: 'active',
+      canonicalSessionId: 's-cindy-main',
+      canonicalThreadId: 'mac-1::s-cindy-main',
+      sessionIds: ['s-cindy-main'],
+      lastActivityAt: 10_000,
+      running: false,
+      needsYou: false,
+    };
+    const pausedSchedule = {
+      id: 'mac-1::sched-paused',
+      scheduleId: 'sched-paused',
+      executorId: 'mac-1',
+      executorName: 'siena',
+      executorOnline: true,
+      name: 'Nightly',
+      prompt: 'Check',
+      status: 'paused' as const,
+      enabled: false,
+      manual: false,
+      cronExpr: '0 0 * * *',
+      nextFireAt: null,
+      lastRunAt: null,
+      lastRunStatus: 'failed' as const,
+      runCount: 1,
+      unreadFailedCount: 1,
+      targetThreadId: 't-buddy-sched',
+      workingDir: null,
+      projectName: null,
+      recentRuns: [],
+    };
+    const worker = makeThread({
+      id: 't-worker',
+      sessionId: 't-worker',
+      title: 'Worker · tester',
+      orcaRole: 'worker',
+      createdBySession: { sessionId: 's-cindy-main', botId: 'bot-cindy' },
+    });
+    const lead = makeThread({
+      id: 't-buddy-lead',
+      sessionId: 't-buddy-lead',
+      title: 'Buddy lead',
+      orcaRole: 'lead',
+      orcaWorkerCount: 1,
+      orcaWorkers: [worker],
+      updatedAt: 5_000,
+      createdBySession: { sessionId: 's-cindy-main', botId: 'bot-cindy' },
+    });
+    const scheduledBuddyTask = makeThread({
+      id: 't-buddy-sched',
+      sessionId: 't-buddy-sched',
+      title: 'Buddy scheduled task',
+      running: true,
+      updatedAt: 4_000,
+      createdBySession: { sessionId: 's-cindy-main', botId: 'bot-cindy' },
+    });
+
+    renderThreadSidebar({
+      threads: [lead, scheduledBuddyTask],
+      buddies: [cindy],
+      scheduleIndex: {
+        byTargetThreadId: new Map([['t-buddy-sched', [pausedSchedule]]]),
+        byScheduleKey: new Map([[pausedSchedule.id, pausedSchedule]]),
+        byRunThreadId: new Map(),
+      },
+      renamingThreadId: 't-buddy-lead',
+      onSelectWorker: vi.fn(),
+      filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+    });
+
+    const editingIcon = container.querySelector('.nara-thread-row.editing .nara-thread-icon-wrap')!;
+    expect(editingIcon.classList.contains('has-buddy-avatar')).toBe(true);
+    expect(editingIcon.querySelector('.nara-buddy-avatar')).not.toBeNull();
+    expect(editingIcon.querySelector('.nara-thread-crystal')).toBeNull();
+
+    const workerIcon = container.querySelector('.nara-thread-child-wrap .nara-thread-icon-wrap')!;
+    expect(workerIcon.querySelector('.nara-buddy-avatar')).toBeNull();
+    expect(workerIcon.querySelector('.nara-thread-crystal')).not.toBeNull();
+
+    const schedWrap = container.querySelector('[data-scroll-key="t:t-buddy-sched"]')!;
+    const schedIcon = schedWrap.querySelector('.nara-thread-icon-wrap')!;
+    expect(schedIcon.classList.contains('has-buddy-avatar')).toBe(true);
+    expect(schedIcon.classList.contains('scheduled-paused')).toBe(false);
+    expect(schedIcon.querySelector('.nara-buddy-avatar')).not.toBeNull();
+    expect(schedIcon.querySelector('.nara-thread-avatar-dot.running')).not.toBeNull();
+    expect(schedIcon.querySelector('.nara-thread-badge-dot.failed')).not.toBeNull();
+    expect(schedWrap.querySelector('.nara-thread-meta-icon.is-paused')).not.toBeNull();
+  });
 });

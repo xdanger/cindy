@@ -209,6 +209,8 @@ const zhTW: MessageCatalog = {
   'threads.emptyArchived': '尚無已歸檔任務',
   'threads.emptyActive': '尚無任務，按 {shortcut} 新增',
   'threads.offlineTooltip': '{title}（裝置 {device} 已離線）',
+  'threads.createdByLabel': '建立者',
+  'threads.createdByBuddy': '由 {name} 建立',
   'threads.showOlder': '顯示更早',
   'threads.recentlyArchived': '最近歸檔',
   'threads.backToActive': '返回活躍任務',

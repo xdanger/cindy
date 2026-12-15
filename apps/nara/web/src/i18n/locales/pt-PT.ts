@@ -209,6 +209,8 @@ const ptPT: MessageCatalog = {
   'threads.emptyArchived': 'Sem tópicos arquivados',
   'threads.emptyActive': 'Ainda sem tópicos. Prima {shortcut} para criar um.',
   'threads.offlineTooltip': '{title} ({device} está offline)',
+  'threads.createdByLabel': 'Criado por',
+  'threads.createdByBuddy': 'Criado por {name}',
   'threads.showOlder': 'Mostrar mais antigos',
   'threads.recentlyArchived': 'Arquivados recentemente',
   'threads.backToActive': 'Voltar aos ativos',

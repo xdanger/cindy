@@ -209,6 +209,8 @@ const zhHansLzh: MessageCatalog = {
   'threads.emptyArchived': '封存之册尚空。',
   'threads.emptyActive': '尚无差事，吾闲极矣。按 {shortcut} 新开一桩。',
   'threads.offlineTooltip': '{title}（{device} 已离线）',
+  'threads.createdByLabel': '立者',
+  'threads.createdByBuddy': '{name} 所立',
   'threads.showOlder': '览更早',
   'threads.recentlyArchived': '近时封存',
   'threads.backToActive': '归活跃差事',

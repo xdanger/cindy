@@ -11,6 +11,7 @@ import type { BuddyProfile, RunnerDevice, UnifiedThread } from '../types';
 import { BrowserThreadAggregator } from './threads';
 import {
   buildDispatchedTasksByBuddy,
+  createBuddyOwnerResolver,
   isBuddyPersonalThread,
   nextBuddyTaskSnoozeExpiryMs,
 } from './buddyTasks';
@@ -815,5 +816,172 @@ describe('buddyTasks', () => {
       'buddy:cindy',
     );
     expect(secondItems?.map((item) => item.thread.sessionId)).toEqual(['s-routine-approval']);
+  });
+});
+
+describe('createBuddyOwnerResolver', () => {
+  it('resolves creator Buddy for active and archived tasks across origin, folder, and bot-owned roles', () => {
+    const cindy = makeBuddy({
+      id: 'buddy:cindy',
+      botId: 'cindy-default',
+      name: 'Cindy',
+      canonicalSessionId: 's-cindy-main',
+      canonicalThreadId: 'dev-a::s-cindy-main',
+      sessionIds: ['s-cindy-main'],
+      memberKeys: [
+        { executorId: 'dev-a', botId: 'cindy-default' },
+        { executorId: 'dev-b', botId: 'cindy-default' },
+      ],
+    });
+    const clara = makeBuddy({
+      id: 'dev-a::bot-clara',
+      botId: 'bot-clara',
+      name: 'Clara',
+    });
+    const resolver = createBuddyOwnerResolver([cindy, clara]);
+
+    const activeByOrigin = makeThread({
+      id: 'dev-a::t-origin',
+      sessionId: 't-origin',
+      createdBySession: { sessionId: 's-cindy-main', botId: 'cindy-default' },
+    });
+    const crossDeviceArchived = makeThread({
+      id: 'dev-b::t-archived',
+      sessionId: 't-archived',
+      executorId: 'dev-b',
+      status: 'archived',
+      createdBySession: { sessionId: 'dev-a::s-clara-main', deviceId: 'dev-a', botId: 'bot-clara' },
+    });
+    const byFolder = makeThread({
+      id: 'dev-a::t-folder',
+      sessionId: 't-folder',
+      projectDir: '/Users/me/Cindy/owners/u1/bots/bot-clara/workspace',
+      workingDir: '/Users/me/Cindy/owners/u1/bots/bot-clara/workspace',
+    });
+    const archivedRoutine = makeThread({
+      id: 'dev-a::t-routine',
+      sessionId: 't-routine',
+      status: 'archived',
+      source: 'bot',
+      companionId: 'cindy-default',
+      companionRole: 'routine',
+      isBuddyThread: true,
+    });
+    const collabLead = makeThread({
+      id: 'dev-a::t-collab',
+      sessionId: 't-collab',
+      companionId: 'bot-clara',
+      companionRole: 'collab',
+      orcaRole: 'lead',
+    });
+    const createdByCindyInClaraWorkspace = makeThread({
+      id: 'dev-a::t-cross-workspace',
+      sessionId: 't-cross-workspace',
+      projectDir: '/Users/me/Cindy/owners/u1/bots/bot-clara/workspace',
+      workingDir: '/Users/me/Cindy/owners/u1/bots/bot-clara/workspace',
+      createdBySession: { sessionId: 's-cindy-main', botId: 'cindy-default' },
+    });
+
+    expect(resolver.resolveBuddy(activeByOrigin)).toBe(cindy);
+    expect(resolver.resolveBuddy(crossDeviceArchived)).toBe(clara);
+    expect(resolver.resolveBuddy(byFolder)).toBe(clara);
+    expect(resolver.resolveBuddy(archivedRoutine)).toBe(cindy);
+    expect(resolver.resolveBuddy(collabLead)).toBe(clara);
+    expect(resolver.resolveBuddy(createdByCindyInClaraWorkspace)).toBe(clara);
+    expect(resolver.resolveCreatorBuddy(createdByCindyInClaraWorkspace)).toBe(cindy);
+    expect(resolver.resolveCreatorBuddy(byFolder)).toBe(clara);
+  });
+
+  it('returns null for non-Buddy tasks, Orca workers, personal Buddy threads, and unknown bots', () => {
+    const cindy = makeBuddy({
+      id: 'buddy:cindy',
+      botId: 'cindy-default',
+      name: 'Cindy',
+      canonicalSessionId: 's-cindy-main',
+      canonicalThreadId: 'dev-a::s-cindy-main',
+      sessionIds: ['s-cindy-main'],
+    });
+    const resolver = createBuddyOwnerResolver([cindy]);
+
+    const plain = makeThread({ id: 'dev-a::t-plain', sessionId: 't-plain' });
+    const worker = makeThread({
+      id: 'dev-a::t-worker',
+      sessionId: 't-worker',
+      orcaRole: 'worker',
+      createdBySession: { sessionId: 's-cindy-main', botId: 'cindy-default' },
+    });
+    const remoteWorker = makeThread({
+      id: 'dev-b::t-remote-worker',
+      sessionId: 't-remote-worker',
+      executorId: 'dev-b',
+      orcaRemoteLead: {
+        leadDeviceId: 'dev-a',
+        leadSessionId: 's-lead',
+        releasedAt: null,
+      },
+      createdBySession: { sessionId: 'dev-a::s-cindy-main', deviceId: 'dev-a', botId: 'cindy-default' },
+    });
+    const releasedRemoteWorker = makeThread({
+      id: 'dev-b::t-released-worker',
+      sessionId: 't-released-worker',
+      executorId: 'dev-b',
+      orcaRemoteLead: {
+        leadDeviceId: 'dev-a',
+        leadSessionId: 's-lead',
+        releasedAt: NOW - 1_000,
+      },
+      createdBySession: { sessionId: 'dev-a::s-cindy-main', deviceId: 'dev-a', botId: 'cindy-default' },
+    });
+    const unresolvedCreatorInKnownWorkspace = makeThread({
+      id: 'dev-a::t-unresolved-creator',
+      sessionId: 't-unresolved-creator',
+      projectDir: '/Users/me/Cindy/owners/u1/bots/cindy-default/workspace',
+      workingDir: '/Users/me/Cindy/owners/u1/bots/cindy-default/workspace',
+      createdBySession: { sessionId: 's-deleted', botId: 'bot-deleted' },
+    });
+    const unresolvedCompanionInKnownWorkspace = makeThread({
+      id: 'dev-a::t-unresolved-companion',
+      sessionId: 't-unresolved-companion',
+      source: 'bot',
+      companionId: 'bot-deleted',
+      companionRole: 'routine',
+      isBuddyThread: true,
+      projectDir: '/Users/me/Cindy/owners/u1/bots/cindy-default/workspace',
+      workingDir: '/Users/me/Cindy/owners/u1/bots/cindy-default/workspace',
+      createdBySession: { sessionId: 's-cindy-main', botId: 'cindy-default' },
+    });
+    const groupOriginatedInKnownWorkspace = makeThread({
+      id: 'dev-a::t-group-origin',
+      sessionId: 't-group-origin',
+      projectDir: '/Users/me/Cindy/owners/u1/bots/cindy-default/workspace',
+      workingDir: '/Users/me/Cindy/owners/u1/bots/cindy-default/workspace',
+      createdBySession: { sessionId: 's-group-1', groupId: 'group-1' },
+    });
+    const personal = makeThread({
+      id: 'dev-a::s-cindy-main',
+      sessionId: 's-cindy-main',
+      source: 'bot',
+      companionId: 'cindy-default',
+      companionRole: 'canonical',
+      isBuddyThread: true,
+    });
+    const unknownBot = makeThread({
+      id: 'dev-a::t-unknown',
+      sessionId: 't-unknown',
+      createdBySession: { sessionId: 's-other', botId: 'bot-deleted' },
+    });
+
+    expect(resolver.resolveBuddy(plain)).toBeNull();
+    expect(resolver.resolveBuddy(worker)).toBeNull();
+    expect(resolver.resolveBuddy(remoteWorker)).toBe(cindy);
+    expect(resolver.resolveCreatorBuddy(remoteWorker)).toBeNull();
+    expect(resolver.resolveCreatorBuddy(releasedRemoteWorker)).toBe(cindy);
+    expect(resolver.resolveCreatorBuddy(unresolvedCreatorInKnownWorkspace)).toBeNull();
+    expect(resolver.resolveCreatorBuddy(groupOriginatedInKnownWorkspace)).toBeNull();
+    expect(resolver.resolveBuddy(unresolvedCompanionInKnownWorkspace)).toBeNull();
+    expect(resolver.resolveCreatorBuddy(unresolvedCompanionInKnownWorkspace)).toBeNull();
+    expect(resolver.resolveBuddy(personal)).toBeNull();
+    expect(resolver.resolveBuddy(unknownBot)).toBeNull();
+    expect(createBuddyOwnerResolver([]).resolveBuddy(plain)).toBeNull();
   });
 });

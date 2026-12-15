@@ -207,6 +207,8 @@ export const en = {
   'threads.emptyArchived': 'No archived threads',
   'threads.emptyActive': 'No threads yet. Press {shortcut} to start one.',
   'threads.offlineTooltip': '{title} ({device} is offline)',
+  'threads.createdByLabel': 'Created by',
+  'threads.createdByBuddy': 'Created by {name}',
   'threads.showOlder': 'Show older',
   'threads.recentlyArchived': 'Recently archived',
   'threads.backToActive': 'Back to active',

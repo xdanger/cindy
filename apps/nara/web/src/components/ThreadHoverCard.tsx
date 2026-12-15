@@ -8,11 +8,12 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Clock, Cpu, Folder, FolderClosed, Monitor } from 'lucide-react';
-import type { UnifiedThread } from '../types';
+import type { BuddyProfile, UnifiedThread } from '../types';
 import { getEffortLabelKey } from '../effortLabel';
 import { useI18n, type MessageKey } from '../i18n';
 import { useExecutorPresence } from '../executorPresence';
 import { getThreadRecencyTimestamp } from '../threadFilters';
+import { BuddyAvatar } from './BuddyAvatar';
 import { formatRelativeMessageTime } from './MessageActionBar';
 import { useDismissableLayer } from './useDismissableLayer';
 
@@ -36,6 +37,7 @@ export interface ThreadHoverState {
 export interface ThreadHoverEntry {
   thread: UnifiedThread;
   displayTitle: string;
+  creatorBuddy?: BuddyProfile | null;
   getScheduleHint?: () => string;
 }
 
@@ -174,6 +176,7 @@ export function ThreadHoverCardPortal({
     <ThreadHoverCard
       thread={entry.thread}
       displayTitle={entry.displayTitle}
+      creatorBuddy={entry.creatorBuddy}
       scheduleHint={entry.getScheduleHint?.() ?? ''}
       anchor={hover.anchor}
       describedEl={hover.describedEl}
@@ -211,12 +214,14 @@ export function threadHoverCardId(threadId: string): string {
 export function ThreadHoverCard({
   thread,
   displayTitle,
+  creatorBuddy,
   scheduleHint,
   anchor,
   describedEl,
 }: {
   thread: UnifiedThread;
   displayTitle: string;
+  creatorBuddy?: BuddyProfile | null;
   scheduleHint?: string;
   anchor: ThreadHoverAnchor;
   describedEl?: HTMLElement | null;
@@ -236,7 +241,7 @@ export function ThreadHoverCard({
     setTop(
       Math.max(VIEWPORT_MARGIN, Math.min(anchor.top, window.innerHeight - height - VIEWPORT_MARGIN)),
     );
-  }, [anchor.top, availableWidth, canShow, displayTitle, scheduleHint, thread]);
+  }, [anchor.top, availableWidth, canShow, creatorBuddy, displayTitle, scheduleHint, thread]);
 
   useLayoutEffect(() => {
     if (!canShow || !describedEl) return;
@@ -267,6 +272,15 @@ export function ThreadHoverCard({
         <div className="nara-thread-hover-time">{formatRelativeMessageTime(timestamp, t, tp)}</div>
       )}
       <dl className="nara-thread-hover-meta">
+        {creatorBuddy && (
+          <>
+            <dt>{t('threads.createdByLabel')}</dt>
+            <dd className="nara-thread-hover-buddy">
+              <BuddyAvatar buddy={creatorBuddy} size={14} />
+              <span>{creatorBuddy.name}</span>
+            </dd>
+          </>
+        )}
         {thread.projectName && (
           <>
             <dt>{t('threads.filter.project')}</dt>

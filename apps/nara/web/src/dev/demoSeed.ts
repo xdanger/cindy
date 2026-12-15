@@ -1982,6 +1982,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
       workingDir: '/workspace/cindy',
       projectDir: '/workspace/cindy',
       projectName: 'cindy',
+      createdBySession: { sessionId: 'sess-buddy-dash-main', botId: 'bot-dash' },
       agentKind: 'codex',
       model: 'gpt-6.2-astra',
       providerId: 'openai',

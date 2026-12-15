@@ -964,11 +964,15 @@ a.nara-thread-row {
 /* Forced colors paint every crystal alike, so a working one is ringed instead. The ring goes
    on the holder: the idle form of the crystal is masked, which would clip it. */
 @media (forced-colors: active) {
-  .nara-thread-icon-wrap.running,
+  .nara-thread-icon-wrap.running:not(.has-buddy-avatar),
   .nara-thread-glyph.running {
     outline: 1px solid CanvasText;
     outline-offset: 1px;
     border-radius: 999px;
+  }
+  .nara-thread-icon-wrap.has-buddy-avatar.running > .nara-buddy-avatar {
+    outline: 1px solid CanvasText;
+    outline-offset: 1px;
   }
 }
 
@@ -984,6 +988,54 @@ a.nara-thread-row {
   height: 6px;
   border-radius: 999px;
   border: 1.5px solid var(--nara-shell);
+}
+
+.nara-thread-avatar-dot {
+  position: absolute;
+  right: -2px;
+  bottom: 0;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1.5px var(--nara-shell);
+  pointer-events: none;
+}
+
+.nara-thread-avatar-dot.running {
+  background: var(--nara-green);
+}
+
+.nara-thread-avatar-dot.running::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  background: var(--nara-green);
+  opacity: 0.22;
+  animation: nara-working-halo 2.4s ease-in-out infinite;
+}
+
+.nara-thread-avatar-dot.needs-you {
+  background: var(--nara-blue);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-thread-avatar-dot.running::after {
+    animation: none;
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .nara-thread-avatar-dot.running,
+  .nara-thread-avatar-dot.needs-you {
+    forced-color-adjust: none;
+    background: CanvasText;
+    box-shadow: 0 0 0 1.5px Canvas;
+  }
+  .nara-thread-avatar-dot.running::after {
+    display: none;
+  }
 }
 
 .nara-thread-body {

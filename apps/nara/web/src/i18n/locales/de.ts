@@ -209,6 +209,8 @@ const de: MessageCatalog = {
   'threads.emptyArchived': 'Keine archivierten Threads',
   'threads.emptyActive': 'Noch keine Threads. Drücke {shortcut}, um einen zu starten.',
   'threads.offlineTooltip': '{title} ({device} ist offline)',
+  'threads.createdByLabel': 'Erstellt von',
+  'threads.createdByBuddy': 'Erstellt von {name}',
   'threads.showOlder': 'Ältere anzeigen',
   'threads.recentlyArchived': 'Kürzlich archiviert',
   'threads.backToActive': 'Zurück zu aktiven',
