@@ -246,6 +246,14 @@ function serializeSessionRow(rec: DemoThreadRecord): Record<string, unknown> {
     agentDeviceId: thread.agentDeviceId ?? null,
     effort: thread.effort ?? null,
     fastMode: thread.fastMode ?? false,
+    ...(thread.companionId
+      ? {
+          companion: {
+            id: thread.companionId,
+            ...(thread.companionRole ? { role: thread.companionRole } : {}),
+          },
+        }
+      : {}),
     _count: { messages: rec.messages.length },
     ...(thread.sideChatCreatedAt !== undefined
       ? { sideChatCreatedAt: new Date(thread.sideChatCreatedAt).toISOString() }
@@ -865,6 +873,8 @@ function createDemoController(
             rec.thread.status = 'archived';
             rec.thread.isBuddyThread = false;
             rec.thread.companionId = null;
+            rec.thread.companionRole = null;
+            rec.thread.source = 'desktop';
             if (retainedDir) {
               rec.thread.workingDir = retainedDir;
               rec.thread.projectDir = retainedDir;

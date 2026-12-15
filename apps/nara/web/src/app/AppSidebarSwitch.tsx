@@ -232,6 +232,7 @@ export interface AppSidebarSwitchProps {
   activeBuddyId: string | null;
   activeBuddyThreads: UnifiedThread[];
   threads: UnifiedThread[];
+  buddySidebarThreads: UnifiedThread[];
   nonBuddyThreads: UnifiedThread[];
   activeThreadId: string | null;
   projectOrders: ReturnType<typeof useProjectOrders>;
@@ -286,6 +287,7 @@ export function AppSidebarSwitch({
   activeBuddyId,
   activeBuddyThreads,
   threads,
+  buddySidebarThreads,
   nonBuddyThreads,
   activeThreadId,
   projectOrders,
@@ -470,7 +472,7 @@ export function AppSidebarSwitch({
     return (
       <BuddySidebar
         buddies={buddies}
-        threads={threads}
+        threads={buddySidebarThreads}
         activeBuddyId={activeBuddy?.id ?? null}
         activeThreadId={activeThreadId}
         toggleSidebarShortcut={displayShortcuts.toggleSidebar}
@@ -495,8 +497,13 @@ export function AppSidebarSwitch({
           closeSearchAndDrawerOnMobile();
           onOpenBuddySettings(buddy, deviceId);
         }}
-        onThreadContextMenu={(thread, position, isMain) => {
-          onSetThreadContextMenu({ threadId: thread.id, position, isMainBuddyThread: isMain });
+        onThreadContextMenu={(thread, position, isMain, buddyId) => {
+          onSetThreadContextMenu({
+            threadId: thread.id,
+            position,
+            isMainBuddyThread: isMain,
+            ...(buddyId ? { buddyId } : {}),
+          });
         }}
         onArchiveToggleThread={(thread) => void onQuickArchiveToggle(thread)}
       />

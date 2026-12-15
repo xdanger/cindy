@@ -152,6 +152,7 @@ function getOrCreateInFlightActivity(
       activityCompletionTokenSeq: 0,
       ordinaryErrorSeq: 0,
       hasOrdinaryErrorAttention: false,
+      errorSeq: 0,
     };
     ctx.inFlightThreadActivity.set(key, entry);
   }
@@ -332,6 +333,17 @@ function applySessionActivityPush(
       inFlight.hasOrdinaryErrorAttention = false;
       inFlight.ordinaryErrorDeadline = undefined;
     }
+    if (hasPendingInteraction) {
+      inFlight.hasError = false;
+      inFlight.errorSeq = seq;
+    } else if (push.classified === 'error' && push.attention === true) {
+      inFlight.hasError = !errorDeadline || errorDeadline.expiresAtMs > now;
+      inFlight.errorSeq = seq;
+    } else if (running || clearsPhase || clearsAttentionOnly || push.classified === 'interaction') {
+      inFlight.hasError =
+        (isCompletedClear || clearsAttentionOnly) && ctx.failedWorktreeThreads.has(key);
+      inFlight.errorSeq = seq;
+    }
     const explicitUnread =
       hasPendingInteraction ? false : nextUnreadAttention(undefined, push.phase, push.attention);
     if (explicitUnread !== undefined) {
@@ -390,11 +402,12 @@ function applySessionActivityPush(
       (thread.activityCompletionToken ?? null) === null &&
       thread.pendingInteractionCount === 0 &&
       thread.needsYou === false &&
+      Boolean(thread.hasError) === false &&
       thread.waitingOn === nextWaitingOn
     ) {
       return false;
     }
-    const { runningActivityAt: _runningActivityAt, ...rest } = thread;
+    const { runningActivityAt: _runningActivityAt, hasError: _hasError, ...rest } = thread;
     ctx.cache.set(key, {
       ...rest,
       running: false,
@@ -427,6 +440,7 @@ function applySessionActivityPush(
   const resolvedCompletionToken =
     nextCompletionToken !== undefined ? nextCompletionToken : thread.activityCompletionToken;
   let resolvedNeedsYou = thread.needsYou;
+  let resolvedHasError = Boolean(thread.hasError);
   let nextWaitingOn = thread.waitingOn;
   let nextPendingCount = thread.pendingInteractionCount;
   if (needsInteraction) {
@@ -434,6 +448,11 @@ function applySessionActivityPush(
     resolvedNeedsYou = true;
     nextWaitingOn = 'user';
     nextPendingCount = nextPending;
+    if (push.classified === 'error') {
+      resolvedHasError = !hasPendingInteraction;
+    } else if (push.classified === 'completed' || push.classified === 'interaction') {
+      resolvedHasError = false;
+    }
   } else if (clearsTrackedWaiting) {
     if (clearsPhase && !isCompletedClear) {
       ctx.failedWorktreeThreads.delete(key);
@@ -445,15 +464,19 @@ function applySessionActivityPush(
       setPendingCountKind(ctx, key, liveCount > 0 ? null : 'attention');
       nextPendingCount = Math.max(1, liveCount);
       resolvedNeedsYou = true;
+      resolvedHasError = true;
       nextWaitingOn = 'user';
     } else {
       ctx.pendingCountKind.delete(key);
       nextPendingCount = liveCount;
       resolvedNeedsYou = liveCount > 0;
+      resolvedHasError = false;
       if (!resolvedNeedsYou && nextWaitingOn === 'user') {
         nextWaitingOn = resolveThreadWaitingOn(thread, false, now);
       }
     }
+  } else if (running || clearsPhase) {
+    resolvedHasError = false;
   }
   if (
     thread.running === running &&
@@ -461,12 +484,13 @@ function applySessionActivityPush(
     Boolean(thread.unreadAttention) === Boolean(nextUnread) &&
     (thread.activityCompletionToken ?? null) === (resolvedCompletionToken ?? null) &&
     thread.needsYou === resolvedNeedsYou &&
+    Boolean(thread.hasError) === resolvedHasError &&
     thread.waitingOn === nextWaitingOn &&
     thread.pendingInteractionCount === nextPendingCount
   ) {
     return false;
   }
-  const { runningActivityAt: _runningActivityAt, ...rest } = thread;
+  const { runningActivityAt: _runningActivityAt, hasError: _hasError, ...rest } = thread;
   const nextThread: UnifiedThread = {
     ...rest,
     running,
@@ -474,6 +498,7 @@ function applySessionActivityPush(
     unreadAttention: nextUnread,
     ...(nextCompletionToken !== undefined ? { activityCompletionToken: nextCompletionToken } : {}),
     needsYou: resolvedNeedsYou,
+    ...(resolvedHasError ? { hasError: true } : {}),
     waitingOn: nextWaitingOn,
     pendingInteractionCount: nextPendingCount,
   };
@@ -529,6 +554,8 @@ function applyInteractionRequestPush(
     inFlight.interactionSeq = seq;
     inFlight.unreadAttention = false;
     inFlight.unreadAttentionSeq = seq;
+    inFlight.hasError = false;
+    inFlight.errorSeq = seq;
     inFlight.activityCompletionToken = null;
     inFlight.activityCompletionTokenSeq = seq;
     inFlight.lastUnreadPhase = undefined;
@@ -539,6 +566,7 @@ function applyInteractionRequestPush(
     thread.pendingInteractionCount = nextPending;
     thread.needsYou = true;
     thread.unreadAttention = false;
+    delete thread.hasError;
     thread.activityCompletionToken = null;
     thread.waitingOn = 'user';
     ctx.liveTouchedThreads.add(key);
@@ -703,6 +731,18 @@ function extractPushedLiveFields(
   if ('lastTurnEndedAt' in patch) {
     pushedFields.lastTurnEndedAt = readPositiveTimeMs(patch.lastTurnEndedAt) ?? null;
   }
+  if ('archivedAt' in patch) {
+    pushedFields.archivedAt = asIsoTimestampOrNull(patch.archivedAt);
+  }
+  if ('inboxHandledAt' in patch) {
+    pushedFields.inboxHandledAt = asIsoTimestampOrNull(patch.inboxHandledAt);
+  }
+  if ('interruptedTurnStartedAt' in patch) {
+    pushedFields.interruptedTurnStartedAt = readPositiveTimeMs(patch.interruptedTurnStartedAt) ?? null;
+  }
+  if ('autoContinuePending' in patch) {
+    pushedFields.autoContinuePending = patch.autoContinuePending === true;
+  }
   return pushedFields;
 }
 
@@ -861,6 +901,38 @@ function applySessionFieldPatchToThread(
     ctx.liveTouchedThreads.add(key);
     changed = true;
   }
+  if ('archivedAt' in patch) {
+    const nextArchivedAt = asIsoTimestampOrNull(patch.archivedAt);
+    if ((thread.archivedAt ?? null) !== nextArchivedAt) {
+      thread.archivedAt = nextArchivedAt;
+      ctx.liveTouchedThreads.add(key);
+      changed = true;
+    }
+  }
+  if ('inboxHandledAt' in patch) {
+    const nextHandledAt = asIsoTimestampOrNull(patch.inboxHandledAt);
+    if ((thread.inboxHandledAt ?? null) !== nextHandledAt) {
+      thread.inboxHandledAt = nextHandledAt;
+      ctx.liveTouchedThreads.add(key);
+      changed = true;
+    }
+  }
+  if ('interruptedTurnStartedAt' in patch) {
+    const nextInterrupted = readPositiveTimeMs(patch.interruptedTurnStartedAt) ?? null;
+    if ((thread.interruptedTurnStartedAt ?? null) !== nextInterrupted) {
+      thread.interruptedTurnStartedAt = nextInterrupted;
+      ctx.liveTouchedThreads.add(key);
+      changed = true;
+    }
+  }
+  if ('autoContinuePending' in patch) {
+    const nextAutoContinue = patch.autoContinuePending === true;
+    if (Boolean(thread.autoContinuePending) !== nextAutoContinue) {
+      thread.autoContinuePending = nextAutoContinue;
+      ctx.liveTouchedThreads.add(key);
+      changed = true;
+    }
+  }
   return changed;
 }
 
@@ -965,6 +1037,7 @@ function applySessionPatchedPush(
           ...thread,
           pendingInteractionCount: Math.max(1, thread.pendingInteractionCount),
           needsYou: true,
+          hasError: true,
           unreadAttention: true,
           waitingOn: 'user',
         });

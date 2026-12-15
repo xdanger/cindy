@@ -783,11 +783,13 @@ describe('ordinary task error attention 4-hour TTL', () => {
 
     expect(threadsRef.current.find((t) => t.id === 'dev-1::s1')).toMatchObject({
       needsYou: true,
+      hasError: true,
       unreadAttention: true,
       waitingOn: 'user',
     });
     expect(threadsRef.current.find((t) => t.id === 'dev-1::s-buddy')).toMatchObject({
       needsYou: true,
+      hasError: true,
       unreadAttention: true,
     });
     expect(setThreadActiveAttention).toHaveBeenCalledWith('dev-1::s1', true);
@@ -801,6 +803,7 @@ describe('ordinary task error attention 4-hour TTL', () => {
       pendingInteractionCount: 0,
       waitingOn: 'schedule',
     });
+    expect(threadsRef.current.find((t) => t.id === 'dev-1::s1')?.hasError).toBeUndefined();
     expect(setThreadActiveAttention).toHaveBeenCalledWith('dev-1::s1', false);
 
     setThreadActiveAttention.mockClear();
@@ -820,6 +823,7 @@ describe('ordinary task error attention 4-hour TTL', () => {
       unreadAttention: false,
       waitingOn: 'schedule',
     });
+    expect(threadsRef.current.find((t) => t.id === 'dev-1::s1')?.hasError).toBeUndefined();
     expect(setThreadActiveAttention).not.toHaveBeenCalledWith('dev-1::s1', true);
     expect(setThreadActiveAttention).toHaveBeenCalledWith('dev-1::s1', false);
 

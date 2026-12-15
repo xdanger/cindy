@@ -9,6 +9,7 @@ import {
 import { compareThreadsByRecency, getThreadRecencyTimestamp } from '../threadFilters';
 import { makeThreadKey, parseThreadKey } from '../threadKey';
 import type { BuddyProfile, RunnerDevice, UnifiedThread } from '../types';
+import { isTeammateTaskRole } from './threadAggregator/normalize';
 
 export const LAST_BUDDY_STORAGE_KEY = 'nara_last_buddy_id';
 export const BUILTIN_CINDY_BUDDY_ID = 'buddy:cindy';
@@ -405,6 +406,7 @@ export function listThreadsForBuddy(
 
   return sortBuddyThreads(
     threads.filter((t) => {
+      if (isTeammateTaskRole(t.companionRole)) return false;
       if (memberThreadSet.has(t.id)) return true;
       return memberPairs.some(
         (m) => t.executorId === m.executorId && t.companionId === m.botId,

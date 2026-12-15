@@ -92,6 +92,7 @@ type SessionActivityPush = Extract<DecodedRemotePush, { kind: 'session-activity'
 
 interface SessionActivityThreadUpdate {
   running: boolean;
+  classified: SessionActivityPush['classified'];
   lastActivityAtMs: number | undefined;
   listNeedsAttention: boolean;
   effectiveAttention: boolean | undefined;
@@ -119,6 +120,17 @@ function computeNextActivityThread(
     : u.effectiveAttention === false || u.clearsPhase
       ? false
       : t.needsYou;
+  const nextHasError =
+    u.hasKnownPendingInteraction
+      ? false
+      : u.classified === 'error' && u.effectiveAttention === true && !nextRunning
+        ? true
+        : nextRunning ||
+            u.clearsPhase ||
+            u.effectiveAttention === false ||
+            u.classified === 'interaction'
+          ? false
+          : Boolean(t.hasError);
   const resolvedUnreadAttention = u.hasKnownPendingInteraction
     ? false
     : nextUnreadAttention(t.unreadAttention, u.phase, u.effectiveAttention);
@@ -147,6 +159,7 @@ function computeNextActivityThread(
     t.running === nextRunning &&
     t.runningActivityAt === nextRunningActivityAt &&
     t.needsYou === nextNeedsYou &&
+    Boolean(t.hasError) === nextHasError &&
     Boolean(t.unreadAttention) === Boolean(resolvedUnreadAttention) &&
     (t.activityCompletionToken ?? null) === (resolvedCompletionToken ?? null) &&
     t.waitingOn === nextWaitingOn &&
@@ -154,7 +167,7 @@ function computeNextActivityThread(
   ) {
     return t;
   }
-  const { runningActivityAt: _runningActivityAt, ...rest } = t;
+  const { runningActivityAt: _runningActivityAt, hasError: _hasError, ...rest } = t;
   return {
     ...rest,
     running: nextRunning,
@@ -162,6 +175,7 @@ function computeNextActivityThread(
       ? { runningActivityAt: nextRunningActivityAt }
       : {}),
     needsYou: nextNeedsYou,
+    ...(nextHasError ? { hasError: true } : {}),
     unreadAttention: resolvedUnreadAttention,
     ...(nextCompletionToken !== undefined
       ? { activityCompletionToken: nextCompletionToken }
@@ -559,6 +573,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         }
         const update: SessionActivityThreadUpdate = {
           running,
+          classified,
           lastActivityAtMs: item.lastActivityAtMs,
           listNeedsAttention,
           effectiveAttention,
@@ -807,6 +822,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               t.waitingOn === 'user' ? resolveThreadWaitingOn(t, false) : t.waitingOn;
             if (
               !t.needsYou &&
+              !t.hasError &&
               t.unreadAttention !== true &&
               t.pendingInteractionCount === 0 &&
               t.waitingOn === nextWaitingOn
@@ -814,8 +830,9 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               return t;
             }
             changed = true;
+            const { hasError: _hasError, ...rest } = t;
             return {
-              ...t,
+              ...rest,
               needsYou: false,
               unreadAttention: false,
               activityCompletionToken: null,
@@ -1661,6 +1678,22 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             'orcaRemoteLead' in patch
           ) {
             updateThreads((prev) => applySessionMetadataPatchToThreads(prev, threadKey, patch));
+            const curDeep = shared.deepLinkThreadRef?.current;
+            if (curDeep?.id === threadKey) {
+              const nextDeep = applySessionMetadataPatchToThreads([curDeep], threadKey, patch)[0];
+              if (nextDeep && nextDeep !== curDeep) {
+                shared.deepLinkThreadRef.current = nextDeep;
+                shared.setDeepLinkThread?.(nextDeep);
+              }
+            }
+          }
+          if (push.status === 'archived' || push.status === 'active') {
+            const curDeep = shared.deepLinkThreadRef?.current;
+            if (curDeep?.id === threadKey && curDeep.status !== push.status) {
+              const nextDeep: UnifiedThread = { ...curDeep, status: push.status };
+              shared.deepLinkThreadRef.current = nextDeep;
+              shared.setDeepLinkThread?.(nextDeep);
+            }
           }
           const activityTs = parseMessageTimestamp(patch.lastActivityAt ?? patch.userSendAt);
           if (activityTs != null) {

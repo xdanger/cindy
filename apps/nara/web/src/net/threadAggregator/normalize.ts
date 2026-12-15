@@ -1,6 +1,6 @@
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { sortThreadsByRecency } from '../../threadFilters';
-import type { ThreadWaitingOn, UnifiedThread } from '../../types';
+import type { ThreadCreatedBySession, ThreadWaitingOn, UnifiedThread } from '../../types';
 import {
   buildHostProjectKey,
   extractProjectBasename,
@@ -27,6 +27,33 @@ const SUSPEND_INTERRUPTIBLE_CODES = new Set([
   'NOT_CONNECTED',
   'DEVICE_OFFLINE',
 ]);
+
+export const TEAMMATE_TASK_ROLES: ReadonlySet<string> = new Set([
+  'routine',
+  'channel',
+  'group',
+  'collab',
+]);
+
+export function isTeammateTaskRole(role: string | null | undefined): boolean {
+  return Boolean(role && TEAMMATE_TASK_ROLES.has(role));
+}
+
+export function parseCreatedBySession(value: unknown): ThreadCreatedBySession | null {
+  if (!isRecord(value)) return null;
+  if ('kind' in value && value.kind !== undefined && value.kind !== 'session') return null;
+  const sessionId = asTrimmedStringOrNull(value.sessionId);
+  if (!sessionId) return null;
+  const deviceId = asTrimmedStringOrNull(value.deviceId);
+  const botId = asTrimmedStringOrNull(value.botId);
+  const groupId = asTrimmedStringOrNull(value.groupId);
+  return {
+    sessionId,
+    ...(deviceId ? { deviceId } : {}),
+    ...(botId ? { botId } : {}),
+    ...(groupId ? { groupId } : {}),
+  };
+}
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object');

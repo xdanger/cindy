@@ -90,7 +90,7 @@ function createSeedBots(scenario: DemoScenario, now: number): DemoBotRecord[] {
       status: 'active',
       currentVersion: 3,
       canonicalSessionId: 'sess-buddy-cindy-main',
-      sessions: [{ id: 'sess-buddy-cindy-main' }, { id: 'sess-buddy-cindy-routine' }],
+      sessions: [{ id: 'sess-buddy-cindy-main' }],
       followsDefaultModel: true,
       modelRoute: null,
       memoryEnabled: true,

@@ -404,8 +404,12 @@ export function AppModals(props: AppModalsProps) {
           onFork={(th) => setThreadModal({ kind: 'fork', threadId: th.id })}
           onTagsChanged={actions.handleThreadTagsChanged}
           onOpenTagManager={(th) => setThreadModal({ kind: 'tags', threadId: th.id })}
-          onCopyLink={(th) => void actions.handleCopyThreadLink(th)}
-          onOpenInNewTab={actions.handleOpenThreadInNewTab}
+          onCopyLink={(th) =>
+            void actions.handleCopyThreadLink(th, actions.threadContextMenu?.buddyId)
+          }
+          onOpenInNewTab={(th) =>
+            actions.handleOpenThreadInNewTab(th, actions.threadContextMenu?.buddyId)
+          }
           onOpenShareModal={(th, initialState) =>
             setThreadModal({ kind: 'share', threadId: th.id, initialState })
           }

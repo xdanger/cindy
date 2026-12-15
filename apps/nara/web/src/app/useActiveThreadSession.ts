@@ -1132,15 +1132,19 @@ export function useActiveThreadSession({
                       (m) => m.executorId === thread.executorId && m.botId === thread.companionId,
                     ))),
             ) ?? null;
+          const explicitBuddy = opts?.buddyId
+            ? (shared.buddiesRef.current.find((b) => b.id === opts.buddyId) ?? null)
+            : null;
+          const targetBuddy = explicitBuddy ?? matchingBuddy;
           const targetBuddyId =
             opts?.buddyId ??
             matchingBuddy?.id ??
             (curRoute.kind === 'buddy' ? curRoute.buddyId : shared.activeBuddyIdRef.current) ??
             'buddy:cindy';
-          if (matchingBuddy && shared.activeBuddyIdRef.current !== matchingBuddy.id) {
-            shared.setActiveBuddyId(matchingBuddy.id);
+          if (targetBuddy && shared.activeBuddyIdRef.current !== targetBuddy.id) {
+            shared.setActiveBuddyId(targetBuddy.id);
             try {
-              localStorage.setItem(LAST_BUDDY_STORAGE_KEY, matchingBuddy.id);
+              localStorage.setItem(LAST_BUDDY_STORAGE_KEY, targetBuddy.id);
             } catch {
               undefined;
             }

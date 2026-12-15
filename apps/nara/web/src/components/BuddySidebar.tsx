@@ -2,16 +2,27 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive,
   ArchiveRestore,
-  MessageSquare,
+  ChevronDown,
+  Circle,
+  CircleCheck,
+  Clock,
   PanelLeftClose,
   Search,
   Settings2,
   X,
 } from 'lucide-react';
-import { formatThreadDisplayTitle, useI18n } from '../i18n';
+import type { PartnerTaskStatus } from '@cindy/maker-shared/partner-workspace-tasks';
+import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from '../ime';
-import { isBuddyMainThread, listThreadsForBuddy } from '../net/buddies';
+import { isBuddyMainThread, pickPrimaryThreadForBuddy } from '../net/buddies';
+import {
+  BUDDY_DISPATCHED_TASKS_COLLAPSED_LIMIT,
+  buildDispatchedTasksByBuddy,
+  nextBuddyTaskSnoozeExpiryMs,
+  type BuddyDispatchedTaskItem,
+} from '../net/buddyTasks';
 import type { BuddyProfile, UnifiedThread } from '../types';
+import { useMinuteClock } from '../useMinuteClock';
 import { BuddyAvatar } from './BuddyAvatar';
 import {
   MobileDrawerDock,
@@ -23,6 +34,69 @@ import { InlineThreadRename } from './ThreadContextMenu';
 import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListNavigation';
 import { resolveBuddyPresence, useExecutorPresence } from '../executorPresence';
 
+const MAX_TIMEOUT_MS = 2_147_483_647;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+const WEEK_MS = 7 * DAY_MS;
+const MONTH_MS = 30 * DAY_MS;
+const YEAR_MS = 365 * DAY_MS;
+
+function formatCompactRelativeTime(
+  timestampAt: number,
+  nowMs: number,
+  t: (key: MessageKey, params?: Record<string, string | number>) => string,
+): string {
+  if (!Number.isFinite(timestampAt) || timestampAt <= 0) return '';
+  const diffMs = Math.max(0, nowMs - timestampAt);
+  if (diffMs < MINUTE_MS) return t('time.compact.now');
+  if (diffMs < HOUR_MS) {
+    return t('time.compact.minute', { count: Math.max(1, Math.floor(diffMs / MINUTE_MS)) });
+  }
+  if (diffMs < DAY_MS) {
+    return t('time.compact.hour', { count: Math.floor(diffMs / HOUR_MS) });
+  }
+  if (diffMs < WEEK_MS) {
+    return t('time.compact.day', { count: Math.floor(diffMs / DAY_MS) });
+  }
+  if (diffMs < MONTH_MS) {
+    return t('time.compact.week', { count: Math.floor(diffMs / WEEK_MS) });
+  }
+  if (diffMs < YEAR_MS) {
+    return t('time.compact.month', { count: Math.floor(diffMs / MONTH_MS) });
+  }
+  return t('time.compact.year', { count: Math.floor(diffMs / YEAR_MS) });
+}
+
+function BuddyTaskStatusIcon({
+  status,
+  unreadDone,
+}: {
+  status: PartnerTaskStatus;
+  unreadDone: boolean;
+}) {
+  if (status === 'error') {
+    return <span className="nara-buddy-task-dot is-error" />;
+  }
+  if (status === 'awaiting') {
+    return <span className="nara-needs-dot" />;
+  }
+  if (status === 'running') {
+    return <span className="nara-working-light" />;
+  }
+  if (status === 'pending') {
+    return unreadDone ? (
+      <span className="nara-buddy-task-dot is-done" />
+    ) : (
+      <Circle size={10} strokeWidth={1.85} />
+    );
+  }
+  if (status === 'snoozed') {
+    return <Clock size={12} strokeWidth={1.85} />;
+  }
+  return <CircleCheck size={12} strokeWidth={1.9} className="nara-buddy-task-done-icon" />;
+}
+
 function threadMatchesQuery(thread: UnifiedThread, query: string): boolean {
   return (
     thread.title.toLowerCase().includes(query) ||
@@ -33,7 +107,8 @@ function threadMatchesQuery(thread: UnifiedThread, query: string): boolean {
 
 function buddyMatchesQuery(
   buddy: BuddyProfile,
-  buddyThreads: readonly UnifiedThread[],
+  primaryThread: UnifiedThread | null,
+  dispatchedTasks: readonly BuddyDispatchedTaskItem[],
   rawQuery: string,
 ): boolean {
   const q = rawQuery.trim().toLowerCase();
@@ -41,11 +116,12 @@ function buddyMatchesQuery(
   if (
     buddy.name.toLowerCase().includes(q) ||
     (buddy.description?.toLowerCase().includes(q) ?? false) ||
-    buddy.executorName.toLowerCase().includes(q)
+    buddy.executorName.toLowerCase().includes(q) ||
+    (primaryThread != null && threadMatchesQuery(primaryThread, q))
   ) {
     return true;
   }
-  return buddyThreads.some((t) => threadMatchesQuery(t, q));
+  return dispatchedTasks.some((item) => threadMatchesQuery(item.thread, q));
 }
 
 export function BuddySidebar({
@@ -90,15 +166,37 @@ export function BuddySidebar({
     thread: UnifiedThread,
     position: { x: number; y: number },
     isMain: boolean,
+    buddyId?: string,
   ) => void;
   onArchiveToggleThread?: (thread: UnifiedThread) => void;
 }) {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const resolvePresence = useExecutorPresence();
+  const minuteNow = useMinuteClock();
+  const [snoozeTickMs, setSnoozeTickMs] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [manualExpand, setManualExpand] = useState<Record<string, boolean>>({});
+  const [showAllByBuddy, setShowAllByBuddy] = useState<Record<string, boolean>>({});
+  const [enteringBuddyId, setEnteringBuddyId] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const lastAutoRevealedThreadIdRef = useRef<string | null>(null);
+
+  const effectiveNowMs = Math.max(minuteNow, snoozeTickMs);
+  const nextSnoozeAt = useMemo(
+    () => nextBuddyTaskSnoozeExpiryMs(threads, effectiveNowMs),
+    [threads, effectiveNowMs],
+  );
+
+  useEffect(() => {
+    if (nextSnoozeAt === null) return;
+    const delay = Math.min(Math.max(50, nextSnoozeAt - Date.now() + 50), MAX_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      setSnoozeTickMs(Date.now());
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [nextSnoozeAt]);
 
   useEffect(() => {
     if (searchOpen || (isMobile && mobileChrome?.searchOpen)) {
@@ -108,17 +206,70 @@ export function BuddySidebar({
 
   const query = isMobile ? (mobileChrome?.searchQuery ?? '') : searchOpen ? searchQuery : '';
   const trimmedQuery = query.trim().toLowerCase();
-  const buddyThreadsById = useMemo(() => {
-    const map = new Map<string, UnifiedThread[]>();
+
+  const primaryThreadByBuddyId = useMemo(() => {
+    const map = new Map<string, UnifiedThread | null>();
     for (const buddy of buddies) {
-      map.set(buddy.id, listThreadsForBuddy(threads, buddy));
+      map.set(buddy.id, pickPrimaryThreadForBuddy(threads, buddy));
     }
     return map;
   }, [buddies, threads]);
-  const visibleBuddies = useMemo(
-    () => buddies.filter((buddy) => buddyMatchesQuery(buddy, buddyThreadsById.get(buddy.id) ?? [], query)),
-    [buddies, buddyThreadsById, query],
+
+  const dispatchedTasksByBuddyId = useMemo(
+    () => buildDispatchedTasksByBuddy(buddies, threads, effectiveNowMs),
+    [buddies, threads, effectiveNowMs],
   );
+
+  useEffect(() => {
+    if (!activeThreadId) {
+      lastAutoRevealedThreadIdRef.current = null;
+      return;
+    }
+    const isNewSelection = lastAutoRevealedThreadIdRef.current !== activeThreadId;
+    for (const [buddyId, tasks] of dispatchedTasksByBuddyId) {
+      const idx = tasks.findIndex((item) => item.thread.id === activeThreadId);
+      if (idx < 0) continue;
+      lastAutoRevealedThreadIdRef.current = activeThreadId;
+      if (isNewSelection) {
+        setManualExpand((prev) => {
+          if (prev[buddyId] !== false) return prev;
+          const next = { ...prev };
+          delete next[buddyId];
+          return next;
+        });
+      }
+      if (idx >= BUDDY_DISPATCHED_TASKS_COLLAPSED_LIMIT) {
+        setShowAllByBuddy((prev) => {
+          if (prev[buddyId] === true) return prev;
+          if (!isNewSelection && prev[buddyId] === false) return prev;
+          return { ...prev, [buddyId]: true };
+        });
+      }
+      return;
+    }
+    if (isNewSelection) {
+      lastAutoRevealedThreadIdRef.current = null;
+    }
+  }, [activeThreadId, dispatchedTasksByBuddyId]);
+
+  const visibleBuddies = useMemo(
+    () =>
+      buddies.filter((buddy) =>
+        buddyMatchesQuery(
+          buddy,
+          primaryThreadByBuddyId.get(buddy.id) ?? null,
+          dispatchedTasksByBuddyId.get(buddy.id) ?? [],
+          query,
+        ),
+      ),
+    [buddies, primaryThreadByBuddyId, dispatchedTasksByBuddyId, query],
+  );
+
+  const toggleBuddyExpand = (buddyId: string, currentlyExpanded: boolean) => {
+    const nextExpanded = !currentlyExpanded;
+    setManualExpand((prev) => ({ ...prev, [buddyId]: nextExpanded }));
+    setEnteringBuddyId(nextExpanded ? buddyId : null);
+  };
 
   const hideLabel = t('nav.hideSidebar', { shortcut: toggleSidebarShortcut });
 
@@ -228,21 +379,33 @@ export function BuddySidebar({
           visibleBuddies.map((buddy) => {
             const active = buddy.id === activeBuddyId;
             const presence = resolveBuddyPresence(resolvePresence, buddy);
-            const allBuddyThreads = buddyThreadsById.get(buddy.id) ?? [];
-            const primaryThread = allBuddyThreads[0] ?? null;
-            const secondaryThreads = allBuddyThreads.slice(1);
-            const activeSecondary = Boolean(
-              activeThreadId && secondaryThreads.some((item) => item.id === activeThreadId),
+            const primaryThread = primaryThreadByBuddyId.get(buddy.id) ?? null;
+            const dispatchedTasks = dispatchedTasksByBuddyId.get(buddy.id) ?? [];
+            const hasTasks = dispatchedTasks.length > 0 && Boolean(onSelectThread);
+            const activeTask = Boolean(
+              activeThreadId && dispatchedTasks.some((item) => item.thread.id === activeThreadId),
             );
-            const rowActive = active && !activeSecondary;
-            const matchingSecondaries = trimmedQuery
-              ? secondaryThreads.filter((item) => threadMatchesQuery(item, trimmedQuery))
-              : secondaryThreads;
-            const showSecondaries =
-              secondaryThreads.length > 0 &&
-              (active || activeSecondary || (Boolean(trimmedQuery) && matchingSecondaries.length > 0));
-            const displayedSecondaries =
-              trimmedQuery && matchingSecondaries.length > 0 ? matchingSecondaries : secondaryThreads;
+            const rowActive = active && !activeTask;
+            const matchingTasks = trimmedQuery
+              ? dispatchedTasks.filter((item) => threadMatchesQuery(item.thread, trimmedQuery))
+              : dispatchedTasks;
+            const forceExpandForSearch = Boolean(trimmedQuery) && matchingTasks.length > 0;
+            const expanded = hasTasks
+              ? forceExpandForSearch
+                ? true
+                : buddy.id in manualExpand
+                  ? Boolean(manualExpand[buddy.id])
+                  : activeTask
+              : false;
+            const displayedTasks = forceExpandForSearch ? matchingTasks : dispatchedTasks;
+            const showAll = forceExpandForSearch || Boolean(showAllByBuddy[buddy.id]);
+            const visibleTasks = showAll
+              ? displayedTasks
+              : displayedTasks.slice(0, BUDDY_DISPATCHED_TASKS_COLLAPSED_LIMIT);
+            const hiddenTaskCount = Math.max(
+              0,
+              displayedTasks.length - BUDDY_DISPATCHED_TASKS_COLLAPSED_LIMIT,
+            );
             const isContextOpen = Boolean(primaryThread && contextMenuThreadId === primaryThread.id);
             const preview = primaryThread?.preview?.trim() || buddy.description?.trim() || null;
             const offline = presence === 'offline';
@@ -255,17 +418,29 @@ export function BuddySidebar({
                 : presence === 'checking'
                   ? 'pulsing'
                   : '';
-            const multiDevice = (buddy.memberKeys?.length ?? 1) > 1;
+            const expandLabel = expanded
+              ? t('buddy.tasks.collapse')
+              : tp(dispatchedTasks.length, 'buddy.tasks.countOne', 'buddy.tasks.countOther');
 
             return (
               <div key={buddy.id} role="listitem" className="nara-buddy-group">
                 <div
-                  className={`nara-thread-row-wrap nara-buddy-row-wrap ${active ? 'active' : ''}`}
+                  className={`nara-thread-row-wrap nara-buddy-row-wrap ${active || activeTask ? 'active' : ''}`}
                 >
                   <button
                     type="button"
-                    className={`nara-thread-row nara-buddy-row ${rowActive ? 'active' : ''} ${activeSecondary ? 'has-active-child' : ''} ${buddy.needsYou ? 'needs-you' : ''} ${offline ? 'is-offline' : ''} ${isContextOpen ? 'context-open' : ''}`}
+                    className={`nara-thread-row nara-buddy-row ${hasTasks ? 'has-tasks' : ''} ${rowActive ? 'active' : ''} ${activeTask ? 'has-active-child' : ''} ${buddy.needsYou ? 'needs-you' : ''} ${offline ? 'is-offline' : ''} ${isContextOpen ? 'context-open' : ''}`}
                     onClick={() => onSelectBuddy(buddy)}
+                    onKeyDown={(e) => {
+                      if (!hasTasks || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+                      if (e.key === 'ArrowRight' && !expanded) {
+                        e.preventDefault();
+                        toggleBuddyExpand(buddy.id, false);
+                      } else if (e.key === 'ArrowLeft' && expanded && !forceExpandForSearch) {
+                        e.preventDefault();
+                        toggleBuddyExpand(buddy.id, true);
+                      }
+                    }}
                     onContextMenu={(e) => {
                       if (!onThreadContextMenu || !primaryThread) return;
                       e.preventDefault();
@@ -274,6 +449,7 @@ export function BuddySidebar({
                         primaryThread,
                         resolveContextMenuAnchor(e),
                         isBuddyMainThread(buddy, primaryThread.id),
+                        buddy.id,
                       );
                     }}
                     title={rowTitle}
@@ -298,33 +474,63 @@ export function BuddySidebar({
                       {preview && <div className="nara-thread-preview">{preview}</div>}
                     </div>
                   </button>
-                  {onOpenBuddySettings && (
-                    <button
-                      type="button"
-                      className="nara-icon-btn nara-buddy-row-settings-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenBuddySettings(buddy, buddy.executorId);
-                      }}
-                      title={t('buddy.settings.open')}
-                      aria-label={t('buddy.settings.openFor', { name: buddy.name })}
-                    >
-                      <Settings2 size={14} />
-                    </button>
+                  {(onOpenBuddySettings || (hasTasks && !forceExpandForSearch)) && (
+                    <div className="nara-buddy-row-actions">
+                      {onOpenBuddySettings && (
+                        <button
+                          type="button"
+                          className="nara-icon-btn nara-buddy-row-settings-btn"
+                          onMouseDown={(e) => {
+                            e.stopPropagation();
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenBuddySettings(buddy, buddy.executorId);
+                          }}
+                          title={t('buddy.settings.open')}
+                          aria-label={t('buddy.settings.openFor', { name: buddy.name })}
+                        >
+                          <Settings2 size={14} />
+                        </button>
+                      )}
+                      {hasTasks && !forceExpandForSearch && (
+                        <button
+                          type="button"
+                          className={`nara-icon-btn nara-buddy-expand-btn ${expanded ? '' : 'collapsed'}`.trim()}
+                          aria-expanded={expanded}
+                          aria-label={expandLabel}
+                          title={expandLabel}
+                          onMouseDown={(e) => {
+                            e.stopPropagation();
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleBuddyExpand(buddy.id, expanded);
+                          }}
+                        >
+                          <ChevronDown size={13} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
-                {showSecondaries && onSelectThread && (
-                  <div className="nara-buddy-subthreads">
-                    {displayedSecondaries.map((thread) => {
-                      const subActive = thread.id === activeThreadId;
-                      const isMain = isBuddyMainThread(buddy, thread.id);
-                      const isRenaming = !isMain && renamingThreadId === thread.id;
-                      const subContextOpen = contextMenuThreadId === thread.id;
-                      const subTitle =
-                        formatThreadDisplayTitle(thread.title, t) ||
-                        t('buddy.mainChat', { name: buddy.name });
+                {expanded && onSelectThread && (
+                  <div
+                    className={`nara-buddy-tasks ${enteringBuddyId === buddy.id ? 'is-entering' : ''}`.trim()}
+                  >
+                    {visibleTasks.map((item) => {
+                      const { thread } = item;
+                      const taskActive = thread.id === activeThreadId;
+                      const isRenaming = renamingThreadId === thread.id;
+                      const taskContextOpen = contextMenuThreadId === thread.id;
+                      const taskTitle = formatThreadDisplayTitle(thread.title, t);
+                      const taskTime = formatCompactRelativeTime(
+                        item.isRunning ? effectiveNowMs : item.activityAtMs,
+                        effectiveNowMs,
+                        t,
+                      );
                       const caps = resolveThreadMenuCapabilities(thread, {
-                        isMainBuddyThread: isMain,
+                        isMainBuddyThread: false,
                       });
                       const archiveAction =
                         !isMobile && onArchiveToggleThread && !caps.writesBlocked
@@ -334,7 +540,7 @@ export function BuddySidebar({
                               ? 'archive'
                               : null
                           : null;
-                      const archiveBlocked = archiveAction === 'archive' && thread.running;
+                      const archiveBlocked = archiveAction === 'archive' && item.isRunning;
                       const archiveLabel = archiveBlocked
                         ? t('threadMenu.archiveRunningBlocked')
                         : t(
@@ -342,14 +548,19 @@ export function BuddySidebar({
                               ? 'threadMenu.unarchive'
                               : 'threadMenu.archive',
                           );
+                      const needsAttention =
+                        item.status === 'awaiting' || item.status === 'error';
                       if (isRenaming) {
                         return (
                           <div
                             key={thread.id}
-                            className={`nara-thread-row nara-buddy-subthread-row editing ${subActive ? 'active' : ''}`}
+                            className={`nara-thread-row nara-buddy-task-row editing ${taskActive ? 'active' : ''}`}
                           >
-                            <span className="nara-buddy-subthread-icon" aria-hidden="true">
-                              <MessageSquare size={12} />
+                            <span className="nara-buddy-task-status" aria-hidden="true">
+                              <BuddyTaskStatusIcon
+                                status={item.status}
+                                unreadDone={item.unreadDone}
+                              />
                             </span>
                             <div className="nara-thread-body">
                               <InlineThreadRename
@@ -366,37 +577,31 @@ export function BuddySidebar({
                       return (
                         <div
                           key={thread.id}
-                          className={`nara-thread-row-wrap nara-buddy-subthread-wrap ${archiveAction ? 'has-action' : ''}`}
+                          className={`nara-thread-row-wrap nara-buddy-task-wrap ${archiveAction ? 'has-action' : ''}`}
+                          data-task-status={item.status ?? undefined}
                           onContextMenu={(e) => {
                             if (!onThreadContextMenu) return;
                             e.preventDefault();
                             e.stopPropagation();
-                            onThreadContextMenu(thread, resolveContextMenuAnchor(e), isMain);
+                            onThreadContextMenu(thread, resolveContextMenuAnchor(e), false, buddy.id);
                           }}
                         >
                           <button
                             type="button"
-                            className={`nara-thread-row nara-buddy-subthread-row ${subActive ? 'active' : ''} ${thread.needsYou ? 'needs-you' : ''} ${subContextOpen ? 'context-open' : ''}`}
+                            className={`nara-thread-row nara-buddy-task-row ${taskActive ? 'active' : ''} ${needsAttention ? 'needs-you' : ''} ${item.status === 'done' ? 'is-done' : ''} ${taskContextOpen ? 'context-open' : ''}`}
                             onClick={() => onSelectThread(buddy, thread)}
-                            title={subTitle}
-                            aria-current={subActive ? 'page' : undefined}
+                            title={taskTitle}
+                            aria-current={taskActive ? 'page' : undefined}
                           >
-                            <span className="nara-buddy-subthread-icon" aria-hidden="true">
-                              {thread.needsYou ? (
-                                <span className="nara-needs-dot" />
-                              ) : thread.running ? (
-                                <span className="nara-running-dot" />
-                              ) : (
-                                <MessageSquare size={12} />
-                              )}
+                            <span className="nara-buddy-task-status" aria-hidden="true">
+                              <BuddyTaskStatusIcon
+                                status={item.status}
+                                unreadDone={item.unreadDone}
+                              />
                             </span>
-                            <span className="nara-thread-title-row nara-buddy-subthread-main">
-                              <span className="nara-buddy-subthread-title">{subTitle}</span>
-                              {multiDevice && (
-                                <span className="nara-buddy-subthread-device">
-                                  {thread.executorName}
-                                </span>
-                              )}
+                            <span className="nara-buddy-task-main">
+                              <span className="nara-buddy-task-title">{taskTitle}</span>
+                              {taskTime && <span className="nara-buddy-task-time">{taskTime}</span>}
                             </span>
                           </button>
                           {archiveAction && (
@@ -420,6 +625,20 @@ export function BuddySidebar({
                         </div>
                       );
                     })}
+                    {!forceExpandForSearch && hiddenTaskCount > 0 && (
+                      <button
+                        type="button"
+                        className="nara-buddy-tasks-more"
+                        aria-expanded={showAll}
+                        onClick={() => {
+                          setShowAllByBuddy((prev) => ({ ...prev, [buddy.id]: !showAll }));
+                        }}
+                      >
+                        {showAll
+                          ? t('buddy.tasks.showLess')
+                          : t('buddy.tasks.showMore', { count: hiddenTaskCount })}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
