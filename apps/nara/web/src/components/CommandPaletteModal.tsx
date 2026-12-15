@@ -1,4 +1,5 @@
-import {resolveBotGroupTitle,type UnifiedBotGroup} from '../net/botGroups';
+import { Users, UserPlus } from 'lucide-react';
+import { resolveBotGroupTitle, type UnifiedBotGroup } from '../net/botGroups';
 import {
   useCallback,
   useEffect,
@@ -98,6 +99,7 @@ export interface CommandPaletteModalProps {
   onGroup?:(group:UnifiedBotGroup)=>void;
   onBuddySettings?:(buddy:BuddyProfile)=>void;
   onSelectBuddy: (buddy: BuddyProfile) => void;
+  creation?: import('../useBuddyCreation').CreationActions;
   onNewThread: () => void;
   onOpenSearch: () => void;
   onGoThreads: () => void;
@@ -174,7 +176,11 @@ function CommandPaletteContent({
   displayShortcuts,
   onClose,
   onOpenThread,
-  groups,onGroup,onBuddySettings,onSelectBuddy,
+  groups,
+  onGroup,
+  onBuddySettings,
+  onSelectBuddy,
+  creation,
   onNewThread,
   onOpenSearch,
   onGoThreads,
@@ -398,6 +404,18 @@ function CommandPaletteContent({
   const commandEntries = useMemo<PaletteEntry[]>(() => {
     const entries: PaletteEntry[] = [];
 
+    if (creation)
+      for (const kind of ['buddy', 'group'] as const) {
+        if (creation[kind])
+          entries.push({
+            id: 'create:' + kind,
+            section: 'commands',
+            label: t(`buddy.create.${kind}`),
+            keywords: kind,
+            icon: kind === 'buddy' ? <UserPlus size={16} /> : <Users size={16} />,
+            run: () => creation.open(kind),
+          });
+      }
     if (canCreateThread) {
       entries.push({
         id: 'cmd:new-thread',
@@ -702,6 +720,7 @@ function CommandPaletteContent({
     onGoAutomations,
     onGoProjects,
     onGoThreads,
+    creation,
     onNewThread,
     onOpenSearch,
     onOpenSettings,

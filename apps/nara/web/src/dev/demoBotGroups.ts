@@ -1,3 +1,4 @@
+import { randomUuid } from '../net/browserCrypto';
 import type {
   RemoteActionInvokeRequest,
   RemoteActionInvokeResponse,
@@ -491,6 +492,7 @@ function toRemoteChatData(detail: BotGroupDetail, deviceId: string): BotGroupRem
 export function createDemoBotGroups(
   scenario: string,
   emitChanged: (deviceId: string, groupId: string) => void,
+  roster?: (id: string) => Record<string, unknown>[],
 ) {
   const states =
     scenario === 'empty' || scenario === 'login'
@@ -517,6 +519,7 @@ export function createDemoBotGroups(
   const collectionDescriptor: RemoteCollectionDescriptor = {
     id: BOT_GROUP_REMOTE_COLLECTION_ID,
     title: 'Groups',
+    actions: [{ id: 'create', label: 'Create' }],
     resourceKind: BOT_GROUP_REMOTE_RESOURCE_KIND,
   };
 
@@ -541,7 +544,7 @@ export function createDemoBotGroups(
       const state = states.get(request.ref.id);
       if (!state || !state.devices.includes(deviceId)) return null;
       const primitive =
-        deviceId === 'runner-studio' ? BOT_GROUP_CHAT_PRIMITIVE : BOT_GROUP_EXECUTION_PRIMITIVE;
+        state.devices[0] === deviceId ? BOT_GROUP_CHAT_PRIMITIVE : BOT_GROUP_EXECUTION_PRIMITIVE;
       const data = toRemoteChatData(state.detail, deviceId);
       const listItem = toCollectionItem(state);
       return {
@@ -564,6 +567,64 @@ export function createDemoBotGroups(
       deviceId: string,
       request: RemoteActionInvokeRequest,
     ): RemoteActionInvokeResponse | null {
+      if (request.actionId === 'create') {
+        const ids = request.input?.botIds;
+        const name = String(request.input?.name ?? '').trim();
+        const available = roster?.(deviceId) ?? [];
+        if (
+          !name ||
+          name.length > 40 ||
+          !Array.isArray(ids) ||
+          !ids.length ||
+          ids.length > 6 ||
+          new Set(ids).size !== ids.length ||
+          ids.some((id) => !available.some((bot) => bot.id === id))
+        )
+          throw new Error('[INVALID_PARAMS] Invalid group');
+        const at = Date.now(),
+          id = randomUuid();
+        const template = buildInitialGroups(at).get(DEMO_HOUSEHOLD_GROUP_ID)!;
+        const members: BotGroupMemberView[] = ids.map((botId) => {
+          const bot = available.find((b) => b.id === botId)!;
+          return {
+            ...template.detail.members[1]!,
+            botId,
+            actorId: botId,
+            name: String(bot.name),
+            displayName: String(bot.name),
+            avatar: String(bot.avatar),
+            homeDeviceId: deviceId,
+            assistant: botId === ids[0],
+          };
+        });
+        const state: DemoGroupState = {
+          ...template,
+          devices: [deviceId],
+          detail: {
+            ...template.detail,
+            id,
+            name,
+            members: [template.detail.members[0]!, ...members],
+            organizerBotId: ids[0],
+            messages: [],
+            readSequence: undefined,
+            serverUnread: { count: 0, mentioned: false },
+            hasMoreBefore: false,
+            lastMessage: null,
+            lastReplyAt: undefined,
+            createdAt: at,
+            updatedAt: at,
+          },
+        };
+        states.set(id, state);
+        notify(state);
+        return {
+          effects: [
+            { kind: 'refresh-collection', collectionId: BOT_GROUP_REMOTE_COLLECTION_ID },
+            { kind: 'navigate', target: { kind: 'resource', ref: groupRef(id) } },
+          ],
+        };
+      }
       const groupId = request.resourceRef?.id;
       if (!groupId) return null;
       const state = states.get(groupId);

@@ -47,6 +47,17 @@ const zhHansLzh: MessageCatalog = {
 
   // Buddy Sidebar & Settings
   'buddy.ariaLabel': '同伴 {name}',
+  'buddy.create.buddy': '立同伴',
+  'buddy.create.group': '立群谈',
+  'buddy.create.device': '择一机',
+  'buddy.create.members': '择一至六人',
+  'buddy.create.submit': '立',
+  'buddy.create.preparing': '正备 {name}…',
+  'buddy.create.failed': '{name} 未备成',
+  'buddy.create.error': '未明成否，请先览表再试。',
+  'buddy.create.model': '择模型',
+  'buddy.create.limit': '至多 {count} 字',
+  'buddy.create.portrait': '易其像',
   'buddy.strip.tasks': '{name} 之差事',
   'buddy.strip.all': '诸差事',
   'buddy.mainChat': '{name} · 主言谈',

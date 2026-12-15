@@ -107,6 +107,35 @@ describe('BuddyStrip', () => {
     vi.restoreAllMocks();
   });
 
+  it('keeps both creation options and moves focus to the available action', () => {
+    const open = vi.fn();
+    act(() => root.render(
+      <I18nProvider>
+        <BuddyStrip
+          buddies={[]}
+          tasks={new Map()}
+          threads={[]}
+          activeBuddyId={null}
+          isMobile={false}
+          query=""
+          creation={{ buddy: true, group: false, open }}
+          onSelectBuddy={vi.fn()}
+        />
+      </I18nProvider>,
+    ));
+    const trigger = container.querySelector<HTMLButtonElement>('.nara-create-trigger')!;
+    expect(trigger.tabIndex).toBe(0);
+    act(() => trigger.click());
+    const options = document.querySelectorAll<HTMLButtonElement>('[role=menuitem]');
+    expect(Array.from(options, (e) => e.textContent)).toEqual(['New buddy', 'New group chat']);
+    expect(options[1]!.disabled).toBe(true);
+    expect(document.activeElement).toBe(options[0]);
+    act(() => options[0]!.click());
+    expect(open).toHaveBeenCalledWith('buddy');
+    expect(document.activeElement).toBe(trigger);
+    expect(document.querySelector('[role=menu]')).toBeNull();
+  });
+
   it('keeps pinned buddies first, selects one tab stop and searches previews without removing the strip', () => {
     const first = makeBuddy({ pinnedAt: 1, needsYou: true, running: true });
     const other = makeBuddy({

@@ -1,3 +1,4 @@
+import { CreationButton } from './BuddyCreation';
 import { handleMenuKeyDown } from './menuNavigation';
 import { useDismissableLayer } from './useDismissableLayer';
 import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
@@ -95,6 +96,8 @@ export function useBuddyTasks(buddies: BuddyProfile[], threads: UnifiedThread[])
 }
 
 export function BuddyStrip({
+  creation,
+  stages,
   buddies,
   threads,
   tasks,
@@ -111,6 +114,8 @@ export function BuddyStrip({
   onOpenBuddySettings,
   onThreadContextMenu,
 }: {
+  creation?: import('../useBuddyCreation').CreationActions;
+  stages?: Record<string, 'preparing' | 'failed'>;
   buddies: BuddyProfile[];
   threads: UnifiedThread[];
   tasks: ReturnType<typeof useBuddyTasks>;
@@ -164,7 +169,8 @@ export function BuddyStrip({
         matches: buddyMatchesQuery(buddy, primary, dispatched, query),
         needs: buddy.needsYou,
         running: buddy.running,
-        failed: dispatched.some((item) => item.status === 'error'),
+        failed:
+          stages?.[buddy.id] === 'failed' || dispatched.some((item) => item.status === 'error'),
         offline: resolveBuddyPresence(presence, buddy) === 'offline',
         avatar: <BuddyAvatar buddy={buddy} size={size} />,
       };
@@ -222,6 +228,7 @@ export function BuddyStrip({
     query,
     presence,
     activeGroupId,
+    stages,
   ]);
   const ordered = frozen
     ? [...entries].sort((a, b) => {
@@ -231,8 +238,14 @@ export function BuddyStrip({
       })
     : entries;
   const visible = ordered.filter((item) => item.matches);
+  const showAdd =
+    !!creation && !query.trim() && (entries.length > 0 || creation.buddy || creation.group);
   const tabKey =
-    visible.find((item) => item.key === (focus ? stop : selected))?.key ?? visible[0]?.key;
+    showAdd && focus && stop === 'add'
+      ? 'add'
+      : (visible.find((item) => item.key === (focus ? stop : selected))?.key ??
+        visible[0]?.key ??
+        'add');
   const signature = visible.map((item) => item.key + Number(item.needs)).join('|');
   useLayoutEffect(() => {
     order.current = ordered.map((item) => item.key);
@@ -249,10 +262,12 @@ export function BuddyStrip({
         !query &&
         window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches
       )
-        button.animate?.(
-          [{ transform: 'translateX(' + dx + 'px)' }, { transform: 'translateX(0)' }],
-          { duration: 200, easing: 'ease-out' },
-        );
+        for (const child of button.children) {
+          child.animate?.(
+            [{ transform: 'translateX(' + dx + 'px)' }, { transform: 'translateX(0)' }],
+            { duration: 200, easing: 'ease-out' },
+          );
+        }
     }
     positions.current = next;
   });
@@ -308,13 +323,26 @@ export function BuddyStrip({
       strip.removeEventListener('wheel', wheel);
       strip.removeEventListener('scroll', edges);
     };
-  }, [signature, entries.length]);
-  const selectedVisible = visible.some((item) => item.key === selected);
-  useLayoutEffect(() => {
-    ref.current
-      ?.querySelector<HTMLElement>('[aria-current]')
-      ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-  }, [selected, selectedVisible]);
+  }, [signature, entries.length, showAdd]);
+  const selectedIndex = visible.findIndex((item) => item.key === selected);
+  useEffect(() => {
+    const strip = ref.current;
+    const item = strip?.querySelector<HTMLElement>('[aria-current]');
+    if (!strip || !item) return;
+    if (document.activeElement?.classList.contains('nara-create-trigger')) {
+      item.focus({ preventScroll: true });
+    }
+    const reveal = () => {
+      const left = item.offsetLeft - 18;
+      const right = item.offsetLeft + item.offsetWidth + 18;
+      if (strip.scrollLeft > left) strip.scrollLeft = Math.max(0, left);
+      else if (strip.scrollLeft + strip.clientWidth < right)
+        strip.scrollLeft = right - strip.clientWidth;
+    };
+    reveal();
+    const frame = window.requestAnimationFrame?.(reveal);
+    return () => window.cancelAnimationFrame?.(frame);
+  }, [selected, selectedIndex]);
   useEffect(() => () => clearTimeout(timer.current), []);
   const context = visible.find((item) => item.key === menu?.id);
   const buddy = context?.buddy;
@@ -339,7 +367,7 @@ export function BuddyStrip({
     onPointerDownOutside: () => setMenu(null),
     onFocusOutside: () => setMenu(null),
   });
-  if (!entries.length) return null;
+  if (!entries.length && !showAdd && !(creation?.buddy || creation?.group)) return null;
   return (
     <div className="nara-strip-frame">
       <div
@@ -414,6 +442,7 @@ export function BuddyStrip({
                 offline && 'offline',
                 needs && 'needs',
                 running && 'running',
+                buddy && stages?.[buddy.id] === 'preparing' && 'preparing',
               ]
                 .filter(Boolean)
                 .join(' ')}
@@ -441,6 +470,9 @@ export function BuddyStrip({
             </button>
           );
         })}
+        {showAdd && creation && (
+          <CreationButton actions={creation} size={size} tabIndex={tabKey === 'add' ? 0 : -1} />
+        )}
       </div>
       {menu &&
         buddy &&

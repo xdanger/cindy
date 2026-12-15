@@ -1,3 +1,5 @@
+import { BuddyCreation } from './components/BuddyCreation';
+import { useBuddyCreation } from './useBuddyCreation';
 import {
   useCallback,
   useEffect,
@@ -850,6 +852,17 @@ export function App() {
     threads,
     threadLimit: limitPerRunner,
   });
+  const creation = useBuddyCreation(
+    authScopeKey,
+    locale,
+    runners,
+    buddies,
+    effectiveBackgroundRoute.kind === 'buddy' ? activeThreadId : null,
+    () => {
+      void sync.runThreadsSyncNow('buddy-created', undefined, undefined, true);
+    },
+  );
+  const [retryBusy, setRetryBusy] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
 
   useEffect(() => {
@@ -871,13 +884,17 @@ export function App() {
 
   const activeBuddy = useMemo(() => {
     if (effectiveBackgroundRoute.kind === 'buddy') {
-      const fromRoute = resolveBuddyFromRoute(effectiveBackgroundRoute.buddyId, buddies);
+      const fromRoute = resolveBuddyFromRoute(effectiveBackgroundRoute.buddyId, creation.roster);
       if (fromRoute) return fromRoute;
     }
     return activeBuddyId
       ? (buddies.find((b) => b.id === activeBuddyId) ?? null)
       : (buddies[0] ?? null);
-  }, [effectiveBackgroundRoute, activeBuddyId, buddies]);
+  }, [effectiveBackgroundRoute, activeBuddyId, buddies, creation.roster]);
+  const preparingBuddy =
+    effectiveBackgroundRoute.kind === 'buddy' && activeBuddy && !effectiveBackgroundRoute.threadId
+      ? creation.stages[activeBuddy.id]
+      : undefined;
   const activeBuddyThreads = useMemo(
     () => (activeBuddy ? listThreadsForBuddy(threads, activeBuddy) : []),
     [threads, activeBuddy],
@@ -1791,6 +1808,7 @@ export function App() {
 
   const sidebarContent = (
     <AppSidebarSwitch
+      creation={creation}
       shared={shared}
       routing={routing}
       prefs={prefs}
@@ -1801,7 +1819,7 @@ export function App() {
       sync={sync}
       actions={actions}
       workspaceNavSection={workspaceNavSection}
-      buddies={buddies}
+      buddies={creation.roster}
       botGroups={botGroupsState.groups}
       botGroupDetails={botGroupsState.detailByGroupId}
       botGroupReads={botGroupsState.readStateByGroupId}
@@ -2071,7 +2089,7 @@ export function App() {
                           (prefs.isMobile && prefs.mobileDrawerOpen) ||
                           pendingState.newThreadOpen ||
                           commandPaletteOpen ||
-                          newProjectOpen ||
+                          newProjectOpen || !!creation.kind ||
                           accountOpen ||
                           lifecycle.activeAnnouncement !== null ||
                           (actions.threadModal !== null &&
@@ -2160,6 +2178,36 @@ export function App() {
                         onOpenThread={actions.handleOpenThreadById}
                         onBackToList={() => routing.navigate({ kind: 'automations' })}
                       />
+                    ) : preparingBuddy && activeBuddy ? (
+                      <div className="nara-home-shell">
+                        {sidebarToggleControl && <div className="nara-home-topbar">{sidebarToggleControl}</div>}
+                        <div className="nara-home nara-buddy-preparation" role="status">
+                          {preparingBuddy === 'preparing' && <span className="nara-working-light" />}
+                          <p>
+                            {t(preparingBuddy === 'preparing' ? 'buddy.create.preparing' : 'buddy.create.failed', {
+                              name: activeBuddy.name,
+                            })}
+                          </p>
+                          {preparingBuddy === 'failed' && (
+                            <button
+                              className="nara-btn-primary"
+                              disabled={retryBusy}
+                              onClick={async () => {
+                                setRetryBusy(true);
+                                try {
+                                  await creation.retry(activeBuddy);
+                                } catch {
+                                  actions.showToast(t('buddy.settings.err.unavailableNow'), 'error');
+                                } finally {
+                                  setRetryBusy(false);
+                                }
+                              }}
+                            >
+                              {t('newThread.retry')}
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     ) : isResolvingDeepLink ? (
                       <div className="nara-home-shell">
                         {sidebarToggleControl && (
@@ -2250,7 +2298,7 @@ export function App() {
                               (prefs.isMobile && prefs.mobileDrawerOpen) ||
                               mobileRightDrawerActive ||
                               pendingState.newThreadOpen ||
-                              newProjectOpen ||
+                              newProjectOpen || !!creation.kind ||
                               accountOpen ||
                               lifecycle.activeAnnouncement !== null ||
                               (actions.threadModal !== null &&
@@ -2417,7 +2465,31 @@ export function App() {
                   </main>
                 </div>
 
+                {creation.kind && (
+                  <BuddyCreation
+                    key={authScopeKey}
+                    kind={creation.kind}
+                    targets={creation.targets}
+                    buddies={buddies}
+                    runners={runners}
+                    onClose={creation.close}
+                    onCreated={(result) => {
+                      if (authScopeKey !== authScopeKeyRef.current) return;
+                      creation.close();
+                      setSearchQuery('');
+                      setSearchOpen(false);
+                      prefs.setMobileDrawerOpen(false);
+                      if (result.kind === 'group') {
+                        void botGroupsState.refreshGroups([result.deviceId]);
+                        routing.navigate({kind: 'bot-group', groupId: result.id, deviceId: result.deviceId});
+                      } else {
+                        session.selectBuddy(creation.register(result));
+                      }
+                    }}
+                  />
+                )}
                 <AppModals
+                  creationActions={creation.actions}
                   shared={shared}
                   routing={routing}
                   prefs={prefs}

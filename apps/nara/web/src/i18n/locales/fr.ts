@@ -47,6 +47,17 @@ const fr: MessageCatalog = {
 
   // Buddy Sidebar & Settings
   'buddy.ariaLabel': 'Ami {name}',
+  'buddy.create.buddy': 'Nouvel ami',
+  'buddy.create.group': 'Nouvelle discussion de groupe',
+  'buddy.create.device': 'Choisissez un ordinateur',
+  'buddy.create.members': 'Choisissez les membres (1 à 6)',
+  'buddy.create.submit': 'Créer',
+  'buddy.create.preparing': 'Préparation de {name}…',
+  'buddy.create.failed': 'Échec de la préparation de {name}',
+  'buddy.create.error': 'Création non confirmée. Vérifiez la liste avant de réessayer.',
+  'buddy.create.model': 'Choisissez un modèle',
+  'buddy.create.limit': '{count} caractères maximum',
+  'buddy.create.portrait': 'Changer d’avatar',
   'buddy.strip.tasks': 'Fils de {name}',
   'buddy.strip.all': 'Tous les fils',
   'buddy.mainChat': '{name} · Conversation principale',

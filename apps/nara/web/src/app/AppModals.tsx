@@ -106,6 +106,7 @@ export interface AppModalsProps {
   onPaletteGroup:(group:import('../net/botGroups').UnifiedBotGroup)=>void;
   onPaletteBuddySettings:(buddy:BuddyProfile)=>void;
   onPaletteSelectBuddy: (buddy: BuddyProfile) => void;
+  creationActions: import('../useBuddyCreation').CreationActions;
   onPaletteNewThread: () => void;
   onPaletteOpenSearch: () => void;
   onPaletteGoThreads: () => void;
@@ -580,6 +581,7 @@ export function AppModals(props: AppModalsProps) {
         onGroup={props.onPaletteGroup}
         onBuddySettings={props.onPaletteBuddySettings}
         onSelectBuddy={props.onPaletteSelectBuddy}
+        creation={props.creationActions}
         onNewThread={props.onPaletteNewThread}
         onOpenSearch={props.onPaletteOpenSearch}
         onGoThreads={props.onPaletteGoThreads}

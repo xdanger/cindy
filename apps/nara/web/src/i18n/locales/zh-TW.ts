@@ -47,6 +47,17 @@ const zhTW: MessageCatalog = {
 
   // Buddy Sidebar & Settings
   'buddy.ariaLabel': '夥伴 {name}',
+  'buddy.create.buddy': '新夥伴',
+  'buddy.create.group': '新群聊',
+  'buddy.create.device': '放在哪台電腦',
+  'buddy.create.members': '選擇成員（1–6 位）',
+  'buddy.create.submit': '建立',
+  'buddy.create.preparing': '正在準備 {name}…',
+  'buddy.create.failed': '{name} 準備失敗',
+  'buddy.create.error': '未能確認建立結果，請先查看清單再重試。',
+  'buddy.create.model': '使用哪個模型',
+  'buddy.create.limit': '最多 {count} 個字元',
+  'buddy.create.portrait': '更換頭像',
   'buddy.strip.tasks': '{name} 的任務',
   'buddy.strip.all': '全部任務',
   'buddy.mainChat': '{name} · 主對話',

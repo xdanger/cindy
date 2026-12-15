@@ -188,6 +188,7 @@ export function AppIconRail({
 }
 
 export interface AppSidebarSwitchProps {
+  creation: ReturnType<typeof import('../useBuddyCreation').useBuddyCreation>;
   shared: AppSharedState;
   routing: ReturnType<typeof useAppRouting>;
   prefs: ReturnType<typeof useAppPreferences>;
@@ -253,6 +254,7 @@ export interface AppSidebarSwitchProps {
 }
 
 export function AppSidebarSwitch({
+  creation,
   shared,
   routing,
   prefs,
@@ -517,6 +519,8 @@ export function AppSidebarSwitch({
       onClearBuddy={() => setDismissed(owner?.id ?? null)}
       buddyStrip={
         <BuddyStrip
+          creation={creation.actions}
+          stages={creation.stages}
           buddies={buddies}
           threads={buddySidebarThreads}
           tasks={tasks}
