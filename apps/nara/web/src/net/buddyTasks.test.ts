@@ -394,6 +394,13 @@ describe('buddyTasks', () => {
     expect(items.map((item) => [item.thread.id, item.status, item.isRunning])).toEqual([
       ['dev-a::s-lead', 'running', true],
     ]);
+
+    const awaitingWorker = { ...remoteWorker, running: false, needsYou: true };
+    const awaitingItems =
+      buildDispatchedTasksByBuddy([clara], [lead, awaitingWorker], NOW).get(clara.id) ?? [];
+    expect(awaitingItems.map((item) => [item.thread.id, item.status])).toEqual([
+      ['dev-a::s-lead', 'awaiting'],
+    ]);
   });
 
   it('tracks error attention separately from unread completion and clears omitted autoContinue/interrupted flags', async () => {

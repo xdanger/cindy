@@ -58,11 +58,28 @@ function buildBuddyPersonalThreadIds(buddy: BuddyProfile): Set<string> {
 }
 
 function toPartnerTaskInput(thread: UnifiedThread): PartnerTaskInput<BuddyTaskSessionAdapter> {
+  const workers = thread.orcaWorkers ?? [];
   const isRunning =
     thread.executorOnline && (thread.running || thread.autoContinuePending === true);
-  const hasError = !isRunning && thread.hasError === true;
-  const hasUnreadCompletion = !isRunning && !hasError && thread.unreadAttention === true;
-  const hasPendingInteraction = !hasError && thread.needsYou && thread.unreadAttention !== true;
+  const workerHasPendingInteraction = workers.some(
+    (w) => w.needsYou && w.unreadAttention !== true && w.hasError !== true,
+  );
+  const workerHasError = workers.some(
+    (w) =>
+      !(w.executorOnline && (w.running || w.autoContinuePending === true)) && w.hasError === true,
+  );
+  const workerHasUnreadCompletion = workers.some(
+    (w) =>
+      !(w.executorOnline && (w.running || w.autoContinuePending === true)) &&
+      w.hasError !== true &&
+      w.unreadAttention === true,
+  );
+  const hasError = !isRunning && (thread.hasError === true || workerHasError);
+  const hasUnreadCompletion =
+    !isRunning && !hasError && (thread.unreadAttention === true || workerHasUnreadCompletion);
+  const hasPendingInteraction =
+    (!hasError && thread.needsYou && thread.unreadAttention !== true) ||
+    workerHasPendingInteraction;
   const lastActivityAt =
     Number.isFinite(thread.updatedAt) && thread.updatedAt > 0
       ? new Date(thread.updatedAt).toISOString()
