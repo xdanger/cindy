@@ -416,10 +416,11 @@ export function useAppLifecycle({
             break;
           case 'searchThreads':
             ctx.setCommandPaletteOpen(false);
-            if (routeRef.current.kind !== 'threads') {
+            if (!['buddy', 'bot-group', 'threads'].includes(routeRef.current.kind)) {
               ctx.navigate({ kind: 'threads', statusMode: statusModeRef.current });
             }
             ctx.setSidebarOpen(true);
+            if (isMobile) ctx.setMobileDrawerOpen(true);
             ctx.setSearchOpen(true);
             window.requestAnimationFrame(() => {
               document
@@ -429,6 +430,12 @@ export function useAppLifecycle({
             break;
           case 'goBuddy': {
             ctx.setCommandPaletteOpen(false);
+            if (['buddy','bot-group'].includes(routeRef.current.kind)) {
+              ctx.setSidebarOpen(true);
+              if (isMobile) ctx.setMobileDrawerOpen(true);
+              requestAnimationFrame(() => (document.querySelector<HTMLElement>('.nara-buddy-strip [tabindex="0"]') ?? document.querySelector<HTMLElement>('.nara-thread-list'))?.focus());
+              break;
+            }
             const target = ctx.activeBuddy ?? pickDefaultBuddy(ctx.buddies, ctx.activeBuddyId);
             if (target) {
               ctx.selectBuddy(target);
@@ -438,6 +445,12 @@ export function useAppLifecycle({
           }
           case 'goThreads': {
             ctx.setCommandPaletteOpen(false);
+            if (['buddy','bot-group'].includes(routeRef.current.kind)) {
+              ctx.setSidebarOpen(true);
+              if (isMobile) ctx.setMobileDrawerOpen(true);
+              requestAnimationFrame(() => (document.querySelector<HTMLElement>('.nara-thread-list .nara-thread-row') ?? document.querySelector<HTMLElement>('.nara-thread-list'))?.focus());
+              break;
+            }
             const activeId = store.getTargetThreadId();
             const currentNonBuddyId =
               activeId && !ctx.threadById.get(activeId)?.isBuddyThread ? activeId : undefined;

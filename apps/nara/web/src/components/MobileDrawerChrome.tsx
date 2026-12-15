@@ -4,8 +4,6 @@ import { useI18n } from '../i18n';
 import { resolveHorizontalScrollEdges, type HorizontalScrollEdges } from '../responsive';
 import type { BuddyProfile } from '../types';
 import { AccountAvatarButton, type ServerConnectionState } from './AccountAvatarButton';
-import { BuddyAvatarStack } from './BuddyAvatar';
-import { BotGroupAvatar } from './botGroups/BotGroupAvatar';
 import { isImeComposing } from '../ime';
 
 export function SidebarToggleButton({
@@ -41,10 +39,8 @@ export interface MobileDrawerChromeProps {
   title: string;
   navSection: 'buddy' | 'threads' | 'automations' | 'projects' | 'status' | 'settings' | 'usage';
   buddies: BuddyProfile[];
-  hasBotGroups?: boolean;
   botGroupsNeedsYou?: boolean;
   botGroupsRunning?: boolean;
-  activeBuddyId: string | null;
   initials: string;
   accountAvatarUrl?: string | null;
   accountTitle: string;
@@ -60,8 +56,6 @@ export interface MobileDrawerChromeProps {
   searchOpen: boolean;
   searchQuery: string;
   newsSlot?: ReactNode;
-  onSelectBuddy: (buddy: BuddyProfile) => void;
-  onSelectBuddies: () => void;
   onSelectThreads: () => void;
   onSelectAutomations: () => void;
   onSelectProjects: () => void;
@@ -139,10 +133,8 @@ export function MobileDrawerHeader({
 export function MobileDrawerDock({
   navSection,
   buddies,
-  hasBotGroups = false,
   botGroupsNeedsYou = false,
   botGroupsRunning = false,
-  activeBuddyId,
   threadsNeedsYouCount,
   automationsAlertCount,
   automationsRunningCount = 0,
@@ -150,7 +142,6 @@ export function MobileDrawerDock({
   searchOpen,
   searchQuery,
   searchInputRef,
-  onSelectBuddies,
   onSelectThreads,
   onSelectAutomations,
   onSelectProjects,
@@ -164,17 +155,14 @@ export function MobileDrawerDock({
   MobileDrawerChromeProps,
   | 'navSection'
   | 'buddies'
-  | 'hasBotGroups'
   | 'botGroupsNeedsYou'
   | 'botGroupsRunning'
-  | 'activeBuddyId'
   | 'threadsNeedsYouCount'
   | 'automationsAlertCount'
   | 'automationsRunningCount'
   | 'canCreateThread'
   | 'searchOpen'
   | 'searchQuery'
-  | 'onSelectBuddies'
   | 'onSelectThreads'
   | 'onSelectAutomations'
   | 'onSelectProjects'
@@ -259,12 +247,8 @@ export function MobileDrawerDock({
 
   const buddiesNeedsYou = buddies.some((b) => b.needsYou) || botGroupsNeedsYou;
   const buddiesRunning = buddies.some((b) => b.running) || botGroupsRunning;
-  const threadsStatusDesc = threadsNeedsYouCount > 0 ? t('threads.needYou') : undefined;
-  const buddiesStatusDesc = buddiesNeedsYou
-    ? t('threads.needYou')
-    : buddiesRunning
-      ? t('threads.running')
-      : undefined;
+  const threadsStatusDesc = threadsNeedsYouCount > 0 || buddiesNeedsYou ? t('threads.needYou') : buddiesRunning ? t('threads.running') : undefined;
+  const tasksActive = navSection === 'threads' || navSection === 'buddy';
   const automationsStatusDesc =
     automationsAlertCount > 0
       ? t('automations.filter.failed')
@@ -349,46 +333,18 @@ export function MobileDrawerDock({
         aria-label={t('nav.primary')}
         onScroll={syncScrollEdges}
       >
-        {(buddies.length > 0 || hasBotGroups) && (
-          <button
-            type="button"
-            className={`nara-mobile-dock-tab ${navSection === 'buddy' ? 'active' : ''}`}
-            onClick={onSelectBuddies}
-            aria-current={navSection === 'buddy' ? 'page' : undefined}
-            aria-description={buddiesStatusDesc}
-          >
-            <span className="nara-mobile-dock-tab-icon">
-              {buddies.length > 0 ? (
-                <BuddyAvatarStack
-                  buddies={buddies}
-                  activeBuddyId={activeBuddyId}
-                  size={20}
-                />
-              ) : (
-                <BotGroupAvatar members={[]} size={20} />
-              )}
-              {buddiesNeedsYou ? (
-                <span className="nara-mobile-dock-badge needs" aria-hidden="true" />
-              ) : buddiesRunning ? (
-                <span className="nara-mobile-dock-badge running" aria-hidden="true" />
-              ) : null}
-            </span>
-            <span className="nara-mobile-dock-tab-label">{t('nav.buddies')}</span>
-          </button>
-        )}
-
         <button
           type="button"
-          className={`nara-mobile-dock-tab ${navSection === 'threads' ? 'active' : ''}`}
+          className={`nara-mobile-dock-tab ${tasksActive ? 'active' : ''}`}
           onClick={onSelectThreads}
-          aria-current={navSection === 'threads' ? 'page' : undefined}
+          aria-current={tasksActive ? 'page' : undefined}
           aria-description={threadsStatusDesc}
         >
           <span className="nara-mobile-dock-tab-icon">
             <MessageSquare size={18} />
-            {threadsNeedsYouCount > 0 && (
+            {threadsNeedsYouCount > 0 || buddiesNeedsYou ? (
               <span className="nara-mobile-dock-badge needs" aria-hidden="true" />
-            )}
+            ) : buddiesRunning ? <span className="nara-mobile-dock-badge running" aria-hidden="true" /> : null}
           </span>
           <span className="nara-mobile-dock-tab-label">{t('nav.threads')}</span>
         </button>

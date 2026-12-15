@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Basis: Keyboard navigation in Nara sidebar thread lists must move focus with ArrowDown/ArrowUp/j/k/Home/End across visible rows without eagerly opening intermediate threads, while preserving text input during inline rename and search.
-// Coverage gap: No existing Nara test renders ThreadSidebar or BuddySidebar to verify thread-list keyboard focus traversal across grouped/collapsed sections, search-to-list handoff, and editable/modifier/context-menu guards.
+// Coverage gap: No existing Nara test renders ThreadSidebar or BuddyStrip to verify thread-list keyboard focus traversal across grouped/collapsed sections, search-to-list handoff, and editable/modifier/context-menu guards.
 // Minimal failing input: Focusing a thread row in ThreadSidebar and pressing ArrowDown or j previously left focus stuck on the same row instead of moving to the next visible thread button.
 // Tier: unit
 import React, { act } from 'react';
@@ -25,7 +25,7 @@ vi.hoisted(() => {
 import { I18nProvider } from '../i18n';
 import { DEFAULT_THREAD_FILTERS } from '../threadFilters';
 import type { BuddyProfile, UnifiedThread } from '../types';
-import { BuddySidebar } from './BuddySidebar';
+import { BuddyStrip } from './BuddyStrip';
 import type { MobileDrawerChromeProps } from './MobileDrawerChrome';
 import { ThreadSidebar } from './ThreadSidebar';
 import { workerRowKey } from '../threadRemovalNavigation';
@@ -651,7 +651,7 @@ describe('Thread list keyboard navigation', () => {
     }
   });
 
-  it('supports ArrowDown/ArrowUp/j/k focus movement in BuddySidebar buddy lists', () => {
+  it('supports ArrowLeft/ArrowRight focus movement in BuddyStrip buddy lists', () => {
     const cindy: BuddyProfile = {
       id: 'buddy:cindy',
       botId: 'cindy',
@@ -697,7 +697,7 @@ describe('Thread list keyboard navigation', () => {
     act(() => {
       root.render(
         <I18nProvider>
-          <BuddySidebar
+          <BuddyStrip tasks={new Map()} query="" isMobile={false}
             buddies={[cindy, clara]}
             threads={threads}
             activeBuddyId="buddy:cindy"
@@ -709,14 +709,14 @@ describe('Thread list keyboard navigation', () => {
       );
     });
 
-    const rows = threadRows();
+    const rows = [...container.querySelectorAll<HTMLButtonElement>('.nara-strip-item')];
     expect(rows).toHaveLength(2);
     rows[0]!.focus();
 
-    expect(dispatchKey(rows[0]!, 'j').defaultPrevented).toBe(true);
+    expect(dispatchKey(rows[0]!, 'ArrowRight').defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(rows[1]);
 
-    expect(dispatchKey(rows[1]!, 'k').defaultPrevented).toBe(true);
+    expect(dispatchKey(rows[1]!, 'ArrowLeft').defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(rows[0]);
     expect(onSelectBuddy).not.toHaveBeenCalled();
   });

@@ -1,42 +1,24 @@
+import { useState, useEffect, useMemo } from 'react';
 import type { ReactNode, RefObject } from 'react';
 import { Clock, Folders, MessageSquare, SquarePen } from 'lucide-react';
 import { api } from '../api';
-import {
-  AccountAvatarButton,
-  type ServerConnectionState,
-} from '../components/AccountAvatarButton';
+import { AccountAvatarButton, type ServerConnectionState } from '../components/AccountAvatarButton';
 import type { BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
-import { BuddyAvatarStack } from '../components/BuddyAvatar';
-import { BotGroupAvatar } from '../components/botGroups/BotGroupAvatar';
-import { BuddySidebar } from '../components/BuddySidebar';
+import { BuddyStrip, useBuddyTasks } from '../components/BuddyStrip';
 import type { BotGroupLocalReadState, UnifiedBotGroup } from '../net/botGroups';
 import type { MobileDrawerChromeProps } from '../components/MobileDrawerChrome';
 import { ThreadSidebar, type SidebarFilter } from '../components/ThreadSidebar';
 import { UpdateNoticeButton } from '../components/UpdateNoticeButton';
 import { resolveBuddyPresence, type ExecutorPresence } from '../executorPresence';
 import { useI18n } from '../i18n';
-import { pickDefaultBuddy } from '../net/buddies';
 import type { buildThreadScheduleIndex } from '../schedules';
 import type { SyncDiagnosticsState } from '../syncDiagnostics';
-import {
-  THREAD_CHAT_TAB_ID,
-  getThreadTabsState,
-  resolveActiveThreadTabId,
-} from '../threadTabs';
+import { THREAD_CHAT_TAB_ID, getThreadTabsState, resolveActiveThreadTabId } from '../threadTabs';
 import type { SearchResultNavigationTarget } from '../components/SidebarConversationSearch';
-import type {
-  BuddyProfile,
-  RunnerDevice,
-  UnifiedSchedule,
-  UnifiedThread,
-} from '../types';
+import type { BuddyProfile, RunnerDevice, UnifiedSchedule, UnifiedThread } from '../types';
 import type { useProjectOrders } from '../useProjectOrders';
 import type { useProjects } from '../useProjects';
-import {
-  AutomationsSidebar,
-  MAX_THREADS_PER_RUNNER,
-  ProjectsSidebar,
-} from './lazyViews';
+import { AutomationsSidebar, MAX_THREADS_PER_RUNNER, ProjectsSidebar } from './lazyViews';
 import type { AppSharedState } from './types';
 import type { useActiveThreadSession } from './useActiveThreadSession';
 import type { useAppLifecycle } from './useAppLifecycle';
@@ -73,7 +55,8 @@ export interface AppIconRailProps {
   avatarOnlineRunnerCount: number;
   connectionAlert: 'offline' | 'warn' | null;
   resolvePresence: (executorId: string, executorOnline: boolean) => ExecutorPresence;
-  onSelectBuddies: () => void;
+  threadsNeedsYou: boolean;
+  threadsRunning: boolean;
   onSelectThreads: () => void;
   onNewThread: () => void;
   onToggleAccount: () => void;
@@ -105,7 +88,8 @@ export function AppIconRail({
   avatarOnlineRunnerCount,
   connectionAlert,
   resolvePresence,
-  onSelectBuddies,
+  threadsNeedsYou,
+  threadsRunning,
   onSelectThreads,
   onNewThread,
   onToggleAccount,
@@ -118,54 +102,37 @@ export function AppIconRail({
   const onSelectProjects = () => navigate({ kind: 'projects' });
   const buddiesNeedsYou = buddies.some((b) => b.needsYou) || botGroupsNeedsYou;
   const buddiesRunning = buddies.some((b) => b.running) || botGroupsRunning;
-  const singleBuddy = buddies.length === 1 && botGroups.length === 0 ? buddies[0]! : null;
-  const buddiesRailLabel = singleBuddy
-    ? resolveBuddyPresence(resolvePresence, singleBuddy) === 'offline'
-      ? t('buddy.offlineLabel', { name: singleBuddy.name })
-      : singleBuddy.name
-    : t('nav.buddies');
-  const buddiesRailTitle = `${buddiesRailLabel} (${displayShortcuts.goBuddy})`;
   return (
     <nav className="nara-rail" aria-label={t('nav.primary')} inert={isOverlayOpen}>
       <div className="nara-rail-group">
-        {(buddies.length > 0 || botGroups.length > 0) && (
-          <>
-            <button
-              type="button"
-              className={`nara-rail-buddy-btn ${buddies.length > 1 ? 'is-stack' : ''} ${workspaceNavSection === 'buddy' ? 'active' : ''}`}
-              onClick={onSelectBuddies}
-              title={buddiesRailTitle}
-              aria-label={buddiesRailLabel}
-              aria-current={workspaceNavSection === 'buddy' ? 'page' : undefined}
-            >
-              {buddies.length > 0 ? (
-                <BuddyAvatarStack
-                  buddies={buddies}
-                  activeBuddyId={activeBuddy?.id ?? null}
-                  size={32}
-                />
-              ) : (
-                <BotGroupAvatar members={[]} size={30} />
-              )}
-              {buddiesNeedsYou ? (
-                <span className="nara-rail-buddy-dot needs" />
-              ) : buddiesRunning ? (
-                <span className="nara-rail-buddy-dot running" />
-              ) : null}
-            </button>
-
-            <div className="nara-rail-divider" aria-hidden="true" />
-          </>
-        )}
-
         <button
           type="button"
-          className={`nara-rail-btn ${workspaceNavSection === 'threads' ? 'active' : ''}`}
+          className="nara-new-thread-circle"
+          disabled={onlineRunnerCount === 0}
+          onClick={onNewThread}
+          title={
+            onlineRunnerCount === 0
+              ? t('threads.noOnlineDevices')
+              : t('threads.newThread', { shortcut: displayShortcuts.newThread })
+          }
+          aria-label={t('newThread.title')}
+        >
+          <SquarePen size={17} />
+        </button>
+        <div className="nara-rail-divider" aria-hidden="true" />
+        <button
+          type="button"
+          className={`nara-rail-btn nara-rail-auto-btn ${workspaceNavSection === 'buddy' || workspaceNavSection === 'threads' ? 'active' : ''}`}
           onClick={onSelectThreads}
           title={threadsRailTitle}
           aria-label={threadsRailTitle}
         >
           <MessageSquare size={18} />
+          {threadsNeedsYou || buddiesNeedsYou ? (
+            <span className="nara-rail-buddy-dot needs" />
+          ) : threadsRunning || buddiesRunning ? (
+            <span className="nara-rail-indicator-dot running" />
+          ) : null}
         </button>
 
         <button
@@ -191,21 +158,6 @@ export function AppIconRail({
           aria-label={projectsRailTitle}
         >
           <Folders size={18} />
-        </button>
-
-        <button
-          type="button"
-          className="nara-rail-btn"
-          disabled={onlineRunnerCount === 0}
-          onClick={onNewThread}
-          title={
-            onlineRunnerCount === 0
-              ? t('threads.noOnlineDevices')
-              : t('threads.newThread', { shortcut: displayShortcuts.newThread })
-          }
-          aria-label={t('newThread.title')}
-        >
-          <SquarePen size={17} />
         </button>
       </div>
 
@@ -406,19 +358,15 @@ export function AppSidebarSwitch({
 
   const mobileChrome: MobileDrawerChromeProps = {
     title:
-      workspaceNavSection === 'buddy'
-        ? t('nav.buddies')
-        : workspaceNavSection === 'automations'
-          ? t('automations.title')
-          : workspaceNavSection === 'projects'
-            ? t('projects.title')
-            : t('threads.title'),
+      workspaceNavSection === 'automations'
+        ? t('automations.title')
+        : workspaceNavSection === 'projects'
+          ? t('projects.title')
+          : t('threads.title'),
     navSection,
     buddies,
-    hasBotGroups: botGroups.length > 0,
     botGroupsNeedsYou,
     botGroupsRunning,
-    activeBuddyId: activeBuddy?.id ?? null,
     initials,
     accountAvatarUrl,
     accountTitle,
@@ -434,27 +382,6 @@ export function AppSidebarSwitch({
     searchOpen,
     searchQuery,
     newsSlot: drawerNewsSlot,
-    onSelectBuddy: (buddy) => {
-      onSetSearchQuery('');
-      onSetSearchOpen(false);
-      onSetAccountOpen(false);
-      onSelectBuddy(buddy);
-      onSetMobileDrawerOpen(false);
-    },
-    onSelectBuddies: () => {
-      onSetSearchQuery('');
-      onSetSearchOpen(false);
-      onSetAccountOpen(false);
-      if (workspaceNavSection === 'buddy' && (activeBuddy || activeGroupId)) return;
-      const target = activeBuddy ?? pickDefaultBuddy(buddies, activeBuddyId);
-      if (target) {
-        onSelectBuddy(target);
-        return;
-      }
-      if (botGroups[0]) {
-        onSelectBotGroup(botGroups[0]);
-      }
-    },
     onSelectThreads: () => {
       onSetAccountOpen(false);
       onSelectThreadsNav();
@@ -515,55 +442,28 @@ export function AppSidebarSwitch({
       </div>
     ) : null;
 
-  if (workspaceNavSection === 'buddy') {
-    return (
-      <BuddySidebar
-        buddies={buddies}
-        botGroups={botGroups}
-        botGroupDetails={botGroupDetails}
-        botGroupReads={botGroupReads}
-        threads={buddySidebarThreads}
-        activeBuddyId={activeBuddy?.id ?? null}
-        activeGroupId={activeGroupId}
-        activeThreadId={activeThreadId}
-        toggleSidebarShortcut={displayShortcuts.toggleSidebar}
-        isMobile={isMobile}
-        mobileChrome={isMobile ? mobileChrome : undefined}
-        sidebarBottomSlot={sidebarBottomSlot}
-        contextMenuThreadId={threadContextMenu?.threadId ?? null}
-        renamingThreadId={renamingThreadId}
-        onCommitRenameThread={onCommitRenameThread}
-        onCancelRenameThread={() => onSetRenamingThreadId(null)}
-        onRenameError={(msg) => onShowToast(msg, 'error')}
-        onToggleSidebar={() => onSetSidebarOpen(false)}
-        onSelectBuddy={(buddy) => {
-          onSelectBuddy(buddy);
-          closeSearchAndDrawerOnMobile();
-        }}
-        onSelectGroup={(group) => {
-          onSelectBotGroup(group);
-          closeSearchAndDrawerOnMobile();
-        }}
-        onSelectThread={(buddy, thread) => {
-          void onOpenThread(thread, 'buddy', { buddyId: buddy.id });
-          closeSearchAndDrawerOnMobile();
-        }}
-        onOpenBuddySettings={(buddy, deviceId) => {
-          closeSearchAndDrawerOnMobile();
-          onOpenBuddySettings(buddy, deviceId);
-        }}
-        onThreadContextMenu={(thread, position, isMain, buddyId) => {
-          onSetThreadContextMenu({
-            threadId: thread.id,
-            position,
-            isMainBuddyThread: isMain,
-            ...(buddyId ? { buddyId } : {}),
-          });
-        }}
-        onArchiveToggleThread={(thread) => void onQuickArchiveToggle(thread)}
-      />
-    );
-  }
+  const owner = workspaceNavSection === 'buddy' && !activeGroupId ? activeBuddy : null;
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  useEffect(() => setDismissed(null), [owner?.id]);
+  const tasks = useBuddyTasks(buddies, buddySidebarThreads);
+  const scoped = owner && dismissed !== owner.id && !searchQuery.trim() ? owner : null;
+  const scopedTasks = scoped ? tasks.get(scoped.id) : undefined;
+  const taskThreads = useMemo(
+    () =>
+      scopedTasks?.map((item) => ({
+        ...item.thread,
+        running: item.isRunning,
+        needsYou: item.status === 'awaiting' || item.status === 'error' || item.unreadDone,
+      })) ?? [],
+    [scopedTasks],
+  );
+  const selectBuddy = (buddy: BuddyProfile, keepOpen = false) => {
+    setDismissed(null);
+    onSetSearchQuery('');
+    onSetSearchOpen(false);
+    onSelectBuddy(buddy);
+    if (!keepOpen) closeSearchAndDrawerOnMobile();
+  };
 
   if (workspaceNavSection === 'projects') {
     return (
@@ -611,14 +511,52 @@ export function AppSidebarSwitch({
 
   return (
     <ThreadSidebar
-      threads={sidebarThreads}
+      threads={scoped ? taskThreads : sidebarThreads}
+      buddyTasks={scopedTasks}
+      scopedBuddy={scoped}
+      onClearBuddy={() => setDismissed(owner?.id ?? null)}
+      buddyStrip={
+        <BuddyStrip
+          buddies={buddies}
+          threads={buddySidebarThreads}
+          tasks={tasks}
+          botGroups={botGroups}
+          botGroupDetails={botGroupDetails}
+          botGroupReads={botGroupReads}
+          activeBuddyId={owner?.id ?? null}
+          activeGroupId={activeGroupId}
+          isMobile={isMobile}
+          query={searchOpen ? searchQuery : ''}
+          onSelectBuddy={selectBuddy}
+          onShowTasks={(buddy) => selectBuddy(buddy, true)}
+          onSelectGroup={(group) => {
+            onSetSearchQuery('');
+            onSetSearchOpen(false);
+            onSelectBotGroup(group);
+            closeSearchAndDrawerOnMobile();
+          }}
+          onOpenBuddySettings={onOpenBuddySettings}
+          onThreadContextMenu={(thread, position, isMain, buddyId) =>
+            onSetThreadContextMenu({
+              threadId: thread.id,
+              position,
+              isMainBuddyThread: isMain,
+              buddyId,
+            })
+          }
+        />
+      }
       authScopeKey={authScopeKey}
       buddies={buddies}
       runners={runners}
       projectOrders={projectOrders}
       scheduleIndex={scheduleIndex}
       selectedThreadId={
-        workspaceNavSection === 'threads' ? (orcaWorkerViewThread?.id ?? activeThreadId) : null
+        scoped
+          ? activeThreadId
+          : workspaceNavSection === 'threads'
+            ? (orcaWorkerViewThread?.id ?? activeThreadId)
+            : null
       }
       statusMode={statusMode}
       filter={filter}
@@ -631,6 +569,7 @@ export function AppSidebarSwitch({
       canCreateThread={onlineRunnerCount > 0}
       onlineRunnerIds={onlineRunnerIds}
       hasMoreOlder={
+        !scoped &&
         limitPerRunner < MAX_THREADS_PER_RUNNER &&
         (nonBuddyThreads.length >= 20 || threads.filter((item) => !item.isBuddyThread).length >= 20)
       }
@@ -674,7 +613,8 @@ export function AppSidebarSwitch({
         void api.prefetchThreadMessages(thread.id);
       }}
       onSelectThread={(thread) => {
-        void onOpenThread(thread, 'threads');
+        if (scoped) void onOpenThread(thread, 'buddy', { buddyId: scoped.id });
+        else void onOpenThread(thread, 'threads');
         closeSearchAndDrawerOnMobile();
       }}
       onSelectSearchResult={(target) => {
@@ -695,7 +635,7 @@ export function AppSidebarSwitch({
         onOpenNewThread(executorId, workingDir);
       }}
       onThreadContextMenu={(thread, position) => {
-        onSetThreadContextMenu({ threadId: thread.id, position });
+        onSetThreadContextMenu({ threadId: thread.id, position, buddyId: scoped?.id });
       }}
       onStartRenameThread={(thread) => onSetRenamingThreadId(thread.id)}
       onCommitRenameThread={(thread, nextTitle) => {

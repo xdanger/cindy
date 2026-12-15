@@ -245,6 +245,14 @@ export function createDemoBuddySettings(
   ) => void,
 ) {
   let bots = createSeedBots(scenario, now);
+  const count = typeof window==='undefined'?null:new URLSearchParams(window.location.search).get('buddies');
+  if(count==='1')bots=bots.slice(0,1);
+  if(count==='10'&&bots.length){
+    for(const name of ['Ada','Kai','Luna','Milo','Rin','Jo','Sage']){
+      const id='demo-'+name;
+      bots.push({...bots[0]!,id,name,avatar:name[0]!,canonicalSessionId:id,sessions:[{id}]});
+    }
+  }
   const grants = new Map<
     string,
     {
@@ -339,8 +347,8 @@ export function createDemoBuddySettings(
         canonicalThreadId,
         sessionIds: bot.sessions.map((s) => s.id),
         lastActivityAt: records.get(canonicalThreadId)?.thread.updatedAt ?? at - 9 * HOUR,
-        running: false,
-        needsYou: false,
+        running: !!count && bot.id === 'bot-dash',
+        needsYou: !!count && (bot.id === 'bot-cindy'||bot.name==='Sage'),
       };
     });
   };

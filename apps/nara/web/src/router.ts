@@ -726,6 +726,8 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
     const existing = new URLSearchParams(currentSearch);
     const demo = existing.get('demo');
     if (demo) outParams.set('demo', demo);
+    const count = existing.get('buddies');
+    if (demo && count && ['1','3','10'].includes(count)) outParams.set('buddies', count);
   }
 
   switch (route.kind) {

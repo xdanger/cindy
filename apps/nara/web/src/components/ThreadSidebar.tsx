@@ -309,7 +309,7 @@ function ProjectActionTooltipPortal({
 const EMPTY_BUDDIES: readonly BuddyProfile[] = [];
 
 export function ThreadSidebar({
-  threads,
+  threads, buddyStrip, scopedBuddy, onClearBuddy, buddyTasks,
   authScopeKey,
   buddies = EMPTY_BUDDIES,
   runners,
@@ -318,7 +318,7 @@ export function ThreadSidebar({
   selectedThreadId,
   statusMode,
   filter,
-  filters,
+  filters: savedFilters,
   searchOpen,
   searchQuery,
   initialLoading,
@@ -356,6 +356,10 @@ export function ThreadSidebar({
   rememberedTabId,
 }: {
   threads: UnifiedThread[];
+  buddyStrip?: ReactNode;
+  scopedBuddy?: BuddyProfile|null;
+  buddyTasks?:import('../net/buddyTasks').BuddyDispatchedTaskItem[];
+  onClearBuddy?:()=>void;
   authScopeKey?: string;
   buddies?: readonly BuddyProfile[];
   runners?: readonly RunnerDevice[];
@@ -410,6 +414,7 @@ export function ThreadSidebar({
 }) {
   const { t } = useI18n();
   const resolvePresence = useExecutorPresence();
+  const filters = useMemo(()=>scopedBuddy ? {...savedFilters,groupByProject:false} : savedFilters,[scopedBuddy,savedFilters]);
   const buddyOwnerResolver = useMemo(() => createBuddyOwnerResolver(buddies), [buddies]);
   const hoverEnabled = !isMobile && !contextMenuThreadId && !renamingThreadId;
   const hoverController = useThreadHoverCardController(hoverEnabled);
@@ -562,8 +567,9 @@ export function ThreadSidebar({
 
   // Scope status pill counts (`Need you`, `Running`) to the same active filter/search slice
   // that `visibleThreads` filters from, so a pill's count always matches what clicking it shows.
+  const taskById = useMemo(()=>new Map(buddyTasks?.map(task=>[task.thread.id,task])),[buddyTasks]);
   const baseFilteredThreads = useMemo(
-    () =>
+    () => scopedBuddy ? threads :
       filterThreads(threads, {
         statusFilter: 'all',
         filters,
@@ -572,7 +578,7 @@ export function ThreadSidebar({
         resolveTitle: resolveThreadTitle,
         resolveWorkerName,
       }),
-    [threads, filters, effectiveSearchQuery, filterNow, resolveThreadTitle, resolveWorkerName],
+    [scopedBuddy, threads, filters, effectiveSearchQuery, filterNow, resolveThreadTitle, resolveWorkerName],
   );
 
   const needsYouCount = useMemo(
@@ -652,8 +658,8 @@ export function ThreadSidebar({
   }, [menuOpen, openSubmenu, threads, filter, filters, effectiveSearchQuery, filterNow, resolveThreadTitle, resolveWorkerName]);
 
   const pinnedThreads = useMemo(
-    () => (statusMode === 'active' ? visibleThreads.filter((th) => th.pinned) : []),
-    [statusMode, visibleThreads],
+    () => (!scopedBuddy && statusMode === 'active' ? visibleThreads.filter((th) => th.pinned) : []),
+    [scopedBuddy,statusMode, visibleThreads],
   );
 
   const unpinnedThreads = useMemo(
@@ -874,7 +880,9 @@ export function ThreadSidebar({
       (treeCollapsed && workers.some((worker) => worker.id === selectedThreadId));
     const rowRunning = hasTree && !treeCollapsed && thread.orcaLeadOwn ? thread.orcaLeadOwn.running : thread.running;
     const rowOffline = resolvePresence(thread.executorId, thread.executorOnline) === 'offline';
+    const task = taskById.get(thread.id);
     const rowNeedsYou = thread.needsYou;
+    const taskStatus = task?.status === 'pending' ? task.unreadDone ? t('buddy.tasks.status.unreadDone') : null : task ? t(`buddy.tasks.status.${task.status}` as MessageKey) : null;
     const workersLabel = t('orca.sidebar.collabBadge', { count: workers.length });
     const withWorkers = (row: ReactNode) =>
       hasTree ? (
@@ -975,6 +983,7 @@ export function ThreadSidebar({
           className={`nara-thread-row editing ${active ? 'active' : ''}`}
         >
           {rowIcon}
+        {taskStatus && <span className="nara-sr-only">{taskStatus}</span>}
           <div className="nara-thread-body">
             <InlineThreadRename
               thread={thread}
@@ -1027,7 +1036,7 @@ export function ThreadSidebar({
             ? 'archive'
             : null
         : null;
-    const archiveBlocked = archiveAction === 'archive' && thread.running;
+    const archiveBlocked = archiveAction === 'archive' && (thread.running || Boolean(task?.isRunning));
     const archiveLabel = archiveBlocked
       ? t('threadMenu.archiveRunningBlocked')
       : t(archiveAction === 'unarchive' ? 'threadMenu.unarchive' : 'threadMenu.archive');
@@ -1056,7 +1065,7 @@ export function ThreadSidebar({
       >
       <a
         {...threadRowLinkProps(
-          isThreadPendingCreation?.(thread.id) ? null : threadRowHref(thread, { statusMode, tabId: rememberedTabId?.(thread) }),
+          isThreadPendingCreation?.(thread.id) ? null : threadRowHref(thread, { buddyId:scopedBuddy?.id,statusMode, tabId: rememberedTabId?.(thread) }),
           () => onSelectThread(thread),
         )}
         className={`nara-thread-row ${active ? 'active' : ''} ${rowNeedsYou ? 'needs-you' : ''} ${isContextOpen ? 'context-open' : ''}`}
@@ -1074,6 +1083,7 @@ export function ThreadSidebar({
         title={isMobile ? tooltip : undefined}
       >
         {rowIcon}
+        {taskStatus && <span className="nara-sr-only">{taskStatus}</span>}
         <div className="nara-thread-body">
           <div className="nara-thread-title-row">
             <div className="nara-thread-title" data-tag-color={threadTitleTagColor(thread.tags)}>
@@ -1150,15 +1160,14 @@ export function ThreadSidebar({
   const needYouLabel = t('threads.needYou');
   const runningLabel = t('threads.running');
   const statusPillsScroll = useHorizontalScrollStrip<HTMLDivElement>(
-    `${needsYouCount}:${runningCount}:${filterBadge.active ? filterBadge.label : ''}:${needYouLabel}:${runningLabel}:${isMobile}`,
+    `${scopedBuddy?.id}:${needsYouCount}:${runningCount}:${filterBadge.active ? filterBadge.label : ''}:${needYouLabel}:${runningLabel}:${isMobile}`,
   );
 
+  useLayoutEffect(()=>{
+    if(scopedBuddy) statusPillsScroll.ref.current?.querySelector<HTMLElement>('[data-buddy-exit]')?.scrollIntoView?.({inline:'nearest',block:'nearest'});
+  },[scopedBuddy?.id,statusPillsScroll.ref]);
   const hideSidebarLabel = t('nav.hideSidebar', { shortcut: shortcuts.toggleSidebar });
   const searchThreadsLabel = t('threads.search', { shortcut: shortcuts.searchThreads });
-  const newThreadLabel = canCreateThread
-    ? t('threads.newThread', { shortcut: shortcuts.newThread })
-    : t('threads.noOnlineDevices');
-
   return (
     <aside className={`nara-sidebar ${isMobile ? 'is-mobile' : ''}`} aria-label={t('threads.title')}>
       {isMobile && mobileChrome ? (
@@ -1184,16 +1193,6 @@ export function ThreadSidebar({
               aria-label={searchThreadsLabel}
             >
               <Search size={15} />
-            </button>
-            <button
-              type="button"
-              className="nara-new-thread-circle"
-              onClick={onNewThread}
-              disabled={!canCreateThread}
-              title={newThreadLabel}
-              aria-label={newThreadLabel}
-            >
-              <SquarePen size={14} />
             </button>
           </div>
         </div>
@@ -1271,6 +1270,7 @@ export function ThreadSidebar({
         </div>
       )}
 
+      {buddyStrip}
       {showFullTextSearch && onSelectSearchResult && (
         <SidebarConversationSearch
           query={effectiveSearchQuery}
@@ -1328,10 +1328,14 @@ export function ThreadSidebar({
             <span>{runningLabel}</span>
             {runningCount > 0 && <span className="nara-running-dot" />}
           </button>
+          {scopedBuddy&&<button type="button" className="nara-status-btn active" aria-pressed="true"
+            data-buddy-exit aria-label={t('buddy.strip.all')} title={t('buddy.strip.all')} onClick={onClearBuddy}>
+            <BuddyAvatar buddy={scopedBuddy} size={15}/>{visibleThreads.length}<X size={12}/>
+          </button>}
         </div>
 
         {/* Amp Filters button & popover */}
-        <div className="nara-filter-wrap" ref={filterWrapRef}>
+        <div className="nara-filter-wrap" hidden={!!scopedBuddy} ref={filterWrapRef}>
           <button
             type="button"
             className={`nara-filter-trigger ${filterBadge.active ? 'has-active' : ''} ${menuOpen ? 'open' : ''}`}
@@ -1557,6 +1561,7 @@ export function ThreadSidebar({
       {/* Thread list: optional Pinned group + Grouped by Project or flat unified Threads */}
       <div
         ref={threadListRef}
+        tabIndex={-1}
         className="nara-thread-list"
         role="list"
         hidden={showFullTextSearch}
@@ -1594,7 +1599,7 @@ export function ThreadSidebar({
           <div className="nara-empty-muted">
             {initialLoading
               ? t('threads.loading')
-              : filter !== 'all' || filtersActive || effectiveSearchQuery
+              : scopedBuddy && filter === 'all' ? t('buddy.empty',{name:scopedBuddy.name}) : filter !== 'all' || filtersActive || effectiveSearchQuery
                 ? t('threads.emptyFiltered')
                 : statusMode === 'archived'
                   ? t('threads.emptyArchived')

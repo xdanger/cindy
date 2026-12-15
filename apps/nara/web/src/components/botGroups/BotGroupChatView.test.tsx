@@ -37,7 +37,7 @@ import {
   type BotGroupHostEntry,
 } from '../../net/botGroups';
 import type { BuddyProfile, RunnerDevice } from '../../types';
-import { BuddySidebar } from '../BuddySidebar';
+import { BuddyStrip } from '../BuddyStrip';
 import { BotGroupChatView } from './BotGroupChatView';
 
 function makeRunner(): RunnerDevice {
@@ -81,7 +81,7 @@ async function flushUi(ticks = 4): Promise<void> {
   }
 }
 
-describe('BuddySidebar and BotGroupChatView', () => {
+describe('BuddyStrip and BotGroupChatView', () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -149,7 +149,7 @@ describe('BuddySidebar and BotGroupChatView', () => {
     act(() => {
       root.render(
         <I18nProvider>
-          <BuddySidebar
+          <BuddyStrip tasks={new Map()} query="" isMobile={false}
             buddies={[makeBuddy('buddy:cindy', 'Cindy', now - 30_000)]}
             botGroups={groups}
             threads={[]}
@@ -164,10 +164,10 @@ describe('BuddySidebar and BotGroupChatView', () => {
       );
     });
 
-    const rows = Array.from(container.querySelectorAll<HTMLButtonElement>('button.nara-buddy-row'));
+    const rows = Array.from(container.querySelectorAll<HTMLButtonElement>('button.nara-strip-item'));
     expect(rows).toHaveLength(2);
     expect(rows[0]?.textContent).toContain('household');
-    expect(rows[0]?.textContent).toContain('Clara: Checked thermostat');
+    expect(rows[0]?.classList.contains('group')).toBe(true);
     expect(rows[1]?.textContent).toContain('Cindy');
 
     act(() => {

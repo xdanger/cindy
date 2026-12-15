@@ -6,23 +6,40 @@ import type { UnifiedThread } from './types';
 
 export function threadRowHref(
   thread: Pick<UnifiedThread, 'id' | 'status'>,
-  view: { workerId?: string; tabId?: string; statusMode?: 'active' | 'archived' } = {},
+  view: {
+    buddyId?: string;
+    workerId?: string;
+    tabId?: string;
+    statusMode?: 'active' | 'archived';
+  } = {},
 ): string {
   return formatNaraUrl(
-    {
-      kind: 'threads',
-      statusMode: thread.status === 'archived' ? 'archived' : (view.statusMode ?? 'active'),
-      threadId: thread.id,
-      ...(view.tabId ? { tabId: view.tabId } : {}),
-      ...(view.workerId ? { workerId: view.workerId } : {}),
-    },
+    view.buddyId
+      ? {
+          kind: 'buddy',
+          buddyId: view.buddyId,
+          threadId: thread.id,
+          ...(view.tabId ? { tabId: view.tabId } : {}),
+        }
+      : {
+          kind: 'threads',
+          statusMode: thread.status === 'archived' ? 'archived' : (view.statusMode ?? 'active'),
+          threadId: thread.id,
+          ...(view.tabId ? { tabId: view.tabId } : {}),
+          ...(view.workerId ? { workerId: view.workerId } : {}),
+        },
     typeof window === 'undefined' ? '' : window.location.search,
   );
 }
 
 function isUnmodifiedKey(e: ReactKeyboardEvent<HTMLElement>, keys: readonly string[]): boolean {
   return (
-    keys.includes(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !isImeComposing(e)
+    keys.includes(e.key) &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.shiftKey &&
+    !isImeComposing(e)
   );
 }
 
