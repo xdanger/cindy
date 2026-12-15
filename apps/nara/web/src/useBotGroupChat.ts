@@ -51,12 +51,11 @@ export function reconcileGroupSends(outbox: GroupOutbox, messages: readonly BotG
   const pendingSends = outbox.pendingSends.filter(({ message, afterSequence }) => {
     const echo = messages.find((candidate) =>
       candidate.sequence > afterSequence &&
-      !messageKeys.has(candidate.id) &&
+      (!messageKeys.has(candidate.id) || messageKeys.get(candidate.id) === message.id) &&
       !candidate.threadRootId &&
       candidate.authorKind === 'user' &&
       candidate.isSelf !== false &&
       candidate.content.trim() === message.content &&
-      candidate.createdAt >= message.createdAt - 30_000 &&
       (!candidate.quote || candidate.quote.messageId === message.quote?.messageId) &&
       candidate.attachments.length === message.attachments.length,
     );
@@ -91,6 +90,7 @@ export interface UseBotGroupChatResult {
     quoteMessageId?: string;
     attachments?: readonly NaraSerializedAttachment[];
     clientId?: string;
+    afterSequence?: number;
   }) => Promise<SendBotGroupMessageResult>;
   stopRound: () => Promise<boolean>;
   continueRound: () => Promise<boolean>;
@@ -416,6 +416,7 @@ export function useBotGroupChat({
       quoteMessageId?: string;
       attachments?: readonly NaraSerializedAttachment[];
       clientId?: string;
+      afterSequence?: number;
     }): Promise<SendBotGroupMessageResult> => {
       const clientId = params.clientId ?? randomUuid();
       if (!authenticated || !groupId || !activeDeviceId || !hostOnline) {
@@ -429,7 +430,7 @@ export function useBotGroupChat({
       const messages = group?.messages ?? [];
       const quoted = messages.find((msg) => msg.id === params.quoteMessageId);
       const self = [...messages].reverse().find((msg) => msg.authorKind === 'user' && msg.isSelf !== false);
-      const afterSequence = messages.reduce((last, msg) => Math.max(last, msg.sequence), 0);
+      const afterSequence = params.afterSequence ?? messages.reduce((last, msg) => Math.max(last, msg.sequence), 0);
       const pending: PendingBotGroupSend = {
         clientId,
         afterSequence,
@@ -452,7 +453,10 @@ export function useBotGroupChat({
           createdAt: Date.now(),
         },
       };
-      setOutbox((prev) => ({ ...prev, pendingSends: [...prev.pendingSends, pending] }));
+      setOutbox((prev) => {
+        const next = { ...prev, pendingSends: [...prev.pendingSends, pending] };
+        return params.clientId ? reconcileGroupSends(next, messages) : next;
+      });
       setActionErrorKey(null);
       try {
         await invokeRemoteBotGroupAction(targetDeviceId, groupId, 'send', localeRef.current, {

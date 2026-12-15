@@ -79,7 +79,7 @@ interface SavedFailedDraft {
   trackedMentions: BotGroupTrackedMention[];
   attachments: DraftAttachmentItem[];
   quoteTarget: BotGroupMessageView | null;
-  retryAttempt: { signature: string; clientId: string } | null;
+  retryAttempt: { signature: string; clientId: string; afterSequence: number } | null;
 }
 
 function buildRetrySignature(
@@ -117,6 +117,7 @@ export const BotGroupComposer = forwardRef<
       quoteMessageId?: string;
       attachments?: readonly NaraSerializedAttachment[];
       clientId?: string;
+      afterSequence?: number;
     }) => Promise<SendBotGroupMessageResult>;
     onStop: () => void;
   }
@@ -153,7 +154,7 @@ export const BotGroupComposer = forwardRef<
   attachmentsRef.current = attachments;
   const uploadAbortsRef = useRef<Map<string, AbortController>>(new Map());
   const liveDraftIdsRef = useRef<Set<string>>(new Set());
-  const retryAttemptRef = useRef<{ signature: string; clientId: string } | null>(null);
+  const retryAttemptRef = useRef<SavedFailedDraft['retryAttempt']>(null);
   const failedDraftByGroupRef = useRef<Map<string, SavedFailedDraft>>(new Map());
   const mountedRef = useRef(true);
   const textRef = useRef(text);
@@ -598,10 +599,9 @@ export const BotGroupComposer = forwardRef<
       quoteId,
       toSendAttachments,
     );
-    const reusedClientId =
-      retryAttemptRef.current?.signature === signature
-        ? retryAttemptRef.current.clientId
-        : undefined;
+    const retry = retryAttemptRef.current?.signature === signature ? retryAttemptRef.current : null;
+    const afterSequence = retry?.afterSequence ??
+      group.messages.reduce((last, msg) => Math.max(last, msg.sequence), 0);
 
     setSendingGroups((prev) => new Set([...prev, submitGroupId]));
     setText('');
@@ -616,7 +616,8 @@ export const BotGroupComposer = forwardRef<
       mentions,
       quoteMessageId: quoteId,
       attachments: toSendAttachments,
-      clientId: reusedClientId,
+      clientId: retry?.clientId,
+      afterSequence,
     });
     if (!mountedRef.current) {
       disposeAttachmentItems(prevDraftAttachments, !result.ok && !result.uncertain);
@@ -644,7 +645,7 @@ export const BotGroupComposer = forwardRef<
       return;
     }
 
-    const nextRetry = result.uncertain ? { signature, clientId: result.clientId } : null;
+    const nextRetry = result.uncertain ? { signature, clientId: result.clientId, afterSequence } : null;
     const restoredAttachments = result.uncertain
       ? prevDraftAttachments.map((item) => ({ ...item, protectedUpload: true }))
       : [];

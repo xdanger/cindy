@@ -25,6 +25,7 @@ import {
   BOT_GROUP_REMOTE_RESOURCE_KIND,
 } from '@cindy/maker-shared/botGroupChat';
 import { api } from '../../api';
+import { reconcileGroupSends, type PendingBotGroupSend } from '../../useBotGroupChat';
 import {
   DEMO_HOUSEHOLD_GROUP_ID,
   DEMO_SQUAD_GROUP_ID,
@@ -527,4 +528,25 @@ describe('BuddyStrip and BotGroupChatView', () => {
     expect(fileLink!.textContent).toContain('receipt.pdf');
     demo.dispose();
   });
+});
+
+it('matches a retry once despite clock skew, missing quote metadata and identical messages', () => {
+  const send: PendingBotGroupSend = {
+    clientId: 'a', afterSequence: 7, acked: true,
+    message: {
+      id: 'pending:a', sequence: 8, kind: 'message', authorKind: 'user', authorName: 'Alex',
+      authorBotId: null, content: 'hello', createdAt: 100000, mentions: { all: false, botIds: [] },
+      attachments: [], files: [], planId: null, noticeCode: null,
+      quote: { messageId: 'q', authorName: 'Alex', authorKind: 'user', excerpt: 'hi',
+        attachmentCount: 0, attachmentName: null, sequence: 1 },
+    },
+  };
+  const old = { ...send.message, id: 'old', sequence: 7 };
+  const echo = { ...send.message, id: 'real', createdAt: 1000, quote: undefined };
+  const second = { ...send, clientId: 'b', message: { ...send.message, id: 'pending:b' } };
+  const waiting = reconcileGroupSends({ pendingSends: [send, second], messageKeys: new Map() }, [old]);
+  expect(waiting.pendingSends).toHaveLength(2);
+  const delivered = reconcileGroupSends(waiting, [old, echo]);
+  expect(delivered.pendingSends).toEqual([second]);
+  expect(reconcileGroupSends({ ...delivered, pendingSends: [send] }, [echo]).pendingSends).toEqual([]);
 });

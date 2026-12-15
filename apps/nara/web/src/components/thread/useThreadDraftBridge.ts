@@ -634,6 +634,8 @@ export function usePendingSendsReconcile({
             );
           } else if (attempt < 2) {
             schedule(attempt + 1);
+          } else {
+            checks.current.delete(clientId);
           }
         }, SEND_RECEIPT_DELAY_MS * 2 ** attempt);
         checks.current.set(clientId, timer);
