@@ -593,6 +593,7 @@ export function useAppPreferences({
 
   const displayShortcuts = useMemo<DisplayShortcuts>(
     () => ({
+      commandPalette: formatShortcutForDisplay(shortcutBindings.commandPalette, isMac),
       toggleSidebar: formatShortcutForDisplay(shortcutBindings.toggleSidebar, isMac),
       toggleRightSidebar: formatShortcutForDisplay(shortcutBindings.toggleRightSidebar, isMac),
       searchThreads: formatShortcutForDisplay(shortcutBindings.searchThreads, isMac),

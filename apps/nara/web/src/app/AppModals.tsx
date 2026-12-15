@@ -3,6 +3,7 @@ import { Gauge, X } from 'lucide-react';
 import { api } from '../api';
 import { keepCurrentWorkerSchedules } from '../archiveBoundSchedules';
 import { AnnouncementModal } from '../components/AnnouncementModal';
+import { CommandPaletteModal } from '../components/CommandPaletteModal';
 import { OverlayPanelModal } from '../components/OverlayPanelModal';
 import { ThreadContextMenu } from '../components/ThreadContextMenu';
 import { diagnosticsReporter, type DiagnosticsReporterStatus } from '../diagnosticsReporter';
@@ -90,6 +91,22 @@ export interface AppModalsProps {
   onBuddyDeleted: (buddyId: string, deviceId: string, botId: string) => void;
   onForceSync: () => void;
   onCloseNewThread: () => void;
+  commandPaletteOpen: boolean;
+  paletteActiveThread: UnifiedThread | null;
+  isMac: boolean;
+  statusMode: 'active' | 'archived';
+  activeBuddyId: string | null;
+  canToggleRightSidebar: boolean;
+  canCreateThread: boolean;
+  canCloseFeatureTab: boolean;
+  canRenameActiveThread: boolean;
+  onCloseCommandPalette: () => void;
+  onPaletteOpenThread: (thread: UnifiedThread) => void;
+  onPaletteSelectBuddy: (buddy: BuddyProfile) => void;
+  onPaletteNewThread: () => void;
+  onPaletteOpenSearch: () => void;
+  onPaletteGoThreads: () => void;
+  onPaletteCloseFeatureTab: () => void;
 }
 
 export function AppModals(props: AppModalsProps) {
@@ -141,6 +158,10 @@ export function AppModals(props: AppModalsProps) {
       : rawContextMenuTarget;
   const modalTarget = threadModal
     ? (findThreadById(threadModal.threadId) ??
+      (orca.orcaWorkerViewThread?.id === threadModal.threadId
+        ? orca.orcaWorkerViewThread
+        : undefined) ??
+      orca.activeLeadWorkerThreads.find((worker) => worker.id === threadModal.threadId) ??
       (threadModal.kind === 'archive' ? threadModal.thread : null))
     : null;
 
@@ -535,6 +556,71 @@ export function AppModals(props: AppModalsProps) {
           onChoose={actions.handleRunningMoveChoice}
         />
       )}
+
+      <CommandPaletteModal
+        open={props.commandPaletteOpen}
+        isMac={props.isMac}
+        isMobile={prefs.isMobile}
+        threads={threads}
+        statusMode={props.statusMode}
+        activeThread={props.paletteActiveThread}
+        canToggleRightSidebar={props.canToggleRightSidebar}
+        canCreateThread={props.canCreateThread}
+        canCloseFeatureTab={props.canCloseFeatureTab}
+        canRenameActiveThread={props.canRenameActiveThread}
+        buddies={props.buddies}
+        activeBuddyId={props.activeBuddyId}
+        displayShortcuts={prefs.displayShortcuts}
+        onClose={props.onCloseCommandPalette}
+        onOpenThread={props.onPaletteOpenThread}
+        onSelectBuddy={props.onPaletteSelectBuddy}
+        onNewThread={props.onPaletteNewThread}
+        onOpenSearch={props.onPaletteOpenSearch}
+        onGoThreads={props.onPaletteGoThreads}
+        onGoAutomations={() => {
+          if (prefs.isMobile) prefs.setMobileDrawerOpen(false);
+          navigate({ kind: 'automations' });
+        }}
+        onGoProjects={() => {
+          if (prefs.isMobile) prefs.setMobileDrawerOpen(false);
+          navigate({ kind: 'projects' });
+        }}
+        onOpenStatus={() => {
+          if (prefs.isMobile) prefs.setMobileDrawerOpen(false);
+          navigate({ kind: 'status', tab: routing.statusTab });
+        }}
+        onOpenUsage={() => {
+          if (prefs.isMobile) prefs.setMobileDrawerOpen(false);
+          navigate({ kind: 'usage' });
+        }}
+        onToggleSidebar={() => prefs.setSidebarOpen((v) => !v)}
+        onToggleRightSidebar={() => prefs.setRightSidebarOpen((v) => !v)}
+        onOpenSettings={() => {
+          if (prefs.isMobile) prefs.setMobileDrawerOpen(false);
+          navigate({ kind: 'settings', section: 'general' });
+        }}
+        onOpenShortcuts={() => {
+          if (prefs.isMobile) prefs.setMobileDrawerOpen(false);
+          navigate({ kind: 'settings', section: 'shortcuts' });
+        }}
+        onCycleTheme={() => {
+          const cur = prefs.themeRef.current;
+          prefs.handleThemeChange(cur === 'system' ? 'light' : cur === 'light' ? 'dark' : 'system');
+        }}
+        onCloseFeatureTab={props.onPaletteCloseFeatureTab}
+        onArchiveToggleThread={(th) => void actions.handleQuickArchiveToggle(th)}
+        onTogglePinThread={(th) => void actions.handleTogglePinThread(th)}
+        onSnoozeThread={(th) => setThreadModal({ kind: 'custom-snooze', threadId: th.id })}
+        onEditTagsThread={(th) => setThreadModal({ kind: 'tags', threadId: th.id })}
+        onRenameThread={(th) => actions.setRenamingThreadId(th.id)}
+        onForkThread={(th) => setThreadModal({ kind: 'fork', threadId: th.id })}
+        onCopyThreadLink={(th) => void actions.handleCopyThreadLink(th)}
+        onOpenThreadInNewTab={(th) => actions.handleOpenThreadInNewTab(th)}
+        onShareThread={(th) =>
+          setThreadModal({ kind: 'share', threadId: th.id, initialState: null })
+        }
+        onDeleteThread={(th) => void actions.handleRequestDeleteThread(th)}
+      />
 
       {taskMoveNotices.length > 0 && (
         <div className="nara-task-move-waits">

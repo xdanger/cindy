@@ -119,6 +119,8 @@ import type {
   UnifiedThread,
 } from '../types';
 import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpdate';
+import type { ConversationSearchRequest } from '@cindy/maker-shared/conversation-search';
+import { searchDemoConversations } from './demoConversationSearch';
 import { DEMO_CLARA_AVATAR_URL, createDemoBuddySettings } from './demoBuddySettings';
 import {
   demoFileBinary,
@@ -1531,6 +1533,16 @@ function createDemoController(
           .sort((a, b) => compareThreadsByRecency(a.thread, b.thread))
           .slice(0, limit)
           .map(serializeSessionRow);
+      }
+      case 'local-db:conversations:search': {
+        if (scenario === 'legacy') {
+          throw demoError(`[CHANNEL_NOT_ALLOWED] ${channel}`, { code: 'CHANNEL_NOT_ALLOWED' });
+        }
+        return searchDemoConversations(
+          deviceId,
+          records,
+          args[0] as ConversationSearchRequest | undefined,
+        );
       }
       case 'maker:list-active':
         return [...records.values()]
