@@ -243,7 +243,7 @@
   border: 1px solid var(--nara-border-strong);
   border-radius: 12px;
   box-shadow: var(--nara-shadow-popover);
-  z-index: var(--nara-z-panel-popover, 60);
+  z-index: var(--nara-z-panel-popover);
   overflow: hidden;
 }
 
@@ -1235,7 +1235,7 @@
   border: 1px solid var(--nara-border-strong);
   background: var(--nara-elevated);
   box-shadow: var(--nara-shadow-popover);
-  z-index: var(--nara-z-slash-palette, 55);
+  z-index: var(--nara-z-slash-palette);
   display: flex;
   flex-direction: column;
   gap: 2px;

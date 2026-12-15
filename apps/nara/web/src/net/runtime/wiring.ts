@@ -563,7 +563,7 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): () => void
           runtime.dropLiveGenerations(snap.deviceId);
         } else if (becameConnectable) {
           runtime.flushPendingOfflineRevalidationsForDevice(snap.deviceId);
-          for (const viewKey of runtime.tabHub.getAllBotGroupViews()) {
+          for (const viewKey of runtime.tabHub?.getAllBotGroupViews() ?? []) {
             const parsed = parseBotGroupViewKey(viewKey);
             if (parsed?.deviceId === snap.deviceId) {
               subscribeBotGroupViewOnLeader(runtime, viewKey);
