@@ -75,6 +75,7 @@ interface DraftAttachmentItem {
 
 interface SavedFailedDraft {
   text: string;
+  trackedMentions: BotGroupTrackedMention[];
   attachments: DraftAttachmentItem[];
   quoteTarget: BotGroupMessageView | null;
   retryAttempt: { signature: string; clientId: string } | null;
@@ -83,12 +84,16 @@ interface SavedFailedDraft {
 function buildRetrySignature(
   groupId: string,
   text: string,
+  mentions: BotGroupMention,
   quoteMessageId: string | undefined,
   attachments: readonly NaraSerializedAttachment[],
 ): string {
   return JSON.stringify([
     groupId,
     text,
+    mentions.all === true,
+    mentions.allBots === true,
+    [...(mentions.botIds ?? [])].sort(),
     quoteMessageId ?? '',
     attachments.map((att) => att.id || att.path || att.name),
   ]);
@@ -193,6 +198,7 @@ export const BotGroupComposer = forwardRef<
     if (saved) {
       setText(saved.text);
       setCaret(saved.text.length);
+      setTrackedMentions(saved.trackedMentions);
       retryAttemptRef.current = saved.retryAttempt;
       const matchingAttachments = saved.attachments.filter(
         (item) => Boolean(executorIdRef.current) && item.deviceId === executorIdRef.current,
@@ -262,17 +268,27 @@ export const BotGroupComposer = forwardRef<
 
   const canSend = Boolean(group && !readOnlyReason);
   const canAttach = Boolean(canSend && group?.supportsAttachments === true && executorId);
+  const canRetainAttachments = Boolean(
+    group &&
+      !group.dissolvedAt &&
+      !group.archived &&
+      group.supportsGroupExecution !== false &&
+      group.supportsAttachments === true &&
+      executorId,
+  );
   const canStopRound = Boolean(canSend && group && canStopBotGroupRound(group));
 
   useEffect(() => {
     setAttachments((prev) => {
       if (prev.length === 0) return prev;
-      const incompatible = prev.filter((item) => !canAttach || item.deviceId !== executorId);
+      const incompatible = prev.filter(
+        (item) => !canRetainAttachments || item.deviceId !== executorId,
+      );
       if (incompatible.length === 0) return prev;
       disposeAttachmentItems(incompatible, true);
-      return prev.filter((item) => canAttach && item.deviceId === executorId);
+      return prev.filter((item) => canRetainAttachments && item.deviceId === executorId);
     });
-  }, [canAttach, executorId, disposeAttachmentItems]);
+  }, [canRetainAttachments, executorId, disposeAttachmentItems]);
 
   const mentionRoster = useMemo(() => {
     if (!group) return [];
@@ -559,17 +575,28 @@ export const BotGroupComposer = forwardRef<
     if (submitDisabled || !group) return;
     const submitGroupId = group.id;
     const payloadText = text.trim();
+    const leadingTrim = text.length - text.trimStart().length;
+    const restoredTrackedMentions = trackedMentions.map((item) => ({
+      ...item,
+      start: Math.max(0, item.start - leadingTrim),
+    }));
     const mentions = resolveBotGroupMentions(payloadText, {
       members: mentionRoster,
       allLabels,
       allBotLabels,
-      tracked: trackedMentions,
+      tracked: restoredTrackedMentions,
     });
     const prevDraftAttachments = attachmentsRef.current;
     const toSendAttachments = uploadedAttachments;
     const capturedQuote = quoteTarget;
     const quoteId = capturedQuote?.id;
-    const signature = buildRetrySignature(submitGroupId, payloadText, quoteId, toSendAttachments);
+    const signature = buildRetrySignature(
+      submitGroupId,
+      payloadText,
+      mentions,
+      quoteId,
+      toSendAttachments,
+    );
     const reusedClientId =
       retryAttemptRef.current?.signature === signature
         ? retryAttemptRef.current.clientId
@@ -634,6 +661,7 @@ export const BotGroupComposer = forwardRef<
       if (!textRef.current && payloadText) {
         setText(payloadText);
         setCaret(payloadText.length);
+        setTrackedMentions(restoredTrackedMentions);
       }
       if (!quoteTargetRef.current && capturedQuote) {
         onRestoreQuoteRef.current?.(submitGroupId, capturedQuote);
@@ -645,6 +673,7 @@ export const BotGroupComposer = forwardRef<
       }
       failedDraftByGroupRef.current.set(submitGroupId, {
         text: payloadText,
+        trackedMentions: restoredTrackedMentions,
         attachments: restoredAttachments,
         quoteTarget: capturedQuote,
         retryAttempt: nextRetry,
