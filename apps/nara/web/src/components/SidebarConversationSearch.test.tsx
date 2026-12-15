@@ -360,4 +360,61 @@ describe('SidebarConversationSearch', () => {
     });
     expect(onFirstResultChange).toHaveBeenLastCalledWith(null);
   });
+
+  it('refreshes offline cached results when threads hydrate without re-querying online runners', async () => {
+    const onFirstResultChange = vi.fn();
+    apiMocks.searchRunnerConversations.mockResolvedValue({
+      querySyntaxVersion: 1,
+      query: 'oauth',
+      results: [],
+      vectorUsed: false,
+      vectorSkipReason: null,
+      poolCapped: false,
+    });
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <SidebarConversationSearch
+            query="oauth"
+            runners={[ONLINE_RUNNER, OFFLINE_RUNNER]}
+            threads={[]}
+            statusMode="active"
+            selectedThreadId={null}
+            onFirstResultChange={onFirstResultChange}
+            onSelectResult={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(260);
+    });
+    expect(apiMocks.searchRunnerConversations).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('No matching threads');
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <SidebarConversationSearch
+            query="oauth"
+            runners={[ONLINE_RUNNER, OFFLINE_RUNNER]}
+            threads={[SAMPLE_THREAD]}
+            statusMode="active"
+            selectedThreadId={null}
+            onFirstResultChange={onFirstResultChange}
+            onSelectResult={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(apiMocks.searchRunnerConversations).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('1 result');
+    expect(onFirstResultChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadId: SAMPLE_THREAD.id }),
+    );
+  });
 });

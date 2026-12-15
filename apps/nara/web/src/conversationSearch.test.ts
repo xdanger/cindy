@@ -311,4 +311,63 @@ describe('conversationSearch', () => {
       's-dialogue',
     ]);
   });
+
+  it('merges cached dialogue matches and marks poolCapped when an online NO_PROJECT_KEY search hits the remote cap', async () => {
+    const remoteItems = Array.from({ length: 50 }, (_, idx) => ({
+      session: {
+        id: `s-proj-${idx}`,
+        title: `Deploy project ${idx}`,
+        workingDir: '/work/repo',
+        projectDir: '/work/repo',
+        workspaceKind: 'project' as const,
+        agentKind: 'cc' as const,
+        status: 'active',
+        source: null,
+        orcaRole: null,
+        parentSessionId: null,
+        userSendAt: null,
+        updatedAt: '2026-12-14T18:00:00.000Z',
+        createdAt: '2026-12-14T17:00:00.000Z',
+        _count: { messages: 2 },
+      },
+      matchKind: 'title' as const,
+      titleMatchIndices: [0, 1, 2, 3, 4, 5],
+      titleScore: 10,
+      contentHit: null,
+      contentHits: [],
+      rankScore: 10,
+    }));
+    const searchRunner = vi.fn().mockResolvedValue({
+      querySyntaxVersion: 1,
+      query: 'deploy',
+      results: remoteItems,
+      vectorUsed: false,
+      vectorSkipReason: null,
+      poolCapped: false,
+    });
+    const cachedDialogue = makeThread({
+      id: 'dev-1::s-dialogue',
+      executorId: 'dev-1',
+      title: 'Deploy scratchpad',
+      workingDir: null,
+      projectDir: null,
+      projectName: null,
+      workspaceKind: 'dialogue',
+    });
+
+    const res = await searchConversationsAcrossRunners({
+      query: 'deploy',
+      matchAll: false,
+      status: 'all',
+      lastActivity: 'all',
+      project: NO_PROJECT_KEY,
+      sortBy: 'relevance',
+      unnamedLabel: 'Untitled',
+      runners: [makeRunner({ deviceId: 'dev-1', online: true })],
+      cachedThreads: [cachedDialogue],
+      searchRunner,
+    });
+    expect(res.response.poolCapped).toBe(true);
+    expect(res.response.results.map((item) => item.session.id)).toEqual(['s-dialogue']);
+  });
 });

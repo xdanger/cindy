@@ -158,6 +158,10 @@ export function AppModals(props: AppModalsProps) {
       : rawContextMenuTarget;
   const modalTarget = threadModal
     ? (findThreadById(threadModal.threadId) ??
+      (orca.orcaWorkerViewThread?.id === threadModal.threadId
+        ? orca.orcaWorkerViewThread
+        : undefined) ??
+      orca.activeLeadWorkerThreads.find((worker) => worker.id === threadModal.threadId) ??
       (threadModal.kind === 'archive' ? threadModal.thread : null))
     : null;
 

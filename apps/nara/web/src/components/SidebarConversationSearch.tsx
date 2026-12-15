@@ -240,7 +240,7 @@ export function SidebarConversationSearch({
   }, [statusMode, threads]);
 
   const projectFacets = useMemo(
-    () => listProjectFacets(mergedCachedThreads),
+    () => listProjectFacets(mergedCachedThreads, { includeArchivedWorkers: true }),
     [mergedCachedThreads],
   );
   const projectResolver = useMemo(
@@ -270,17 +270,63 @@ export function SidebarConversationSearch({
     [runners],
   );
 
+  const cachedSnapshotKey = useMemo(
+    () =>
+      mergedCachedThreads
+        .map(
+          (th) =>
+            `${th.id}\0${th.title}\0${th.status}\0${th.projectName ?? ''}\0${th.projectDir ?? ''}\0${th.workingDir ?? ''}\0${th.preview ?? ''}\0${th.orcaRole ?? ''}\0${th.updatedAt}`,
+        )
+        .sort()
+        .join('\n'),
+    [mergedCachedThreads],
+  );
+
+  const querySignature = `${authScopeKey}\0${trimmed}\0${effectiveMatchAll ? 1 : 0}\0${statusFilter}\0${lastActivityFilter}\0${projectFilter}\0${sortBy}\0${unnamedLabel}\0${runnerOnlineKey}`;
+  const lastQuerySignatureRef = useRef(querySignature);
+  const remoteCacheRef = useRef<{
+    signature: string;
+    responses: Map<string, Promise<Awaited<ReturnType<typeof api.searchRunnerConversations>>>>;
+  }>({ signature: '', responses: new Map() });
+  const hasFallbackCandidate =
+    !hasOnlineRunner ||
+    runners.some((r) => !(r.online && r.remoteControlEnabled)) ||
+    (fanout?.fallbackRunnerCount ?? 0) > 0;
+  const effectiveCachedKey = hasFallbackCandidate ? cachedSnapshotKey : '';
+
   useEffect(() => {
     requestSeqRef.current += 1;
     const seq = requestSeqRef.current;
-    setFanout(null);
-    onFirstResultChange?.(null);
+    const queryChanged = lastQuerySignatureRef.current !== querySignature;
+    lastQuerySignatureRef.current = querySignature;
+
+    if (remoteCacheRef.current.signature !== querySignature) {
+      remoteCacheRef.current = { signature: querySignature, responses: new Map() };
+    }
+
     if (!trimmed) {
+      setFanout(null);
+      onFirstResultChange?.(null);
       setSearchStatus('idle');
       return;
     }
-    setSearchStatus('searching');
-    const delayMs = hasOnlineRunner ? SEARCH_DEBOUNCE_MS : 0;
+
+    if (queryChanged) {
+      setFanout(null);
+      onFirstResultChange?.(null);
+      setSearchStatus('searching');
+    }
+
+    const delayMs = queryChanged && hasOnlineRunner ? SEARCH_DEBOUNCE_MS : 0;
+    const activeCache = remoteCacheRef.current.responses;
+    const cachedSearchRunner: typeof api.searchRunnerConversations = (deviceId, req) => {
+      const existing = activeCache.get(deviceId);
+      if (existing) return existing;
+      const promise = api.searchRunnerConversations(deviceId, req);
+      activeCache.set(deviceId, promise);
+      return promise;
+    };
+
     const timer = window.setTimeout(() => {
       if (seq !== requestSeqRef.current) return;
       void searchConversationsAcrossRunners({
@@ -293,7 +339,7 @@ export function SidebarConversationSearch({
         unnamedLabel,
         runners: runnersRef.current,
         cachedThreads: cachedThreadsRef.current,
-        searchRunner: api.searchRunnerConversations,
+        searchRunner: cachedSearchRunner,
       })
         .then((next) => {
           if (seq !== requestSeqRef.current) return;
@@ -312,7 +358,8 @@ export function SidebarConversationSearch({
       window.clearTimeout(timer);
     };
   }, [
-    authScopeKey,
+    querySignature,
+    effectiveCachedKey,
     trimmed,
     effectiveMatchAll,
     statusFilter,
@@ -321,7 +368,6 @@ export function SidebarConversationSearch({
     sortBy,
     unnamedLabel,
     hasOnlineRunner,
-    runnerOnlineKey,
     onFirstResultChange,
   ]);
 

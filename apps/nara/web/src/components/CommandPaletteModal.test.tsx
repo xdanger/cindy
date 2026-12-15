@@ -372,4 +372,45 @@ describe('CommandPaletteModal', () => {
     expect(optionLabels(host)).toContain('Login legacy migration');
     expect(input.value).toBe('');
   });
+
+  it('includes archived Orca workers in Archived/All tabs and tracks aria-activedescendant on the combobox input', () => {
+    const archivedWorker = makeThread({
+      id: 'dev-1::w-arch',
+      title: 'Archived worker audit',
+      status: 'archived',
+      orcaRole: 'worker',
+    });
+    const activeWorker = makeThread({
+      id: 'dev-1::w-act',
+      title: 'Active worker live',
+      status: 'active',
+      orcaRole: 'worker',
+    });
+    renderPalette({
+      threads: [
+        makeThread({ id: 'dev-1::s1', title: 'Fix login redirect' }),
+        activeWorker,
+        archivedWorker,
+      ],
+    });
+    const input = host.querySelector<HTMLInputElement>('.nara-palette-input')!;
+    const listbox = host.querySelector<HTMLElement>('[role="listbox"]')!;
+    expect(input.getAttribute('role')).toBe('combobox');
+    expect(input.getAttribute('aria-controls')).toBe(listbox.id);
+    const firstActiveId = input.getAttribute('aria-activedescendant');
+    expect(firstActiveId).toBeTruthy();
+    expect(document.getElementById(firstActiveId!)?.getAttribute('aria-selected')).toBe('true');
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    });
+    const secondActiveId = input.getAttribute('aria-activedescendant');
+    expect(secondActiveId).not.toBe(firstActiveId);
+    expect(document.getElementById(secondActiveId!)?.getAttribute('aria-selected')).toBe('true');
+
+    const tabs = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    act(() => tabs[1]!.click());
+    expect(optionLabels(host)).toContain('Archived worker audit');
+    expect(optionLabels(host)).not.toContain('Active worker live');
+  });
 });

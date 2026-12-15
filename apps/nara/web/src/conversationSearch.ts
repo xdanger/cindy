@@ -434,8 +434,6 @@ export async function searchConversationsAcrossRunners(params: {
   const targets = [...runnerMap.values()];
   const hasOnlineRunner = targets.some((target) => target.online);
   const projectResolver = buildSearchProjectResolver(params.cachedThreads);
-  const remoteLimit =
-    params.project === NO_PROJECT_KEY ? Math.max(limit * 4, 100) : limit;
   let fallbackRunnerCount = 0;
 
   const pages = await Promise.all(
@@ -447,7 +445,7 @@ export async function searchConversationsAcrossRunners(params: {
       );
       const baseRequest: ConversationSearchRequest = {
         query: requestQuery,
-        limit: remoteLimit,
+        limit,
         sortBy: params.sortBy,
         semanticMode: 'keyword',
         unnamedLabel: params.unnamedLabel,
@@ -462,7 +460,7 @@ export async function searchConversationsAcrossRunners(params: {
         fallbackRunnerCount += 1;
         return searchCachedThreadsAsConversationResults(
           cachedByRunner.get(target.deviceId) ?? [],
-          { ...baseRequest, limit },
+          baseRequest,
           params.project,
         );
       };
@@ -480,8 +478,9 @@ export async function searchConversationsAcrossRunners(params: {
           deviceName: target.name,
         });
         const ignoredWorkingDirs = remoteIndexedSearchIgnoredWorkingDirs(stamped, workingDirs);
+        const afterRequestFilters = filterResultsByRequestFilters(stamped, baseRequest);
         const filtered = filterResultsByProjectKey(
-          filterResultsByRequestFilters(stamped, baseRequest),
+          afterRequestFilters,
           params.project,
           projectResolver,
           workingDirs,
@@ -496,6 +495,27 @@ export async function searchConversationsAcrossRunners(params: {
         };
         if (ignoredWorkingDirs && visibleResults.results.length === 0) {
           return runCachedFallback();
+        }
+        const remoteCap = remoteReq.limit ?? 50;
+        const truncatedByNoProjectPostFilter =
+          params.project === NO_PROJECT_KEY &&
+          (stamped.poolCapped || stamped.results.length >= remoteCap) &&
+          filtered.results.length < afterRequestFilters.results.length;
+        if (truncatedByNoProjectPostFilter) {
+          const cachedNoProject = searchCachedThreadsAsConversationResults(
+            cachedByRunner.get(target.deviceId) ?? [],
+            baseRequest,
+            NO_PROJECT_KEY,
+          );
+          const combined = mergeConversationSearchFanout(
+            [visibleResults, cachedNoProject],
+            limit,
+            params.sortBy,
+          );
+          return {
+            ...combined,
+            poolCapped: true,
+          };
         }
         return visibleResults;
       } catch {

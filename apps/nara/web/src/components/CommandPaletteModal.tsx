@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -313,7 +314,7 @@ function CommandPaletteContent({
   const allThreads = useMemo(() => {
     const merged = new Map<string, UnifiedThread>();
     const add = (th: UnifiedThread) => {
-      if (isOrcaWorkerThread(th) || th.isBuddyThread) return;
+      if ((isOrcaWorkerThread(th) && th.status !== 'archived') || th.isBuddyThread) return;
       if (!merged.has(th.id)) merged.set(th.id, th);
     };
     for (const th of threads) add(th);
@@ -872,6 +873,12 @@ function CommandPaletteContent({
       ? t('palette.emptyProjects')
       : t('palette.empty');
 
+  const listboxId = useId();
+  const activeOptionId =
+    filteredItems.length > 0 && activeIndex >= 0 && activeIndex < filteredItems.length
+      ? `${listboxId}-opt-${activeIndex}`
+      : undefined;
+
   return (
     <div
       className="nara-modal-backdrop nara-palette-backdrop"
@@ -918,6 +925,11 @@ function CommandPaletteContent({
             <input
               ref={inputRef}
               type="text"
+              role="combobox"
+              aria-expanded={true}
+              aria-controls={listboxId}
+              aria-autocomplete="list"
+              aria-activedescendant={activeOptionId}
               className="nara-palette-input"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
@@ -1053,7 +1065,7 @@ function CommandPaletteContent({
           )}
         </div>
 
-        <div ref={listRef} className="nara-palette-list" role="listbox">
+        <div ref={listRef} id={listboxId} className="nara-palette-list" role="listbox">
           {filteredItems.length === 0 ? (
             <div className="nara-palette-empty">{emptyText}</div>
           ) : (
@@ -1072,6 +1084,7 @@ function CommandPaletteContent({
                   )}
                   <button
                     type="button"
+                    id={`${listboxId}-opt-${index}`}
                     role="option"
                     aria-selected={isSelected}
                     data-palette-index={index}
