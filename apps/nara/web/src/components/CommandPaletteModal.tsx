@@ -1,3 +1,4 @@
+import {resolveBotGroupTitle,type UnifiedBotGroup} from '../net/botGroups';
 import {
   useCallback,
   useEffect,
@@ -93,6 +94,9 @@ export interface CommandPaletteModalProps {
   displayShortcuts: DisplayShortcuts;
   onClose: () => void;
   onOpenThread: (thread: UnifiedThread) => void;
+  groups?:UnifiedBotGroup[];
+  onGroup?:(group:UnifiedBotGroup)=>void;
+  onBuddySettings?:(buddy:BuddyProfile)=>void;
   onSelectBuddy: (buddy: BuddyProfile) => void;
   onNewThread: () => void;
   onOpenSearch: () => void;
@@ -170,7 +174,7 @@ function CommandPaletteContent({
   displayShortcuts,
   onClose,
   onOpenThread,
-  onSelectBuddy,
+  groups,onGroup,onBuddySettings,onSelectBuddy,
   onNewThread,
   onOpenSearch,
   onGoThreads,
@@ -195,7 +199,7 @@ function CommandPaletteContent({
   onShareThread,
   onDeleteThread,
 }: Omit<CommandPaletteModalProps, 'open'>) {
-  const { t, tp } = useI18n();
+  const { t, tp,locale:paletteLocale } = useI18n();
   const translateTime = useCallback(
     (key: string, params?: Record<string, string | number>) => t(key as MessageKey, params),
     [t],
@@ -418,6 +422,10 @@ function CommandPaletteContent({
       run: onOpenSearch,
     });
 
+    for(const group of groups??[]){
+      const label=resolveBotGroupTitle(group,paletteLocale);
+      entries.push({id:'group:'+group.id,section:'commands',label,keywords:label,icon:<span>#</span>,run:()=>onGroup?.(group)});
+    }
     const primaryBuddyId = activeBuddyId ?? buddies[0]?.id ?? null;
     if (buddies.length === 1) {
       const only = buddies[0]!;
@@ -446,6 +454,9 @@ function CommandPaletteContent({
       }
     }
 
+    if(onBuddySettings)for(const buddy of buddies){
+      entries.push({id:'settings:'+buddy.id,section:'commands',label:t('buddy.settings.openFor',{name:buddy.name}),keywords:buddy.name,icon:<BuddyAvatar buddy={buddy} size={16}/>,run:()=>onBuddySettings(buddy)});
+    }
     entries.push(
       {
         id: 'cmd:go-threads',
@@ -673,7 +684,7 @@ function CommandPaletteContent({
 
     return entries;
   }, [
-    activeBuddyId,
+    paletteLocale,activeBuddyId,
     activeThread,
     buddies,
     canCloseFeatureTab,
@@ -699,7 +710,7 @@ function CommandPaletteContent({
     onOpenThreadInNewTab,
     onOpenUsage,
     onRenameThread,
-    onSelectBuddy,
+    groups,onGroup,onBuddySettings,onSelectBuddy,
     onShareThread,
     onSnoozeThread,
     onTogglePinThread,

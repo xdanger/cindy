@@ -3165,6 +3165,16 @@ function buildSeededCache(
 export function createDemoRuntime(scenario: DemoScenario): DemoNaraRuntime {
   const now = Date.now();
   const seed = buildDemoSeed(scenario, now);
+  const count = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('buddies');
+  if(count==='1'){
+    for(const [id, record] of seed.records){
+      if(record.thread.companionId==='bot-clara'||record.thread.companionId==='bot-dash') seed.records.delete(id);
+    }
+  }
+  if(count==='10'){
+    const main=seed.records.get('runner-studio::sess-buddy-dash-main');
+    if(main)main.thread.running=true;
+  }
   const schedSeed = buildDemoSchedules(scenario, now);
   const auth = createDemoAuth(scenario);
   const controller = createDemoController(scenario, auth, seed, schedSeed);

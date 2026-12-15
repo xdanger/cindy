@@ -29,7 +29,7 @@ import {
 import { EMPTY_STREAMING } from '../streamingReconcile';
 import { DEFAULT_THREAD_FILTERS } from '../threadFilters';
 import type { BuddyProfile, UnifiedThread } from '../types';
-import { BuddySidebar } from './BuddySidebar';
+import { BuddyStrip } from './BuddyStrip';
 import { ThreadSidebar } from './ThreadSidebar';
 import { ThreadView } from './ThreadView';
 
@@ -157,7 +157,7 @@ function threadSidebar({ isMobile = true }: { isMobile?: boolean } = {}) {
 
 function buddySidebar() {
   return (
-    <BuddySidebar
+    <BuddyStrip tasks={new Map()} query="" isMobile={false}
       buddies={[BUDDY]}
       threads={[{ ...THREAD, id: 'dev-1::main', isBuddyThread: true }]}
       activeBuddyId={null}
@@ -225,15 +225,10 @@ describe('executor presence before the first device snapshot', () => {
     }
   });
 
-  it('pulses the buddy device dot while checking and leaves it plain once offline is confirmed', () => {
+  it('only dims the buddy after offline presence is confirmed', () => {
     render(INITIAL_PRESENCE_CHECK, buddySidebar());
-    expect(container.querySelector('.nara-buddy-row-device .nara-dot')?.className).toContain('pulsing');
-    expect(container.querySelector('.nara-buddy-row-avatar-wrap.offline')).toBeNull();
-
+    expect(container.querySelector('.nara-strip-item.offline')).toBeNull();
     render(OFFLINE, buddySidebar());
-    const dot = container.querySelector('.nara-buddy-row-device .nara-dot');
-    expect(dot?.className).not.toContain('pulsing');
-    expect(dot?.className).not.toContain('online');
-    expect(container.querySelector('.nara-buddy-row-avatar-wrap.offline')).not.toBeNull();
+    expect(container.querySelector('.nara-strip-item.offline')).not.toBeNull();
   });
 });

@@ -184,69 +184,6 @@ function useManagedBuddyAvatar(
   };
 }
 
-export function selectStackedBuddies(
-  buddies: readonly BuddyProfile[],
-  activeBuddyId: string | null = null,
-  maxVisible = 3,
-): BuddyProfile[] {
-  if (buddies.length <= 1) return [...buddies];
-  const ordered: BuddyProfile[] = [];
-  if (activeBuddyId) {
-    const active = buddies.find((b) => b.id === activeBuddyId);
-    if (active) ordered.push(active);
-  }
-  for (const buddy of buddies) {
-    if (ordered.length >= maxVisible) break;
-    if (ordered.some((entry) => entry.id === buddy.id)) continue;
-    ordered.push(buddy);
-  }
-  return ordered;
-}
-
-export function BuddyAvatarStack({
-  buddies,
-  activeBuddyId = null,
-  size = 32,
-}: {
-  buddies: readonly BuddyProfile[];
-  activeBuddyId?: string | null;
-  size?: number;
-}) {
-  const visible = selectStackedBuddies(buddies, activeBuddyId, 3);
-  if (visible.length === 0) return null;
-  if (visible.length === 1) {
-    return <BuddyAvatar buddy={visible[0]!} size={size} />;
-  }
-  const count = visible.length === 2 ? 2 : 3;
-  const frontSize = Math.max(12, Math.round(size * (count === 2 ? 0.68 : 0.62)));
-  const backSize = Math.max(11, Math.round(size * (count === 2 ? 0.62 : 0.56)));
-  const stackStyle: CSSProperties = { width: size, height: size };
-
-  return (
-    <span
-      className={`nara-buddy-stack count-${count}`}
-      style={stackStyle}
-      aria-hidden="true"
-    >
-      {visible
-        .slice()
-        .reverse()
-        .map((buddy, revIdx) => {
-          const slot = count - 1 - revIdx;
-          const itemSize = slot === 0 ? frontSize : backSize;
-          return (
-            <span
-              key={buddy.id}
-              className={`nara-buddy-stack-item slot-${slot}`}
-            >
-              <BuddyAvatar buddy={buddy} size={itemSize} />
-            </span>
-          );
-        })}
-    </span>
-  );
-}
-
 export interface BotAvatarIdentity {
   name: string;
   avatar?: string | null;

@@ -102,6 +102,9 @@ export interface AppModalsProps {
   canRenameActiveThread: boolean;
   onCloseCommandPalette: () => void;
   onPaletteOpenThread: (thread: UnifiedThread) => void;
+  paletteGroups:import('../net/botGroups').UnifiedBotGroup[];
+  onPaletteGroup:(group:import('../net/botGroups').UnifiedBotGroup)=>void;
+  onPaletteBuddySettings:(buddy:BuddyProfile)=>void;
   onPaletteSelectBuddy: (buddy: BuddyProfile) => void;
   onPaletteNewThread: () => void;
   onPaletteOpenSearch: () => void;
@@ -573,6 +576,9 @@ export function AppModals(props: AppModalsProps) {
         displayShortcuts={prefs.displayShortcuts}
         onClose={props.onCloseCommandPalette}
         onOpenThread={props.onPaletteOpenThread}
+        groups={props.paletteGroups}
+        onGroup={props.onPaletteGroup}
+        onBuddySettings={props.onPaletteBuddySettings}
         onSelectBuddy={props.onPaletteSelectBuddy}
         onNewThread={props.onPaletteNewThread}
         onOpenSearch={props.onPaletteOpenSearch}

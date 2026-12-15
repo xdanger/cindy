@@ -219,6 +219,16 @@ describe('CommandPaletteModal', () => {
     return props;
   }
 
+  it('opens the buddy before the settings command for a name match', () => {
+    const props=renderPalette({onBuddySettings:vi.fn()});
+    const input=host.querySelector<HTMLInputElement>('.nara-palette-input')!;
+    act(()=>setInputValue(input,'>Cindy'));
+    expect(optionLabels(host)).toEqual(['Cindy','Settings for Cindy']);
+    act(()=>{input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))});
+    expect(props.onSelectBuddy).toHaveBeenCalledWith(BUDDIES[0]);
+    expect(props.onBuddySettings).not.toHaveBeenCalled();
+  });
+
   it('filters threads, projects, and commands, supports > and @ prefixes, and excludes buddy/worker threads', () => {
     const props = renderPalette();
     expect(optionLabels(host)).toContain('Fix login redirect');

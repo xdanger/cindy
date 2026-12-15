@@ -73,27 +73,6 @@
   border-radius: 9px;
 }
 
-.nara-sidebar.is-mobile .nara-thread-row.nara-buddy-row {
-  padding-right: 40px;
-}
-
-.nara-sidebar.is-mobile .nara-thread-row.nara-buddy-row.has-tasks {
-  padding-right: 72px;
-}
-
-.nara-sidebar.is-mobile .nara-thread-row.nara-buddy-task-row {
-  min-height: 36px;
-  padding: 6px 10px;
-}
-
-.nara-sidebar.is-mobile .nara-buddy-task-title {
-  font-size: 0.8125rem;
-}
-
-.nara-sidebar.is-mobile .nara-buddy-tasks-more {
-  height: 32px;
-}
-
 .nara-sidebar.is-mobile .nara-thread-title {
   font-size: 0.875rem;
 }
@@ -143,14 +122,6 @@
   border-radius: 999px;
   flex-shrink: 0;
   color: var(--nara-fg-muted);
-}
-
-.nara-mobile-dock-tab .nara-buddy-stack-item {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--nara-shell) 86%, var(--nara-surface));
-}
-
-.nara-mobile-dock-tab.active .nara-buddy-stack-item {
-  box-shadow: 0 0 0 1px var(--nara-selected);
 }
 
 .nara-mobile-avatar-btn {
@@ -218,10 +189,10 @@
 }
 
 .nara-mobile-dock-tab {
-  flex: 0 0 auto;
-  min-width: 58px;
+  flex: 1 1 auto;
+  min-width: 44px;
   height: 48px;
-  padding: 0 10px;
+  padding: 0 2px;
   border-radius: 12px;
   display: inline-flex;
   flex-direction: column;
@@ -254,6 +225,9 @@
 }
 
 .nara-mobile-dock-tab-label {
+  max-width: 100%;
+  text-overflow: ellipsis;
+  overflow: hidden;
   line-height: 1.1;
   white-space: nowrap;
 }

@@ -1376,33 +1376,6 @@ export function App() {
     [prefs.isMobile, prefs.setMobileDrawerOpen, routing],
   );
 
-  const handleSelectBuddiesNav = useCallback(() => {
-    if (!prefs.isMobile && !prefs.desktopSidebarOpen) {
-      prefs.setSidebarOpen(true);
-    }
-    if (workspaceNavSection === 'buddy' && (activeBuddy || activeBotGroupId)) return;
-    const target = activeBuddy ?? pickDefaultBuddy(buddies, activeBuddyId);
-    if (target) {
-      session.selectBuddy(target);
-      return;
-    }
-    if (botGroupsState.groups[0]) {
-      handleSelectBotGroup(botGroupsState.groups[0]);
-    }
-  }, [
-    activeBuddy,
-    activeBuddyId,
-    activeBotGroupId,
-    botGroupsState.groups,
-    buddies,
-    handleSelectBotGroup,
-    prefs.desktopSidebarOpen,
-    prefs.isMobile,
-    prefs.setSidebarOpen,
-    session.selectBuddy,
-    workspaceNavSection,
-  ]);
-
   const handleOpenBuddySettings = useCallback(
     (buddy: BuddyProfile, preferredDeviceId?: string) => {
       if (prefs.isMobile) {
@@ -1465,6 +1438,11 @@ export function App() {
   );
 
   const handleSelectThreadsNav = useCallback(() => {
+    prefs.setSidebarOpen(true);
+    if (workspaceNavSection === 'buddy') {
+      requestAnimationFrame(() => (document.querySelector<HTMLElement>('.nara-thread-list .nara-thread-row') ?? document.querySelector<HTMLElement>('.nara-thread-list'))?.focus());
+      return;
+    }
     const currentNonBuddyId =
       activeThreadId && !threadById.get(activeThreadId)?.isBuddyThread ? activeThreadId : undefined;
     const rememberedTabId = currentNonBuddyId
@@ -1478,7 +1456,7 @@ export function App() {
         ? { tabId: rememberedTabId }
         : {}),
     });
-  }, [activeThreadId, routing.navigate, routing.threadTabsRef, statusMode, threadById]);
+  }, [prefs.setSidebarOpen,workspaceNavSection, activeThreadId, routing.navigate, routing.threadTabsRef, statusMode, threadById]);
 
   const handleRenameRunner = useCallback(
     async (deviceId: string, name: string) => {
@@ -1661,14 +1639,14 @@ export function App() {
   const botGroupsNeedsYouCount = botGroupsState.groups.filter((g) => {
     if (g.id === activeBotGroupId) return false;
     const detail = botGroupsState.detailByGroupId[g.id];
-    if (detail?.archived) return false;
+    if (detail?.archived || detail?.dissolvedAt || detail?.notificationMode === 'none') return false;
     const unread = resolveBotGroupUnreadInfo(g, botGroupsState.readStateByGroupId[g.id], detail);
     const run = resolveBotGroupRunningState(g, detail);
     return (unread.unread && !unread.muted) || run.awaiting;
   }).length;
   const botGroupsRunning = botGroupsState.groups.some((g) => {
     const detail = botGroupsState.detailByGroupId[g.id];
-    if (detail?.archived) return false;
+    if (detail?.archived || detail?.dissolvedAt || detail?.notificationMode === 'none') return false;
     return resolveBotGroupRunningState(g, detail).running;
   });
   const totalNeedsYouCount = threadsNeedsYouCount + buddiesNeedsYouCount + botGroupsNeedsYouCount;
@@ -1985,7 +1963,8 @@ export function App() {
                     avatarOnlineRunnerCount={avatarOnlineRunnerCount}
                     connectionAlert={connectionAlert}
                     resolvePresence={resolvePresence}
-                    onSelectBuddies={handleSelectBuddiesNav}
+                    threadsNeedsYou={threadsNeedsYouCount > 0}
+                    threadsRunning={orca.sidebarThreads.some(th => th.running)}
                     onSelectThreads={handleSelectThreadsNav}
                     onNewThread={() => openNewThread(null, null)}
                     onToggleAccount={() => setAccountOpen((v) => !v)}
@@ -2525,13 +2504,16 @@ export function App() {
                       });
                     }
                   }}
+                  paletteGroups={botGroupsState.groups}
+                  onPaletteGroup={handleSelectBotGroup}
+                  onPaletteBuddySettings={handleOpenBuddySettings}
                   onPaletteSelectBuddy={(buddy) => {
                     session.selectBuddy(buddy);
                     if (prefs.isMobile) prefs.setMobileDrawerOpen(false);
                   }}
                   onPaletteNewThread={() => openNewThread(null, null)}
                   onPaletteOpenSearch={() => {
-                    if (routing.routeRef.current.kind !== 'threads') {
+                    if (!['buddy', 'bot-group', 'threads'].includes(routing.routeRef.current.kind)) {
                       routing.navigate({ kind: 'threads', statusMode: statusModeRef.current });
                     }
                     prefs.setSidebarOpen(true);
