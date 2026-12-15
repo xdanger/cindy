@@ -119,7 +119,7 @@
 }
 
 .nara-projects-table-row:focus-visible {
-  outline: 2px solid var(--nara-focus-ring, var(--nara-accent));
+  outline: 2px solid var(--nara-ring);
   outline-offset: -2px;
 }
 

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { mirrorDarkThemeCss } from '../mirrorDarkThemeCss';
+import { DEFAULT_COLOR_PALETTE, getColorPalette } from './appearance';
 
 const srcDir = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.resolve(srcDir, '..');
@@ -114,6 +115,26 @@ describe('mirrorDarkThemeCss', () => {
       const mediaDecls = normalizeDecls(mediaBlocks[i]![2]!);
       expect(mediaDecls).toEqual(darkDecls);
     }
+  });
+
+  it('aligns boot, root and PWA fallback colors with the default palette', () => {
+    const palette = getColorPalette(DEFAULT_COLOR_PALETTE);
+    const html = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
+    const tokens = fs.readFileSync(path.join(srcDir, 'styles/tokens.css'), 'utf8');
+    const manifest = JSON.parse(fs.readFileSync(path.join(webDir, 'public/site.webmanifest'), 'utf8'));
+    expect(html).toContain(`? savedPalette : '${palette.id}'`);
+    for (const [shell, surface] of [
+      [palette.lightShell, palette.lightSurface],
+      [palette.darkShell, palette.darkSurface],
+    ]) {
+      expect(html).toContain(`name="theme-color" content="${shell}"`);
+      expect(html).toContain(`--boot-shell: ${shell};`);
+      expect(html).toContain(`--boot-surface: ${surface};`);
+      expect(tokens).toContain(`--nara-shell: ${shell};`);
+      expect(tokens).toContain(`--nara-surface: ${surface};`);
+    }
+    expect(manifest.theme_color).toBe(palette.darkSurface);
+    expect(manifest.background_color).toBe(palette.darkSurface);
   });
 
   it('keeps pre-paint palette shell and surface colors in web/index.html aligned with themes.css', () => {

@@ -12,8 +12,8 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="theme-color" content="#f3f1f8" media="(prefers-color-scheme: light)" data-nara-theme-color="light" />
-    <meta name="theme-color" content="#14111f" media="(prefers-color-scheme: dark)" data-nara-theme-color="dark" />
+    <meta name="theme-color" content="#f3f3ed" media="(prefers-color-scheme: light)" data-nara-theme-color="light" />
+    <meta name="theme-color" content="#090e14" media="(prefers-color-scheme: dark)" data-nara-theme-color="dark" />
     <script>
       (function () {
         try {
@@ -67,7 +67,7 @@
             'theme-6': { l: '#f7f7f7', d: '#000000', ls: '#ffffff', ds: '#000000' }
           };
           var savedPalette = localStorage.getItem('nara_palette');
-          var paletteId = savedPalette && Object.prototype.hasOwnProperty.call(palettes, savedPalette) ? savedPalette : 'theme-3';
+          var paletteId = savedPalette && Object.prototype.hasOwnProperty.call(palettes, savedPalette) ? savedPalette : 'theme-4';
           var pal = palettes[paletteId];
           root.setAttribute('data-palette', paletteId);
 
@@ -187,10 +187,10 @@
     <style>
       :root {
         color-scheme: light dark;
-        --boot-shell: #f3f1f8;
-        --boot-surface: #fbfafe;
+        --boot-shell: #f3f3ed;
+        --boot-surface: #fcfbf6;
         --boot-border: rgba(0, 0, 0, 0.06);
-        --boot-pill: rgba(72, 46, 129, 0.08);
+        --boot-pill: rgba(0, 0, 0, 0.06);
         --rail-width: 52px;
         --sidebar-width: 268px;
       }
@@ -199,17 +199,17 @@
       }
       :root[data-theme="dark"] {
         color-scheme: dark;
-        --boot-shell: #14111f;
-        --boot-surface: #1e1a2e;
+        --boot-shell: #090e14;
+        --boot-surface: #0f161e;
         --boot-border: rgba(255, 255, 255, 0.07);
-        --boot-pill: rgba(135, 106, 218, 0.14);
+        --boot-pill: rgba(255, 255, 255, 0.09);
       }
       @media (prefers-color-scheme: dark) {
         :root:not([data-theme="light"]) {
-          --boot-shell: #14111f;
-          --boot-surface: #1e1a2e;
+          --boot-shell: #090e14;
+          --boot-surface: #0f161e;
           --boot-border: rgba(255, 255, 255, 0.07);
-          --boot-pill: rgba(135, 106, 218, 0.14);
+          --boot-pill: rgba(255, 255, 255, 0.09);
         }
       }
       html,

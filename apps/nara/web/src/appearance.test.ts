@@ -98,6 +98,16 @@ describe('Amp color palettes and appearance preferences', () => {
     }
   });
 
+  it('defaults to Downtown and preserves an explicit Remarkable Dusk selection', () => {
+    const storage = makeMemoryStorage();
+    expect(readColorPalette(storage)).toBe('theme-4');
+    persistColorPalette('theme-3', storage);
+    expect(storage.getItem(PALETTE_STORAGE_KEY)).toBe('theme-3');
+    expect(readColorPalette(storage)).toBe('theme-3');
+    persistColorPalette('theme-4', storage);
+    expect(storage.getItem(PALETTE_STORAGE_KEY)).toBeNull();
+  });
+
   it('persists and restores theme mode, palette, text size, and color-blindness preferences safely', () => {
     const storage = makeMemoryStorage();
 
@@ -187,6 +197,11 @@ describe('Amp color palettes and appearance preferences', () => {
           return null;
         },
       };
+
+      const defaults = getColorPalette(DEFAULT_COLOR_PALETTE);
+      syncThemeColorMeta('system');
+      expect(lightMeta.getAttribute('content')).toBe(defaults.lightShell);
+      expect(darkMeta.getAttribute('content')).toBe(defaults.darkShell);
 
       const lightsOut = getColorPalette('theme-6');
       syncThemeColorMeta('system', { light: lightsOut.lightShell, dark: lightsOut.darkShell });
