@@ -209,6 +209,8 @@ const fr: MessageCatalog = {
   'threads.emptyArchived': 'Aucun fil archivé',
   'threads.emptyActive': 'Aucun fil pour le moment. Appuyez sur {shortcut} pour en créer un.',
   'threads.offlineTooltip': '{title} ({device} est hors ligne)',
+  'threads.createdByLabel': 'Créé par',
+  'threads.createdByBuddy': 'Créé par {name}',
   'threads.showOlder': 'Afficher les plus anciens',
   'threads.recentlyArchived': 'Archivés récemment',
   'threads.backToActive': 'Retour aux actifs',

@@ -209,6 +209,8 @@ const es: MessageCatalog = {
   'threads.emptyArchived': 'No hay hilos archivados',
   'threads.emptyActive': 'Aún no hay hilos. Pulsa {shortcut} para iniciar uno.',
   'threads.offlineTooltip': '{title} ({device} está sin conexión)',
+  'threads.createdByLabel': 'Creado por',
+  'threads.createdByBuddy': 'Creado por {name}',
   'threads.showOlder': 'Mostrar anteriores',
   'threads.recentlyArchived': 'Archivados recientemente',
   'threads.backToActive': 'Volver a activos',

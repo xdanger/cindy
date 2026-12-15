@@ -209,6 +209,8 @@ const ja: MessageCatalog = {
   'threads.emptyArchived': 'アーカイブ済みのスレッドはありません',
   'threads.emptyActive': 'スレッドはまだありません。{shortcut} で新しく作成できます。',
   'threads.offlineTooltip': '{title}（{device} はオフライン）',
+  'threads.createdByLabel': '作成者',
+  'threads.createdByBuddy': '{name} が作成',
   'threads.showOlder': 'さらに表示',
   'threads.recentlyArchived': '最近のアーカイブ',
   'threads.backToActive': 'アクティブに戻る',

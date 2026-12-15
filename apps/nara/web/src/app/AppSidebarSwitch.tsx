@@ -557,6 +557,7 @@ export function AppSidebarSwitch({
   return (
     <ThreadSidebar
       threads={sidebarThreads}
+      buddies={buddies}
       projectOrders={projectOrders}
       scheduleIndex={scheduleIndex}
       selectedThreadId={

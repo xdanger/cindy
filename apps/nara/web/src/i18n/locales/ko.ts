@@ -209,6 +209,8 @@ const ko: MessageCatalog = {
   'threads.emptyArchived': '보관된 스레드가 없습니다',
   'threads.emptyActive': '아직 스레드가 없습니다. {shortcut} 키를 눌러 시작하세요.',
   'threads.offlineTooltip': '{title} ({device} 오프라인)',
+  'threads.createdByLabel': '생성자',
+  'threads.createdByBuddy': '{name} 님이 생성',
   'threads.showOlder': '이전 항목 보기',
   'threads.recentlyArchived': '최근 보관함',
   'threads.backToActive': '활성 목록으로 돌아가기',

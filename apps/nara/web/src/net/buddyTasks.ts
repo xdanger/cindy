@@ -122,6 +122,154 @@ function toPartnerTaskInput(thread: UnifiedThread): PartnerTaskInput<BuddyTaskSe
   };
 }
 
+export type BuddyTaskThreadLike = Pick<
+  UnifiedThread,
+  | 'id'
+  | 'executorId'
+  | 'source'
+  | 'companionId'
+  | 'companionRole'
+  | 'isBuddyThread'
+  | 'orcaRole'
+  | 'orcaRemoteLead'
+  | 'projectDir'
+  | 'workingDir'
+  | 'createdBySession'
+>;
+
+export interface BuddyOwnerResolver {
+  resolveBuddy(thread: BuddyTaskThreadLike): BuddyProfile | null;
+  resolveCreatorBuddy(thread: BuddyTaskThreadLike): BuddyProfile | null;
+  resolveBuddyId(thread: BuddyTaskThreadLike): string | null;
+}
+
+function isOrcaWorkerThread(
+  thread: Pick<UnifiedThread, 'orcaRole' | 'orcaRemoteLead'>,
+): boolean {
+  return (
+    thread.orcaRole === 'worker' ||
+    (thread.orcaRemoteLead != null && thread.orcaRemoteLead.releasedAt == null)
+  );
+}
+
+export function createBuddyOwnerResolver(
+  buddies: readonly BuddyProfile[],
+): BuddyOwnerResolver {
+  if (buddies.length === 0) {
+    return {
+      resolveBuddy: () => null,
+      resolveCreatorBuddy: () => null,
+      resolveBuddyId: () => null,
+    };
+  }
+
+  const byMemberKey = new Map<string, BuddyProfile>();
+  const byFolderKey = new Map<string, BuddyProfile>();
+  const buddiesByBotId = new Map<string, Map<string, BuddyProfile>>();
+  const personalThreadIdsByBuddy = new Map<string, Set<string>>();
+
+  for (const buddy of buddies) {
+    personalThreadIdsByBuddy.set(buddy.id, buildBuddyPersonalThreadIds(buddy));
+    for (const member of buddyMembers(buddy)) {
+      const memberKey = `${member.executorId}::${member.botId}`;
+      if (!byMemberKey.has(memberKey)) byMemberKey.set(memberKey, buddy);
+      const folder = teammateFolderName(member.botId);
+      if (folder) {
+        const folderKey = `${member.executorId}::${folder}`;
+        if (!byFolderKey.has(folderKey)) byFolderKey.set(folderKey, buddy);
+      }
+      const map = buddiesByBotId.get(member.botId) ?? new Map<string, BuddyProfile>();
+      if (!map.has(buddy.id)) map.set(buddy.id, buddy);
+      buddiesByBotId.set(member.botId, map);
+    }
+  }
+
+  const byUniqueBotId = new Map<string, BuddyProfile>();
+  for (const [botId, map] of buddiesByBotId) {
+    if (map.size === 1) {
+      const only = map.values().next().value;
+      if (only) byUniqueBotId.set(botId, only);
+    }
+  }
+
+  const hasExplicitCompanionOwner = (thread: BuddyTaskThreadLike): boolean => {
+    const isBotOwnedTask =
+      thread.source?.toLowerCase() === 'bot' &&
+      Boolean(thread.companionRole && BOT_OWNED_TASK_ROLES.has(thread.companionRole));
+    const isCollabLead = thread.companionRole === 'collab' && thread.orcaRole !== 'worker';
+    return (isBotOwnedTask || isCollabLead) && Boolean(thread.companionId);
+  };
+
+  const resolveCompanionOwner = (thread: BuddyTaskThreadLike): BuddyProfile | null => {
+    const companionId = thread.companionId;
+    if (!companionId) return null;
+    return (
+      byMemberKey.get(`${thread.executorId}::${companionId}`) ??
+      byUniqueBotId.get(companionId) ??
+      null
+    );
+  };
+
+  const resolveWorkspaceFolder = (thread: BuddyTaskThreadLike): BuddyProfile | null => {
+    const folder = teammateFolderOfProjectPath(
+      sessionProjectDirectory({ projectDir: thread.projectDir, workingDir: thread.workingDir }),
+    );
+    if (folder !== null) {
+      return byFolderKey.get(`${thread.executorId}::${folder}`) ?? null;
+    }
+    return null;
+  };
+
+  const resolveCreatedBy = (thread: BuddyTaskThreadLike): BuddyProfile | null => {
+    const createdByBotId = thread.createdBySession?.botId;
+    if (!createdByBotId) return null;
+    const originDeviceId = thread.createdBySession?.deviceId ?? thread.executorId;
+    const exact = byMemberKey.get(`${originDeviceId}::${createdByBotId}`);
+    if (exact) return exact;
+    if (!thread.createdBySession?.deviceId) {
+      return byUniqueBotId.get(createdByBotId) ?? null;
+    }
+    return null;
+  };
+
+  const finalizeCandidate = (
+    thread: BuddyTaskThreadLike,
+    candidate: BuddyProfile | null,
+  ): BuddyProfile | null => {
+    if (!candidate) return null;
+    if (personalThreadIdsByBuddy.get(candidate.id)?.has(thread.id)) return null;
+    return candidate;
+  };
+
+  const resolveBuddy = (thread: BuddyTaskThreadLike): BuddyProfile | null => {
+    if (thread.orcaRole === 'worker' || isBuddyPersonalThread(thread)) return null;
+    if (hasExplicitCompanionOwner(thread)) {
+      return finalizeCandidate(thread, resolveCompanionOwner(thread));
+    }
+    return finalizeCandidate(
+      thread,
+      resolveWorkspaceFolder(thread) ?? resolveCreatedBy(thread),
+    );
+  };
+
+  const resolveCreatorBuddy = (thread: BuddyTaskThreadLike): BuddyProfile | null => {
+    if (isOrcaWorkerThread(thread) || isBuddyPersonalThread(thread)) return null;
+    if (hasExplicitCompanionOwner(thread)) {
+      return finalizeCandidate(thread, resolveCompanionOwner(thread));
+    }
+    if (thread.createdBySession) {
+      return finalizeCandidate(thread, resolveCreatedBy(thread));
+    }
+    return finalizeCandidate(thread, resolveWorkspaceFolder(thread));
+  };
+
+  return {
+    resolveBuddy,
+    resolveCreatorBuddy,
+    resolveBuddyId: (thread) => resolveBuddy(thread)?.id ?? null,
+  };
+}
+
 export function buildDispatchedTasksByBuddy(
   buddies: readonly BuddyProfile[],
   threads: readonly UnifiedThread[],
@@ -130,79 +278,14 @@ export function buildDispatchedTasksByBuddy(
   const result = new Map<string, BuddyDispatchedTaskItem[]>();
   if (buddies.length === 0 || threads.length === 0) return result;
 
-  const byMemberKey = new Map<string, string>();
-  const byFolderKey = new Map<string, string>();
-  const buddyIdsByBotId = new Map<string, Set<string>>();
-  const personalThreadIdsByBuddy = new Map<string, Set<string>>();
-
-  for (const buddy of buddies) {
-    personalThreadIdsByBuddy.set(buddy.id, buildBuddyPersonalThreadIds(buddy));
-    for (const member of buddyMembers(buddy)) {
-      const memberKey = `${member.executorId}::${member.botId}`;
-      if (!byMemberKey.has(memberKey)) byMemberKey.set(memberKey, buddy.id);
-      const folder = teammateFolderName(member.botId);
-      if (folder) {
-        const folderKey = `${member.executorId}::${folder}`;
-        if (!byFolderKey.has(folderKey)) byFolderKey.set(folderKey, buddy.id);
-      }
-      const set = buddyIdsByBotId.get(member.botId) ?? new Set<string>();
-      set.add(buddy.id);
-      buddyIdsByBotId.set(member.botId, set);
-    }
-  }
-
-  const byUniqueBotId = new Map<string, string>();
-  for (const [botId, ids] of buddyIdsByBotId) {
-    if (ids.size === 1) {
-      const only = ids.values().next().value;
-      if (only) byUniqueBotId.set(botId, only);
-    }
-  }
-
-  const resolveOwnerBuddyId = (thread: UnifiedThread): string | null => {
-    const isBotOwnedTask =
-      thread.source?.toLowerCase() === 'bot' &&
-      Boolean(thread.companionRole && BOT_OWNED_TASK_ROLES.has(thread.companionRole));
-    const isCollabLead = thread.companionRole === 'collab' && thread.orcaRole !== 'worker';
-    if ((isBotOwnedTask || isCollabLead) && thread.companionId) {
-      return (
-        byMemberKey.get(`${thread.executorId}::${thread.companionId}`) ??
-        byUniqueBotId.get(thread.companionId) ??
-        null
-      );
-    }
-
-    const folder = teammateFolderOfProjectPath(
-      sessionProjectDirectory({ projectDir: thread.projectDir, workingDir: thread.workingDir }),
-    );
-    if (folder !== null) {
-      const folderOwner = byFolderKey.get(`${thread.executorId}::${folder}`);
-      if (folderOwner) return folderOwner;
-    }
-
-    const createdByBotId = thread.createdBySession?.botId;
-    if (createdByBotId) {
-      const originDeviceId = thread.createdBySession?.deviceId ?? thread.executorId;
-      const exact = byMemberKey.get(`${originDeviceId}::${createdByBotId}`);
-      if (exact) return exact;
-      if (!thread.createdBySession?.deviceId) {
-        return byUniqueBotId.get(createdByBotId) ?? null;
-      }
-    }
-
-    return null;
-  };
-
+  const ownerResolver = createBuddyOwnerResolver(buddies);
   const projectedThreads = projectSidebarThreadsWithOrca(threads, 'active');
   const candidatesByBuddy = new Map<string, PartnerTaskInput<BuddyTaskSessionAdapter>[]>();
 
   for (const thread of projectedThreads) {
-    if (thread.status !== 'active' || thread.orcaRole === 'worker') continue;
-    if (isBuddyPersonalThread(thread)) continue;
-
-    const ownerBuddyId = resolveOwnerBuddyId(thread);
+    if (thread.status !== 'active') continue;
+    const ownerBuddyId = ownerResolver.resolveBuddyId(thread);
     if (!ownerBuddyId) continue;
-    if (personalThreadIdsByBuddy.get(ownerBuddyId)?.has(thread.id)) continue;
 
     const list = candidatesByBuddy.get(ownerBuddyId) ?? [];
     list.push(toPartnerTaskInput(thread));

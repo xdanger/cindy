@@ -209,6 +209,8 @@ const zhCN: MessageCatalog = {
   'threads.emptyArchived': '暂无已归档任务',
   'threads.emptyActive': '暂无任务，按 {shortcut} 新建',
   'threads.offlineTooltip': '{title}（设备 {device} 已离线）',
+  'threads.createdByLabel': '创建者',
+  'threads.createdByBuddy': '由 {name} 创建',
   'threads.showOlder': '显示更早',
   'threads.recentlyArchived': '最近归档',
   'threads.backToActive': '返回活跃任务',

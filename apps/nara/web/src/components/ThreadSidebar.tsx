@@ -30,7 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
-import type { UnifiedThread } from '../types';
+import type { BuddyProfile, UnifiedThread } from '../types';
 import {
   formatRelativeScheduleTime,
   formatScheduleCadence,
@@ -39,6 +39,8 @@ import {
 } from '../schedules';
 import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from '../ime';
+import { createBuddyOwnerResolver } from '../net/buddyTasks';
+import { BuddyAvatar } from './BuddyAvatar';
 import { InlineThreadRename, ThreadTagDots, threadTitleTagColor } from './ThreadContextMenu';
 import { ProjectIcon } from './ProjectIcon';
 import { ThreadCrystal } from './ThreadCrystal';
@@ -299,8 +301,11 @@ function ProjectActionTooltipPortal({
   );
 }
 
+const EMPTY_BUDDIES: readonly BuddyProfile[] = [];
+
 export function ThreadSidebar({
   threads,
+  buddies = EMPTY_BUDDIES,
   projectOrders,
   scheduleIndex,
   selectedThreadId,
@@ -343,6 +348,7 @@ export function ThreadSidebar({
   rememberedTabId,
 }: {
   threads: UnifiedThread[];
+  buddies?: readonly BuddyProfile[];
   projectOrders?: CustomProjectOrders;
   scheduleIndex?: ThreadScheduleIndex;
   selectedThreadId: string | null;
@@ -393,6 +399,7 @@ export function ThreadSidebar({
 }) {
   const { t } = useI18n();
   const resolvePresence = useExecutorPresence();
+  const buddyOwnerResolver = useMemo(() => createBuddyOwnerResolver(buddies), [buddies]);
   const hoverEnabled = !isMobile && !contextMenuThreadId && !renamingThreadId;
   const hoverController = useThreadHoverCardController(hoverEnabled);
   const onRowPointerEnter = hoverController.onRowPointerEnter;
@@ -890,16 +897,51 @@ export function ThreadSidebar({
     const hasScheduleFailed = associatedSchedules.some((s) => s.unreadFailedCount > 0);
     const isScheduledRow =
       boundSchedules.length > 0 || Boolean(thread.isAutomationThread) || effectiveWaitingOn === 'schedule';
+    const creatorBuddy = buddyOwnerResolver.resolveCreatorBuddy(thread);
+    const createdByLabel = creatorBuddy
+      ? t('threads.createdByBuddy', { name: creatorBuddy.name })
+      : undefined;
+    const buddyDotState = creatorBuddy
+      ? rowRunning && !rowOffline
+        ? 'running'
+        : rowNeedsYou
+          ? 'needs-you'
+          : null
+      : null;
     const iconClass = [
       'nara-thread-icon-wrap',
+      creatorBuddy ? 'has-buddy-avatar' : '',
       rowRunning ? 'running' : '',
       rowNeedsYou ? 'needs-you' : '',
-      !rowRunning && hasActiveSchedule ? 'scheduled-active' : '',
-      !rowRunning && hasPausedOnlySchedule ? 'scheduled-paused' : '',
+      !creatorBuddy && !rowRunning && hasActiveSchedule ? 'scheduled-active' : '',
+      !creatorBuddy && !rowRunning && hasPausedOnlySchedule ? 'scheduled-paused' : '',
       rowOffline ? 'offline' : '',
     ]
       .filter(Boolean)
       .join(' ');
+    const rowIcon = (
+      <div
+        className={iconClass}
+        role={creatorBuddy ? 'img' : undefined}
+        aria-label={createdByLabel}
+      >
+        {creatorBuddy ? (
+          <>
+            <BuddyAvatar buddy={creatorBuddy} size={16} />
+            {buddyDotState && (
+              <span className={`nara-thread-avatar-dot ${buddyDotState}`} aria-hidden="true" />
+            )}
+          </>
+        ) : isScheduledRow && !rowRunning ? (
+          <Clock size={13} strokeWidth={1.85} />
+        ) : (
+          <ThreadCrystal running={rowRunning} />
+        )}
+        {hasScheduleFailed && !rowNeedsYou && (
+          <span className="nara-thread-badge-dot failed" aria-hidden="true" />
+        )}
+      </div>
+    );
     const displayTitle = formatThreadDisplayTitle(thread.title, t);
     const baseTooltip = rowOffline
       ? t('threads.offlineTooltip', { title: displayTitle, device: thread.executorName })
@@ -912,9 +954,7 @@ export function ThreadSidebar({
           data-scroll-key={`t:${thread.id}`}
           className={`nara-thread-row editing ${active ? 'active' : ''}`}
         >
-          <div className={iconClass}>
-            <ThreadCrystal running={rowRunning} />
-          </div>
+          {rowIcon}
           <div className="nara-thread-body">
             <InlineThreadRename
               thread={thread}
@@ -954,7 +994,7 @@ export function ThreadSidebar({
         }
       : undefined;
     const scheduleHint = isMobile && getScheduleHint ? getScheduleHint() : '';
-    const tooltip = scheduleHint ? `${baseTooltip}\n${scheduleHint}` : baseTooltip;
+    const tooltip = [baseTooltip, createdByLabel, scheduleHint].filter(Boolean).join('\n');
     const caps = resolveThreadMenuCapabilities(thread);
     const archiveAction =
       !isMobile &&
@@ -971,7 +1011,7 @@ export function ThreadSidebar({
     const archiveLabel = archiveBlocked
       ? t('threadMenu.archiveRunningBlocked')
       : t(archiveAction === 'unarchive' ? 'threadMenu.unarchive' : 'threadMenu.archive');
-    hoverEntries.set(thread.id, { thread, displayTitle, getScheduleHint });
+    hoverEntries.set(thread.id, { thread, displayTitle, creatorBuddy, getScheduleHint });
     const row = (
       <div
         key={thread.id}
@@ -1013,14 +1053,7 @@ export function ThreadSidebar({
         }}
         title={isMobile ? tooltip : undefined}
       >
-        <div className={iconClass}>
-          {isScheduledRow && !rowRunning ? (
-            <Clock size={13} strokeWidth={1.85} />
-          ) : (
-            <ThreadCrystal running={rowRunning} />
-          )}
-          {hasScheduleFailed && !rowNeedsYou && <span className="nara-thread-badge-dot failed" />}
-        </div>
+        {rowIcon}
         <div className="nara-thread-body">
           <div className="nara-thread-title-row">
             <div className="nara-thread-title" data-tag-color={threadTitleTagColor(thread.tags)}>
@@ -1030,6 +1063,14 @@ export function ThreadSidebar({
             {thread.orcaRole === 'lead' && !hasTree && (
               <span className="nara-thread-meta-icon orca" title={t('orca.panel.title')}>
                 <Users size={11} strokeWidth={1.9} />
+              </span>
+            )}
+            {creatorBuddy && isScheduledRow && !isSnoozed && (
+              <span
+                className={`nara-thread-meta-icon${hasPausedOnlySchedule ? ' is-paused' : ''}`}
+                aria-hidden="true"
+              >
+                <Clock size={11} strokeWidth={1.85} />
               </span>
             )}
             {isSnoozed && (
