@@ -416,6 +416,28 @@ export function listThreadsForBuddy(
   );
 }
 
+export function listAttentionThreadsForBuddy(
+  threads: readonly UnifiedThread[],
+  buddy: BuddyProfile,
+): UnifiedThread[] {
+  const memberPairs = buddy.memberKeys ?? [{ executorId: buddy.executorId, botId: buddy.botId }];
+  const memberThreadSet = new Set(buddy.memberThreadIds ?? []);
+  if (buddy.canonicalThreadId) memberThreadSet.add(buddy.canonicalThreadId);
+  for (const sid of buddy.sessionIds) {
+    memberThreadSet.add(`${buddy.executorId}::${sid}`);
+  }
+
+  return threads.filter((t) => {
+    if (isTeammateTaskRole(t.companionRole) && (!t.isBuddyThread || t.status !== 'active')) {
+      return false;
+    }
+    if (memberThreadSet.has(t.id)) return true;
+    return memberPairs.some(
+      (m) => t.executorId === m.executorId && t.companionId === m.botId,
+    );
+  });
+}
+
 /**
  * Picks the primary thread to open when selecting a Buddy:
  * prefers `canonicalThreadId`, otherwise the Buddy's most recently active thread.
@@ -451,7 +473,7 @@ export function reconcileBuddyAttentionAfterTerminalThreadPatch(
   let changed = false;
   const badgeUpdates: Array<{ key: string; needsAttention: boolean }> = [];
   const nextBuddies = buddies.map((b) => {
-    const matchedMembers = listThreadsForBuddy(activeThreads, b);
+    const matchedMembers = listAttentionThreadsForBuddy(activeThreads, b);
     const touchesCanonical = b.canonicalThreadId === removedThreadKey;
     const touchesMemberList = b.memberThreadIds?.includes(removedThreadKey) ?? false;
     const touchesSessionIds = b.sessionIds.some(

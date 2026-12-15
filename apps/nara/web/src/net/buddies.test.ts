@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { BuddyProfile, UnifiedThread } from '../types';
 import {
   BUILTIN_CINDY_BUDDY_ID,
+  listAttentionThreadsForBuddy,
   listThreadsForBuddy,
   mergeBuddiesAcrossRunners,
   parseRemoteBots,
@@ -457,6 +458,55 @@ describe('buddies', () => {
       'dev-a::s-main',
       'dev-a::s-run-older-db',
       'dev-a::s-run-newer-db',
+    ]);
+  });
+
+  it('includes active routine buddy tasks in live attention membership while excluding them from personal chat selection', () => {
+    const buddy = makeBuddy({
+      id: 'dev-a::clara',
+      botId: 'clara',
+      name: 'Clara',
+      executorId: 'dev-a',
+      canonicalSessionId: 's-main',
+      canonicalThreadId: 'dev-a::s-main',
+      sessionIds: ['s-main'],
+    });
+    const threads = [
+      makeThread({
+        id: 'dev-a::s-main',
+        sessionId: 's-main',
+        executorId: 'dev-a',
+        companionId: 'clara',
+        companionRole: 'canonical',
+        isBuddyThread: true,
+        updatedAt: 100,
+      }),
+      makeThread({
+        id: 'dev-a::s-routine',
+        sessionId: 's-routine',
+        executorId: 'dev-a',
+        companionId: 'clara',
+        companionRole: 'routine',
+        isBuddyThread: true,
+        needsYou: true,
+        updatedAt: 200,
+      }),
+      makeThread({
+        id: 'dev-a::s-collab',
+        sessionId: 's-collab',
+        executorId: 'dev-a',
+        companionId: 'clara',
+        companionRole: 'collab',
+        isBuddyThread: false,
+        needsYou: true,
+        updatedAt: 300,
+      }),
+    ];
+
+    expect(listThreadsForBuddy(threads, buddy).map((t) => t.id)).toEqual(['dev-a::s-main']);
+    expect(listAttentionThreadsForBuddy(threads, buddy).map((t) => t.id)).toEqual([
+      'dev-a::s-main',
+      'dev-a::s-routine',
     ]);
   });
 });

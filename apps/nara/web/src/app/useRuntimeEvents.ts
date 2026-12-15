@@ -15,6 +15,7 @@ import {
 import type { MessageKey } from '../i18n';
 import { parseMessageTimestamp } from '../messageOrder';
 import {
+  listAttentionThreadsForBuddy,
   listThreadsForBuddy,
   reconcileBuddyAttentionAfterTerminalThreadPatch,
 } from '../net/buddies';
@@ -26,7 +27,9 @@ import {
   type DecodedRemotePush,
 } from '../net/remoteEvents';
 import {
+  asIsoTimestampOrNull,
   isExemptErrorAttentionThread,
+  readPositiveTimeMs,
   resolveNextRunningActivityAt,
   resolveThreadWaitingOn,
 } from '../net/threadAggregator/normalize';
@@ -296,8 +299,30 @@ function applySessionMetadataPatchToThreads(
         : th.orcaLeadSessionId;
     const nextOrcaRemoteLead =
       'orcaRemoteLead' in patch ? parseOrcaRemoteLead(patch.orcaRemoteLead) : th.orcaRemoteLead;
+    const nextArchivedAt =
+      'archivedAt' in patch ? asIsoTimestampOrNull(patch.archivedAt) : th.archivedAt;
+    const nextInboxHandledAt =
+      'inboxHandledAt' in patch ? asIsoTimestampOrNull(patch.inboxHandledAt) : th.inboxHandledAt;
+    const nextImInboxBound =
+      'imInboxBound' in patch ? patch.imInboxBound === true : th.imInboxBound;
+    const nextInterruptedTurnStartedAt =
+      'interruptedTurnStartedAt' in patch
+        ? (readPositiveTimeMs(patch.interruptedTurnStartedAt) ?? null)
+        : th.interruptedTurnStartedAt;
+    const nextAutoContinuePending =
+      'autoContinuePending' in patch
+        ? patch.autoContinuePending === true
+        : th.autoContinuePending;
+    const {
+      archivedAt: _archivedAt,
+      inboxHandledAt: _inboxHandledAt,
+      imInboxBound: _imInboxBound,
+      interruptedTurnStartedAt: _interruptedTurnStartedAt,
+      autoContinuePending: _autoContinuePending,
+      ...rest
+    } = th;
     return {
-      ...th,
+      ...rest,
       title: nextTitle,
       pinnedAt: nextPinnedAt,
       pinned: 'pinnedAt' in patch ? nextPinnedAt !== null : th.pinned,
@@ -307,6 +332,15 @@ function applySessionMetadataPatchToThreads(
       orcaRole: nextOrcaRole,
       orcaLeadSessionId: nextOrcaLeadSessionId,
       orcaRemoteLead: nextOrcaRemoteLead,
+      ...(nextArchivedAt ? { archivedAt: nextArchivedAt } : {}),
+      ...(nextInboxHandledAt !== undefined ? { inboxHandledAt: nextInboxHandledAt } : {}),
+      ...(nextImInboxBound ? { imInboxBound: true } : {}),
+      ...(nextInterruptedTurnStartedAt !== undefined
+        ? { interruptedTurnStartedAt: nextInterruptedTurnStartedAt }
+        : {}),
+      ...(nextAutoContinuePending !== undefined
+        ? { autoContinuePending: nextAutoContinuePending }
+        : {}),
       ...('tags' in patch ? { tags: normalizeTaskTags(patch.tags) } : {}),
     };
   });
@@ -683,7 +717,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           const next = prev.map((b) => {
             const members =
               curShared.statusModeRef.current === 'active'
-                ? listThreadsForBuddy(nextThreads, b)
+                ? listAttentionThreadsForBuddy(nextThreads, b)
                 : [];
             const directTouch = b.canonicalThreadId
               ? touchedBuddyThreadKeys.get(b.canonicalThreadId)
@@ -1675,7 +1709,12 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             'tags' in patch ||
             'orcaRole' in patch ||
             'orcaLeadSessionId' in patch ||
-            'orcaRemoteLead' in patch
+            'orcaRemoteLead' in patch ||
+            'archivedAt' in patch ||
+            'inboxHandledAt' in patch ||
+            'imInboxBound' in patch ||
+            'interruptedTurnStartedAt' in patch ||
+            'autoContinuePending' in patch
           ) {
             updateThreads((prev) => applySessionMetadataPatchToThreads(prev, threadKey, patch));
             const curDeep = shared.deepLinkThreadRef?.current;
@@ -1776,8 +1815,9 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           const next = prev.map((t) => {
             if (t.id !== threadKey) return t;
             changed = true;
+            const { hasError: _hasError, ...rest } = t;
             return {
-              ...t,
+              ...rest,
               needsYou: true,
               unreadAttention: false,
               activityCompletionToken: null,
@@ -1793,7 +1833,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             const belongs =
               b.canonicalThreadId === threadKey ||
               (shared.statusModeRef.current === 'active' &&
-                listThreadsForBuddy(nextThreads, b).some((t) => t.id === threadKey));
+                listAttentionThreadsForBuddy(nextThreads, b).some((t) => t.id === threadKey));
             if (!belongs || b.needsYou) return b;
             changed = true;
             return { ...b, needsYou: true };

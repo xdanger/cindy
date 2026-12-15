@@ -27,7 +27,7 @@ import { threadDraftSync } from '../draftSync';
 import { withFileTabLine } from '../filePreview';
 import { formatThreadDisplayTitle, type MessageKey } from '../i18n';
 import { removeDeletedMessages } from '../messageOrder';
-import { listThreadsForBuddy } from '../net/buddies';
+import { listAttentionThreadsForBuddy, listThreadsForBuddy } from '../net/buddies';
 import { readRemotePush } from '../net/remoteEvents';
 import {
   buildRosterWorkerThreads,
@@ -650,7 +650,7 @@ export function useThreadActions({
         const next = prev.map((b) => {
           const members =
             shared.statusModeRef.current === 'active'
-              ? listThreadsForBuddy(shared.threadsRef.current, b)
+              ? listAttentionThreadsForBuddy(shared.threadsRef.current, b)
               : [];
           if (b.canonicalThreadId !== threadKey && !members.some((t) => t.id === threadKey)) {
             return b;
