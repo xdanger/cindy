@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Clock, Folders, MessageSquare, PanelLeftOpen, Search, SquarePen, Users, X } from 'lucide-react';
+import { Clock, Folders, MessageSquare, PanelLeftOpen, Search, SquarePen, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { resolveHorizontalScrollEdges, type HorizontalScrollEdges } from '../responsive';
 import type { BuddyProfile } from '../types';
@@ -339,6 +339,30 @@ export function MobileDrawerDock({
         aria-label={t('nav.primary')}
         onScroll={syncScrollEdges}
       >
+        {buddies.length > 0 && (
+          <button
+            type="button"
+            className={`nara-mobile-dock-tab ${navSection === 'buddy' ? 'active' : ''}`}
+            onClick={onSelectBuddies}
+            aria-current={navSection === 'buddy' ? 'page' : undefined}
+            aria-description={buddiesStatusDesc}
+          >
+            <span className="nara-mobile-dock-tab-icon">
+              <BuddyAvatarStack
+                buddies={buddies}
+                activeBuddyId={activeBuddyId}
+                size={20}
+              />
+              {buddiesNeedsYou ? (
+                <span className="nara-mobile-dock-badge needs" aria-hidden="true" />
+              ) : buddiesRunning ? (
+                <span className="nara-mobile-dock-badge running" aria-hidden="true" />
+              ) : null}
+            </span>
+            <span className="nara-mobile-dock-tab-label">{t('nav.buddies')}</span>
+          </button>
+        )}
+
         <button
           type="button"
           className={`nara-mobile-dock-tab ${navSection === 'threads' ? 'active' : ''}`}
@@ -354,34 +378,6 @@ export function MobileDrawerDock({
           </span>
           <span className="nara-mobile-dock-tab-label">{t('nav.threads')}</span>
         </button>
-
-        {buddies.length > 0 && (
-          <button
-            type="button"
-            className={`nara-mobile-dock-tab ${navSection === 'buddy' ? 'active' : ''}`}
-            onClick={onSelectBuddies}
-            aria-current={navSection === 'buddy' ? 'page' : undefined}
-            aria-description={buddiesStatusDesc}
-          >
-            <span className="nara-mobile-dock-tab-icon">
-              {buddies.length > 0 ? (
-                <BuddyAvatarStack
-                  buddies={buddies}
-                  activeBuddyId={activeBuddyId}
-                  size={20}
-                />
-              ) : (
-                <Users size={18} />
-              )}
-              {buddiesNeedsYou ? (
-                <span className="nara-mobile-dock-badge needs" aria-hidden="true" />
-              ) : buddiesRunning ? (
-                <span className="nara-mobile-dock-badge running" aria-hidden="true" />
-              ) : null}
-            </span>
-            <span className="nara-mobile-dock-tab-label">{t('nav.buddies')}</span>
-          </button>
-        )}
 
         <button
           type="button"
