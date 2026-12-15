@@ -47,6 +47,17 @@ const zhCN: MessageCatalog = {
 
   // Buddy Sidebar & Settings
   'buddy.ariaLabel': '伙伴 {name}',
+  'buddy.create.buddy': '新伙伴',
+  'buddy.create.group': '新群聊',
+  'buddy.create.device': '放在哪台电脑',
+  'buddy.create.members': '选择成员（1–6 位）',
+  'buddy.create.submit': '创建',
+  'buddy.create.preparing': '正在准备 {name}…',
+  'buddy.create.failed': '{name} 准备失败',
+  'buddy.create.error': '未能确认创建结果，请先查看列表再重试。',
+  'buddy.create.model': '用哪个模型',
+  'buddy.create.limit': '最多 {count} 个字符',
+  'buddy.create.portrait': '换一个头像',
   'buddy.strip.tasks': '{name} 的任务',
   'buddy.strip.all': '全部任务',
   'buddy.mainChat': '{name} · 主对话',

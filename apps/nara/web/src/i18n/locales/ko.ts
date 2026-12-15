@@ -47,6 +47,17 @@ const ko: MessageCatalog = {
 
   // Buddy Sidebar & Settings
   'buddy.ariaLabel': '동반자 {name}',
+  'buddy.create.buddy': '새 동반자',
+  'buddy.create.group': '새 그룹 채팅',
+  'buddy.create.device': '컴퓨터 선택',
+  'buddy.create.members': '멤버 선택(1~6명)',
+  'buddy.create.submit': '만들기',
+  'buddy.create.preparing': '{name} 준비 중…',
+  'buddy.create.failed': '{name} 준비 실패',
+  'buddy.create.error': '생성 결과를 확인할 수 없습니다. 목록을 확인한 후 다시 시도하세요.',
+  'buddy.create.model': '모델 선택',
+  'buddy.create.limit': '최대 {count}자',
+  'buddy.create.portrait': '아바타 변경',
   'buddy.strip.tasks': '{name}의 스레드',
   'buddy.strip.all': '모든 스레드',
   'buddy.mainChat': '{name} · 기본 채팅',

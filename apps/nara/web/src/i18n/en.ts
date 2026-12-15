@@ -45,6 +45,17 @@ export const en = {
 
   // Buddy Sidebar & Settings
   'buddy.ariaLabel': 'Buddy {name}',
+  'buddy.create.buddy': 'New buddy',
+  'buddy.create.group': 'New group chat',
+  'buddy.create.device': 'Choose a computer',
+  'buddy.create.members': 'Choose members (1–6)',
+  'buddy.create.submit': 'Create',
+  'buddy.create.preparing': 'Preparing {name}…',
+  'buddy.create.failed': 'Couldn’t prepare {name}',
+  'buddy.create.error': 'Couldn’t confirm creation. Check the list before retrying.',
+  'buddy.create.model': 'Choose a model',
+  'buddy.create.limit': 'Maximum {count} characters',
+  'buddy.create.portrait': 'Change avatar',
   'buddy.strip.tasks': '{name}’s threads',
   'buddy.strip.all': 'All threads',
   'buddy.mainChat': '{name} · Main chat',

@@ -37,6 +37,10 @@ interface DemoBotMemory extends BuddyMemoryDetail {}
 
 interface DemoBotRecord {
   id: string;
+  lastReplyAt?: number;
+  home?: string;
+  createdAt?: number;
+  stage?: 'preparing' | 'failed' | 'ready';
   name: string;
   description: string;
   identitySource: string;
@@ -243,6 +247,13 @@ export function createDemoBuddySettings(
     sessionIds: readonly string[],
     options?: { keepLocalProject: boolean; retainHistory?: boolean; botName: string },
   ) => void,
+  onConversation?: (
+    deviceId: string,
+    botId: string,
+    sessionId: string,
+    name: string,
+    ready: boolean,
+  ) => void,
 ) {
   let bots = createSeedBots(scenario, now);
   const count = typeof window==='undefined'?null:new URLSearchParams(window.location.search).get('buddies');
@@ -253,6 +264,26 @@ export function createDemoBuddySettings(
       bots.push({...bots[0]!,id,name,avatar:name[0]!,canonicalSessionId:id,sessions:[{id}]});
     }
   }
+  bots.forEach((bot, index) => {
+    bot.lastReplyAt = now - (index + 1) * 60_000;
+  });
+  const supports = (id: string) =>
+    id === 'runner-studio' || (id === 'runner-linux' && scenario === 'default');
+  const onDevice = (id: string) => bots.filter((bot) => (bot.home ?? 'runner-studio') === id);
+  const createGrants = new Map<string, string>();
+  const scheduleReady = (bot: DemoBotRecord, fail: boolean) => {
+    const device = bot.home!;
+    bot.stage = 'preparing';
+    setTimeout(() => {
+      if (!bots.includes(bot)) return;
+      bot.stage = fail ? 'failed' : 'ready';
+      bot.canonicalSessionId = 'session-' + bot.id;
+      bot.sessions = [{ id: bot.canonicalSessionId }];
+      if (!fail) bot.lastReplyAt = Date.now();
+      onConversation?.(device, bot.id, bot.canonicalSessionId, bot.name, !fail);
+      onChanged(device);
+    }, 2500);
+  };
   const grants = new Map<
     string,
     {
@@ -310,8 +341,8 @@ export function createDemoBuddySettings(
   };
 
   const listRawBots = (deviceId: string): Record<string, unknown>[] => {
-    if (deviceId !== 'runner-studio') return [];
-    return bots.map((bot) => ({
+    if (!supports(deviceId)) return [];
+    return onDevice(deviceId).map((bot) => ({
       id: bot.id,
       name: bot.name,
       description: bot.description,
@@ -320,6 +351,7 @@ export function createDemoBuddySettings(
       status: bot.status,
       canonicalSessionId: bot.canonicalSessionId,
       sessions: bot.sessions,
+      lastReplyAt: bot.lastReplyAt,
     }));
   };
 
@@ -330,7 +362,7 @@ export function createDemoBuddySettings(
   ): BuddyProfile[] => {
     const studio = runners.find((r) => r.deviceId === 'runner-studio');
     if (!studio) return [];
-    return bots.map((bot) => {
+    return onDevice(studio.deviceId).map((bot) => {
       const canonicalThreadId = makeThreadKey(studio.deviceId, bot.canonicalSessionId);
       return {
         id: makeThreadKey(studio.deviceId, bot.id),
@@ -346,6 +378,7 @@ export function createDemoBuddySettings(
         canonicalSessionId: bot.canonicalSessionId,
         canonicalThreadId,
         sessionIds: bot.sessions.map((s) => s.id),
+        lastReplyAt: bot.lastReplyAt,
         lastActivityAt: records.get(canonicalThreadId)?.thread.updatedAt ?? at - 9 * HOUR,
         running: !!count && bot.id === 'bot-dash',
         needsYou: !!count && (bot.id === 'bot-cindy'||bot.name==='Sage'),
@@ -355,31 +388,57 @@ export function createDemoBuddySettings(
 
   const handleManifest = (deviceId: string): RemoteResourceManifestResponse => ({
     protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
-    collections:
-      deviceId === 'runner-studio'
-        ? [
-            {
-              id: TEAMMATES_COLLECTION_ID,
-              resourceKind: 'bot',
-              title: 'Buddies',
-              actions:
-                scenario === 'legacy'
-                  ? []
-                  : [{ id: BOT_SETTINGS_ACTION_ID, label: 'Settings' }],
-            },
-          ]
-        : [],
+    collections: supports(deviceId)
+      ? [
+          {
+            id: TEAMMATES_COLLECTION_ID,
+            resourceKind: 'bot',
+            title: 'Buddies',
+            actions:
+              scenario === 'legacy'
+                ? []
+                : [
+                    { id: BOT_SETTINGS_ACTION_ID, label: 'Settings' },
+                    { id: 'open-create', label: 'New buddy' },
+                  ],
+          },
+        ]
+      : [],
   });
 
   const handleGet = (deviceId: string, request: RemoteResourceGetRequest): RemoteResource | null => {
-    if (deviceId !== 'runner-studio' || request.ref.collectionId !== TEAMMATES_COLLECTION_ID) {
+    if (!supports(deviceId) || request.ref.collectionId !== TEAMMATES_COLLECTION_ID) {
       return null;
     }
     const refId = request.ref.id;
+    if (refId === 'create' && scenario !== 'legacy') {
+      const actionId = 'demo-create-' + nextGrantSeq++;
+      createGrants.set(actionId, deviceId);
+      return {
+        ref: request.ref,
+        revision: '1',
+        display: { title: 'Create' },
+        links: [],
+        blocks: [
+          {
+            id: 'create',
+            primitive: 'form',
+            fallbackMarkdown: '',
+            data: {
+              actionId,
+              creationModelChain: serializeModelRoutes(
+                deviceId === 'runner-linux' ? [] : [DEFAULT_MODEL_ROUTE],
+              ),
+            },
+          },
+        ],
+        actions: [{ id: actionId, label: 'Create' }],
+      };
+    }
     if (refId.startsWith('settings:')) {
       const rest = refId.slice('settings:'.length);
       const [botId, sub, entry] = rest.split('/');
-      const bot = botId ? findBot(botId) : undefined;
+      const bot = onDevice(deviceId).find((b) => b.id === botId);
       if (!bot || sub !== 'memory') return null;
       if (!entry) {
         const query = (request.query ?? '').trim().toLowerCase();
@@ -457,8 +516,31 @@ export function createDemoBuddySettings(
       };
     }
 
-    const bot = findBot(refId);
+    const bot = onDevice(deviceId).find((b) => b.id === refId);
     if (!bot) return null;
+    if (bot.stage && !request.client?.primitives.includes('form')) {
+      return {
+        ref: request.ref,
+        revision: bot.stage,
+        display: { title: bot.name },
+        links: bot.canonicalSessionId
+          ? [
+              {
+                rel: 'conversation',
+                target: { kind: 'session', sessionId: bot.canonicalSessionId },
+              },
+            ]
+          : [],
+        blocks: [
+          {
+            id: 'invitation',
+            primitive: 'status',
+            fallbackMarkdown: '',
+            data: { stage: bot.stage },
+          },
+        ],
+      };
+    }
     const activeRoute = bot.followsDefaultModel
       ? DEFAULT_MODEL_ROUTE
       : bot.modelRoute ?? DEFAULT_MODEL_ROUTE;
@@ -620,10 +702,63 @@ export function createDemoBuddySettings(
     deviceId: string,
     request: RemoteActionInvokeRequest,
   ): RemoteActionInvokeResponse => {
-    if (deviceId !== 'runner-studio') {
+    if (!supports(deviceId)) {
       throw Object.assign(new Error('[NOT_FOUND] Buddy unavailable'), { code: 'NOT_FOUND' });
     }
 
+    if (request.resourceRef?.id === 'create') {
+      if (createGrants.get(request.actionId) !== deviceId)
+        throw new Error('[PRECONDITION_FAILED] Refresh');
+      createGrants.delete(request.actionId);
+      const name = String(request.input?.name ?? '').trim();
+      const avatar = String(request.input?.avatarImageBase64 ?? '');
+      const id = 'demo-' + String(request.input?.requestId ?? '');
+      if (
+        !name ||
+        name.length > 200 ||
+        !avatar ||
+        avatar.length > 60000 ||
+        !request.input?.requestId
+      )
+        throw new Error('[INVALID_PARAMS] Invalid input');
+      if (!findBot(id)) {
+        if (
+          onDevice(deviceId).some(
+            (b) => b.name.normalize('NFKC').toLowerCase() === name.normalize('NFKC').toLowerCase(),
+          )
+        )
+          throw new Error('[ALREADY_EXISTS] Duplicate');
+        const bot: DemoBotRecord = {
+          ...createSeedBots('default', now)[0]!,
+          id,
+          name,
+          home: deviceId,
+          createdAt: Date.now(),
+          avatar: 'data:image/jpeg;base64,' + avatar,
+          description: '',
+          identitySource: '',
+          userContextSource: '',
+          memories: [],
+          sessions: [],
+          canonicalSessionId: '',
+        };
+        bots.push(bot);
+        scheduleReady(bot, name.toLowerCase() === 'demo-fail');
+        onChanged(deviceId);
+      }
+      return {
+        effects: [
+          { kind: 'refresh-collection', collectionId: TEAMMATES_COLLECTION_ID },
+          {
+            kind: 'navigate',
+            target: {
+              kind: 'resource',
+              ref: { collectionId: TEAMMATES_COLLECTION_ID, kind: 'bot', id },
+            },
+          },
+        ],
+      };
+    }
     if (request.actionId === BOT_SETTINGS_ACTION_ID) {
       const input = request.input ?? {};
       const op = String(input.op ?? '');
@@ -644,12 +779,16 @@ export function createDemoBuddySettings(
         };
       }
       const botId = request.resourceRef?.id ?? '';
-      const bot = findBot(botId);
+      const bot = onDevice(deviceId).find((b) => b.id === botId);
       if (!bot) {
         return {
           effects: [],
           result: { ok: false, code: 'NOT_FOUND', message: 'Buddy unavailable' },
         };
+      }
+      if (op === 'profile.retryInvitation' && bot.stage === 'failed') {
+        scheduleReady(bot, false);
+        return { effects: [], result: { ok: true, value: { profile: serializeProfile(bot) } } };
       }
       if (op === 'profile.get') {
         return {
@@ -850,7 +989,7 @@ export function createDemoBuddySettings(
       });
     }
     grants.delete(request.actionId);
-    const bot = findBot(grant.botId);
+    const bot = onDevice(deviceId).find((b) => b.id === grant.botId);
     if (!bot) {
       throw Object.assign(new Error('[NOT_FOUND] Buddy unavailable'), { code: 'NOT_FOUND' });
     }
@@ -964,14 +1103,14 @@ export function createDemoBuddySettings(
     deviceId: string,
     request: RemoteCollectionListRequest,
   ): RemoteCollectionListResponse => {
-    if (deviceId !== 'runner-studio' || request.collectionId !== TEAMMATES_COLLECTION_ID) {
+    if (!supports(deviceId) || request.collectionId !== TEAMMATES_COLLECTION_ID) {
       return {
         collectionId: TEAMMATES_COLLECTION_ID,
         revision: 'empty',
         items: [],
       };
     }
-    const items: RemoteCollectionItem[] = bots
+    const items: RemoteCollectionItem[] = onDevice(deviceId)
       .filter((bot) => bot.status !== 'archived' && bot.status !== 'deleting')
       .map((bot, index) => ({
         ref: {
@@ -982,7 +1121,8 @@ export function createDemoBuddySettings(
         display: {
           title: bot.name,
           subtitle: bot.description,
-          timestamp: now - (index + 1) * HOUR,
+          lastReplyAt: bot.lastReplyAt,
+          timestamp: bot.createdAt ?? now - (index + 1) * HOUR,
           avatar: {
             kind: bot.avatar.startsWith('cindy://avatar/')
               ? 'asset'
@@ -1016,7 +1156,7 @@ export function createDemoBuddySettings(
               },
             ]
           : [],
-        revision: `${bot.currentVersion}:${bot.status}:${bot.canonicalSessionId}`,
+        revision: `${bot.currentVersion}:${bot.status}:${bot.canonicalSessionId}:${bot.lastReplyAt ?? 0}`,
       }));
     return {
       collectionId: TEAMMATES_COLLECTION_ID,
@@ -1026,6 +1166,12 @@ export function createDemoBuddySettings(
   };
 
   return {
+    recordReply(deviceId: string, sessionId: string, at: number) {
+      const bot = onDevice(deviceId).find((row) => row.canonicalSessionId === sessionId);
+      if (!bot || !sessionId || (bot.lastReplyAt ?? 0) >= at) return;
+      bot.lastReplyAt = at;
+      onChanged(deviceId);
+    },
     listRawBots,
     listBuddyProfiles,
     handleManifest,

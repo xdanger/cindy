@@ -131,6 +131,7 @@ export function reconcileRunnerBuddies(
       canonicalThreadId,
       sessionIds: [...bot.sessionIds],
       ...(bot.pinnedAt ? { pinnedAt: bot.pinnedAt } : {}),
+      lastReplyAt: bot.lastReplyAt,
       lastActivityAt: bot.activityAt && bot.activityAt > 0 ? bot.activityAt : 0,
       running: false,
       needsYou: false,

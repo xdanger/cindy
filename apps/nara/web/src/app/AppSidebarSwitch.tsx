@@ -188,6 +188,7 @@ export function AppIconRail({
 }
 
 export interface AppSidebarSwitchProps {
+  creation: ReturnType<typeof import('../useBuddyCreation').useBuddyCreation>;
   shared: AppSharedState;
   routing: ReturnType<typeof useAppRouting>;
   prefs: ReturnType<typeof useAppPreferences>;
@@ -253,6 +254,7 @@ export interface AppSidebarSwitchProps {
 }
 
 export function AppSidebarSwitch({
+  creation,
   shared,
   routing,
   prefs,
@@ -447,6 +449,7 @@ export function AppSidebarSwitch({
   useEffect(() => setDismissed(null), [owner?.id]);
   const tasks = useBuddyTasks(buddies, buddySidebarThreads);
   const scoped = owner && dismissed !== owner.id && !searchQuery.trim() ? owner : null;
+  const clearBuddy = () => setDismissed(owner?.id ?? null);
   const scopedTasks = scoped ? tasks.get(scoped.id) : undefined;
   const taskThreads = useMemo(
     () =>
@@ -514,18 +517,22 @@ export function AppSidebarSwitch({
       threads={scoped ? taskThreads : sidebarThreads}
       buddyTasks={scopedTasks}
       scopedBuddy={scoped}
-      onClearBuddy={() => setDismissed(owner?.id ?? null)}
+      onClearBuddy={clearBuddy}
       buddyStrip={
         <BuddyStrip
+          creation={creation.actions}
+          stages={creation.stages}
           buddies={buddies}
           threads={buddySidebarThreads}
           tasks={tasks}
           botGroups={botGroups}
           botGroupDetails={botGroupDetails}
           botGroupReads={botGroupReads}
-          activeBuddyId={owner?.id ?? null}
+          activeBuddyId={scoped?.id ?? null}
+          onClearBuddy={clearBuddy}
           activeGroupId={activeGroupId}
           isMobile={isMobile}
+          drawerOpen={prefs.mobileDrawerOpen}
           query={searchOpen ? searchQuery : ''}
           onSelectBuddy={selectBuddy}
           onShowTasks={(buddy) => selectBuddy(buddy, true)}

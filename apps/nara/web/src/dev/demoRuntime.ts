@@ -890,6 +890,53 @@ function createDemoController(
         }
       }
     },
+    (deviceId, botId, sessionId, name, ready) => {
+      const base =
+        records.get('runner-studio::sess-buddy-cindy-main') ??
+        buildDemoSeed('default', Date.now()).records.get('runner-studio::sess-buddy-cindy-main');
+      if (!base) return;
+      const id = makeThreadKey(deviceId, sessionId),
+        at = Date.now();
+      const greeting = ready ? '👋 ' + name : '';
+      const message: RawMessage = {
+        id: 'welcome-' + botId,
+        role: 'assistant',
+        content: greeting,
+        createdAt: at,
+      };
+      const existing = records.get(id);
+      if (existing) {
+        if (ready) {
+          existing.messages.push(message);
+          existing.thread.preview = greeting;
+          existing.thread.updatedAt = at;
+          existing.thread.needsYou = true;
+          pushRemote(deviceId, 'local-db:messages:created', { sessionId, message });
+        }
+        return;
+      }
+      records.set(id, {
+        thread: {
+          ...base.thread,
+          id,
+          sessionId,
+          executorId: deviceId,
+          executorName: runners.find((r) => r.deviceId === deviceId)?.name ?? deviceId,
+          companionId: botId,
+          title: name,
+          preview: greeting,
+          needsYou: ready,
+          workingDir: null,
+          projectDir: null,
+          projectName: null,
+          createdAt: at,
+          updatedAt: at,
+        },
+        inTurn: false,
+        pendingInteractions: [],
+        messages: ready ? [message] : [],
+      });
+    },
   );
   const demoSessionResources = createDemoSessionResources((deviceId, collectionId, ref) => {
     pushRemote(deviceId, REMOTE_RESOURCE_CHANGED_CHANNEL, {
@@ -897,18 +944,22 @@ function createDemoController(
       resourceRefs: [ref],
     });
   });
-  const demoBotGroups = createDemoBotGroups(scenario, (deviceId, groupId) => {
-    pushRemote(deviceId, REMOTE_RESOURCE_CHANGED_CHANNEL, {
-      collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
-      resourceRefs: [
-        {
-          collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
-          kind: 'bot-group',
-          id: groupId,
-        },
-      ],
-    });
-  });
+  const demoBotGroups = createDemoBotGroups(
+    scenario,
+    (deviceId, groupId) => {
+      pushRemote(deviceId, REMOTE_RESOURCE_CHANGED_CHANNEL, {
+        collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+        resourceRefs: [
+          {
+            collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+            kind: 'bot-group',
+            id: groupId,
+          },
+        ],
+      });
+    },
+    buddySettings.listRawBots,
+  );
   const demoTurnChangeSet = buildDemoTurnChangeSet(Date.now());
 
   const clearThreadTimers = (threadId: string) => {
@@ -1179,6 +1230,7 @@ function createDemoController(
         rec.thread.running = false;
         rec.thread.updatedAt = completedAt;
         rec.inTurn = false;
+        buddySettings.recordReply(deviceId, sessionId, completedAt);
         const isoCompleted = new Date(completedAt).toISOString();
         pushRemote(deviceId, 'local-db:sessions:patched', {
           sessionId,

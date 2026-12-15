@@ -26,6 +26,7 @@ export interface ParsedRemoteBot {
   canonicalSessionId: string | null;
   sessionIds: string[];
   pinnedAt?: number | null;
+  lastReplyAt?: number;
   activityAt?: number;
 }
 
@@ -127,6 +128,7 @@ export function parseRemoteBots(raw: unknown): ParsedRemoteBot[] {
       name: readStr(obj.name) ?? readStr(obj.displayName) ?? 'Buddy',
       description: readStr(obj.description),
       preview: readStr(obj.lastMessagePreview),
+      lastReplyAt: readPositiveTimestamp(obj.lastReplyAt) ?? undefined,
       avatar: readStr(obj.avatar),
       avatarColor: readStr(obj.avatarColor),
       status,
@@ -183,6 +185,7 @@ export function parseTeammatesCollection(raw: unknown): ParsedRemoteBot[] | null
       name: readLocalizedFallback(display.title) ?? 'Buddy',
       description: readLocalizedFallback(display.subtitle),
       preview: readLocalizedFallback(display.preview),
+      lastReplyAt: readPositiveTimestamp(display.lastReplyAt) ?? undefined,
       avatar: avatarObj ? readStr(avatarObj.value) : null,
       avatarColor: avatarObj ? readStr(avatarObj.color) : null,
       status,
@@ -462,6 +465,7 @@ export function mergeBuddiesAcrossRunners(buddies: readonly BuddyProfile[]): Bud
   const canonicalThreadIds = new Set<string>();
   const sessionIds = new Set<string>();
   let lastActivityAt = primary.lastActivityAt;
+  let lastReplyAt = 0;
   let pinnedAt = readPinnedAt(primary);
   let running = false;
   let needsYou = false;
@@ -480,6 +484,7 @@ export function mergeBuddiesAcrossRunners(buddies: readonly BuddyProfile[]): Bud
     for (const cid of item.canonicalThreadIds ?? []) {
       canonicalThreadIds.add(cid);
     }
+    lastReplyAt = Math.max(lastReplyAt, item.lastReplyAt ?? 0);
     if (item.lastActivityAt > lastActivityAt) lastActivityAt = item.lastActivityAt;
     const itemPinnedAt = readPinnedAt(item);
     if (itemPinnedAt > pinnedAt) pinnedAt = itemPinnedAt;
@@ -502,6 +507,7 @@ export function mergeBuddiesAcrossRunners(buddies: readonly BuddyProfile[]): Bud
     memberThreadIds: [...memberThreadIds],
     ...(pinnedAt > 0 ? { pinnedAt } : {}),
     lastActivityAt,
+    lastReplyAt: lastReplyAt || undefined,
     running,
     needsYou,
   };

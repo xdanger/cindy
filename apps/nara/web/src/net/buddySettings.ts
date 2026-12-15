@@ -1325,7 +1325,10 @@ export async function runBuddyLifecycle(
   };
 }
 
-export async function encodeAvatarFileToJpegBase64(file: File): Promise<string> {
+export async function encodeAvatarFileToJpegBase64(
+  file: File,
+  maxChars = MAX_AVATAR_BASE64_CHARS,
+): Promise<string> {
   const objectUrl = URL.createObjectURL(file);
   try {
     const image = new Image();
@@ -1348,7 +1351,7 @@ export async function encodeAvatarFileToJpegBase64(file: File): Promise<string> 
     for (const quality of [0.85, 0.72, 0.55]) {
       const dataUrl = canvas.toDataURL('image/jpeg', quality);
       const base64 = dataUrl.split(',')[1] ?? '';
-      if (base64.length > 0 && base64.length <= MAX_AVATAR_BASE64_CHARS) {
+      if (base64.length > 0 && base64.length <= maxChars) {
         return base64;
       }
     }
@@ -1356,4 +1359,39 @@ export async function encodeAvatarFileToJpegBase64(file: File): Promise<string> 
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
+}
+
+export async function retryBuddyInvitation(
+  deviceId: string,
+  botId: string,
+  locale: string,
+  transport = defaultTransport(),
+) {
+  return invokeStructured(deviceId, 'profile.retryInvitation', botId, {}, locale, transport);
+}
+
+export async function readBuddyCreateForm(
+  deviceId: string,
+  locale: string,
+  transport = defaultTransport(),
+) {
+  const client = fullClient(locale);
+  const ref = botRef('create');
+  const resource = await transport.remoteResourceGet(deviceId, { ref, client });
+  const form = findActionForBlock(resource, 'create');
+  if (
+    !form ||
+    form.action.disabled ||
+    resource?.ref.id !== ref.id ||
+    resource.ref.collectionId !== ref.collectionId ||
+    resource.ref.kind !== ref.kind
+  )
+    throw new BuddySettingsError('UNSUPPORTED_CAPABILITY', 'Creation unavailable');
+  const chain = asRecord(form.block.data).creationModelChain;
+  return {
+    actionId: form.action.id,
+    needsModel: typeof chain === 'string' && !parseSerializedModelChain(chain).length,
+    client,
+    ref,
+  };
 }

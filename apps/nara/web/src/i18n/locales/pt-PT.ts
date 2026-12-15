@@ -47,6 +47,17 @@ const ptPT: MessageCatalog = {
 
   // Buddy Sidebar & Settings
   'buddy.ariaLabel': 'Amigo {name}',
+  'buddy.create.buddy': 'Novo amigo',
+  'buddy.create.group': 'Nova conversa de grupo',
+  'buddy.create.device': 'Escolha um computador',
+  'buddy.create.members': 'Escolha os membros (1–6)',
+  'buddy.create.submit': 'Criar',
+  'buddy.create.preparing': 'A preparar {name}…',
+  'buddy.create.failed': 'Falha ao preparar {name}',
+  'buddy.create.error': 'Criação não confirmada. Verifique a lista antes de tentar novamente.',
+  'buddy.create.model': 'Escolha um modelo',
+  'buddy.create.limit': 'Máximo de {count} caracteres',
+  'buddy.create.portrait': 'Alterar avatar',
   'buddy.strip.tasks': 'Tópicos de {name}',
   'buddy.strip.all': 'Todos os tópicos',
   'buddy.mainChat': '{name} · Conversa principal',

@@ -141,6 +141,7 @@ export interface BuddyProfile {
   /** Composite thread IDs (`${executorId}::${sessionId}`) belonging to this Buddy across runners */
   memberThreadIds?: string[];
   pinnedAt?: number | null;
+  lastReplyAt?: number;
   lastActivityAt: number;
   running: boolean;
   needsYou: boolean;

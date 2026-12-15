@@ -108,6 +108,7 @@ describe('buddies', () => {
             subtitle: 'Infra Partner',
             preview: 'Moved to siena',
             timestamp: 9000,
+            lastReplyAt: 4000,
             pinned: true,
             pinnedAt: 12000,
             avatar: { kind: 'emoji', value: '🦊', color: 'amber' },
@@ -155,6 +156,7 @@ describe('buddies', () => {
         sessionIds: ['sess-siena'],
         pinnedAt: 12000,
         activityAt: 9000,
+        lastReplyAt: 4000,
       },
       {
         botId: 'paused-bot',
@@ -219,6 +221,7 @@ describe('buddies', () => {
       canonicalSessionId: 's-a',
       canonicalThreadId: 'dev-a::s-a',
       sessionIds: ['s-a'],
+      lastReplyAt: 1800,
       lastActivityAt: 9000,
     });
     const cindyMacB = makeBuddy({
@@ -229,6 +232,7 @@ describe('buddies', () => {
       name: 'Cindy',
       canonicalSessionId: 's-b',
       canonicalThreadId: 'dev-b::s-b',
+      lastReplyAt: 2800,
       sessionIds: ['s-b'],
       lastActivityAt: 3000,
     });
@@ -248,6 +252,7 @@ describe('buddies', () => {
       name: 'Cindy',
       canonicalThreadId: 'dev-a::s-a',
       lastActivityAt: 9000,
+      lastReplyAt: 2800,
     });
     expect(merged[1]?.name).toBe('Clara');
 

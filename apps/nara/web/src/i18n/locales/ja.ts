@@ -47,6 +47,17 @@ const ja: MessageCatalog = {
 
   // Buddy Sidebar & Settings
   'buddy.ariaLabel': '仲間 {name}',
+  'buddy.create.buddy': '新しい仲間',
+  'buddy.create.group': '新しいグループチャット',
+  'buddy.create.device': 'コンピューターを選択',
+  'buddy.create.members': 'メンバーを選択（1～6人）',
+  'buddy.create.submit': '作成',
+  'buddy.create.preparing': '{name} を準備中…',
+  'buddy.create.failed': '{name} の準備に失敗しました',
+  'buddy.create.error': '作成を確認できません。一覧を確認してから再試行してください。',
+  'buddy.create.model': 'モデルを選択',
+  'buddy.create.limit': '最大 {count} 文字',
+  'buddy.create.portrait': 'アバターを変更',
   'buddy.strip.tasks': '{name} のスレッド',
   'buddy.strip.all': 'すべてのスレッド',
   'buddy.mainChat': '{name} · メインチャット',
