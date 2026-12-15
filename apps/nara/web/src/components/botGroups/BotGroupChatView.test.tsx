@@ -25,6 +25,7 @@ import {
   BOT_GROUP_REMOTE_RESOURCE_KIND,
 } from '@cindy/maker-shared/botGroupChat';
 import { api } from '../../api';
+import { reconcileGroupSends, type PendingBotGroupSend } from '../../useBotGroupChat';
 import {
   DEMO_HOUSEHOLD_GROUP_ID,
   DEMO_SQUAD_GROUP_ID,
@@ -182,9 +183,13 @@ describe('BuddyStrip and BotGroupChatView', () => {
     vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
     vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
     vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
-    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async (deviceId, req) =>
-      demo.handleGet(deviceId, req),
-    );
+    let releaseRefresh: (() => void) | undefined;
+    const refresh = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+    let holdRefresh = false;
+    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async (deviceId, req) => {
+      if (holdRefresh) await refresh;
+      return demo.handleGet(deviceId, req);
+    });
     const invokeSpy = vi
       .spyOn(api, 'remoteResourceInvoke')
       .mockImplementation(async (deviceId, req) => demo.handleInvoke(deviceId, req));
@@ -234,6 +239,15 @@ describe('BuddyStrip and BotGroupChatView', () => {
     });
     expect(container.querySelector('.nara-bg-members-popover')).not.toBeNull();
 
+    act(() => container.querySelector<HTMLButtonElement>('button.nara-bg-msg-action-btn')!.click());
+    vi.spyOn(api, 'uploadAttachment').mockResolvedValue({
+      id: 'test-file', name: 'coffee.txt', originalName: 'coffee.txt', ext: 'txt',
+      mimeType: 'text/plain', category: 'text', path: '/coffee.txt', sha256: 'abc', size: 5,
+    });
+    const picker = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(picker, 'files', { value: [new File(['beans'], 'coffee.txt')] });
+    await act(async () => { picker.dispatchEvent(new Event('change', { bubbles: true })); });
+    holdRefresh = true;
     const textarea = container.querySelector<HTMLTextAreaElement>('textarea.nara-bg-textarea');
     expect(textarea).not.toBeNull();
 
@@ -272,6 +286,15 @@ describe('BuddyStrip and BotGroupChatView', () => {
     });
     await flushUi(6);
 
+    const pending = container.querySelector('.nara-bg-msg.is-pending.is-acked');
+    expect(pending?.querySelector('.nara-bg-quote-block')).toBeTruthy();
+    expect(pending?.querySelector('.nara-bg-attachments')?.textContent).toContain('coffee.txt');
+    expect(pending?.querySelector('.nara-bg-mention-token')?.textContent).toContain('Cindy');
+    await act(async () => { releaseRefresh?.(); });
+    await flushUi(2);
+    expect(container.querySelector('.nara-bg-msg.is-pending')).toBeNull();
+    expect(pending?.isConnected).toBe(true);
+    expect(pending?.textContent).toContain('bring coffee');
     expect(
       invokeSpy.mock.calls.some(
         ([, req]) =>
@@ -300,7 +323,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
         sendCallIndex += 1;
         sentInputs.push((req.input as Record<string, unknown>) ?? {});
         if (sendCallIndex === 1) {
-          throw new Error('RPC timeout');
+          throw Object.assign(new Error('no response after first socket write'), { code: 'INVOKE_TIMEOUT', inFlight: true });
         }
         if (sendCallIndex === 2) {
           return demo.handleInvoke(deviceId, req);
@@ -505,4 +528,25 @@ describe('BuddyStrip and BotGroupChatView', () => {
     expect(fileLink!.textContent).toContain('receipt.pdf');
     demo.dispose();
   });
+});
+
+it('matches a retry once despite clock skew, missing quote metadata and identical messages', () => {
+  const send: PendingBotGroupSend = {
+    clientId: 'a', afterSequence: 7, acked: true,
+    message: {
+      id: 'pending:a', sequence: 8, kind: 'message', authorKind: 'user', authorName: 'Alex',
+      authorBotId: null, content: 'hello', createdAt: 100000, mentions: { all: false, botIds: [] },
+      attachments: [], files: [], planId: null, noticeCode: null,
+      quote: { messageId: 'q', authorName: 'Alex', authorKind: 'user', excerpt: 'hi',
+        attachmentCount: 0, attachmentName: null, sequence: 1 },
+    },
+  };
+  const old = { ...send.message, id: 'old', sequence: 7 };
+  const echo = { ...send.message, id: 'real', createdAt: 1000, quote: undefined };
+  const second = { ...send, clientId: 'b', message: { ...send.message, id: 'pending:b' } };
+  const waiting = reconcileGroupSends({ pendingSends: [send, second], messageKeys: new Map() }, [old]);
+  expect(waiting.pendingSends).toHaveLength(2);
+  const delivered = reconcileGroupSends(waiting, [old, echo]);
+  expect(delivered.pendingSends).toEqual([second]);
+  expect(reconcileGroupSends({ ...delivered, pendingSends: [send] }, [echo]).pendingSends).toEqual([]);
 });

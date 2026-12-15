@@ -25,7 +25,7 @@ import {
 } from '../modelPicker';
 import { formatBackgroundToolWaitStatus } from '../backgroundToolWait';
 import { formatModelRetryProgress } from '../modelRetry';
-import { isPendingSendSettled } from '../pendingSends';
+import { presentPendingSends } from '../pendingSends';
 import { DEFAULT_PERMISSION_MODE } from '../permissionMode';
 import { derivePrSignal, resolvePrAttentionTone } from '../prStatus';
 import { useQueueMove } from '../queueMove';
@@ -937,11 +937,8 @@ export function ThreadView({
 
   const pendingSendKey = `${accountScope ?? ''}\u0000${activeThread.id}`;
   const storedPendingSends = draftBridge.pendingSends[pendingSendKey];
-  const visiblePendingSends = useMemo(
-    () =>
-      (storedPendingSends ?? []).filter(
-        (entry) => !isPendingSendSettled(entry.clientId, inputProjection, historyClientIds),
-      ),
+  const { retained, queuedPendingSends, tailPendingSends, composerProjection } = useMemo(
+    () => presentPendingSends(storedPendingSends ?? [], inputProjection, historyClientIds),
     [storedPendingSends, inputProjection, historyClientIds],
   );
   usePendingSendsReconcile({
@@ -949,17 +946,13 @@ export function ThreadView({
     activeThreadId: activeThread.id,
     pendingSendKey,
     storedPendingSends,
-    visiblePendingSends,
+    retained,
+    inputProjection,
+    onGetQueuedInputReceipt,
     historyClientIds,
     draftBridge,
   });
 
-  const queuedPendingSends = inputProjection
-    ? visiblePendingSends.filter((entry) => entry.mode === 'enqueue')
-    : [];
-  const tailPendingSends = visiblePendingSends.filter(
-    (entry) => !queuedPendingSends.includes(entry),
-  );
   const newestTailPendingSendId = tailPendingSends[tailPendingSends.length - 1]?.clientId ?? null;
 
   const [turnsEnded, setTurnsEnded] = useState(0);
@@ -1513,12 +1506,12 @@ export function ThreadView({
   });
   safetyRefusalCallbacksRef.current.onModelSwitchSucceeded = safetyRefusal.noteModelSwitched;
   safetyRefusalCallbacksRef.current.onModelSwitchSettled = safetyRefusal.noteModelSwitchSettled;
-  const queuePause = resolveQueuePauseState(inputProjection);
+  const queuePause = resolveQueuePauseState(composerProjection);
   const hasComposerAuxStrip = Boolean(
     (pendingCreation?.status === 'error' && pendingCreation.error) ||
       inputProjection?.error ||
-      (inputProjection &&
-        (inputProjection.pendingQueue.length > 0 || queuePause.showPausedStrip)) ||
+      (composerProjection &&
+        (composerProjection.pendingQueue.length > 0 || queuePause.showPausedStrip)) ||
       queuedPendingSends.length > 0 ||
       draftBridge.stashedDrafts.length > 0 ||
       sendError ||
@@ -1977,7 +1970,7 @@ export function ThreadView({
           onEditPendingCreation={onEditPendingCreation}
           onRetryPendingCreation={onRetryPendingCreation}
           onDismissPendingCreation={onDismissPendingCreation}
-          inputProjection={inputProjection}
+          inputProjection={composerProjection}
           autoContinueWait={autoContinueWait}
           inputErrorText={inputErrorText}
           safetyRefusal={safetyRefusal}

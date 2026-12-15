@@ -258,26 +258,76 @@
   display: contents;
 }
 
-.nara-pending-send-row:not(.is-acked) .nara-msg-user-bubble,
-.nara-input-queue-item.is-pending:not(.is-acked) .nara-input-queue-item-body {
-  animation: nara-pending-send-breathe 1.8s ease-in-out infinite;
+.nara-msg-user-bubble,
+.nara-input-queue-item-body {
+  transition: opacity 280ms ease-out;
 }
 
-@keyframes nara-pending-send-breathe {
-  0%,
-  100% {
-    opacity: 0.6;
-  }
-  50% {
-    opacity: 0.92;
-  }
+.nara-msg-user-bubble {
+  position: relative;
+  --nara-pending-opacity: 0.78;
+}
+
+.nara-pending-send-row:not(.is-acked) .nara-msg-user-bubble,
+.nara-bg-msg.is-pending:not(.is-acked) .nara-bg-self-bubble,
+.nara-input-queue-item.is-pending:not(.is-acked) .nara-input-queue-item-body {
+  opacity: var(--nara-pending-opacity, 0.78);
+}
+
+.nara-bg-msg.is-pending:not(.is-acked) .nara-bg-mention-token {
+  color: color-mix(in srgb, var(--nara-blue) 45%, var(--nara-user-bubble-fg));
+}
+
+.nara-bg-msg.is-pending .nara-bg-msg-actions {
+  visibility: hidden;
+}
+
+.nara-pending-send-row:not(.is-acked) .nara-msg-user-bubble::before,
+.nara-bg-msg.is-pending:not(.is-acked) .nara-bg-self-bubble::before,
+.nara-input-queue-strip .nara-input-queue-item.is-pending:not(.is-acked) .nara-input-queue-item-body::before {
+  content: '';
+  position: absolute;
+  right: calc(100% + 8px);
+  top: calc(50% - 8px);
+  width: 16px;
+  height: 16px;
+  pointer-events: none;
+  background: var(--nara-fg);
+  clip-path: polygon(3% 42%, 97% 3%, 58% 97%, 43% 60%, 78% 22%, 39% 53%);
+  opacity: 0;
+  animation: nara-send-reveal 140ms 600ms ease-out forwards,
+    nara-send-sway 1.6s 600ms ease-in-out infinite;
+}
+
+.nara-input-queue-strip .nara-input-queue-item.is-pending:not(.is-acked) .nara-input-queue-item-body::before {
+  left: calc(var(--queue-rail-x) - 7px);
+  right: auto;
+  top: calc(var(--queue-row-h) / 2 - 7px);
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 0;
+}
+
+.nara-input-queue-strip[data-waiting] .nara-input-queue-item.is-pending:first-child > .nara-input-queue-item-body::after {
+  display: none;
+  animation: none;
+}
+
+@keyframes nara-send-reveal {
+  to { opacity: 1; }
+}
+
+@keyframes nara-send-sway {
+  0%, 100% { transform: rotate(-6deg); }
+  50% { transform: rotate(8deg); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nara-pending-send-row:not(.is-acked) .nara-msg-user-bubble,
-  .nara-input-queue-item.is-pending:not(.is-acked) .nara-input-queue-item-body {
-    animation: none;
-    opacity: 0.72;
+  .nara-pending-send-row:not(.is-acked) .nara-msg-user-bubble::before,
+  .nara-bg-msg.is-pending:not(.is-acked) .nara-bg-self-bubble::before,
+  .nara-input-queue-strip .nara-input-queue-item.is-pending:not(.is-acked) .nara-input-queue-item-body::before {
+    animation: nara-send-reveal 140ms 600ms ease-out forwards;
   }
 }
 

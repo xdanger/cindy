@@ -145,7 +145,14 @@ export function useQueuedItemEditor({
   endSendDispatch,
   t,
 }: UseQueuedItemEditorParams) {
-  const { sending, sendingRef, applyWithdrawnPromptToDraft } = draftBridge;
+  const { sending, sendingRef, applyWithdrawnPromptToDraft, updatePendingSends } = draftBridge;
+  const retireRemovedSend = useCallback((scope: string | null, threadId: string, clientId: string) => {
+    updatePendingSends(`${scope ?? ''}\u0000${threadId}`, (list) =>
+      list.some((entry) => entry.clientId === clientId)
+        ? list.filter((entry) => entry.clientId !== clientId)
+        : list,
+    );
+  }, [updatePendingSends]);
   const {
     switchingModel,
     switchingPermission,
@@ -291,6 +298,7 @@ export function useQueuedItemEditor({
             return;
           }
           if (receipt.state === 'removed') {
+            retireRemovedSend(rec.scope ?? scope, rec.threadId, rec.clientId);
             uncertainWithdrawalsRef.current.delete(key);
             reconciledQueueStateRef.current.delete(key);
             if (
@@ -354,6 +362,7 @@ export function useQueuedItemEditor({
     sending,
     withdrawingEditClientId,
     applyWithdrawnPromptToDraft,
+    retireRemovedSend,
   ]);
 
   const handleEditQueuedItem = async (item: QueuedInputItem) => {
@@ -504,6 +513,7 @@ export function useQueuedItemEditor({
         clearPendingWithdrawal(editScope, targetThreadId, sourceItem.clientId);
         return;
       }
+      retireRemovedSend(editScope, targetThreadId, sourceItem.clientId);
       maybeLocked = false;
       keepFreshlyUploaded = true;
       if (pendingTempLockRef.current === pendingToken) {
@@ -553,6 +563,7 @@ export function useQueuedItemEditor({
             ),
           );
         if (receipt?.state === 'removed' && !retainedByHost) {
+          retireRemovedSend(editScope, targetThreadId, retainedClientId);
           uncertainWithdrawalsRef.current.delete(lockKey);
           reconciledQueueStateRef.current.delete(lockKey);
           maybeLocked = false;
@@ -636,7 +647,9 @@ export function useQueuedItemEditor({
     setRemovingClientId(item.clientId);
     setSendError(null);
     try {
+      const scope = accountScopeRef.current;
       await onRemoveQueuedInput(item.clientId);
+      retireRemovedSend(scope, targetThreadId, item.clientId);
     } catch (err) {
       if (!isCancelledByStop(err) && mountedRef.current && activeThreadIdRef.current === targetThreadId) {
         setSendError(formatErrorMessage(err));
@@ -679,7 +692,9 @@ export function useQueuedItemEditor({
       beginSendDispatch?.(targetThreadId);
     }
     try {
+      const scope = accountScopeRef.current;
       await onMutateUnsentInput(mutation);
+      if (mutation.action === 'delete') retireRemovedSend(scope, targetThreadId, mutation.clientId);
     } catch (err) {
       const latestProjection = inputProjectionRef.current;
       const settledElsewhere =

@@ -255,7 +255,13 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     rawSnapshot.host.trim() &&
     typeof rawSnapshot.sequence === 'number' &&
     Number.isFinite(rawSnapshot.sequence)
-      ? { host: rawSnapshot.host.trim(), sequence: rawSnapshot.sequence }
+      ? {
+          host: rawSnapshot.host.trim(),
+          sequence: rawSnapshot.sequence,
+          ...(typeof rawSnapshot.dispatchClientId === 'string' && rawSnapshot.dispatchClientId.trim()
+            ? { dispatchClientId: rawSnapshot.dispatchClientId.trim() }
+            : {}),
+        }
       : null;
   const autoResumeRecovery = readAutoResumeRecovery(rec.autoResumePending);
   const autoResumePending = readPendingAutoResume(rec.autoResumePending);

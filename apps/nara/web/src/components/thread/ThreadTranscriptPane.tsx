@@ -1,4 +1,4 @@
-import { Fragment, useMemo, type ComponentProps, type ReactNode } from 'react';
+import { Fragment, useLayoutEffect, useMemo, useRef, type ComponentProps, type ReactNode } from 'react';
 import { AlertCircle, ArrowDown, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
@@ -271,6 +271,20 @@ export function ThreadTranscriptPane({
     handleTranscriptTouchEnd: onTouchEnd,
   } = scroll;
   const { t } = useI18n();
+  const previousTail = useRef<readonly PendingSend[]>([]);
+  useLayoutEffect(() => {
+    const previous = previousTail.current;
+    previousTail.current = tailPendingSends;
+    for (const entry of previous) {
+      if (entry.acked || tailPendingSends.some((next) => next.clientId === entry.clientId)) continue;
+      const rows = scrollRef.current?.querySelectorAll<HTMLElement>('.nara-msg-user-row[data-message-client-id]');
+      const row = rows && Array.from(rows).find((node) => node.dataset.messageClientId === entry.clientId);
+      row?.querySelector('.nara-msg-user-bubble')?.animate?.(
+        [{ opacity: 'var(--nara-pending-opacity)' }, { opacity: 1 }],
+        { duration: 280, easing: 'ease-out' },
+      );
+    }
+  }, [tailPendingSends, scrollRef]);
   const messageOrigin = typeof window !== 'undefined' ? window.location.origin : '';
   const lastDisplayRow = displayRows[displayRows.length - 1];
   const tailErrorKey =

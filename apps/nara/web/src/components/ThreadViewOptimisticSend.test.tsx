@@ -21,7 +21,7 @@ vi.hoisted(() => {
 import { api } from '../api';
 import { threadDraftSync } from '../draftSync';
 import { I18nProvider } from '../i18n';
-import { ACKED_PENDING_SEND_TTL_MS } from '../pendingSends';
+import { SEND_RECEIPT_DELAY_MS } from '../pendingSends';
 import type { RawMessage, StreamingState, ThreadInputProjection, UnifiedThread } from '../types';
 import { ThreadView } from './ThreadView';
 
@@ -176,6 +176,7 @@ describe('ThreadView optimistic send', () => {
     thread?: UnifiedThread;
     inTurn?: boolean;
     accountScope?: string;
+    receipt?: typeof api.getQueuedInputReceipt;
   }) {
     act(() => {
       root.render(
@@ -195,6 +196,7 @@ describe('ThreadView optimistic send', () => {
             onSelectTab={() => undefined}
             onCloseTab={() => undefined}
             onSend={opts.onSend}
+            onGetQueuedInputReceipt={opts.receipt}
             onAbort={async () => undefined}
             onRemoveQueuedInput={async () => undefined}
             pendingCreation={null}
@@ -470,7 +472,9 @@ describe('ThreadView optimistic send', () => {
     const clientId = (onSend.mock.calls[0]![3] as { clientId: string }).clientId;
     renderView({ onSend, inputProjection: projection({ pendingQueue: [{ clientId, text: 'queued then saved' }] }) });
     await flushMicrotasks();
-    expect(pendingRow()).toBeNull();
+    expect(pendingRow()?.textContent).toContain('queued then saved');
+    expect(occurrences('queued then saved')).toBe(1);
+    expect(container.querySelector('.nara-input-queue-item')).toBeNull();
     renderView({
       onSend,
       messages: [...HISTORY, { id: 'm-3', clientId, role: 'user', content: 'queued then saved', createdAt: T0 + 2_000 }],
@@ -547,6 +551,25 @@ describe('ThreadView optimistic send', () => {
     expect(occurrences('queued follow-up')).toBe(1);
   });
 
+  it('does not resurrect a deleted queue item after the queue empties', async () => {
+    seedDraft('discard queued');
+    const onSend = vi.fn(async () => undefined);
+    renderView({ onSend, inTurn: true, inputProjection: projection({ turnInProgress: true }) });
+    await flushMicrotasks();
+    await clickSend();
+    const clientId = (onSend.mock.calls[0]![3] as { clientId: string }).clientId;
+    renderView({
+      onSend,
+      inTurn: true,
+      inputProjection: projection({ turnInProgress: true, pendingQueue: [{ clientId, text: 'discard queued' }] }),
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Delete queued message"]')!.click();
+    });
+    renderView({ onSend });
+    expect(occurrences('discard queued')).toBe(0);
+  });
+
   it('hands a message the computer kept as unsent to its Not sent row and the composer', async () => {
     seedDraft('kept back');
     const send = deferred();
@@ -614,18 +637,57 @@ describe('ThreadView optimistic send', () => {
     expect(container.querySelector('[data-composer-busy="true"]')).toBeNull();
   });
 
-  it('drops an acknowledged bubble that never shows up in history', async () => {
+  it('recovers after a temporary receipt failure without resending', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    seedDraft('delayed echo');
+    const onSend = vi.fn(async () => undefined);
+    const receipt = vi.fn().mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ state: 'removed', inputProjection: null });
+    renderView({ onSend, receipt });
+    await flushMicrotasks();
+    await clickSend();
+    await act(async () => { await vi.advanceTimersByTimeAsync(SEND_RECEIPT_DELAY_MS); });
+    expect(pendingRow()).not.toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2 * SEND_RECEIPT_DELAY_MS); });
+    expect(pendingRow()).toBeNull();
+    expect(onSend).toHaveBeenCalledOnce();
+  });
+
+  it('rechecks after reconnecting without a new queue projection', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    seedDraft('offline for a while');
+    const onSend = vi.fn(async () => undefined);
+    const receipt = vi.fn().mockRejectedValue(new Error('offline'));
+    renderView({ onSend, receipt });
+    await flushMicrotasks();
+    await clickSend();
+    await act(async () => { await vi.advanceTimersByTimeAsync(8 * SEND_RECEIPT_DELAY_MS); });
+    expect(receipt).toHaveBeenCalledTimes(3);
+    expect(pendingRow()).not.toBeNull();
+    receipt.mockResolvedValue({ state: 'removed', inputProjection: null });
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(SEND_RECEIPT_DELAY_MS);
+    });
+    expect(receipt).toHaveBeenCalledTimes(4);
+    expect(pendingRow()).toBeNull();
+    expect(onSend).toHaveBeenCalledOnce();
+  });
+
+  it.each(['removed', 'accepted', 'pending', 'unknown'] as const)('checks the %s receipt before retiring an acknowledged bubble', async (state) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     seedDraft('never echoed');
     const onSend = vi.fn(async () => undefined);
-    renderView({ onSend });
+    const receipt = vi.fn(async () => ({ state, inputProjection: null }));
+    renderView({ onSend, receipt });
     await flushMicrotasks();
     await clickSend();
     await flushMicrotasks();
-    expect(pendingRow()).not.toBeNull();
+    const clientId = pendingRow()!.dataset.pendingClientId;
     await act(async () => {
-      vi.advanceTimersByTime(ACKED_PENDING_SEND_TTL_MS);
+      vi.advanceTimersByTime(SEND_RECEIPT_DELAY_MS + 15_000);
     });
-    expect(pendingRow()).toBeNull();
+    expect(receipt).toHaveBeenCalledExactlyOnceWith(THREAD_A, clientId);
+    expect(Boolean(pendingRow())).toBe(state !== 'removed');
   });
 });

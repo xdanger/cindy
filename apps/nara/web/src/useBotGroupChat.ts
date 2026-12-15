@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BOT_GROUP_REMOTE_COLLECTION_ID,
+  botGroupQuoteFromMessage,
+  type BotGroupMessageView,
   type BotGroupMention,
   type BotGroupRemoteChatData,
 } from '@cindy/maker-shared/botGroupChat';
@@ -28,10 +30,40 @@ const DETAIL_REFRESH_COALESCE_MS = 150;
 
 export interface PendingBotGroupSend {
   clientId: string;
-  text: string;
-  quoteMessageId?: string;
-  attachments: readonly NaraSerializedAttachment[];
-  createdAt: number;
+  message: BotGroupMessageView;
+  afterSequence: number;
+  acked: boolean;
+}
+
+interface GroupOutbox {
+  pendingSends: PendingBotGroupSend[];
+  messageKeys: ReadonlyMap<string, string>;
+}
+
+const EMPTY_OUTBOX: GroupOutbox = { pendingSends: [], messageKeys: new Map() };
+
+export function reconcileGroupSends(outbox: GroupOutbox, messages: readonly BotGroupMessageView[]): GroupOutbox {
+  const messageKeys = new Map<string, string>();
+  for (const message of messages) {
+    const key = outbox.messageKeys.get(message.id);
+    if (key) messageKeys.set(message.id, key);
+  }
+  const pendingSends = outbox.pendingSends.filter(({ message, afterSequence }) => {
+    const echo = messages.find((candidate) =>
+      candidate.sequence > afterSequence &&
+      (!messageKeys.has(candidate.id) || messageKeys.get(candidate.id) === message.id) &&
+      !candidate.threadRootId &&
+      candidate.authorKind === 'user' &&
+      candidate.isSelf !== false &&
+      candidate.content.trim() === message.content &&
+      (!candidate.quote || candidate.quote.messageId === message.quote?.messageId) &&
+      candidate.attachments.length === message.attachments.length,
+    );
+    if (!echo) return true;
+    messageKeys.set(echo.id, message.id);
+    return false;
+  });
+  return { pendingSends, messageKeys };
 }
 
 export interface SendBotGroupMessageResult {
@@ -49,6 +81,7 @@ export interface UseBotGroupChatResult {
   actionErrorKey: BotGroupUserErrorKey | null;
   busyAction: string | null;
   pendingSends: readonly PendingBotGroupSend[];
+  messageKeys: ReadonlyMap<string, string>;
   clearActionError: () => void;
   reload: () => Promise<void>;
   sendMessage: (params: {
@@ -57,6 +90,7 @@ export interface UseBotGroupChatResult {
     quoteMessageId?: string;
     attachments?: readonly NaraSerializedAttachment[];
     clientId?: string;
+    afterSequence?: number;
   }) => Promise<SendBotGroupMessageResult>;
   stopRound: () => Promise<boolean>;
   continueRound: () => Promise<boolean>;
@@ -105,7 +139,7 @@ export function useBotGroupChat({
   const [errorKey, setErrorKey] = useState<BotGroupUserErrorKey | null>(null);
   const [actionErrorKey, setActionErrorKey] = useState<BotGroupUserErrorKey | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [pendingSends, setPendingSends] = useState<PendingBotGroupSend[]>([]);
+  const [{ pendingSends, messageKeys }, setOutbox] = useState(EMPTY_OUTBOX);
   const [failedHosts, setFailedHosts] = useState<ReadonlySet<string>>(() => new Set());
 
   const localeRef = useRef(locale);
@@ -178,7 +212,7 @@ export function useBotGroupChat({
     }
     lastReadMarkerRef.current = '';
     setFailedHosts(new Set());
-    setPendingSends([]);
+    setOutbox(EMPTY_OUTBOX);
     setActionErrorKey(null);
     setErrorKey(null);
     setBusyAction(null);
@@ -215,18 +249,7 @@ export function useBotGroupChat({
           clearTimeout(retryTimerRef.current);
           retryTimerRef.current = null;
         }
-        setPendingSends((prev) =>
-          prev.filter(
-            (pending) =>
-              !res.data.messages.some(
-                (msg) =>
-                  msg.authorKind === 'user' &&
-                  msg.isSelf !== false &&
-                  msg.content.trim() === pending.text.trim() &&
-                  msg.createdAt >= pending.createdAt - 30_000,
-              ),
-          ),
-        );
+        setOutbox((prev) => reconcileGroupSends(prev, res.data.messages));
         onDetailLoadedRef.current?.(targetDeviceId, res.data, res.executionTier);
       } catch (err) {
         if (
@@ -393,6 +416,7 @@ export function useBotGroupChat({
       quoteMessageId?: string;
       attachments?: readonly NaraSerializedAttachment[];
       clientId?: string;
+      afterSequence?: number;
     }): Promise<SendBotGroupMessageResult> => {
       const clientId = params.clientId ?? randomUuid();
       if (!authenticated || !groupId || !activeDeviceId || !hostOnline) {
@@ -403,14 +427,36 @@ export function useBotGroupChat({
       if (!trimmed && attachments.length === 0) return { ok: false, clientId };
       const startEpoch = groupEpochRef.current;
       const targetDeviceId = activeDeviceId;
+      const messages = group?.messages ?? [];
+      const quoted = messages.find((msg) => msg.id === params.quoteMessageId);
+      const self = [...messages].reverse().find((msg) => msg.authorKind === 'user' && msg.isSelf !== false);
+      const afterSequence = params.afterSequence ?? messages.reduce((last, msg) => Math.max(last, msg.sequence), 0);
       const pending: PendingBotGroupSend = {
         clientId,
-        text: trimmed,
-        ...(params.quoteMessageId ? { quoteMessageId: params.quoteMessageId } : {}),
-        attachments,
-        createdAt: Date.now(),
+        afterSequence,
+        acked: false,
+        message: {
+          id: `pending:${clientId}`,
+          sequence: afterSequence + 1,
+          kind: 'message',
+          authorKind: 'user',
+          authorName: self?.authorName ?? '',
+          authorBotId: self?.authorBotId ?? null,
+          isSelf: true,
+          content: trimmed,
+          mentions: params.mentions,
+          ...(quoted ? { quote: botGroupQuoteFromMessage(quoted) } : {}),
+          attachments: attachments.map((item) => ({ ...item, url: item.url ?? null })),
+          noticeCode: null,
+          planId: null,
+          files: [],
+          createdAt: Date.now(),
+        },
       };
-      setPendingSends((prev) => [...prev, pending]);
+      setOutbox((prev) => {
+        const next = { ...prev, pendingSends: [...prev.pendingSends, pending] };
+        return params.clientId ? reconcileGroupSends(next, messages) : next;
+      });
       setActionErrorKey(null);
       try {
         await invokeRemoteBotGroupAction(targetDeviceId, groupId, 'send', localeRef.current, {
@@ -421,25 +467,28 @@ export function useBotGroupChat({
           ...(attachments.length > 0 ? { attachments } : {}),
         });
         if (groupEpochRef.current !== startEpoch) return { ok: true, clientId };
-        setPendingSends((prev) => prev.filter((item) => item.clientId !== clientId));
+        setOutbox((prev) => ({
+          ...prev,
+          pendingSends: prev.pendingSends.map((item) =>
+            item.clientId === clientId ? { ...item, acked: true } : item,
+          ),
+        }));
         if (activeDeviceIdRef.current === targetDeviceId) {
           await loadFromHost(targetDeviceId, false);
         }
         return { ok: true, clientId };
       } catch (err) {
         const uncertain = isUncertainDeliveryError(err);
-        if (!uncertain && attachments.length > 0) {
-          for (const attachment of attachments) {
-            void api.discardUploadedAttachment(attachment).catch(() => undefined);
-          }
-        }
         if (groupEpochRef.current !== startEpoch) return { ok: false, uncertain, clientId };
-        setPendingSends((prev) => prev.filter((item) => item.clientId !== clientId));
+        setOutbox((prev) => ({
+          ...prev,
+          pendingSends: prev.pendingSends.filter((item) => item.clientId !== clientId),
+        }));
         setActionErrorKey(resolveBotGroupErrorKey(err, 'send'));
         return { ok: false, uncertain, clientId };
       }
     },
-    [authenticated, groupId, activeDeviceId, hostOnline, loadFromHost],
+    [authenticated, groupId, group, activeDeviceId, hostOnline, loadFromHost],
   );
 
   const markRead = useCallback(
@@ -538,6 +587,7 @@ export function useBotGroupChat({
     actionErrorKey,
     busyAction,
     pendingSends,
+    messageKeys,
     clearActionError,
     reload,
     sendMessage,
