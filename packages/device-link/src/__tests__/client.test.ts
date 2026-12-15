@@ -10747,6 +10747,68 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
     controller.stop();
   }, 10_000);
 
+  it('新确认阶段:控制器对已建立同 stream 上迟到的自发 link-accept 回发一次性确认 ACK 解除对端 awaiting-confirm', async () => {
+    const relay = new MemoryRelay();
+    const host = makeRelayClient(relay, 'desktop');
+    const controller = makeRelayClient(relay, 'ios');
+    const receivedInvokes: Envelope[] = [];
+    const heldLinkOpens: Envelope[] = [];
+    const offHost = host.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        if (heldLinkOpens.length === 0) {
+          heldLinkOpens.push(env);
+          return;
+        }
+        host.sendLinkAccept(env.src, env.id, { appVersion: '1', allowlistHash: 'hash' });
+      }
+    });
+    const offController = controller.onFrame((env) => {
+      if (env.kind === 'invoke' && env.src && env.id) {
+        receivedInvokes.push(env);
+        controller.sendInvokeResult(env.src, env.id, { ok: true, result: 'unblocked' });
+      }
+    });
+    host.start();
+    controller.start();
+    await relay.settleUntil(() => host.getStatus() === 'online' && controller.getStatus() === 'online');
+
+    const timedOutOpen = controller.openLink('desktop', {
+      controllerName: 'iPhone',
+      protocolVersion: 1,
+      appVersion: '1',
+    }, 50);
+    const timedOutRejection = expect(timedOutOpen).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+    await relay.settle();
+    await timedOutRejection;
+    expect(heldLinkOpens).toHaveLength(1);
+
+    const activeOpen = controller.openLink('desktop', {
+      controllerName: 'iPhone',
+      protocolVersion: 1,
+      appVersion: '1',
+    }, 500);
+    await relay.settle();
+    await activeOpen;
+    await relay.settleUntil(() => host.isLinkReady('ios'));
+
+    const lateOpen = heldLinkOpens[0]!;
+    host.sendLinkAccept(lateOpen.src!, lateOpen.id!, { appVersion: '1', allowlistHash: 'hash' });
+    await relay.settleUntil(() => host.isLinkReady('ios'));
+
+    const liveInvoke = host.invoke('ios', {
+      channel: 'maker:post-late-accept',
+      args: [],
+    }, 1_000);
+    await relay.settleUntil(() => receivedInvokes.length === 1);
+    await expect(liveInvoke).resolves.toEqual({ ok: true, result: 'unblocked' });
+    expect(receivedInvokes).toHaveLength(1);
+
+    offHost();
+    offController();
+    host.stop();
+    controller.stop();
+  }, 10_000);
+
   it('新确认阶段:同 stream 可靠业务帧不能替代当前代确认 ACK', async () => {
     const relay = new MemoryRelay();
     const host = makeRelayClient(relay, 'desktop', {
@@ -13343,6 +13405,59 @@ describe('repeated link-open on the controlled device', () => {
       expect(accepts()).toHaveLength(2);
       expect(accepts()[1]).toEqual(accepts()[0]);
       expect(replayed).toEqual([false, true]);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it('keeps the accepted inbound session token across a reverse outbound accept and retires it on replacement, close and stop', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000 } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(1); h.current().ack();
+      h.client.onFrame(e => {
+        if (e.kind === 'link-open' && e.id && e.src) h.client.sendLinkAccept(e.src, e.id, { appVersion: '1', allowlistHash: 'hash' });
+      });
+      const open = async (id: string) => {
+        h.current().push({ v: PROTOCOL_VERSION, kind: 'link-open', id, src: 'phone', payload: {
+          ...payload, transportStreamId: 'phone-stream', transportBaseSeq: 1,
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM],
+        } });
+        await vi.advanceTimersByTimeAsync(1);
+      };
+      expect(h.client.getInboundSessionToken('phone')).toBeUndefined();
+      await open('open-1');
+      const firstAccept = h.current().sent.filter(e => e.kind === 'link-accept')[0]!;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'push', src: 'phone', payload: { channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+        payload: { streamId: (firstAccept.payload as { transportStreamId: string }).transportStreamId, ackSeq: 0, linkRequestId: 'open-1' } } });
+      const accepted = h.client.getInboundSessionToken('phone');
+      expect(typeof accepted).toBe('symbol');
+      const generation = h.client.getPeerLinkGeneration('phone');
+      const outbound = h.client.openLink('phone', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const outboundId = h.current().sent.filter(e => e.kind === 'link-open').at(-1)!.id;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: outboundId, src: 'phone', payload: { appVersion: '1', allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'phone-stream', transportBaseSeq: 1 } });
+      await outbound;
+      expect(h.client.getPeerLinkGeneration('phone')).toBeGreaterThan(generation);
+      expect(h.client.getInboundSessionToken('phone')).toBe(accepted);
+      await open('open-1');
+      expect(h.client.getInboundSessionToken('phone')).toBe(accepted);
+      await open('open-2');
+      const replacement = h.client.getInboundSessionToken('phone');
+      expect(typeof replacement).toBe('symbol');
+      expect(replacement).not.toBe(accepted);
+      h.client.closeLink('phone', 'user', 'inbound');
+      expect(h.client.getInboundSessionToken('phone')).toBeUndefined();
+      await open('open-3');
+      const reopened = h.client.getInboundSessionToken('phone');
+      expect(typeof reopened).toBe('symbol');
+      expect([accepted, replacement]).not.toContain(reopened);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-close', src: 'phone', payload: { reason: 'revoked' } });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.client.getInboundSessionToken('phone')).toBeUndefined();
+      await open('open-4');
+      expect(typeof h.client.getInboundSessionToken('phone')).toBe('symbol');
+      h.client.stop();
+      expect(h.client.getInboundSessionToken('phone')).toBeUndefined();
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 });

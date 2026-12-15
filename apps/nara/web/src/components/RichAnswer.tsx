@@ -161,6 +161,13 @@ const ISSUE_KEYS: Record<RichSendIssue | RichCallIssue, MessageKey> = {
   callUnavailable: 'richAnswer.callUnavailable',
 };
 
+const REJECTION_REASON_KEYS: Record<'invalid' | 'missing' | 'limit' | 'duplicate', MessageKey> = {
+  invalid: 'richAnswer.rejection.invalid',
+  missing: 'richAnswer.rejection.missing',
+  limit: 'richAnswer.rejection.limit',
+  duplicate: 'richAnswer.rejection.duplicate',
+};
+
 const SHOWN_LAYOUT_KINDS = new Set(['stack', 'row', 'grid', 'group', 'tabs']);
 
 function RichButton({
@@ -1134,9 +1141,24 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
         <Fragment key={id}>{render(id)}</Fragment>
       ))}
       {doc.issues > 0 && (
-        <p className="rich-answer-caption" role="status">
+        <div className="rich-answer-caption" role="status">
           {t('richAnswer.incomplete')}
-        </p>
+          {doc.rejectedLines.map(({ line, seq, id, reason, field }, index) => (
+            <div key={index}>
+              {[
+                t('richAnswer.rejection.line', { line }),
+                seq !== undefined && `seq=${seq}`,
+                id && `id=${id}`,
+                t(REJECTION_REASON_KEYS[reason], { field }),
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </div>
+          ))}
+          {doc.rejectedCount > doc.rejectedLines.length && (
+            <div>{t('richAnswer.rejection.more', { count: doc.rejectedCount - doc.rejectedLines.length })}</div>
+          )}
+        </div>
       )}
     </div>
   );

@@ -208,10 +208,10 @@ describe('openAgentNetPrimarySocket revocation verification', () => {
 
   it.each([
     ['AGENT_NET_UPGRADE_401', 'AGENT_NET_UPGRADE_401', Object.assign(new Error('AGENT_NET_REQUEST_FAILED'), { status: 401, code: 'AGENT_NET_REQUEST_FAILED' })],
-    ['AGENT_NET_UPGRADE_403', 'AGENT_NET_UPGRADE_403', Object.assign(new Error('CERTIFICATE_INVALID'), { status: 403, code: 'CERTIFICATE_INVALID' })],
+    ['AGENT_NET_UPGRADE_403', 'AGENT_NET_UPGRADE_403', Object.assign(new Error('AGENT_NET_REQUEST_FAILED'), { status: 403, code: 'AGENT_NET_REQUEST_FAILED' })],
     ['healthy directory after 403', 'AGENT_NET_UPGRADE_403', null],
     ['directory timeout after 401', 'AGENT_NET_UPGRADE_401', Object.assign(new Error('AGENT_NET_REQUEST_TIMEOUT'), { status: 0, code: 'AGENT_NET_REQUEST_TIMEOUT' })],
-  ])('keeps agentNetRefused false when %s is not confirmed revoked by directory', async (_label, upgradeError, directoryError) => {
+  ])('keeps agentNetRefused false when %s is not confirmed refused by directory', async (_label, upgradeError, directoryError) => {
     stubWasmFetch();
     const events: BrowserControllerEvent[] = [];
     const ctx = createTestContext(events);
@@ -244,6 +244,39 @@ describe('openAgentNetPrimarySocket revocation verification', () => {
     expect(second).toBeNull();
     expect(directory).toHaveBeenCalledTimes(2);
     expect(ctx.agentNetRefused).toBe(false);
+  });
+
+  it.each([
+    ['CERTIFICATE_INVALID', 'AGENT_NET_UPGRADE_403', Object.assign(new Error('CERTIFICATE_INVALID'), { status: 403, code: 'CERTIFICATE_INVALID' })],
+    ['PROOF_INVALID', 'AGENT_NET_UPGRADE_401', Object.assign(new Error('PROOF_INVALID'), { status: 401, code: 'PROOF_INVALID' })],
+    ['DEVICE_UNKNOWN', 'AGENT_NET_UPGRADE_401', Object.assign(new Error('DEVICE_UNKNOWN'), { status: 401, code: 'DEVICE_UNKNOWN' })],
+  ])('latches agentNetRefused without emitting device-removed when directory confirms %s', async (_label, upgradeError, directoryError) => {
+    stubWasmFetch();
+    const events: BrowserControllerEvent[] = [];
+    const ctx = createTestContext(events);
+    const directory = vi.fn(async () => {
+      throw directoryError;
+    });
+    const api = createFakeClient({
+      connect: vi.fn(async () => {
+        throw new Error(upgradeError);
+      }),
+      directory,
+    });
+    ctx.ensureAgentNetMemberSingleFlight = vi.fn(async () => ({
+      api,
+      identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) } as never,
+    }));
+
+    const emitSpy = vi.spyOn(AgentNetSocket.prototype, 'emit');
+    const opened = await openAgentNetPrimarySocket(ctx, createOpenParams());
+    expect(opened).toBeNull();
+    expect(directory).toHaveBeenCalledTimes(1);
+    expect(ctx.agentNetRefused).toBe(true);
+    expect(ctx.agentNetRevokedIssue).toBeNull();
+    expect(events.filter((event) => event.type === 'issue')).toHaveLength(0);
+    await vi.waitFor(() => expect(emitSpy).toHaveBeenCalledWith('close', 1006, ''));
+    expect(emitSpy).not.toHaveBeenCalledWith('close', 4410, expect.anything());
   });
 
   it('latches agentNetRefused and emits agent-net-revoked once when directory confirms DEVICE_REVOKED', async () => {
