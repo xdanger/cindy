@@ -270,6 +270,30 @@ export function SidebarConversationSearch({
     [runners],
   );
 
+  const runnerStructuralKeys = useMemo(() => {
+    const byRunner = new Map<string, string[]>();
+    for (const th of mergedCachedThreads) {
+      const entry = `${th.id}\0${th.title}\0${th.status}\0${th.projectName ?? ''}\0${th.projectDir ?? ''}\0${th.workingDir ?? ''}\0${th.orcaRole ?? ''}`;
+      const list = byRunner.get(th.executorId);
+      if (list) list.push(entry);
+      else byRunner.set(th.executorId, [entry]);
+    }
+    const keys = new Map<string, string>();
+    for (const [deviceId, entries] of byRunner) {
+      keys.set(deviceId, entries.sort().join('\n'));
+    }
+    return keys;
+  }, [mergedCachedThreads]);
+
+  const structuralMutationKey = useMemo(
+    () =>
+      [...runnerStructuralKeys.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([deviceId, val]) => `${deviceId}\u0001${val}`)
+        .join('\u0002'),
+    [runnerStructuralKeys],
+  );
+
   const cachedSnapshotKey = useMemo(
     () =>
       mergedCachedThreads
@@ -283,7 +307,8 @@ export function SidebarConversationSearch({
   );
 
   const querySignature = `${authScopeKey}\0${trimmed}\0${effectiveMatchAll ? 1 : 0}\0${statusFilter}\0${lastActivityFilter}\0${projectFilter}\0${sortBy}\0${unnamedLabel}\0${runnerOnlineKey}`;
-  const lastQuerySignatureRef = useRef(querySignature);
+  const lastQuerySignatureRef = useRef<string | null>(null);
+  const prevRunnerStructuralKeysRef = useRef<Map<string, string>>(new Map());
   const remoteCacheRef = useRef<{
     signature: string;
     responses: Map<string, Promise<Awaited<ReturnType<typeof api.searchRunnerConversations>>>>;
@@ -300,8 +325,18 @@ export function SidebarConversationSearch({
     const queryChanged = lastQuerySignatureRef.current !== querySignature;
     lastQuerySignatureRef.current = querySignature;
 
+    const prevStructural = prevRunnerStructuralKeysRef.current;
+    prevRunnerStructuralKeysRef.current = runnerStructuralKeys;
+
     if (remoteCacheRef.current.signature !== querySignature) {
       remoteCacheRef.current = { signature: querySignature, responses: new Map() };
+    } else {
+      const allDeviceIds = new Set([...prevStructural.keys(), ...runnerStructuralKeys.keys()]);
+      for (const deviceId of allDeviceIds) {
+        if (prevStructural.get(deviceId) !== runnerStructuralKeys.get(deviceId)) {
+          remoteCacheRef.current.responses.delete(deviceId);
+        }
+      }
     }
 
     if (!trimmed) {
@@ -359,7 +394,9 @@ export function SidebarConversationSearch({
     };
   }, [
     querySignature,
+    structuralMutationKey,
     effectiveCachedKey,
+    runnerStructuralKeys,
     trimmed,
     effectiveMatchAll,
     statusFilter,

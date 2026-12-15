@@ -417,4 +417,99 @@ describe('SidebarConversationSearch', () => {
       expect.objectContaining({ threadId: SAMPLE_THREAD.id }),
     );
   });
+
+  it('enters searching state on initial mount and invalidates online runner cache on thread mutation', async () => {
+    const onlineThread: UnifiedThread = {
+      ...SAMPLE_THREAD,
+      id: 'runner-studio::sess-live',
+      executorId: 'runner-studio',
+      sessionId: 'sess-live',
+      executorOnline: true,
+    };
+    apiMocks.searchRunnerConversations
+      .mockResolvedValueOnce({
+        querySyntaxVersion: 1,
+        query: 'oauth',
+        results: [
+          {
+            session: {
+              id: 'sess-live',
+              title: 'OAuth flow',
+              workingDir: '/work/cindy',
+              projectDir: '/work/cindy',
+              workspaceKind: 'project',
+              agentKind: 'cc',
+              status: 'active',
+              source: null,
+              orcaRole: null,
+              parentSessionId: null,
+              userSendAt: null,
+              updatedAt: '2026-12-14T18:00:00.000Z',
+              createdAt: '2026-12-14T17:00:00.000Z',
+              _count: { messages: 2 },
+            },
+            matchKind: 'title',
+            titleMatchIndices: [0, 1, 2, 3, 4],
+            titleScore: 10,
+            contentHit: null,
+            contentHits: [],
+            rankScore: 10,
+          },
+        ],
+        vectorUsed: false,
+        vectorSkipReason: null,
+        poolCapped: false,
+      })
+      .mockResolvedValueOnce({
+        querySyntaxVersion: 1,
+        query: 'oauth',
+        results: [],
+        vectorUsed: false,
+        vectorSkipReason: null,
+        poolCapped: false,
+      });
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <SidebarConversationSearch
+            query="oauth"
+            runners={[ONLINE_RUNNER]}
+            threads={[onlineThread]}
+            statusMode="active"
+            selectedThreadId={null}
+            onSelectResult={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(host.textContent).toContain('Searching');
+    expect(host.textContent).not.toContain('No matching threads');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(260);
+    });
+    expect(apiMocks.searchRunnerConversations).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('1 result');
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <SidebarConversationSearch
+            query="oauth"
+            runners={[ONLINE_RUNNER]}
+            threads={[]}
+            statusMode="active"
+            selectedThreadId={null}
+            onSelectResult={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(apiMocks.searchRunnerConversations).toHaveBeenCalledTimes(2);
+    expect(host.textContent).toContain('No matching threads');
+  });
 });

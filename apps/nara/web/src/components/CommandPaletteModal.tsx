@@ -41,6 +41,7 @@ import type { DisplayShortcuts } from '../app/types';
 import { buildHighlightSegments, findTermMatchIndices } from '../conversationSearch';
 import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from '../ime';
+import { isBuddyMainThread } from '../net/buddies';
 import { isOrcaWorkerThread } from '../orca';
 import { formatRelativeScheduleTime } from '../schedules';
 import { resolveThreadMenuCapabilities } from '../threadContextMenuModel';
@@ -533,8 +534,9 @@ function CommandPaletteContent({
     }
 
     if (activeThread) {
+      const isMainBuddyThread = buddies.some((buddy) => isBuddyMainThread(buddy, activeThread.id));
       const caps = resolveThreadMenuCapabilities(activeThread, {
-        isMainBuddyThread: Boolean(activeThread.isBuddyThread),
+        isMainBuddyThread,
       });
       if ((caps.canArchive || caps.canUnarchive) && !caps.writesBlocked) {
         entries.push({

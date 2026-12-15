@@ -126,6 +126,7 @@ const BUDDIES: BuddyProfile[] = [
     executorOnline: true,
     running: false,
     needsYou: false,
+    canonicalThreadId: 'dev-1::s-buddy',
     updatedAt: Date.parse('2026-12-14T10:00:00.000Z'),
   },
 ];
@@ -412,5 +413,32 @@ describe('CommandPaletteModal', () => {
     act(() => tabs[1]!.click());
     expect(optionLabels(host)).toContain('Archived worker audit');
     expect(optionLabels(host)).not.toContain('Active worker live');
+  });
+
+  it('keeps pin/archive/delete commands enabled for non-canonical Buddy threads while suppressing them for canonical Buddy threads', () => {
+    const canonicalBuddyThread = makeThread({
+      id: 'dev-1::s-buddy',
+      title: 'Cindy',
+      isBuddyThread: true,
+    });
+    const nonCanonicalBuddyThread = makeThread({
+      id: 'dev-1::s-buddy-task',
+      title: 'Buddy task',
+      isBuddyThread: true,
+    });
+
+    renderPalette({ activeThread: canonicalBuddyThread });
+    const input = host.querySelector<HTMLInputElement>('.nara-palette-input')!;
+    act(() => setInputValue(input, '>'));
+    expect(optionLabels(host)).not.toContain('Archive');
+    expect(optionLabels(host)).not.toContain('Delete');
+    expect(optionLabels(host)).not.toContain('Pin');
+
+    renderPalette({ activeThread: nonCanonicalBuddyThread });
+    const input2 = host.querySelector<HTMLInputElement>('.nara-palette-input')!;
+    act(() => setInputValue(input2, '>'));
+    expect(optionLabels(host)).toContain('Archive');
+    expect(optionLabels(host)).toContain('Delete');
+    expect(optionLabels(host)).toContain('Pin');
   });
 });
