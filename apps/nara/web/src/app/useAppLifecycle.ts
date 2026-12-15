@@ -118,6 +118,7 @@ export function useAppLifecycle({
     statusModeRef,
     activeThreadRef,
     setAccountOpen,
+    setCommandPaletteOpen,
     setSearchOpen,
   } = shared;
   const {
@@ -337,6 +338,7 @@ export function useAppLifecycle({
     setRightSidebarOpen,
     setMobileRightDrawerOpen,
     setAccountOpen,
+    setCommandPaletteOpen,
     setSearchOpen,
     setNewThreadOpen,
     setNewThreadExecutorId,
@@ -357,6 +359,7 @@ export function useAppLifecycle({
     setRightSidebarOpen,
     setMobileRightDrawerOpen,
     setAccountOpen,
+    setCommandPaletteOpen,
     setSearchOpen,
     setNewThreadOpen,
     setNewThreadExecutorId,
@@ -390,11 +393,16 @@ export function useAppLifecycle({
         }
         e.preventDefault();
         switch (actionId) {
+          case 'commandPalette':
+            ctx.setAccountOpen(false);
+            ctx.setCommandPaletteOpen((v) => !v);
+            break;
           case 'toggleSidebar':
             ctx.setSidebarOpen((v) => !v);
             break;
           case 'newThread':
             ctx.setAccountOpen(false);
+            ctx.setCommandPaletteOpen(false);
             if (isMobile) {
               ctx.setMobileDrawerOpen(false);
               ctx.setMobileRightDrawerOpen(false);
@@ -407,6 +415,7 @@ export function useAppLifecycle({
             ctx.setNewThreadOpen((v) => !v);
             break;
           case 'searchThreads':
+            ctx.setCommandPaletteOpen(false);
             if (routeRef.current.kind !== 'threads') {
               ctx.navigate({ kind: 'threads', statusMode: statusModeRef.current });
             }
@@ -419,6 +428,7 @@ export function useAppLifecycle({
             });
             break;
           case 'goBuddy': {
+            ctx.setCommandPaletteOpen(false);
             const target = ctx.activeBuddy ?? pickDefaultBuddy(ctx.buddies, ctx.activeBuddyId);
             if (target) {
               ctx.selectBuddy(target);
@@ -427,6 +437,7 @@ export function useAppLifecycle({
             break;
           }
           case 'goThreads': {
+            ctx.setCommandPaletteOpen(false);
             const activeId = store.getTargetThreadId();
             const currentNonBuddyId =
               activeId && !ctx.threadById.get(activeId)?.isBuddyThread ? activeId : undefined;
@@ -447,6 +458,7 @@ export function useAppLifecycle({
           }
           case 'goStatus':
             ctx.setAccountOpen(false);
+            ctx.setCommandPaletteOpen(false);
             if (isMobile) ctx.setMobileDrawerOpen(false);
             if (routeRef.current.kind === 'status') {
               ctx.closeOverlayPanel();
@@ -459,16 +471,19 @@ export function useAppLifecycle({
             break;
           case 'goAutomations':
             ctx.setAccountOpen(false);
+            ctx.setCommandPaletteOpen(false);
             if (isMobile) ctx.setMobileDrawerOpen(false);
             ctx.navigate({ kind: 'automations' });
             break;
           case 'goProjects':
             ctx.setAccountOpen(false);
+            ctx.setCommandPaletteOpen(false);
             if (isMobile) ctx.setMobileDrawerOpen(false);
             ctx.navigate({ kind: 'projects' });
             break;
           case 'openPreferences':
             ctx.setAccountOpen(false);
+            ctx.setCommandPaletteOpen(false);
             if (isMobile) ctx.setMobileDrawerOpen(false);
             if (routeRef.current.kind === 'settings') {
               ctx.closeOverlayPanel();
@@ -481,6 +496,7 @@ export function useAppLifecycle({
             break;
           case 'openShortcuts':
             ctx.setAccountOpen(false);
+            ctx.setCommandPaletteOpen(false);
             if (isMobile) ctx.setMobileDrawerOpen(false);
             if (routeRef.current.kind === 'settings' && routeRef.current.section === 'shortcuts') {
               ctx.closeOverlayPanel();

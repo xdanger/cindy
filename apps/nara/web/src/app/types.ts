@@ -82,6 +82,7 @@ export interface TaskMoveNoticeEntry {
 }
 
 export interface DisplayShortcuts {
+  commandPalette: string;
   toggleSidebar: string;
   toggleRightSidebar: string;
   searchThreads: string;
@@ -150,6 +151,7 @@ export interface AppSharedState {
   orcaRosterWorkerThreadIdsRef: MutableRefObject<ReadonlySet<string>>;
   leadPaneHiddenByCollabRef: MutableRefObject<boolean>;
   setAccountOpen: Dispatch<SetStateAction<boolean>>;
+  setCommandPaletteOpen: Dispatch<SetStateAction<boolean>>;
   setSearchOpen: Dispatch<SetStateAction<boolean>>;
   setSearchQuery: Dispatch<SetStateAction<string>>;
 }

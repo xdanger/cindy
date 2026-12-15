@@ -222,6 +222,7 @@ export function App() {
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [filter, setFilter] = useState<SidebarFilter>('all');
   const [statusMode, setStatusMode] = useState<'active' | 'archived'>(() => {
     const initial = readCurrentRoute();
@@ -365,6 +366,7 @@ export function App() {
       orcaRosterWorkerThreadIdsRef,
       leadPaneHiddenByCollabRef,
       setAccountOpen,
+      setCommandPaletteOpen,
       setSearchOpen,
       setSearchQuery,
     }),
@@ -1006,6 +1008,7 @@ export function App() {
   const surfaceCovered =
     (prefs.isMobile && prefs.mobileDrawerOpen) ||
     pendingState.newThreadOpen ||
+    commandPaletteOpen ||
     accountOpen ||
     lifecycle.activeAnnouncement !== null ||
     routing.isOverlayOpen ||
@@ -1033,6 +1036,7 @@ export function App() {
 
   shellSwipeBlockedRef.current =
     pendingState.newThreadOpen ||
+    commandPaletteOpen ||
     accountOpen ||
     lifecycle.activeAnnouncement !== null ||
     routing.isOverlayOpen ||
@@ -1757,6 +1761,7 @@ export function App() {
       activeBuddyThreads={activeBuddyThreads}
       threads={threads}
       buddySidebarThreads={buddySidebarThreads}
+      runners={runners}
       nonBuddyThreads={nonBuddyThreads}
       activeThreadId={activeThreadId}
       projectOrders={projectOrders}
@@ -1793,6 +1798,27 @@ export function App() {
       onOpenBuddySettings={handleOpenBuddySettings}
       onOpenNewThread={openNewThread}
       onOpenNewProject={() => setNewProjectOpen(true)}
+      onSelectSearchResult={(target) => {
+        const existing = threadById.get(target.threadId);
+        if (existing) {
+          void session.openThread(
+            existing,
+            existing.isBuddyThread ? 'buddy' : 'threads',
+            target.hash ? { hash: target.hash } : undefined,
+          );
+        } else {
+          routing.navigate(
+            {
+              kind: 'threads',
+              statusMode: target.statusMode,
+              threadId: target.threadId,
+            },
+            false,
+            target.hash ? { hash: target.hash } : undefined,
+          );
+        }
+        if (prefs.isMobile) prefs.setMobileDrawerOpen(false);
+      }}
     />
   );
 
@@ -1985,6 +2011,7 @@ export function App() {
                           routing.isOverlayOpen ||
                           (prefs.isMobile && prefs.mobileDrawerOpen) ||
                           pendingState.newThreadOpen ||
+                          commandPaletteOpen ||
                           newProjectOpen ||
                           accountOpen ||
                           lifecycle.activeAnnouncement !== null ||
@@ -2361,6 +2388,52 @@ export function App() {
                       : work());
                   }}
                   onCloseNewThread={closeNewThread}
+                  commandPaletteOpen={commandPaletteOpen}
+                  isMac={isMac}
+                  statusMode={statusMode}
+                  activeBuddyId={activeBuddyId}
+                  canToggleRightSidebar={canShowThreadRightSidebar}
+                  canCreateThread={onlineRunnerCount > 0}
+                  canCloseFeatureTab={Boolean(
+                    activeThread && activeThreadTabId !== THREAD_CHAT_TAB_ID,
+                  )}
+                  canRenameActiveThread={Boolean(
+                    activeThread &&
+                      !prefs.isMobile &&
+                      prefs.sidebarOpen &&
+                      workspaceNavSection === 'threads' &&
+                      orca.sidebarThreads.some((item) => item.id === activeThread.id),
+                  )}
+                  onCloseCommandPalette={() => setCommandPaletteOpen(false)}
+                  onPaletteOpenThread={(th) => {
+                    if (prefs.isMobile) prefs.setMobileDrawerOpen(false);
+                    void session.openThread(th, th.isBuddyThread ? 'buddy' : 'threads');
+                  }}
+                  onPaletteSelectBuddy={(buddy) => {
+                    session.selectBuddy(buddy);
+                    if (prefs.isMobile) prefs.setMobileDrawerOpen(false);
+                  }}
+                  onPaletteNewThread={() => openNewThread(null, null)}
+                  onPaletteOpenSearch={() => {
+                    if (routing.routeRef.current.kind !== 'threads') {
+                      routing.navigate({ kind: 'threads', statusMode: statusModeRef.current });
+                    }
+                    prefs.setSidebarOpen(true);
+                    setSearchOpen(true);
+                    window.requestAnimationFrame(() => {
+                      document
+                        .querySelector<HTMLInputElement>(
+                          '.nara-mobile-search-input, .nara-search-input',
+                        )
+                        ?.focus();
+                    });
+                  }}
+                  onPaletteGoThreads={handleSelectThreadsNav}
+                  onPaletteCloseFeatureTab={() => {
+                    if (activeThread && activeThreadTabId !== THREAD_CHAT_TAB_ID) {
+                      routeActions.handleCloseFeatureTab(activeThreadTabId);
+                    }
+                  }}
                 />
               </div>
             </ProviderUsageScopeContext.Provider>

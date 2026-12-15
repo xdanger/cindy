@@ -30,7 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
-import type { BuddyProfile, UnifiedThread } from '../types';
+import type { BuddyProfile, RunnerDevice, UnifiedThread } from '../types';
 import {
   formatRelativeScheduleTime,
   formatScheduleCadence,
@@ -82,6 +82,11 @@ import { useExecutorPresence } from '../executorPresence';
 import { threadRowHref, threadRowLinkProps } from '../threadRowLink';
 import { workerRowKey } from '../threadRemovalNavigation';
 import { useDismissableLayer } from './useDismissableLayer';
+import {
+  SidebarConversationSearch,
+  focusFirstConversationSearchItem,
+  type SearchResultNavigationTarget,
+} from './SidebarConversationSearch';
 
 const TIME_RANGE_LABEL_KEYS: Record<TimeRangeFilter, MessageKey> = {
   all: 'threads.filter.time.all',
@@ -306,6 +311,7 @@ const EMPTY_BUDDIES: readonly BuddyProfile[] = [];
 export function ThreadSidebar({
   threads,
   buddies = EMPTY_BUDDIES,
+  runners,
   projectOrders,
   scheduleIndex,
   selectedThreadId,
@@ -331,6 +337,7 @@ export function ThreadSidebar({
   onStatusModeChange,
   onShowOlder,
   onSelectThread,
+  onSelectSearchResult,
   onSelectWorker,
   onPrefetchThread,
   onNewThread,
@@ -349,6 +356,7 @@ export function ThreadSidebar({
 }: {
   threads: UnifiedThread[];
   buddies?: readonly BuddyProfile[];
+  runners?: readonly RunnerDevice[];
   projectOrders?: CustomProjectOrders;
   scheduleIndex?: ThreadScheduleIndex;
   selectedThreadId: string | null;
@@ -378,6 +386,7 @@ export function ThreadSidebar({
   onStatusModeChange: (next: 'active' | 'archived') => void;
   onShowOlder: () => void;
   onSelectThread: (thread: UnifiedThread) => void;
+  onSelectSearchResult?: (target: SearchResultNavigationTarget) => void;
   /** Opens one of a Lead's Workers, which are its child rows. */
   onSelectWorker?: (lead: UnifiedThread, worker: UnifiedThread) => void;
   /** The user is likely to open this thread next (hover dwell, keyboard focus, or press). */
@@ -410,6 +419,8 @@ export function ThreadSidebar({
   const hoverEntries = new Map<string, ThreadHoverEntry>();
   const projectActionLabels = new Map<string, string>();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchResultsRef = useRef<HTMLDivElement | null>(null);
+  const firstSearchResultRef = useRef<SearchResultNavigationTarget | null>(null);
   const filterWrapRef = useRef<HTMLDivElement | null>(null);
   const threadListRef = useRef<HTMLDivElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -578,6 +589,13 @@ export function ThreadSidebar({
   }, [baseFilteredThreads, filter]);
 
   const hasSearchQuery = effectiveSearchQuery.trim().length > 0;
+  const showFullTextSearch = hasSearchQuery && Boolean(onSelectSearchResult);
+  const handleFirstSearchResultChange = useCallback(
+    (first: SearchResultNavigationTarget | null) => {
+      firstSearchResultRef.current = first;
+    },
+    [],
+  );
   const projectFacets = useMemo(() => {
     if (!menuOpen || openSubmenu !== 'project') return [];
     const matching = filterThreads(threads, {
@@ -1187,7 +1205,9 @@ export function ThreadSidebar({
               <input
                 ref={searchInputRef}
                 className="nara-search-input"
-                placeholder={t('threads.searchPlaceholder')}
+                placeholder={
+                  onSelectSearchResult ? t('search.placeholder') : t('threads.searchPlaceholder')
+                }
                 value={searchQuery}
                 onChange={(e) => onSearchChange(e.target.value)}
                 onKeyDown={(e) => {
@@ -1200,9 +1220,14 @@ export function ThreadSidebar({
                     } else {
                       onCloseSearch();
                     }
-                  } else if (e.key === 'Enter' && firstDisplayedThread) {
-                    e.preventDefault();
-                    onSelectThread(firstDisplayedThread);
+                  } else if (e.key === 'Enter') {
+                    if (showFullTextSearch && firstSearchResultRef.current && onSelectSearchResult) {
+                      e.preventDefault();
+                      onSelectSearchResult(firstSearchResultRef.current);
+                    } else if (!showFullTextSearch && firstDisplayedThread) {
+                      e.preventDefault();
+                      onSelectThread(firstDisplayedThread);
+                    }
                   } else if (
                     e.key === 'ArrowDown' &&
                     !e.metaKey &&
@@ -1210,7 +1235,10 @@ export function ThreadSidebar({
                     !e.altKey &&
                     !e.shiftKey
                   ) {
-                    if (focusFirstThreadListRow(threadListRef.current)) {
+                    const focused = showFullTextSearch
+                      ? focusFirstConversationSearchItem(searchResultsRef.current)
+                      : focusFirstThreadListRow(threadListRef.current);
+                    if (focused) {
                       e.preventDefault();
                     }
                   }
@@ -1241,7 +1269,33 @@ export function ThreadSidebar({
         </div>
       )}
 
-      {/* Amp-style status + Filters strip */}
+      {showFullTextSearch && onSelectSearchResult ? (
+        <SidebarConversationSearch
+          query={effectiveSearchQuery}
+          runners={runners ?? []}
+          threads={threads}
+          statusMode={statusMode}
+          selectedThreadId={selectedThreadId}
+          resultsListRef={searchResultsRef}
+          onFirstResultChange={handleFirstSearchResultChange}
+          onSelectResult={onSelectSearchResult}
+          onEscapeFromList={() => {
+            if (activeSearchQuery) {
+              if (isMobile && mobileChrome) {
+                mobileChrome.onSearchChange('');
+              } else {
+                onSearchChange('');
+              }
+              searchInputRef.current?.focus();
+            } else if (isMobile && mobileChrome) {
+              mobileChrome.onCloseSearch();
+            } else {
+              onCloseSearch();
+            }
+          }}
+        />
+      ) : (
+        <>
       <div className="nara-status-strip">
         <div
           ref={statusPillsScroll.ref}
@@ -1865,6 +1919,8 @@ export function ThreadSidebar({
           <span>{statusMode === 'archived' ? t('threads.backToActive') : t('threads.recentlyArchived')}</span>
         </button>
       </div>
+        </>
+      )}
 
       {sidebarBottomSlot}
 
@@ -1873,9 +1929,17 @@ export function ThreadSidebar({
           {...mobileChrome}
           searchInputRef={searchInputRef}
           onSubmitSearch={() => {
-            if (firstDisplayedThread) onSelectThread(firstDisplayedThread);
+            if (showFullTextSearch && firstSearchResultRef.current && onSelectSearchResult) {
+              onSelectSearchResult(firstSearchResultRef.current);
+            } else if (!showFullTextSearch && firstDisplayedThread) {
+              onSelectThread(firstDisplayedThread);
+            }
           }}
-          onFocusFirstResult={() => Boolean(focusFirstThreadListRow(threadListRef.current))}
+          onFocusFirstResult={() =>
+            showFullTextSearch
+              ? focusFirstConversationSearchItem(searchResultsRef.current)
+              : Boolean(focusFirstThreadListRow(threadListRef.current))
+          }
         />
       )}
     </aside>

@@ -20,7 +20,13 @@ import {
   getThreadTabsState,
   resolveActiveThreadTabId,
 } from '../threadTabs';
-import type { BuddyProfile, UnifiedSchedule, UnifiedThread } from '../types';
+import type { SearchResultNavigationTarget } from '../components/SidebarConversationSearch';
+import type {
+  BuddyProfile,
+  RunnerDevice,
+  UnifiedSchedule,
+  UnifiedThread,
+} from '../types';
 import type { useProjectOrders } from '../useProjectOrders';
 import type { useProjects } from '../useProjects';
 import {
@@ -233,6 +239,7 @@ export interface AppSidebarSwitchProps {
   activeBuddyThreads: UnifiedThread[];
   threads: UnifiedThread[];
   buddySidebarThreads: UnifiedThread[];
+  runners: RunnerDevice[];
   nonBuddyThreads: UnifiedThread[];
   activeThreadId: string | null;
   projectOrders: ReturnType<typeof useProjectOrders>;
@@ -269,6 +276,7 @@ export interface AppSidebarSwitchProps {
   onOpenBuddySettings: (buddy: BuddyProfile, deviceId?: string) => void;
   onOpenNewThread: (executorId?: string | null, workingDir?: string | null) => void;
   onOpenNewProject: () => void;
+  onSelectSearchResult: (target: SearchResultNavigationTarget) => void;
 }
 
 export function AppSidebarSwitch({
@@ -288,6 +296,7 @@ export function AppSidebarSwitch({
   activeBuddyThreads,
   threads,
   buddySidebarThreads,
+  runners,
   nonBuddyThreads,
   activeThreadId,
   projectOrders,
@@ -324,6 +333,7 @@ export function AppSidebarSwitch({
   onOpenBuddySettings,
   onOpenNewThread,
   onOpenNewProject,
+  onSelectSearchResult,
 }: AppSidebarSwitchProps) {
   const {
     setAccountOpen: onSetAccountOpen,
@@ -558,6 +568,7 @@ export function AppSidebarSwitch({
     <ThreadSidebar
       threads={sidebarThreads}
       buddies={buddies}
+      runners={runners}
       projectOrders={projectOrders}
       scheduleIndex={scheduleIndex}
       selectedThreadId={
@@ -619,6 +630,10 @@ export function AppSidebarSwitch({
       onSelectThread={(thread) => {
         void onOpenThread(thread, 'threads');
         closeSearchAndDrawerOnMobile();
+      }}
+      onSelectSearchResult={(target) => {
+        onSelectSearchResult(target);
+        if (isMobile) onSetMobileDrawerOpen(false);
       }}
       onSelectWorker={(lead, worker) => {
         onOpenOrcaWorker(lead, worker.sessionId);
