@@ -207,7 +207,8 @@ export function isRunnerMetaInvalidation(push: DecodedRemotePush): boolean {
     push.kind === 'project-aliases-changed' ||
     push.kind === 'recent-workdirs-changed' ||
     push.kind === 'bots-changed' ||
-    (push.kind === 'remote-resources-changed' && push.collectionId === 'teammates')
+    (push.kind === 'remote-resources-changed' && push.collectionId === 'teammates') ||
+    (push.kind === 'session-created' && push.sessionId === null)
   );
 }
 
@@ -280,6 +281,8 @@ export function decodeRemotePush(
         orcaWorkerActivityHost,
       });
     }
+    case 'local-db:sessions:created':
+      return makePush('session-created', deviceId, channel, p ? readLiveSessionId(p) : null, {});
     case 'local-db:sessions:patched': {
       const patch = p ? asRecord(p.patch) : null;
       const hasClearedAt = Boolean(patch && 'clearedAt' in patch);

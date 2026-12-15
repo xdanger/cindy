@@ -32,6 +32,7 @@ export function createThreadAggregatorContext(
     options,
     cache: new Map(),
     buddyCache: new Map(),
+    pendingMigratedAliases: new Map(),
     liveInteractions: new Map(),
     lastKnownInteractionIds: new Map(),
     recentDismissedInteractions: new Set(),
@@ -521,6 +522,7 @@ export function clearThreadAggregatorContext(ctx: ThreadAggregatorContext): void
   ctx.scopeGeneration += 1;
   ctx.cache.clear();
   ctx.buddyCache.clear();
+  ctx.pendingMigratedAliases.clear();
   ctx.liveInteractions.clear();
   ctx.lastKnownInteractionIds.clear();
   ctx.recentDismissedInteractions.clear();

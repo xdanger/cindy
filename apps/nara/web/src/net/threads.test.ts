@@ -6455,4 +6455,519 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
     expect(agg.getCachedThread('dev-1::s-restored')?.updatedAt).toBe(5000);
     expect(synced.threads.map((t) => t.id)).toEqual(['dev-1::s-restored', 'dev-1::s-other']);
   });
+
+  it('prefers maker:remote-resources:list teammates to drop shadowed migrated buddies and invalidates on empty session-created push', async () => {
+    let now = 500_000;
+    let evoraShadowed = false;
+    const invokeCalls: Array<{ deviceId: string; channel: string }> = [];
+
+    const controller = {
+      listDevices: vi.fn(async () => [
+        {
+          deviceId: 'evora',
+          name: 'evora',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          platform: 'darwin',
+          appVersion: '0.20.0',
+          lastSeenAt: now,
+          transport: 'agent-net' as const,
+          path: 'p2p-direct',
+          rttMs: 10,
+          linked: true,
+          isSelf: false,
+        },
+        {
+          deviceId: 'siena',
+          name: 'siena',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          platform: 'darwin',
+          appVersion: '0.20.0',
+          lastSeenAt: now,
+          transport: 'agent-net' as const,
+          path: 'p2p-direct',
+          rttMs: 12,
+          linked: true,
+          isSelf: false,
+        },
+      ]),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (deviceId: string, channel: string, args: unknown[]) => {
+        invokeCalls.push({ deviceId, channel });
+        if (channel === 'maker:remote-resources:list') {
+          const req = args[0] as { collectionId?: string } | undefined;
+          if (req?.collectionId === 'teammates') {
+            if (deviceId === 'evora') {
+              return {
+                collectionId: 'teammates',
+                revision: evoraShadowed ? 'evora-after' : 'evora-before',
+                items: evoraShadowed
+                  ? []
+                  : [
+                      {
+                        ref: { collectionId: 'teammates', kind: 'bot', id: 'ruk' },
+                        display: {
+                          title: 'ruk',
+                          preview: 'Old evora chat',
+                          timestamp: 1000,
+                          status: { label: { fallback: 'Available' }, tone: 'positive' },
+                        },
+                        links: [
+                          { rel: 'conversation', target: { kind: 'session', sessionId: 'sess-evora' } },
+                        ],
+                        revision: 'r-evora',
+                      },
+                    ],
+              };
+            }
+            return {
+              collectionId: 'teammates',
+              revision: 'siena-1',
+              items: [
+                {
+                  ref: { collectionId: 'teammates', kind: 'bot', id: 'ruk' },
+                  display: {
+                    title: 'ruk',
+                    preview: 'Migrated to siena',
+                    timestamp: 2000,
+                    pinned: true,
+                    pinnedAt: 3000,
+                    status: { label: { fallback: 'Available' }, tone: 'positive' },
+                  },
+                  links: [
+                    { rel: 'conversation', target: { kind: 'session', sessionId: 'sess-siena' } },
+                  ],
+                  revision: 'r-siena',
+                },
+              ],
+            };
+          }
+        }
+        if (channel === 'local-db:bots:list') {
+          return [
+            {
+              id: 'ruk',
+              name: 'ruk',
+              status: 'active',
+              canonicalSessionId: deviceId === 'evora' ? 'sess-evora' : 'sess-siena',
+              sessions:
+                deviceId === 'evora'
+                  ? [{ id: 'sess-evora' }]
+                  : [{ id: 'sess-siena' }, { id: 'sess-siena-dm-topic' }],
+            },
+          ];
+        }
+        if (channel === 'local-db:sessions:get-many') {
+          const ids = (args[0] as string[]) ?? [];
+          return ids.map((id) => ({
+            id,
+            title: id === 'sess-siena-dm-topic' ? 'DM Topic' : 'ruk',
+            status: 'active',
+            source: 'bot',
+            companion: { id: 'ruk', role: id === 'sess-siena-dm-topic' ? 'thread' : 'canonical' },
+            updatedAt: id === 'sess-siena' ? 2000 : 1000,
+            createdAt: 500,
+          }));
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    const initial = await agg.syncAll({ status: 'active' });
+    expect(initial.buddies.map((b) => b.id)).toEqual(['siena::ruk']);
+    expect(initial.buddies[0]).toMatchObject({
+      executorId: 'siena',
+      pinnedAt: 3000,
+      lastMessagePreview: 'Migrated to siena',
+      sessionIds: ['sess-siena', 'sess-siena-dm-topic'],
+      migratedMemberKeys: [{ executorId: 'evora', botId: 'ruk' }],
+      migratedCanonicalThreadIds: ['evora::sess-evora'],
+    });
+    expect(agg.getCachedThread('siena::sess-siena-dm-topic')).toBeDefined();
+
+    evoraShadowed = true;
+    now += 5_000;
+    const evoraLegacyCallsBefore = invokeCalls.filter(
+      (c) => c.deviceId === 'evora' && c.channel === 'local-db:bots:list',
+    ).length;
+    expect(agg.applyRemotePush('evora', 'local-db:sessions:created', {})).toBe(true);
+
+    const afterMigration = await agg.syncAll({ status: 'active' });
+    expect(afterMigration.buddies.map((b) => b.id)).toEqual(['siena::ruk']);
+    expect(afterMigration.buddies[0]?.migratedMemberKeys).toEqual([{ executorId: 'evora', botId: 'ruk' }]);
+    expect(afterMigration.buddies[0]?.migratedCanonicalThreadIds).toEqual(['evora::sess-evora']);
+    expect(agg.getCachedThread('evora::sess-evora')).toBeUndefined();
+    expect(
+      invokeCalls.filter((c) => c.deviceId === 'evora' && c.channel === 'local-db:bots:list').length,
+    ).toBe(evoraLegacyCallsBefore);
+
+    now += 200_000;
+    const afterResync = await agg.syncAll({ status: 'active', force: true });
+    expect(afterResync.buddies[0]?.migratedMemberKeys).toEqual([{ executorId: 'evora', botId: 'ruk' }]);
+    expect(afterResync.buddies[0]?.migratedCanonicalThreadIds).toEqual(['evora::sess-evora']);
+  });
+
+  it('falls back to local-db:bots:list only when teammates collection or handler is unsupported, not on transient or identity errors', async () => {
+    let now = 600_000;
+    let mode: 'missing' | 'no-handler' | 'transient' | 'identity' = 'missing';
+    let legacyCalls = 0;
+
+    const controller = {
+      listDevices: vi.fn(async () => [
+        {
+          deviceId: 'legacy-mac',
+          name: 'Legacy Mac',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          platform: 'darwin',
+          appVersion: '0.18.0',
+          lastSeenAt: now,
+          transport: 'agent-net' as const,
+          path: 'p2p-direct',
+          rttMs: 15,
+          linked: true,
+          isSelf: false,
+        },
+      ]),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel === 'maker:remote-resources:list') {
+          if (mode === 'missing') {
+            throw Object.assign(new Error("[NOT_FOUND] remote resource collection 'teammates' does not exist"), {
+              code: 'NOT_FOUND',
+            });
+          }
+          if (mode === 'no-handler') {
+            throw new Error("[IPC_ERROR] [NOT_FOUND] no local IPC handler for channel 'maker:remote-resources:list'");
+          }
+          if (mode === 'identity') {
+            throw Object.assign(new Error('[NOT_FOUND] Companion identity is not available'), {
+              code: 'NOT_FOUND',
+            });
+          }
+          throw new Error('Request timed out');
+        }
+        if (channel === 'local-db:bots:list') {
+          legacyCalls += 1;
+          return [
+            {
+              id: 'bot-legacy',
+              name: 'Legacy Buddy',
+              status: 'active',
+              canonicalSessionId: 'sess-legacy',
+              sessions: [{ id: 'sess-legacy' }],
+            },
+          ];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    const first = await agg.syncAll({ status: 'active' });
+    expect(legacyCalls).toBe(1);
+    expect(first.buddies.map((b) => b.id)).toEqual(['legacy-mac::bot-legacy']);
+
+    mode = 'no-handler';
+    now += 200_000;
+    await agg.syncAll({ status: 'active', force: true });
+    expect(legacyCalls).toBe(2);
+
+    mode = 'identity';
+    now += 200_000;
+    await agg.syncAll({ status: 'active', force: true });
+    expect(legacyCalls).toBe(2);
+
+    mode = 'transient';
+    now += 200_000;
+    await agg.syncAll({ status: 'active', force: true });
+    expect(legacyCalls).toBe(2);
+  });
+
+  it('preserves pending migration aliases when old host drops buddy before new host syncs and keeps cached topics when legacy enrichment times out', async () => {
+    let now = 700_000;
+    let sienaHasRuk = false;
+    let evoraHasRuk = true;
+    let failSienaLegacy = false;
+
+    const controller = {
+      listDevices: vi.fn(async () => [
+        {
+          deviceId: 'evora',
+          name: 'evora',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          platform: 'darwin',
+          appVersion: '0.20.0',
+          lastSeenAt: now,
+          transport: 'agent-net' as const,
+          path: 'p2p-direct',
+          rttMs: 10,
+          linked: true,
+          isSelf: false,
+        },
+        {
+          deviceId: 'siena',
+          name: 'siena',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          platform: 'darwin',
+          appVersion: '0.20.0',
+          lastSeenAt: now,
+          transport: 'agent-net' as const,
+          path: 'p2p-direct',
+          rttMs: 12,
+          linked: true,
+          isSelf: false,
+        },
+      ]),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === 'maker:remote-resources:list') {
+          if (deviceId === 'evora') {
+            return {
+              collectionId: 'teammates',
+              revision: evoraHasRuk ? 'e1' : 'e2',
+              items: evoraHasRuk
+                ? [
+                    {
+                      ref: { collectionId: 'teammates', kind: 'bot', id: 'ruk' },
+                      display: { title: 'ruk', timestamp: 1000, status: { label: 'Available', tone: 'positive' } },
+                      links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'sess-evora' } }],
+                      revision: 'e1',
+                    },
+                  ]
+                : [],
+            };
+          }
+          return {
+            collectionId: 'teammates',
+            revision: sienaHasRuk ? 's1' : 's0',
+            items: sienaHasRuk
+              ? [
+                  {
+                    ref: { collectionId: 'teammates', kind: 'bot', id: 'ruk' },
+                    display: { title: 'ruk', timestamp: 2000, status: { label: 'Available', tone: 'positive' } },
+                    links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'sess-siena' } }],
+                    revision: 's1',
+                  },
+                ]
+              : [],
+          };
+        }
+        if (channel === 'local-db:bots:list') {
+          if (deviceId === 'siena' && failSienaLegacy) {
+            throw new Error('Request timed out');
+          }
+          return [
+            {
+              id: 'ruk',
+              name: 'ruk',
+              status: 'active',
+              canonicalSessionId: deviceId === 'evora' ? 'sess-evora' : 'sess-siena',
+              sessions:
+                deviceId === 'evora'
+                  ? [{ id: 'sess-evora' }]
+                  : [{ id: 'sess-siena' }, { id: 'sess-siena-topic' }],
+            },
+          ];
+        }
+        if (channel === 'local-db:sessions:get-many') {
+          const ids = (args[0] as string[]) ?? [];
+          return ids.map((id) => ({
+            id,
+            title: id,
+            status: 'active',
+            source: 'bot',
+            companion: { id: 'ruk', role: id.endsWith('topic') ? 'thread' : 'canonical' },
+            updatedAt: 2000,
+            createdAt: 1000,
+          }));
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    await agg.syncAll({ status: 'active' });
+
+    evoraHasRuk = false;
+    now += 10_000;
+    agg.applyRemotePush('evora', 'local-db:sessions:created', {});
+    await agg.syncAll({ status: 'active', onlyRunnerIds: ['evora'] });
+
+    sienaHasRuk = true;
+    now += 10_000;
+    const afterSiena = await agg.syncAll({ status: 'active', force: true });
+    expect(afterSiena.buddies[0]).toMatchObject({
+      id: 'siena::ruk',
+      sessionIds: ['sess-siena', 'sess-siena-topic'],
+      migratedMemberKeys: [{ executorId: 'evora', botId: 'ruk' }],
+      migratedCanonicalThreadIds: ['evora::sess-evora'],
+    });
+    expect(agg.getCachedThread('siena::sess-siena-topic')).toBeDefined();
+
+    failSienaLegacy = true;
+    now += 200_000;
+    const afterTransientLegacyFailure = await agg.syncAll({ status: 'active', force: true });
+    expect(afterTransientLegacyFailure.buddies[0]?.sessionIds).toEqual([
+      'sess-siena',
+      'sess-siena-topic',
+    ]);
+    expect(agg.getCachedThread('siena::sess-siena-topic')).toBeDefined();
+  });
+
+  it('preserves cached buddies beyond 200 when teammates response is potentially truncated and follows nextCursor when provided', async () => {
+    let now = 5_000;
+    let useCursorPagination = false;
+    const allBots = Array.from({ length: 201 }, (_, idx) => ({
+      id: `bot-${idx + 1}`,
+      name: `Bot ${idx + 1}`,
+      status: 'active',
+      canonicalSessionId: `sess-${idx + 1}`,
+      sessions: [{ id: `sess-${idx + 1}` }],
+    }));
+
+    const controller = {
+      listDevices: vi.fn(async () => [
+        {
+          deviceId: 'dev-many',
+          name: 'dev-many',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          platform: 'darwin',
+          appVersion: '0.20.0',
+          lastSeenAt: now,
+          transport: 'agent-net' as const,
+          path: 'p2p-direct',
+          rttMs: 10,
+          linked: true,
+          isSelf: false,
+        },
+      ]),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === 'maker:remote-resources:list') {
+          const req = (args[0] ?? {}) as { cursor?: string };
+          if (!useCursorPagination) {
+            return {
+              collectionId: 'teammates',
+              revision: 'capped-1',
+              items: allBots.slice(0, 200).map((bot) => ({
+                ref: { collectionId: 'teammates', kind: 'bot', id: bot.id },
+                display: { title: bot.name, timestamp: 1000, status: { label: 'Available', tone: 'positive' } },
+                links: [{ rel: 'conversation', target: { kind: 'session', sessionId: bot.canonicalSessionId } }],
+                revision: bot.id,
+              })),
+            };
+          }
+          if (!req.cursor) {
+            return {
+              collectionId: 'teammates',
+              revision: 'page-1',
+              nextCursor: 'cursor-2',
+              items: allBots.slice(0, 200).map((bot) => ({
+                ref: { collectionId: 'teammates', kind: 'bot', id: bot.id },
+                display: { title: bot.name, timestamp: 1000, status: { label: 'Available', tone: 'positive' } },
+                links: [{ rel: 'conversation', target: { kind: 'session', sessionId: bot.canonicalSessionId } }],
+                revision: bot.id,
+              })),
+            };
+          }
+          return {
+            collectionId: 'teammates',
+            revision: 'page-2',
+            items: allBots.slice(200).map((bot) => ({
+              ref: { collectionId: 'teammates', kind: 'bot', id: bot.id },
+              display: { title: bot.name, timestamp: 1000, status: { label: 'Available', tone: 'positive' } },
+              links: [{ rel: 'conversation', target: { kind: 'session', sessionId: bot.canonicalSessionId } }],
+              revision: bot.id,
+            })),
+          };
+        }
+        if (channel === 'local-db:bots:list') {
+          return allBots;
+        }
+        if (channel === 'local-db:sessions:list') {
+          return [
+            {
+              id: 'sess-201',
+              title: 'Bot 201 chat',
+              status: 'active',
+              source: 'bot',
+              companion: { id: 'bot-201', role: 'canonical' },
+              updatedAt: 2000,
+              createdAt: 1000,
+            },
+          ];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    agg.hydrateFromCache({
+      threads: [],
+      buddies: [
+        {
+          id: 'dev-many::bot-201',
+          botId: 'bot-201',
+          executorId: 'dev-many',
+          executorName: 'dev-many',
+          executorOnline: true,
+          name: 'Bot 201',
+          description: null,
+          avatar: null,
+          avatarColor: null,
+          status: 'active',
+          canonicalSessionId: 'sess-201',
+          canonicalThreadId: 'dev-many::sess-201',
+          sessionIds: ['sess-201'],
+          lastActivityAt: 1500,
+          running: false,
+          needsYou: false,
+        },
+        {
+          id: 'dev-many::bot-removed',
+          botId: 'bot-removed',
+          executorId: 'dev-many',
+          executorName: 'dev-many',
+          executorOnline: true,
+          name: 'Removed Bot',
+          description: null,
+          avatar: null,
+          avatarColor: null,
+          status: 'active',
+          canonicalSessionId: 'sess-removed',
+          canonicalThreadId: 'dev-many::sess-removed',
+          sessionIds: ['sess-removed'],
+          lastActivityAt: 900,
+          running: false,
+          needsYou: false,
+        },
+      ],
+    });
+
+    const cappedSync = await agg.syncAll({ status: 'active', force: true });
+    expect(cappedSync.buddies.some((b) => b.botId === 'bot-201')).toBe(true);
+    expect(cappedSync.buddies.some((b) => b.botId === 'bot-removed')).toBe(true);
+
+    useCursorPagination = true;
+    now += 200_000;
+    const paginatedSync = await agg.syncAll({ status: 'active', force: true });
+    expect(paginatedSync.buddies.some((b) => b.botId === 'bot-201')).toBe(true);
+    expect(paginatedSync.buddies.some((b) => b.botId === 'bot-removed')).toBe(false);
+  });
 });

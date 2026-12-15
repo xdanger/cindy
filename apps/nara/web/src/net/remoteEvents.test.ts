@@ -236,6 +236,9 @@ describe('remoteEvents', () => {
       resourceRefs: undefined,
     });
     expect(isRunnerMetaInvalidation(decodeRemotePush('dev-1', 'local-db:bots:updated', {}))).toBe(true);
+    expect(isRunnerMetaInvalidation(decodeRemotePush('dev-1', 'local-db:sessions:created', {}))).toBe(true);
+    expect(isRunnerMetaInvalidation(decodeRemotePush('dev-1', 'local-db:sessions:created', { sessionId: 's-1' }))).toBe(false);
+    expect(isRunnerMetaInvalidation(decodeRemotePush('dev-1', 'local-db:sessions:created', { session: { id: 's-1' } }))).toBe(false);
     expect(decodeRemotePush('dev-1', 'future:channel', { sessionId: 's-9' })).toMatchObject({
       kind: 'unknown',
       channel: 'future:channel',

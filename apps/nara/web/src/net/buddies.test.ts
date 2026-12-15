@@ -6,6 +6,7 @@ import {
   listThreadsForBuddy,
   mergeBuddiesAcrossRunners,
   parseRemoteBots,
+  parseTeammatesCollection,
   pickBuddyForCanonicalSession,
   pickDefaultBuddy,
   pickPrimaryThreadForBuddy,
@@ -93,6 +94,85 @@ describe('buddies', () => {
       botId: 'bot-legacy',
       sessionIds: ['sess-legacy'],
     });
+  });
+
+  it('parses maker:remote-resources:list teammates items with status, pinnedAt, preview, activityAt, and conversation links', () => {
+    const parsed = parseTeammatesCollection({
+      collectionId: 'teammates',
+      revision: 'rev-1',
+      items: [
+        {
+          ref: { collectionId: 'teammates', kind: 'bot', id: 'ruk' },
+          display: {
+            title: 'Ruk',
+            subtitle: 'Infra Partner',
+            preview: 'Moved to siena',
+            timestamp: 9000,
+            pinned: true,
+            pinnedAt: 12000,
+            avatar: { kind: 'emoji', value: '🦊', color: 'amber' },
+            status: { label: { fallback: 'Available' }, tone: 'positive' },
+          },
+          links: [
+            { rel: 'conversation', target: { kind: 'session', sessionId: 'sess-siena' } },
+            { rel: 'following', target: { kind: 'session', sessionId: 'sess-task-1' } },
+          ],
+          revision: 'r1',
+        },
+        {
+          ref: { collectionId: 'teammates', kind: 'bot', id: 'paused-bot' },
+          display: {
+            title: { fallback: 'Paused Buddy' },
+            pinned: true,
+            status: { label: 'Paused', tone: 'neutral' },
+          },
+          links: [],
+          revision: 'r2',
+        },
+        {
+          ref: { collectionId: 'teammates', kind: 'bot', id: 'archived-bot' },
+          display: {
+            title: 'Old Buddy',
+            status: { label: { fallback: 'Archived' }, tone: 'neutral' },
+          },
+          links: [],
+          revision: 'r3',
+        },
+      ],
+    });
+
+    expect(parsed).toEqual([
+      {
+        botId: 'ruk',
+        templateId: null,
+        name: 'Ruk',
+        description: 'Infra Partner',
+        preview: 'Moved to siena',
+        avatar: '🦊',
+        avatarColor: 'amber',
+        status: 'active',
+        canonicalSessionId: 'sess-siena',
+        sessionIds: ['sess-siena'],
+        pinnedAt: 12000,
+        activityAt: 9000,
+      },
+      {
+        botId: 'paused-bot',
+        templateId: null,
+        name: 'Paused Buddy',
+        description: null,
+        preview: null,
+        avatar: null,
+        avatarColor: null,
+        status: 'paused',
+        canonicalSessionId: null,
+        sessionIds: [],
+        pinnedAt: 1,
+        activityAt: 0,
+      },
+    ]);
+    expect(parseTeammatesCollection([])).toBeNull();
+    expect(parseTeammatesCollection({ collectionId: 'plugins', items: [] })).toBeNull();
   });
 
   it('picks cached last Buddy first, otherwise falls back to most recently active Buddy', () => {
@@ -323,7 +403,7 @@ describe('buddies', () => {
     });
   });
 
-  it('deduplicates offline migrated custom buddies sharing botId and canonicalSessionId', () => {
+  it('deduplicates migrated custom buddies sharing botId across devices even with different canonicalSessionIds', () => {
     const oldOffline = makeBuddy({
       id: 'old-mac::tap',
       botId: 'tap',
@@ -348,10 +428,10 @@ describe('buddies', () => {
       sessionIds: ['sess-shared'],
       lastActivityAt: 200,
     });
-    const distinctSessionOffline = makeBuddy({
+    const distinctBotOffline = makeBuddy({
       id: 'old-mac::other',
-      botId: 'tap',
-      name: 'Tap Legacy',
+      botId: 'other',
+      name: 'Tap',
       executorId: 'old-mac',
       executorOnline: false,
       canonicalSessionId: 'sess-distinct',
@@ -363,24 +443,123 @@ describe('buddies', () => {
     const merged = mergeBuddiesAcrossRunners([
       { ...oldOffline, sessionIds: ['sess-shared', 'sess-old-only'], needsYou: true },
       newOnline,
-      distinctSessionOffline,
+      distinctBotOffline,
     ]);
     expect(merged.map((b) => b.id)).toEqual(['new-mini::tap', 'old-mac::other']);
     expect(merged[0]?.migratedMemberKeys).toEqual([{ executorId: 'old-mac', botId: 'tap' }]);
+    expect(merged[0]?.migratedCanonicalThreadIds).toEqual(['old-mac::sess-shared']);
     expect(merged[0]?.memberThreadIds).toEqual(['new-mini::sess-shared', 'old-mac::sess-old-only']);
     expect(merged[0]?.needsYou).toBe(true);
 
+    const cloudOldEvora = makeBuddy({
+      id: 'evora::ruk',
+      botId: 'ruk',
+      name: 'Ruk',
+      executorId: 'evora',
+      executorName: 'evora',
+      executorOnline: false,
+      canonicalSessionId: 'sess-evora',
+      canonicalThreadId: 'evora::sess-evora',
+      sessionIds: ['sess-evora'],
+      lastActivityAt: 500,
+      needsYou: true,
+    });
+    const cloudNewSiena = makeBuddy({
+      id: 'siena::ruk',
+      botId: 'ruk',
+      name: 'Ruk',
+      executorId: 'siena',
+      executorName: 'siena',
+      executorOnline: true,
+      canonicalSessionId: 'sess-siena',
+      canonicalThreadId: 'siena::sess-siena',
+      sessionIds: ['sess-siena'],
+      lastActivityAt: 400,
+      needsYou: false,
+    });
+    const cloudMerged = mergeBuddiesAcrossRunners([cloudOldEvora, cloudNewSiena]);
+    expect(cloudMerged.map((b) => b.id)).toEqual(['siena::ruk']);
+    expect(cloudMerged[0]?.migratedMemberKeys).toEqual([{ executorId: 'evora', botId: 'ruk' }]);
+    expect(cloudMerged[0]?.migratedCanonicalThreadIds).toEqual(['evora::sess-evora']);
+    expect(cloudMerged[0]?.memberThreadIds).toEqual(['siena::sess-siena']);
+    expect(cloudMerged[0]?.needsYou).toBe(false);
+
     const dualOnline = mergeBuddiesAcrossRunners([
-      { ...oldOffline, executorOnline: true, lastActivityAt: 100 },
-      newOnline,
+      { ...cloudOldEvora, executorOnline: true, lastActivityAt: 100 },
+      { ...cloudNewSiena, executorOnline: true, lastActivityAt: 200 },
     ]);
-    expect(dualOnline.map((b) => b.id)).toEqual(['new-mini::tap', 'old-mac::tap']);
+    expect(dualOnline.map((b) => b.id)).toEqual(['siena::ruk']);
+    expect(dualOnline[0]?.migratedMemberKeys).toEqual([{ executorId: 'evora', botId: 'ruk' }]);
 
     const dualOffline = mergeBuddiesAcrossRunners([
-      oldOffline,
-      { ...newOnline, executorOnline: false, lastActivityAt: 200 },
+      { ...cloudOldEvora, executorOnline: false, lastActivityAt: 100 },
+      { ...cloudNewSiena, executorOnline: false, lastActivityAt: 200 },
     ]);
-    expect(dualOffline.map((b) => b.id)).toEqual(['new-mini::tap', 'old-mac::tap']);
+    expect(dualOffline.map((b) => b.id)).toEqual(['siena::ruk']);
+
+    const sessionlessOnlineSiena = makeBuddy({
+      id: 'siena::ruk',
+      botId: 'ruk',
+      name: 'Ruk',
+      executorId: 'siena',
+      executorName: 'siena',
+      executorOnline: true,
+      canonicalSessionId: null,
+      canonicalThreadId: null,
+      sessionIds: [],
+      lastActivityAt: 999,
+    });
+    const preferUsableCanonical = mergeBuddiesAcrossRunners([
+      { ...cloudOldEvora, executorOnline: true, lastActivityAt: 100 },
+      sessionlessOnlineSiena,
+    ]);
+    expect(preferUsableCanonical.map((b) => b.id)).toEqual(['evora::ruk']);
+
+    const taskAttentionMerged = mergeBuddiesAcrossRunners([
+      { ...cloudOldEvora, executorOnline: true, lastActivityAt: 100, needsYou: true, hasNonCanonicalAttention: true },
+      { ...cloudNewSiena, executorOnline: true, lastActivityAt: 200, needsYou: false, hasNonCanonicalAttention: false },
+    ]);
+    expect(taskAttentionMerged[0]?.id).toBe('siena::ruk');
+    expect(taskAttentionMerged[0]?.needsYou).toBe(true);
+
+    const hydratedClearedAttention = mergeBuddiesAcrossRunners([
+      { ...cloudOldEvora, executorOnline: false, lastActivityAt: 100, needsYou: false, hasNonCanonicalAttention: true },
+      { ...cloudNewSiena, executorOnline: true, lastActivityAt: 200, needsYou: false, hasNonCanonicalAttention: false },
+    ]);
+    expect(hydratedClearedAttention[0]?.needsYou).toBe(false);
+
+    const migratedTaskThreads = [
+      makeThread({
+        id: 'siena::sess-siena',
+        sessionId: 'sess-siena',
+        executorId: 'siena',
+        companionId: 'ruk',
+        companionRole: 'canonical',
+        isBuddyThread: true,
+      }),
+      makeThread({
+        id: 'evora::sess-evora',
+        sessionId: 'sess-evora',
+        executorId: 'evora',
+        companionId: 'ruk',
+        companionRole: 'canonical',
+        isBuddyThread: true,
+        needsYou: true,
+      }),
+      makeThread({
+        id: 'evora::sess-routine',
+        sessionId: 'sess-routine',
+        executorId: 'evora',
+        companionId: 'ruk',
+        companionRole: 'routine',
+        isBuddyThread: true,
+        needsYou: true,
+      }),
+    ];
+    expect(listAttentionThreadsForBuddy(migratedTaskThreads, taskAttentionMerged[0]!).map((t) => t.id)).toEqual([
+      'siena::sess-siena',
+      'evora::sess-routine',
+    ]);
 
     expect(pickBuddyForCanonicalSession([oldOffline, newOnline], 'sess-shared')?.executorId).toBe('new-mini');
     expect(pickBuddyForCanonicalSession([oldOffline, newOnline], 'sess-shared', 'old-mac')?.executorId).toBe('new-mini');
@@ -390,6 +569,44 @@ describe('buddies', () => {
     expect(
       pickBuddyForCanonicalSession([oldOffline, { ...newOnline, executorOnline: false, lastActivityAt: 300 }], 'sess-shared')?.executorId,
     ).toBe('new-mini');
+  });
+
+  it('sorts pinned buddies ahead of unpinned buddies and propagates max pinnedAt on merged Cindy', () => {
+    const cindyA = makeBuddy({
+      id: 'dev-a::cindy-default',
+      botId: 'cindy-default',
+      executorId: 'dev-a',
+      name: 'Cindy',
+      lastActivityAt: 100,
+      pinnedAt: 500,
+    });
+    const cindyB = makeBuddy({
+      id: 'dev-b::cindy-default',
+      botId: 'cindy-default',
+      executorId: 'dev-b',
+      name: 'Cindy',
+      lastActivityAt: 200,
+      pinnedAt: 1500,
+    });
+    const pinnedRuk = makeBuddy({
+      id: 'siena::ruk',
+      botId: 'ruk',
+      executorId: 'siena',
+      name: 'Ruk',
+      lastActivityAt: 50,
+      pinnedAt: 2000,
+    });
+    const unpinnedActive = makeBuddy({
+      id: 'siena::clara',
+      botId: 'clara',
+      executorId: 'siena',
+      name: 'Clara',
+      lastActivityAt: 9999,
+    });
+
+    const merged = mergeBuddiesAcrossRunners([unpinnedActive, cindyA, cindyB, pinnedRuk]);
+    expect(merged.map((b) => b.id)).toEqual(['siena::ruk', BUILTIN_CINDY_BUDDY_ID, 'siena::clara']);
+    expect(merged[1]?.pinnedAt).toBe(1500);
   });
 
   it('orders active buddy tasks below the canonical chat using comparePartnerActiveTasks', () => {
@@ -533,5 +750,87 @@ describe('buddies', () => {
     expect(afterDelete.changed).toBe(true);
     expect(afterDelete.buddies[0]?.needsYou).toBe(false);
     expect(afterDelete.badgeUpdates).toEqual([{ key: 'dev-a::s-main', needsAttention: false }]);
+  });
+
+  it('clears migrated task attention on terminal archive/delete patches while ignoring obsolete migrated canonical chats', () => {
+    const mergedRuk = makeBuddy({
+      id: 'siena::ruk',
+      botId: 'ruk',
+      name: 'ruk',
+      executorId: 'siena',
+      canonicalSessionId: 'sess-siena',
+      canonicalThreadId: 'siena::sess-siena',
+      sessionIds: ['sess-siena'],
+      migratedMemberKeys: [{ executorId: 'evora', botId: 'ruk' }],
+      migratedCanonicalThreadIds: ['evora::sess-evora'],
+      needsYou: true,
+      hasNonCanonicalAttention: true,
+    });
+    const sienaCanonical = makeThread({
+      id: 'siena::sess-siena',
+      sessionId: 'sess-siena',
+      executorId: 'siena',
+      companionId: 'ruk',
+      companionRole: 'canonical',
+      isBuddyThread: true,
+      needsYou: false,
+      updatedAt: 200,
+    });
+    const evoraRoutine = makeThread({
+      id: 'evora::sess-routine',
+      sessionId: 'sess-routine',
+      executorId: 'evora',
+      companionId: 'ruk',
+      companionRole: 'routine',
+      isBuddyThread: true,
+      needsYou: true,
+      updatedAt: 300,
+    });
+    const obsoleteEvoraCanonical = makeThread({
+      id: 'evora::sess-evora',
+      sessionId: 'sess-evora',
+      executorId: 'evora',
+      companionId: 'ruk',
+      companionRole: 'canonical',
+      isBuddyThread: true,
+      needsYou: true,
+      updatedAt: 100,
+    });
+
+    const afterObsoleteCanonicalDelete = reconcileBuddyAttentionAfterTerminalThreadPatch(
+      [mergedRuk],
+      [sienaCanonical, evoraRoutine],
+      obsoleteEvoraCanonical.id,
+      obsoleteEvoraCanonical,
+    );
+    expect(afterObsoleteCanonicalDelete.changed).toBe(false);
+    expect(afterObsoleteCanonicalDelete.buddies[0]?.needsYou).toBe(true);
+
+    const archivedRoutine = { ...evoraRoutine, status: 'archived' as const };
+    const afterRoutineArchive = reconcileBuddyAttentionAfterTerminalThreadPatch(
+      [mergedRuk],
+      [sienaCanonical, archivedRoutine],
+      archivedRoutine.id,
+      archivedRoutine,
+    );
+    expect(afterRoutineArchive.changed).toBe(true);
+    expect(afterRoutineArchive.buddies[0]?.needsYou).toBe(false);
+    expect(afterRoutineArchive.buddies[0]?.hasNonCanonicalAttention).toBe(false);
+    expect(afterRoutineArchive.badgeUpdates).toEqual([
+      { key: 'siena::sess-siena', needsAttention: false },
+    ]);
+
+    const afterRoutineDelete = reconcileBuddyAttentionAfterTerminalThreadPatch(
+      [mergedRuk],
+      [sienaCanonical],
+      evoraRoutine.id,
+      evoraRoutine,
+    );
+    expect(afterRoutineDelete.changed).toBe(true);
+    expect(afterRoutineDelete.buddies[0]?.needsYou).toBe(false);
+    expect(afterRoutineDelete.buddies[0]?.hasNonCanonicalAttention).toBe(false);
+    expect(afterRoutineDelete.badgeUpdates).toEqual([
+      { key: 'siena::sess-siena', needsAttention: false },
+    ]);
   });
 });

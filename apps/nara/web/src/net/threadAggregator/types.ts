@@ -244,12 +244,18 @@ export interface RunnerSyncBatchContext {
   interruptedRunnerIds: string[];
 }
 
+export interface PendingMigratedBuddyAlias {
+  members: Array<{ executorId: string; botId: string }>;
+  canonicalThreadIds: string[];
+}
+
 export interface ThreadAggregatorContext {
   readonly controller: ThreadControllerPort;
   readonly nowFn: () => number;
   readonly options?: BrowserThreadAggregatorOptions;
   readonly cache: Map<string, UnifiedThread>;
   readonly buddyCache: Map<string, BuddyProfile>;
+  readonly pendingMigratedAliases: Map<string, PendingMigratedBuddyAlias>;
   readonly liveInteractions: Map<string, Set<string>>;
   readonly lastKnownInteractionIds: Map<string, Set<string>>;
   readonly recentDismissedInteractions: Set<string>;

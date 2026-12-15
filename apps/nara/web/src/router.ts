@@ -967,12 +967,11 @@ export function resolveBuddyFromRoute(
   }
   const exact = buddies.find((b) => b.id === buddyId);
   if (exact) {
-    if (!exact.executorOnline && exact.canonicalSessionId && !isBuiltinCindyBot(exact)) {
+    if (!exact.executorOnline && !isBuiltinCindyBot(exact)) {
       const onlineSiblings = buddies.filter(
         (b) =>
           !isBuiltinCindyBot(b) &&
           b.botId === exact.botId &&
-          b.canonicalSessionId === exact.canonicalSessionId &&
           b.executorId !== exact.executorId &&
           b.executorOnline,
       );
@@ -994,6 +993,15 @@ export function resolveBuddyFromRoute(
   if (byMigrated.length > 0) {
     return [...byMigrated].sort(comparePreferredBuddy)[0]!;
   }
+  const parsedRouteBuddy = parseThreadKey(buddyId);
+  if (parsedRouteBuddy) {
+    const byCustomBotId = buddies.filter(
+      (b) => !isBuiltinCindyBot(b) && b.botId === parsedRouteBuddy.sessionId,
+    );
+    if (byCustomBotId.length > 0) {
+      return [...byCustomBotId].sort(comparePreferredBuddy)[0]!;
+    }
+  }
   return null;
 }
 
@@ -1010,6 +1018,7 @@ export function resolveBuddyRouteThreadId(
     | 'canonicalThreadId'
     | 'memberKeys'
     | 'migratedMemberKeys'
+    | 'migratedCanonicalThreadIds'
   >,
 ): string {
   if (isBuiltinCindyBot(resolvedBuddy) || resolvedBuddy.id === BUILTIN_CINDY_BUDDY_ID) {
@@ -1017,7 +1026,12 @@ export function resolveBuddyRouteThreadId(
   }
   if (!resolvedBuddy.canonicalSessionId || !resolvedBuddy.canonicalThreadId) return routeThreadId;
   const parsedThread = parseThreadKey(routeThreadId);
-  if (!parsedThread || parsedThread.sessionId !== resolvedBuddy.canonicalSessionId) return routeThreadId;
+  if (!parsedThread) return routeThreadId;
+  const matchesSameCanonicalSession = parsedThread.sessionId === resolvedBuddy.canonicalSessionId;
+  const matchesMigratedCanonicalThread =
+    resolvedBuddy.migratedCanonicalThreadIds?.includes(routeThreadId) ?? false;
+  if (!matchesSameCanonicalSession && !matchesMigratedCanonicalThread) return routeThreadId;
+  if (matchesMigratedCanonicalThread) return resolvedBuddy.canonicalThreadId;
   if (parsedThread.executorId === resolvedBuddy.executorId) return routeThreadId;
   if (
     resolvedBuddy.memberKeys?.some(
@@ -1035,7 +1049,7 @@ export function resolveBuddyRouteThreadId(
     resolvedBuddy.migratedMemberKeys?.some(
       (m) => m.executorId === parsedThread.executorId && m.botId === resolvedBuddy.botId,
     ) ?? false;
-  return matchesRemappedBuddyHost || matchesMigratedMember
+  return matchesMigratedCanonicalThread || matchesRemappedBuddyHost || matchesMigratedMember
     ? resolvedBuddy.canonicalThreadId
     : routeThreadId;
 }

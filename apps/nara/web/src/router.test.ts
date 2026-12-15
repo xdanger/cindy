@@ -827,13 +827,42 @@ describe('Nara URL router', () => {
       'mac-b::sess-shared',
     );
 
-    const distinctOnline = makeBuddy({
-      id: 'new-mini::tap',
+    const cloudMigratedOnline = makeBuddy({
+      id: 'siena::ruk',
+      botId: 'ruk',
+      executorId: 'siena',
+      executorName: 'siena',
+      executorOnline: true,
+      canonicalSessionId: 'sess-siena',
+      canonicalThreadId: 'siena::sess-siena',
+      sessionIds: ['sess-siena'],
+    });
+    const cloudMigratedOffline = makeBuddy({
+      id: 'evora::ruk',
+      botId: 'ruk',
+      executorId: 'evora',
+      executorName: 'evora',
+      executorOnline: false,
+      canonicalSessionId: 'sess-evora',
+      canonicalThreadId: 'evora::sess-evora',
+      sessionIds: ['sess-evora'],
+    });
+    expect(resolveBuddyFromRoute('evora::ruk', [cloudMigratedOffline, cloudMigratedOnline])?.id).toBe('siena::ruk');
+    const mergedCloud = mergeBuddiesAcrossRunners([cloudMigratedOffline, cloudMigratedOnline]);
+    const resolvedCloud = resolveBuddyFromRoute('evora::ruk', mergedCloud)!;
+    expect(resolvedCloud.id).toBe('siena::ruk');
+    expect(resolveBuddyRouteThreadId('evora::ruk', 'evora::sess-evora', resolvedCloud)).toBe('siena::sess-siena');
+    expect(resolveBuddyRouteThreadId('evora::ruk', 'evora::task-1', resolvedCloud)).toBe('evora::task-1');
+    expect(resolveBuddyFromRoute('evora::ruk', [cloudMigratedOnline])?.id).toBe('siena::ruk');
+
+    const distinctBotOnline = makeBuddy({
+      id: 'new-mini::other',
+      botId: 'other',
       executorId: 'new-mini',
       executorOnline: true,
       canonicalSessionId: 'sess-other',
       canonicalThreadId: 'new-mini::sess-other',
     });
-    expect(resolveBuddyFromRoute('old-mac::tap', [offlineOld, distinctOnline])?.id).toBe('old-mac::tap');
+    expect(resolveBuddyFromRoute('old-mac::tap', [offlineOld, distinctBotOnline])?.id).toBe('old-mac::tap');
   });
 });

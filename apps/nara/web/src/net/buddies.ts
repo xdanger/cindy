@@ -19,17 +19,55 @@ export interface ParsedRemoteBot {
   templateId: string | null;
   name: string;
   description: string | null;
+  preview?: string | null;
   avatar: string | null;
   avatarColor: string | null;
   status: string;
   canonicalSessionId: string | null;
   sessionIds: string[];
+  pinnedAt?: number | null;
+  activityAt?: number;
+}
+
+const TEAMMATES_COLLECTION_ID = 'teammates';
+const REMOTE_BOT_STATUS_BY_LABEL: Readonly<Record<string, string>> = {
+  Available: 'active',
+  active: 'active',
+  Paused: 'paused',
+  paused: 'paused',
+  Archived: 'archived',
+  archived: 'archived',
+  Deleting: 'deleting',
+  deleting: 'deleting',
+  'Needs attention': 'error',
+  error: 'error',
+};
+
+function readRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
 
 function readStr(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function readLocalizedFallback(value: unknown): string | null {
+  const direct = readStr(value);
+  if (direct) return direct;
+  const rec = readRecord(value);
+  return rec ? readStr(rec.fallback) : null;
+}
+
+function readPositiveTimestamp(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function readPinnedAt(buddy: Pick<BuddyProfile, 'pinnedAt'>): number {
+  return readPositiveTimestamp(buddy.pinnedAt) ?? 0;
 }
 
 export function makeBuddyKey(executorId: string, botId: string): string {
@@ -81,16 +119,77 @@ export function parseRemoteBots(raw: unknown): ParsedRemoteBot[] {
       }
     }
 
+    const pinnedAt = readPositiveTimestamp(obj.pinnedAt);
+    const activityAt = readPositiveTimestamp(obj.activityAt) ?? 0;
     out.push({
       botId,
       templateId: readStr(obj.templateId),
       name: readStr(obj.name) ?? readStr(obj.displayName) ?? 'Buddy',
       description: readStr(obj.description),
+      preview: readStr(obj.lastMessagePreview),
       avatar: readStr(obj.avatar),
       avatarColor: readStr(obj.avatarColor),
       status,
       canonicalSessionId,
       sessionIds: [...sessionIds],
+      pinnedAt,
+      activityAt,
+    });
+  }
+  return out;
+}
+
+export function parseTeammatesCollection(raw: unknown): ParsedRemoteBot[] | null {
+  const response = readRecord(raw);
+  if (!response || response.collectionId !== TEAMMATES_COLLECTION_ID || !Array.isArray(response.items)) {
+    return null;
+  }
+
+  const out: ParsedRemoteBot[] = [];
+  for (const rawItem of response.items) {
+    const item = readRecord(rawItem);
+    const ref = readRecord(item?.ref);
+    const display = readRecord(item?.display);
+    if (!item || !ref || !display) continue;
+    if (ref.collectionId !== TEAMMATES_COLLECTION_ID || ref.kind !== 'bot') continue;
+    const botId = readStr(ref.id);
+    if (!botId) continue;
+
+    const statusObj = readRecord(display.status);
+    const rawStatusLabel = statusObj ? readLocalizedFallback(statusObj.label) : null;
+    const status = (rawStatusLabel && REMOTE_BOT_STATUS_BY_LABEL[rawStatusLabel]) || 'active';
+    if (status === 'archived' || status === 'deleted') continue;
+
+    const avatarObj = readRecord(display.avatar);
+    let canonicalSessionId: string | null = null;
+    if (Array.isArray(item.links)) {
+      for (const rawLink of item.links) {
+        const link = readRecord(rawLink);
+        const target = readRecord(link?.target);
+        if (link?.rel === 'conversation' && target?.kind === 'session') {
+          canonicalSessionId = readStr(target.sessionId);
+          if (canonicalSessionId) break;
+        }
+      }
+    }
+
+    const pinnedAt =
+      readPositiveTimestamp(display.pinnedAt) ?? (display.pinned === true ? 1 : null);
+    const activityAt = readPositiveTimestamp(display.timestamp) ?? 0;
+
+    out.push({
+      botId,
+      templateId: null,
+      name: readLocalizedFallback(display.title) ?? 'Buddy',
+      description: readLocalizedFallback(display.subtitle),
+      preview: readLocalizedFallback(display.preview),
+      avatar: avatarObj ? readStr(avatarObj.value) : null,
+      avatarColor: avatarObj ? readStr(avatarObj.color) : null,
+      status,
+      canonicalSessionId,
+      sessionIds: canonicalSessionId ? [canonicalSessionId] : [],
+      pinnedAt,
+      activityAt,
     });
   }
   return out;
@@ -101,6 +200,28 @@ export function parseRemoteBots(raw: unknown): ParsedRemoteBot[] {
  * multiple runners into a single `buddy:cindy` rail entry, picking the most
  * recently active online instance as primary while keeping all devices' threads accessible.
  */
+export function supplementRemoteBotsWithLegacy(
+  authoritative: readonly ParsedRemoteBot[],
+  legacy: readonly ParsedRemoteBot[],
+): ParsedRemoteBot[] {
+  if (authoritative.length === 0 || legacy.length === 0) return [...authoritative];
+  const legacyById = new Map(legacy.map((bot) => [bot.botId, bot]));
+  return authoritative.map((bot) => {
+    const extra = legacyById.get(bot.botId);
+    if (!extra) return bot;
+    const mergedSessionIds = new Set<string>(bot.sessionIds);
+    for (const sid of extra.sessionIds) mergedSessionIds.add(sid);
+    const canonicalSessionId = bot.canonicalSessionId ?? extra.canonicalSessionId;
+    if (canonicalSessionId) mergedSessionIds.add(canonicalSessionId);
+    return {
+      ...bot,
+      templateId: bot.templateId ?? extra.templateId,
+      canonicalSessionId,
+      sessionIds: [...mergedSessionIds],
+    };
+  });
+}
+
 export function isBuddyMainThread(
   buddy: Pick<BuddyProfile, 'canonicalThreadId' | 'canonicalThreadIds'>,
   threadId: string,
@@ -120,83 +241,142 @@ export function comparePreferredBuddy(a: BuddyProfile, b: BuddyProfile): number 
   );
 }
 
-function migratedBuddyDedupKey(bot: Pick<BuddyProfile, 'botId' | 'canonicalSessionId'>): string | null {
-  return bot.canonicalSessionId ? `${bot.botId}\u0000${bot.canonicalSessionId}` : null;
+function collectBuddyCanonicalSessionIds(
+  bot: Pick<
+    BuddyProfile,
+    'canonicalSessionId' | 'canonicalThreadId' | 'canonicalThreadIds' | 'migratedCanonicalThreadIds'
+  >,
+): Set<string> {
+  const ids = new Set<string>();
+  if (bot.canonicalSessionId) ids.add(bot.canonicalSessionId);
+  const threadIds = [
+    ...(bot.canonicalThreadId ? [bot.canonicalThreadId] : []),
+    ...(bot.canonicalThreadIds ?? []),
+    ...(bot.migratedCanonicalThreadIds ?? []),
+  ];
+  for (const threadId of threadIds) {
+    const sid = parseThreadKey(threadId)?.sessionId;
+    if (sid) ids.add(sid);
+  }
+  return ids;
+}
+
+function compareMigratedCustomBuddy(a: BuddyProfile, b: BuddyProfile): number {
+  return (
+    Number(b.executorOnline) - Number(a.executorOnline) ||
+    Number(Boolean(b.canonicalSessionId)) - Number(Boolean(a.canonicalSessionId)) ||
+    comparePreferredBuddy(a, b)
+  );
 }
 
 export function dedupeMigratedCustomBuddies(buddies: readonly BuddyProfile[]): BuddyProfile[] {
-  const onlineByKey = new Map<string, BuddyProfile[]>();
+  const byBotId = new Map<string, BuddyProfile[]>();
   for (const bot of buddies) {
-    const key = migratedBuddyDedupKey(bot);
-    if (!bot.executorOnline || !key) continue;
-    const list = onlineByKey.get(key) ?? [];
+    if (!bot.botId) continue;
+    const list = byBotId.get(bot.botId) ?? [];
     list.push(bot);
-    onlineByKey.set(key, list);
+    byBotId.set(bot.botId, list);
   }
-  if (onlineByKey.size === 0) return [...buddies];
 
+  let hasDuplicates = false;
+  for (const list of byBotId.values()) {
+    if (list.length > 1) {
+      hasDuplicates = true;
+      break;
+    }
+  }
+  if (!hasDuplicates) return [...buddies];
+
+  const winnerByBotId = new Map<string, BuddyProfile>();
   const droppedKeysByWinnerId = new Map<string, Map<string, { executorId: string; botId: string }>>();
+  const droppedCanonicalThreadsByWinnerId = new Map<string, Set<string>>();
   const droppedThreadsByWinnerId = new Map<string, Set<string>>();
   const droppedNeedsYouWinnerIds = new Set<string>();
-  const activeKeySetByDedupKey = new Map<string, Set<string>>();
-  const activeSessionIdsByDedupKey = new Map<string, Set<string>>();
-  for (const [key, list] of onlineByKey) {
-    activeKeySetByDedupKey.set(key, new Set(list.map((b) => makeBuddyKey(b.executorId, b.botId))));
-    const sessionSet = new Set<string>();
-    for (const b of list) {
-      if (b.canonicalSessionId) sessionSet.add(b.canonicalSessionId);
-      for (const sid of b.sessionIds) sessionSet.add(sid);
+
+  for (const [botId, list] of byBotId) {
+    if (list.length <= 1) continue;
+    const ordered = [...list].sort(compareMigratedCustomBuddy);
+    const winner = ordered[0]!;
+    winnerByBotId.set(botId, winner);
+
+    const winnerKey = makeBuddyKey(winner.executorId, winner.botId);
+    const winnerSessionIds = new Set<string>(collectBuddyCanonicalSessionIds(winner));
+    for (const sid of winner.sessionIds) winnerSessionIds.add(sid);
+    for (const tid of winner.memberThreadIds ?? []) {
+      const sid = parseThreadKey(tid)?.sessionId;
+      if (sid) winnerSessionIds.add(sid);
     }
-    activeSessionIdsByDedupKey.set(key, sessionSet);
+
+    const collectedKeys = new Map<string, { executorId: string; botId: string }>();
+    const collectedCanonicalThreads = new Set<string>();
+    const preservedThreads = new Set<string>();
+
+    for (const dropped of ordered.slice(1)) {
+      for (const member of [
+        ...(dropped.memberKeys ?? [{ executorId: dropped.executorId, botId: dropped.botId }]),
+        ...(dropped.migratedMemberKeys ?? []),
+      ]) {
+        const mKey = makeBuddyKey(member.executorId, member.botId);
+        if (mKey !== winnerKey) collectedKeys.set(mKey, member);
+      }
+
+      for (const canonicalTid of [
+        ...(dropped.canonicalThreadId ? [dropped.canonicalThreadId] : []),
+        ...(dropped.canonicalThreadIds ?? []),
+        ...(dropped.migratedCanonicalThreadIds ?? []),
+      ]) {
+        if (canonicalTid !== winner.canonicalThreadId) {
+          collectedCanonicalThreads.add(canonicalTid);
+        }
+      }
+
+      const droppedCanonicalSessions = collectBuddyCanonicalSessionIds(dropped);
+      const candidateThreadIds = new Set<string>(dropped.memberThreadIds ?? []);
+      for (const sid of dropped.sessionIds) {
+        candidateThreadIds.add(makeThreadKey(dropped.executorId, sid));
+      }
+      let addedOldHostOnly = false;
+      for (const threadId of candidateThreadIds) {
+        const sid = parseThreadKey(threadId)?.sessionId;
+        if (sid && !droppedCanonicalSessions.has(sid) && !winnerSessionIds.has(sid)) {
+          preservedThreads.add(threadId);
+          addedOldHostOnly = true;
+        }
+      }
+      const hasRetainedAttention =
+        dropped.needsYou &&
+        (dropped.hasNonCanonicalAttention === true ||
+          (dropped.hasNonCanonicalAttention === undefined && addedOldHostOnly));
+      if (hasRetainedAttention) {
+        droppedNeedsYouWinnerIds.add(winner.id);
+      }
+    }
+
+    if (collectedKeys.size > 0) droppedKeysByWinnerId.set(winner.id, collectedKeys);
+    if (collectedCanonicalThreads.size > 0) {
+      droppedCanonicalThreadsByWinnerId.set(winner.id, collectedCanonicalThreads);
+    }
+    if (preservedThreads.size > 0) droppedThreadsByWinnerId.set(winner.id, preservedThreads);
   }
 
   const kept: BuddyProfile[] = [];
   for (const bot of buddies) {
-    const key = migratedBuddyDedupKey(bot);
-    const onlinePeers = key ? onlineByKey.get(key) : undefined;
-    if (bot.executorOnline || !key || !onlinePeers) {
-      kept.push(bot);
-      continue;
-    }
-    const winner = [...onlinePeers].sort(comparePreferredBuddy)[0]!;
-    const activeKeys = activeKeySetByDedupKey.get(key)!;
-    const activeSessions = activeSessionIdsByDedupKey.get(key)!;
-    const collected = droppedKeysByWinnerId.get(winner.id) ?? new Map<string, { executorId: string; botId: string }>();
-    for (const member of [
-      ...(bot.memberKeys ?? [{ executorId: bot.executorId, botId: bot.botId }]),
-      ...(bot.migratedMemberKeys ?? []),
-    ]) {
-      const mKey = makeBuddyKey(member.executorId, member.botId);
-      if (!activeKeys.has(mKey)) collected.set(mKey, member);
-    }
-    droppedKeysByWinnerId.set(winner.id, collected);
-
-    const preservedThreads = droppedThreadsByWinnerId.get(winner.id) ?? new Set<string>();
-    const candidateThreadIds = new Set<string>(bot.memberThreadIds ?? []);
-    for (const sid of bot.sessionIds) candidateThreadIds.add(makeThreadKey(bot.executorId, sid));
-    if (bot.canonicalThreadId) candidateThreadIds.add(bot.canonicalThreadId);
-    let addedOldHostOnly = false;
-    for (const threadId of candidateThreadIds) {
-      const parsed = parseThreadKey(threadId);
-      const sid = parsed?.sessionId;
-      if (sid && !activeSessions.has(sid)) {
-        preservedThreads.add(threadId);
-        addedOldHostOnly = true;
-      }
-    }
-    if (preservedThreads.size > 0) {
-      droppedThreadsByWinnerId.set(winner.id, preservedThreads);
-    }
-    if (addedOldHostOnly && bot.needsYou) {
-      droppedNeedsYouWinnerIds.add(winner.id);
-    }
+    const winner = winnerByBotId.get(bot.botId);
+    if (winner && winner !== bot) continue;
+    kept.push(bot);
   }
 
   return kept.map((bot) => {
     const extra = droppedKeysByWinnerId.get(bot.id);
+    const extraCanonicalThreads = droppedCanonicalThreadsByWinnerId.get(bot.id);
     const extraThreads = droppedThreadsByWinnerId.get(bot.id);
     const inheritsNeedsYou = droppedNeedsYouWinnerIds.has(bot.id) && !bot.needsYou;
-    if ((!extra || extra.size === 0) && (!extraThreads || extraThreads.size === 0) && !inheritsNeedsYou) {
+    if (
+      (!extra || extra.size === 0) &&
+      (!extraCanonicalThreads || extraCanonicalThreads.size === 0) &&
+      (!extraThreads || extraThreads.size === 0) &&
+      !inheritsNeedsYou
+    ) {
       return bot;
     }
     const merged = new Map<string, { executorId: string; botId: string }>();
@@ -205,6 +385,15 @@ export function dedupeMigratedCustomBuddies(buddies: readonly BuddyProfile[]): B
       const mKey = makeBuddyKey(member.executorId, member.botId);
       if (mKey !== ownKey) merged.set(mKey, member);
     }
+    const nextMigratedCanonicalThreadIds =
+      extraCanonicalThreads && extraCanonicalThreads.size > 0
+        ? [
+            ...new Set([
+              ...(bot.migratedCanonicalThreadIds ?? []),
+              ...extraCanonicalThreads,
+            ]),
+          ].filter((tid) => tid !== bot.canonicalThreadId)
+        : bot.migratedCanonicalThreadIds;
     const nextMemberThreadIds =
       extraThreads && extraThreads.size > 0
         ? [
@@ -217,6 +406,9 @@ export function dedupeMigratedCustomBuddies(buddies: readonly BuddyProfile[]): B
     return {
       ...bot,
       ...(merged.size > 0 ? { migratedMemberKeys: [...merged.values()] } : {}),
+      ...(nextMigratedCanonicalThreadIds && nextMigratedCanonicalThreadIds.length > 0
+        ? { migratedCanonicalThreadIds: nextMigratedCanonicalThreadIds }
+        : {}),
       ...(nextMemberThreadIds ? { memberThreadIds: nextMemberThreadIds } : {}),
       ...(inheritsNeedsYou ? { needsYou: true } : {}),
     };
@@ -270,6 +462,7 @@ export function mergeBuddiesAcrossRunners(buddies: readonly BuddyProfile[]): Bud
   const canonicalThreadIds = new Set<string>();
   const sessionIds = new Set<string>();
   let lastActivityAt = primary.lastActivityAt;
+  let pinnedAt = readPinnedAt(primary);
   let running = false;
   let needsYou = false;
   let anyOnline = false;
@@ -288,6 +481,8 @@ export function mergeBuddiesAcrossRunners(buddies: readonly BuddyProfile[]): Bud
       canonicalThreadIds.add(cid);
     }
     if (item.lastActivityAt > lastActivityAt) lastActivityAt = item.lastActivityAt;
+    const itemPinnedAt = readPinnedAt(item);
+    if (itemPinnedAt > pinnedAt) pinnedAt = itemPinnedAt;
     if (item.running) running = true;
     if (item.needsYou) needsYou = true;
     if (item.executorOnline) anyOnline = true;
@@ -305,6 +500,7 @@ export function mergeBuddiesAcrossRunners(buddies: readonly BuddyProfile[]): Bud
     ...(canonicalThreadIds.size > 0 ? { canonicalThreadIds: [...canonicalThreadIds] } : {}),
     sessionIds: [...sessionIds],
     memberThreadIds: [...memberThreadIds],
+    ...(pinnedAt > 0 ? { pinnedAt } : {}),
     lastActivityAt,
     running,
     needsYou,
@@ -313,17 +509,19 @@ export function mergeBuddiesAcrossRunners(buddies: readonly BuddyProfile[]): Bud
   return sortBuddiesByActivity([mergedCindy, ...dedupedCustomBuddies]);
 }
 
-/**
- * Sorts buddies by most recent conversation activity descending, then name.
- */
 export function sortBuddiesByActivity(buddies: readonly BuddyProfile[]): BuddyProfile[] {
-  return [...buddies].sort(
-    (a, b) =>
+  return [...buddies].sort((a, b) => {
+    const aPinnedAt = readPinnedAt(a);
+    const bPinnedAt = readPinnedAt(b);
+    return (
+      Number(bPinnedAt > 0) - Number(aPinnedAt > 0) ||
+      bPinnedAt - aPinnedAt ||
       b.lastActivityAt - a.lastActivityAt ||
       Number(b.executorOnline) - Number(a.executorOnline) ||
       a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) ||
-      a.id.localeCompare(b.id),
-  );
+      a.id.localeCompare(b.id)
+    );
+  });
 }
 
 /**
@@ -421,6 +619,7 @@ export function listAttentionThreadsForBuddy(
   buddy: BuddyProfile,
 ): UnifiedThread[] {
   const memberPairs = buddy.memberKeys ?? [{ executorId: buddy.executorId, botId: buddy.botId }];
+  const migratedPairs = buddy.migratedMemberKeys ?? [];
   const memberThreadSet = new Set(buddy.memberThreadIds ?? []);
   if (buddy.canonicalThreadId) memberThreadSet.add(buddy.canonicalThreadId);
   for (const sid of buddy.sessionIds) {
@@ -428,12 +627,23 @@ export function listAttentionThreadsForBuddy(
   }
 
   return threads.filter((t) => {
-    if (isTeammateTaskRole(t.companionRole) && (!t.isBuddyThread || t.status !== 'active')) {
+    const isTaskRole = isTeammateTaskRole(t.companionRole);
+    if (isTaskRole && (!t.isBuddyThread || t.status !== 'active')) {
       return false;
     }
     if (memberThreadSet.has(t.id)) return true;
-    return memberPairs.some(
-      (m) => t.executorId === m.executorId && t.companionId === m.botId,
+    if (
+      memberPairs.some(
+        (m) => t.executorId === m.executorId && t.companionId === m.botId,
+      )
+    ) {
+      return true;
+    }
+    return (
+      isTaskRole &&
+      migratedPairs.some(
+        (m) => t.executorId === m.executorId && t.companionId === m.botId,
+      )
     );
   });
 }
@@ -478,6 +688,7 @@ export function reconcileBuddyAttentionAfterTerminalThreadPatch(
   const nextBuddies = buddies.map((b) => {
     const matchedMembers = listAttentionThreadsForBuddy(activeThreads, b);
     const memberPairs = b.memberKeys ?? [{ executorId: b.executorId, botId: b.botId }];
+    const migratedPairs = b.migratedMemberKeys ?? [];
     const touchesCanonical = b.canonicalThreadId === removedThreadKey;
     const touchesMemberList = b.memberThreadIds?.includes(removedThreadKey) ?? false;
     const touchesSessionIds = b.sessionIds.some(
@@ -487,9 +698,13 @@ export function reconcileBuddyAttentionAfterTerminalThreadPatch(
     const touchesRemovedBuddyThread =
       targetThread != null &&
       targetThread.isBuddyThread === true &&
-      memberPairs.some(
+      (memberPairs.some(
         (m) => targetThread.executorId === m.executorId && targetThread.companionId === m.botId,
-      );
+      ) ||
+        (isTeammateTaskRole(targetThread.companionRole) &&
+          migratedPairs.some(
+            (m) => targetThread.executorId === m.executorId && targetThread.companionId === m.botId,
+          )));
     if (
       !touchesCanonical &&
       !touchesMemberList &&
@@ -516,6 +731,10 @@ export function reconcileBuddyAttentionAfterTerminalThreadPatch(
       (activeThreads.length === 0 && hasRemainingKnownMembers && b.needsYou);
     const oldBadgeKey = b.canonicalThreadId ?? `buddy:${b.id}`;
     const nextCanonical = touchesCanonical ? null : b.canonicalThreadId;
+    const remainingHasNonCanonicalAttention =
+      activeThreads.length > 0
+        ? remainingActiveMembers.some((t) => t.needsYou && t.id !== nextCanonical)
+        : remainingNeedsYou && Boolean(b.hasNonCanonicalAttention);
     const newBadgeKey = nextCanonical ?? `buddy:${b.id}`;
     if (oldBadgeKey !== newBadgeKey) {
       badgeUpdates.push({ key: oldBadgeKey, needsAttention: false });
@@ -527,6 +746,7 @@ export function reconcileBuddyAttentionAfterTerminalThreadPatch(
       ...(touchesMemberList ? { memberThreadIds: remainingMemberThreadIds } : {}),
       ...(touchesSessionIds ? { sessionIds: remainingSessionIds } : {}),
       needsYou: remainingNeedsYou,
+      hasNonCanonicalAttention: remainingHasNonCanonicalAttention,
     };
   });
   return { changed, buddies: changed ? nextBuddies : [...buddies], badgeUpdates };

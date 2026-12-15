@@ -127,8 +127,10 @@ export interface BuddyProfile {
   /** All `(executorId, botId)` instances merged into this rail entry (e.g. built-in Cindy on 2 Macs) */
   memberKeys?: Array<{ executorId: string; botId: string }>;
   migratedMemberKeys?: Array<{ executorId: string; botId: string }>;
+  migratedCanonicalThreadIds?: string[];
   name: string;
   description: string | null;
+  lastMessagePreview?: string | null;
   avatar: string | null;
   avatarColor: string | null;
   status: string;
@@ -138,9 +140,11 @@ export interface BuddyProfile {
   sessionIds: string[];
   /** Composite thread IDs (`${executorId}::${sessionId}`) belonging to this Buddy across runners */
   memberThreadIds?: string[];
+  pinnedAt?: number | null;
   lastActivityAt: number;
   running: boolean;
   needsYou: boolean;
+  hasNonCanonicalAttention?: boolean;
 }
 
 export interface OrcaWorkerIdentity {
