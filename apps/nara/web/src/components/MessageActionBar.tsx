@@ -1,3 +1,4 @@
+import {handleMenuKeyDown} from './menuNavigation';
 import {
   useCallback,
   useEffect,
@@ -5,7 +6,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Copy, Ellipsis, Link2, Split, Trash2 } from 'lucide-react';
@@ -308,27 +308,6 @@ export function MessageActionBar({
     const ok = await copyTextToClipboard(copyLinkText);
     onCopiedLink?.(ok);
   }, [copyLinkText, onCopiedLink]);
-
-  const handleMenuKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    const items = [
-      ...e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
-    ];
-    if (items.length === 0) return;
-    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      items[(idx + 1) % items.length]?.focus();
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      items[(idx - 1 + items.length) % items.length]?.focus();
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      items[0]?.focus();
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      items[items.length - 1]?.focus();
-    }
-  };
 
   const usageDisplay = useMemo(
     () => (align === 'left' ? buildUsageDisplay(usage, t) : null),

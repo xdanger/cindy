@@ -1,3 +1,5 @@
+import { handleMenuKeyDown } from './menuNavigation';
+import { useDismissableLayer } from './useDismissableLayer';
 import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n';
@@ -137,7 +139,9 @@ export function BuddyStrip({
   const [focus, setFocus] = useState(false);
   const [scrolling, setScrolling] = useState(false);
   const timer = useRef<number>(0);
-  const [menu, setMenu] = useState<{ id: string; point: Point } | null>(null);
+  const [menu, setMenu] = useState<{ id: string; point: Point; trigger: HTMLButtonElement } | null>(
+    null,
+  );
   const menuRef = useRef<HTMLDivElement>(null);
   const [stop, setStop] = useState('');
   const frozen = isMobile || hover || focus || scrolling || !!menu;
@@ -312,24 +316,30 @@ export function BuddyStrip({
       ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [selected, selectedVisible]);
   useEffect(() => () => clearTimeout(timer.current), []);
-  useEffect(() => {
-    if (!menu) return;
-    const close = (e: Event) => {
-      if (!menuRef.current?.contains(e.target as Node)) setMenu(null);
-    };
-    const escape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMenu(null);
-    };
-    document.addEventListener('pointerdown', close);
-    document.addEventListener('keydown', escape);
-    return () => {
-      document.removeEventListener('pointerdown', close);
-      document.removeEventListener('keydown', escape);
-    };
-  }, [menu]);
-  if (!entries.length) return null;
   const context = visible.find((item) => item.key === menu?.id);
   const buddy = context?.buddy;
+  const closeMenu = () => {
+    setMenu(null);
+    menu?.trigger.focus({ preventScroll: true });
+  };
+  useLayoutEffect(() => {
+    if (!menu) return;
+    if (!buddy) {
+      setMenu(null);
+      return;
+    }
+    menuRef.current
+      ?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')
+      ?.focus({ preventScroll: true });
+  }, [menu, buddy?.id]);
+  useDismissableLayer({
+    enabled: !!menu,
+    refs: [menuRef],
+    onEscapeKeyDown: closeMenu,
+    onPointerDownOutside: () => setMenu(null),
+    onFocusOutside: () => setMenu(null),
+  });
+  if (!entries.length) return null;
   return (
     <div className="nara-strip-frame">
       <div
@@ -395,6 +405,8 @@ export function BuddyStrip({
               aria-label={label}
               title={label}
               aria-current={selected === key ? 'page' : undefined}
+              aria-haspopup={buddy ? 'menu' : undefined}
+              aria-expanded={buddy ? menu?.id === key : undefined}
               tabIndex={tabKey === key ? 0 : -1}
               className={[
                 'nara-strip-item',
@@ -413,7 +425,11 @@ export function BuddyStrip({
               onContextMenu={(e) => {
                 if (buddy) {
                   e.preventDefault();
-                  setMenu({ id: key, point: resolveContextMenuAnchor(e) });
+                  setMenu({
+                    id: key,
+                    point: resolveContextMenuAnchor(e),
+                    trigger: e.currentTarget,
+                  });
                 }
               }}
             >
@@ -438,7 +454,9 @@ export function BuddyStrip({
               left: Math.max(8, Math.min(innerWidth - 290, menu.point.x)),
               top: Math.max(8, Math.min(innerHeight - 180, menu.point.y)),
             }}
-            onClick={() => setMenu(null)}
+            aria-label={buddy.name}
+            onKeyDown={handleMenuKeyDown}
+            onClick={closeMenu}
           >
             <button className="nara-ctx-item" role="menuitem" onClick={() => onSelectBuddy(buddy)}>
               {t('buddy.mainChat', { name: buddy.name })}

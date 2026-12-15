@@ -155,7 +155,7 @@ describe('BuddyStrip', () => {
     expect(container.querySelectorAll('button')).toHaveLength(0);
   });
   it('keeps focus on the keyboard target and separates showing tasks from opening chat', () => {
-    const first = makeBuddy({pinnedAt:1});
+    const first = makeBuddy({ pinnedAt: 1 });
     const second = makeBuddy({ id: 'dev::clara', name: 'Clara' });
     const show = vi.fn(),
       select = vi.fn();
@@ -188,7 +188,30 @@ describe('BuddyStrip', () => {
     act(() => {
       end!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
     });
-    act(() => document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')[1]!.click());
+    const items = document.querySelectorAll<HTMLButtonElement>('[role=menuitem]');
+    const press = (key: string) =>
+      act(() => {
+        document.activeElement!.dispatchEvent(
+          new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+        );
+      });
+    expect(document.activeElement).toBe(items[0]);
+    press('ArrowUp');
+    expect(document.activeElement).toBe(items[2]);
+    press('ArrowDown');
+    expect(document.activeElement).toBe(items[0]);
+    press('End');
+    expect(document.activeElement).toBe(items[2]);
+    press('Home');
+    expect(document.activeElement).toBe(items[0]);
+    press('Escape');
+    expect(document.querySelector('[role=menu]')).toBeNull();
+    expect(document.activeElement).toBe(end);
+    act(() => {
+      end!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    });
+    press('ArrowDown');
+    act(() => (document.activeElement as HTMLButtonElement).click());
     expect(show).toHaveBeenCalledWith(second);
     expect(select).not.toHaveBeenCalled();
   });
