@@ -238,6 +238,7 @@ export interface AppSidebarSwitchProps {
   activeBuddyId: string | null;
   activeBuddyThreads: UnifiedThread[];
   threads: UnifiedThread[];
+  authScopeKey: string;
   buddySidebarThreads: UnifiedThread[];
   runners: RunnerDevice[];
   nonBuddyThreads: UnifiedThread[];
@@ -295,6 +296,7 @@ export function AppSidebarSwitch({
   activeBuddyId,
   activeBuddyThreads,
   threads,
+  authScopeKey,
   buddySidebarThreads,
   runners,
   nonBuddyThreads,
@@ -567,6 +569,7 @@ export function AppSidebarSwitch({
   return (
     <ThreadSidebar
       threads={sidebarThreads}
+      authScopeKey={authScopeKey}
       buddies={buddies}
       runners={runners}
       projectOrders={projectOrders}

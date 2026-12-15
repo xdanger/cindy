@@ -341,4 +341,35 @@ describe('CommandPaletteModal', () => {
     });
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('recovers when switching away from Archived before the lazy fetch finishes', async () => {
+    const archivedThread = makeThread({
+      id: 'dev-1::s-arch-recover',
+      title: 'Login legacy migration',
+      status: 'archived',
+    });
+    let resolveList: ((value: { threads: UnifiedThread[] }) => void) | null = null;
+    apiMocks.listThreads.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveList = resolve;
+        }),
+    );
+
+    renderPalette();
+    const input = host.querySelector<HTMLInputElement>('.nara-palette-input')!;
+    const tabs = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+
+    act(() => tabs[1]!.click());
+    expect(apiMocks.listThreads).toHaveBeenCalledTimes(1);
+    act(() => tabs[0]!.click());
+    await act(async () => {
+      resolveList?.({ threads: [archivedThread] });
+      await Promise.resolve();
+    });
+    act(() => tabs[1]!.click());
+
+    expect(optionLabels(host)).toContain('Login legacy migration');
+    expect(input.value).toBe('');
+  });
 });

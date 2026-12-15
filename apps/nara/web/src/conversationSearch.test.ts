@@ -229,4 +229,86 @@ describe('conversationSearch', () => {
     expect(demoRes.results[0]!.contentHit?.snippet).toContain('<mark>归档</mark>');
     expect(demoRes.results[0]!.contentHit?.messageClientId).toBeTruthy();
   });
+
+  it('keeps archived Orca workers, matches aliased project names, and filters NO_PROJECT_KEY before truncating', async () => {
+    const cachedThreads: UnifiedThread[] = [
+      makeThread({
+        id: 'dev-1::s-active-worker',
+        executorId: 'dev-1',
+        title: 'Worker active deploy',
+        orcaRole: 'worker',
+        status: 'active',
+        workingDir: '/work/repo',
+        projectDir: '/work/repo',
+        projectName: 'Frontend',
+      }),
+      makeThread({
+        id: 'dev-1::s-archived-worker',
+        executorId: 'dev-1',
+        title: 'Worker archived deploy',
+        orcaRole: 'worker',
+        status: 'archived',
+        workingDir: '/work/repo',
+        projectDir: '/work/repo',
+        projectName: 'Frontend',
+      }),
+      ...Array.from({ length: 5 }, (_, idx) =>
+        makeThread({
+          id: `dev-1::s-proj-${idx}`,
+          executorId: 'dev-1',
+          title: `Deploy pipeline ${idx}`,
+          workingDir: '/work/repo',
+          projectDir: '/work/repo',
+          projectName: 'Frontend',
+          updatedAt: 20_000 + idx,
+        }),
+      ),
+      makeThread({
+        id: 'dev-1::s-dialogue',
+        executorId: 'dev-1',
+        title: 'Deploy checklist notes',
+        workingDir: null,
+        projectDir: null,
+        projectName: null,
+        workspaceKind: 'dialogue',
+        updatedAt: 1_000,
+      }),
+    ];
+
+    const aliasFiltered = await searchConversationsAcrossRunners({
+      query: 'deploy',
+      matchAll: false,
+      status: 'all',
+      lastActivity: 'all',
+      project: 'Frontend',
+      sortBy: 'relevance',
+      limit: 10,
+      unnamedLabel: 'Untitled',
+      runners: [makeRunner({ deviceId: 'dev-1', online: false })],
+      cachedThreads,
+      searchRunner: vi.fn(),
+    });
+    const ids = aliasFiltered.response.results.map((item) => item.session.id);
+    expect(ids).toContain('s-archived-worker');
+    expect(ids).toContain('s-proj-0');
+    expect(ids).not.toContain('s-active-worker');
+    expect(ids).not.toContain('s-dialogue');
+
+    const noProjectFiltered = await searchConversationsAcrossRunners({
+      query: 'deploy',
+      matchAll: false,
+      status: 'all',
+      lastActivity: 'all',
+      project: NO_PROJECT_KEY,
+      sortBy: 'relevance',
+      limit: 2,
+      unnamedLabel: 'Untitled',
+      runners: [makeRunner({ deviceId: 'dev-1', online: false })],
+      cachedThreads,
+      searchRunner: vi.fn(),
+    });
+    expect(noProjectFiltered.response.results.map((item) => item.session.id)).toEqual([
+      's-dialogue',
+    ]);
+  });
 });

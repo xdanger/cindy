@@ -1163,7 +1163,7 @@ export function useActiveThreadSession({
           navigate(
             {
               kind: 'threads',
-              statusMode: thread.status === 'archived' ? 'archived' : shared.statusModeRef.current,
+              statusMode: thread.status === 'archived' ? 'archived' : 'active',
               threadId: thread.id,
               ...(targetTabId ? { tabId: targetTabId } : {}),
             },

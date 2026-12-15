@@ -461,6 +461,9 @@ export function App() {
 
   useEffect(() => {
     setRejoinDeviceError(null);
+    setCommandPaletteOpen(false);
+    setSearchOpen(false);
+    setSearchQuery('');
   }, [authScopeKey]);
 
   const handleRejoinDevice = useCallback(async () => {
@@ -1018,6 +1021,13 @@ export function App() {
   const visibleRightSidebarThread = orca.orcaWorkerViewOpen
     ? orca.orcaWorkerViewThread
     : activeThread;
+  const paletteActiveThread =
+    !routing.isOverlayOpen &&
+    effectiveBackgroundRoute.kind !== 'plugin-page' &&
+    workspaceNavSection !== 'projects' &&
+    workspaceNavSection !== 'automations'
+      ? visibleRightSidebarThread
+      : null;
   const canShowThreadRightSidebar = Boolean(
     effectiveBackgroundRoute.kind !== 'plugin-page' &&
       workspaceNavSection !== 'projects' &&
@@ -1507,6 +1517,9 @@ export function App() {
       setSigningOut(false);
     }
     setAccountOpen(false);
+    setCommandPaletteOpen(false);
+    setSearchOpen(false);
+    setSearchQuery('');
     if (prefs.isMobile) prefs.setMobileDrawerOpen(false);
     if (
       authScopeKeyRef.current &&
@@ -1760,6 +1773,7 @@ export function App() {
       activeBuddyId={activeBuddyId}
       activeBuddyThreads={activeBuddyThreads}
       threads={threads}
+      authScopeKey={authScopeKey}
       buddySidebarThreads={buddySidebarThreads}
       runners={runners}
       nonBuddyThreads={nonBuddyThreads}
@@ -1800,7 +1814,8 @@ export function App() {
       onOpenNewProject={() => setNewProjectOpen(true)}
       onSelectSearchResult={(target) => {
         const existing = threadById.get(target.threadId);
-        if (existing) {
+        const existingStatusMode = existing?.status === 'archived' ? 'archived' : 'active';
+        if (existing && (existing.isBuddyThread || existingStatusMode === statusModeRef.current)) {
           void session.openThread(
             existing,
             existing.isBuddyThread ? 'buddy' : 'threads',
@@ -2389,25 +2404,43 @@ export function App() {
                   }}
                   onCloseNewThread={closeNewThread}
                   commandPaletteOpen={commandPaletteOpen}
+                  paletteActiveThread={paletteActiveThread}
                   isMac={isMac}
                   statusMode={statusMode}
                   activeBuddyId={activeBuddyId}
                   canToggleRightSidebar={canShowThreadRightSidebar}
                   canCreateThread={onlineRunnerCount > 0}
                   canCloseFeatureTab={Boolean(
-                    activeThread && activeThreadTabId !== THREAD_CHAT_TAB_ID,
+                    paletteActiveThread &&
+                      paletteActiveThread.id === activeThread?.id &&
+                      activeThreadTabId !== THREAD_CHAT_TAB_ID,
                   )}
                   canRenameActiveThread={Boolean(
-                    activeThread &&
+                    paletteActiveThread &&
                       !prefs.isMobile &&
                       prefs.sidebarOpen &&
+                      !searchOpen &&
                       workspaceNavSection === 'threads' &&
-                      orca.sidebarThreads.some((item) => item.id === activeThread.id),
+                      actions.sidebarThreadOrderRef.current?.includes(paletteActiveThread.id),
                   )}
                   onCloseCommandPalette={() => setCommandPaletteOpen(false)}
                   onPaletteOpenThread={(th) => {
                     if (prefs.isMobile) prefs.setMobileDrawerOpen(false);
-                    void session.openThread(th, th.isBuddyThread ? 'buddy' : 'threads');
+                    const targetStatusMode = th.status === 'archived' ? 'archived' : 'active';
+                    if (th.isBuddyThread) {
+                      void session.openThread(th, 'buddy');
+                    } else if (
+                      threadById.has(th.id) &&
+                      targetStatusMode === statusModeRef.current
+                    ) {
+                      void session.openThread(th, 'threads');
+                    } else {
+                      routing.navigate({
+                        kind: 'threads',
+                        statusMode: targetStatusMode,
+                        threadId: th.id,
+                      });
+                    }
                   }}
                   onPaletteSelectBuddy={(buddy) => {
                     session.selectBuddy(buddy);

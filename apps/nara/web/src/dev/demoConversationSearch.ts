@@ -132,7 +132,13 @@ export function searchDemoConversations(
 
   for (const rec of records.values()) {
     const th = rec.thread;
-    if (th.executorId !== deviceId || th.orcaRole === 'worker' || th.isBuddyThread) continue;
+    if (
+      th.executorId !== deviceId ||
+      (th.orcaRole === 'worker' && th.status !== 'archived') ||
+      th.isBuddyThread
+    ) {
+      continue;
+    }
 
     const displayTitle = conversationSearchTitle(th.title ?? '', request.unnamedLabel);
     const titleMatch = matchTextForDemo(displayTitle, parsed);

@@ -1228,6 +1228,9 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           shared.setPresenceCheck(resetPresenceCheck);
           setThreadTabsByThread({});
           session.clearActiveThreadView();
+          shared.setCommandPaletteOpen(false);
+          shared.setSearchOpen(false);
+          shared.setSearchQuery('');
           shared.setLoadingStatusSwitch(false);
         }
         if (next.authenticated) {

@@ -261,4 +261,103 @@ describe('SidebarConversationSearch', () => {
     });
     expect(onEscapeFromList).toHaveBeenCalledTimes(1);
   });
+
+  it('clears the selectable first result while a new query is pending', async () => {
+    const onFirstResultChange = vi.fn();
+    let resolveSecond: ((value: unknown) => void) | null = null;
+    apiMocks.searchRunnerConversations
+      .mockResolvedValueOnce({
+        querySyntaxVersion: 1,
+        query: 'oauth',
+        results: [
+          {
+            session: {
+              id: 'sess-first',
+              title: 'OAuth flow',
+              workingDir: '/work/cindy',
+              projectDir: '/work/cindy',
+              workspaceKind: 'project',
+              agentKind: 'cc',
+              status: 'active',
+              source: null,
+              orcaRole: null,
+              parentSessionId: null,
+              userSendAt: null,
+              updatedAt: '2026-12-14T18:00:00.000Z',
+              createdAt: '2026-12-14T17:00:00.000Z',
+              _count: { messages: 2 },
+            },
+            matchKind: 'title',
+            titleMatchIndices: [0, 1, 2, 3, 4],
+            titleScore: 10,
+            contentHit: null,
+            contentHits: [],
+            rankScore: 10,
+          },
+        ],
+        vectorUsed: false,
+        vectorSkipReason: null,
+        poolCapped: false,
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <SidebarConversationSearch
+            query="oauth"
+            runners={[ONLINE_RUNNER]}
+            threads={[SAMPLE_THREAD]}
+            statusMode="active"
+            selectedThreadId={null}
+            onFirstResultChange={onFirstResultChange}
+            onSelectResult={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(260);
+    });
+    expect(onFirstResultChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ threadId: 'runner-studio::sess-first' }),
+    );
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <SidebarConversationSearch
+            query="unrelated"
+            runners={[ONLINE_RUNNER]}
+            threads={[SAMPLE_THREAD]}
+            statusMode="active"
+            selectedThreadId={null}
+            onFirstResultChange={onFirstResultChange}
+            onSelectResult={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(onFirstResultChange).toHaveBeenLastCalledWith(null);
+    expect(host.querySelectorAll('.nara-search-card')).toHaveLength(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(260);
+      resolveSecond?.({
+        querySyntaxVersion: 1,
+        query: 'unrelated',
+        results: [],
+        vectorUsed: false,
+        vectorSkipReason: null,
+        poolCapped: false,
+      });
+      await Promise.resolve();
+    });
+    expect(onFirstResultChange).toHaveBeenLastCalledWith(null);
+  });
 });

@@ -248,6 +248,23 @@ function CommandPaletteContent({
     [],
   );
 
+  const mountedRef = useRef(true);
+  const otherModeRef = useRef(otherMode);
+  otherModeRef.current = otherMode;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    fetchedOtherModeRef.current = false;
+    setCachedOtherThreads(api.getCachedThreads(otherMode)?.threads ?? []);
+    setLoadingOtherMode(false);
+  }, [otherMode]);
+
   const needsOtherMode =
     (otherMode === 'archived' && statusTab !== 'active') ||
     (otherMode === 'active' && statusTab !== 'archived');
@@ -255,22 +272,26 @@ function CommandPaletteContent({
   useEffect(() => {
     if (!needsOtherMode || fetchedOtherModeRef.current) return;
     fetchedOtherModeRef.current = true;
-    let cancelled = false;
+    const requestedMode = otherMode;
     setLoadingOtherMode(true);
     void api
-      .listThreads(otherMode, 80, null, false)
+      .listThreads(requestedMode, 80, null, false)
       .then((res) => {
-        if (!cancelled && Array.isArray(res?.threads)) {
+        if (!mountedRef.current || otherModeRef.current !== requestedMode) return;
+        if (Array.isArray(res?.threads)) {
           setCachedOtherThreads(res.threads);
         }
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (mountedRef.current && otherModeRef.current === requestedMode) {
+          fetchedOtherModeRef.current = false;
+        }
+      })
       .finally(() => {
-        if (!cancelled) setLoadingOtherMode(false);
+        if (mountedRef.current && otherModeRef.current === requestedMode) {
+          setLoadingOtherMode(false);
+        }
       });
-    return () => {
-      cancelled = true;
-    };
   }, [needsOtherMode, otherMode]);
 
   const commandsOnly = !projectScope && query.trimStart().startsWith('>');

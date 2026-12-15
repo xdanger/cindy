@@ -360,6 +360,10 @@
   color: var(--nara-fg-muted);
 }
 
+.nara-sidebar > [hidden] {
+  display: none !important;
+}
+
 .nara-search-controls-strip {
   align-items: center;
   min-height: 34px;

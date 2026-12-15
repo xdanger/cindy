@@ -310,6 +310,7 @@ const EMPTY_BUDDIES: readonly BuddyProfile[] = [];
 
 export function ThreadSidebar({
   threads,
+  authScopeKey,
   buddies = EMPTY_BUDDIES,
   runners,
   projectOrders,
@@ -355,6 +356,7 @@ export function ThreadSidebar({
   rememberedTabId,
 }: {
   threads: UnifiedThread[];
+  authScopeKey?: string;
   buddies?: readonly BuddyProfile[];
   runners?: readonly RunnerDevice[];
   projectOrders?: CustomProjectOrders;
@@ -1269,9 +1271,10 @@ export function ThreadSidebar({
         </div>
       )}
 
-      {showFullTextSearch && onSelectSearchResult ? (
+      {showFullTextSearch && onSelectSearchResult && (
         <SidebarConversationSearch
           query={effectiveSearchQuery}
+          authScopeKey={authScopeKey}
           runners={runners ?? []}
           threads={threads}
           statusMode={statusMode}
@@ -1294,9 +1297,9 @@ export function ThreadSidebar({
             }
           }}
         />
-      ) : (
-        <>
-      <div className="nara-status-strip">
+      )}
+
+      <div className="nara-status-strip" hidden={showFullTextSearch}>
         <div
           ref={statusPillsScroll.ref}
           className={`nara-status-pills ${statusPillsScroll.edgeClassName}`.trim()}
@@ -1556,6 +1559,7 @@ export function ThreadSidebar({
         ref={threadListRef}
         className="nara-thread-list"
         role="list"
+        hidden={showFullTextSearch}
         onScroll={() => {
           dismissHover();
           projectActionTooltip.dismiss();
@@ -1890,7 +1894,7 @@ export function ThreadSidebar({
 
       <ThreadHoverCardPortal
         controller={hoverController}
-        enabled={hoverEnabled}
+        enabled={hoverEnabled && !showFullTextSearch}
         entries={hoverEntries}
       />
       <ProjectActionTooltipPortal
@@ -1899,7 +1903,7 @@ export function ThreadSidebar({
         labelsByKey={projectActionLabels}
       />
 
-      <div className="nara-sidebar-footer">
+      <div className="nara-sidebar-footer" hidden={showFullTextSearch}>
         {hasMoreOlder && (
           <button
             type="button"
@@ -1919,8 +1923,6 @@ export function ThreadSidebar({
           <span>{statusMode === 'archived' ? t('threads.backToActive') : t('threads.recentlyArchived')}</span>
         </button>
       </div>
-        </>
-      )}
 
       {sidebarBottomSlot}
 

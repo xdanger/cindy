@@ -92,6 +92,7 @@ export interface AppModalsProps {
   onForceSync: () => void;
   onCloseNewThread: () => void;
   commandPaletteOpen: boolean;
+  paletteActiveThread: UnifiedThread | null;
   isMac: boolean;
   statusMode: 'active' | 'archived';
   activeBuddyId: string | null;
@@ -558,7 +559,7 @@ export function AppModals(props: AppModalsProps) {
         isMobile={prefs.isMobile}
         threads={threads}
         statusMode={props.statusMode}
-        activeThread={activeThread}
+        activeThread={props.paletteActiveThread}
         canToggleRightSidebar={props.canToggleRightSidebar}
         canCreateThread={props.canCreateThread}
         canCloseFeatureTab={props.canCloseFeatureTab}

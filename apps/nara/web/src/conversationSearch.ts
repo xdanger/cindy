@@ -177,32 +177,91 @@ function toSearchAgentKind(agentKind: UnifiedThread['agentKind']): ConversationS
   return 'cc';
 }
 
-export function deriveSearchSessionProjectLabel(
-  session: ConversationSearchResultItem['session'],
-): string | null {
-  if (session.workspaceKind === 'dialogue') return null;
-  const rawDir = session.taskProjectDir ?? session.projectDir ?? session.workingDir ?? null;
-  if (!rawDir) return null;
-  const collapsed = collapseWorktreeDir(rawDir);
-  return extractProjectBasename(collapsed) ?? null;
+function normalizeProjectDirKey(dir: string): string {
+  const trimmed = dir.trim();
+  const collapsed = collapseWorktreeDir(trimmed) ?? trimmed;
+  return collapsed.replace(/[\\/]+$/, '').toLowerCase();
 }
 
-function deriveSearchSessionProjectKey(
+export interface SearchProjectResolver {
+  bySessionKey: Map<string, { key: string; label: string | null }>;
+  byRunnerDir: Map<string, { key: string; label: string | null }>;
+}
+
+export function buildSearchProjectResolver(
+  threads: readonly UnifiedThread[],
+): SearchProjectResolver {
+  const bySessionKey = new Map<string, { key: string; label: string | null }>();
+  const byRunnerDir = new Map<string, { key: string; label: string | null }>();
+  for (const th of threads) {
+    const project = deriveThreadProject(th);
+    const resolved = { key: project.key, label: project.hasProject ? project.label : null };
+    bySessionKey.set(`${th.executorId}::${th.sessionId}`, resolved);
+    for (const rawDir of [th.projectDir, th.workingDir]) {
+      if (!rawDir || !rawDir.trim()) continue;
+      const dirKey = `${th.executorId}::${normalizeProjectDirKey(rawDir)}`;
+      if (!byRunnerDir.has(dirKey)) {
+        byRunnerDir.set(dirKey, resolved);
+      }
+    }
+  }
+  return { bySessionKey, byRunnerDir };
+}
+
+export function resolveSearchSessionProject(
   session: ConversationSearchResultItem['session'],
-): string {
-  return deriveSearchSessionProjectLabel(session) ?? NO_PROJECT_KEY;
+  resolver?: SearchProjectResolver,
+): { key: string; label: string | null } {
+  if (session.workspaceKind === 'dialogue') {
+    return { key: NO_PROJECT_KEY, label: null };
+  }
+  const deviceId = session.deviceLinkDeviceId;
+  if (resolver && deviceId) {
+    const fromSession = resolver.bySessionKey.get(`${deviceId}::${session.id}`);
+    if (fromSession) return fromSession;
+    const rawDir = session.taskProjectDir ?? session.projectDir ?? session.workingDir ?? null;
+    if (rawDir && rawDir.trim()) {
+      const fromDir = resolver.byRunnerDir.get(`${deviceId}::${normalizeProjectDirKey(rawDir)}`);
+      if (fromDir) return fromDir;
+    }
+  }
+  const rawDir = session.taskProjectDir ?? session.projectDir ?? session.workingDir ?? null;
+  if (!rawDir) return { key: NO_PROJECT_KEY, label: null };
+  const collapsed = collapseWorktreeDir(rawDir);
+  const base = extractProjectBasename(collapsed) ?? null;
+  return base ? { key: base, label: base } : { key: NO_PROJECT_KEY, label: null };
+}
+
+export function deriveSearchSessionProjectLabel(
+  session: ConversationSearchResultItem['session'],
+  resolver?: SearchProjectResolver,
+): string | null {
+  return resolveSearchSessionProject(session, resolver).label;
 }
 
 function filterResultsByProjectKey(
   response: ConversationSearchResponse,
   project: string,
+  resolver?: SearchProjectResolver,
+  matchedWorkingDirs?: readonly string[] | null,
 ): ConversationSearchResponse {
   if (!project || project === 'all') return response;
+  const normalizedDirs =
+    matchedWorkingDirs && matchedWorkingDirs.length > 0
+      ? new Set(matchedWorkingDirs.map((dir) => normalizeProjectDirKey(dir)))
+      : null;
   return {
     ...response,
-    results: response.results.filter(
-      (item) => deriveSearchSessionProjectKey(item.session) === project,
-    ),
+    results: response.results.filter((item) => {
+      const resolved = resolveSearchSessionProject(item.session, resolver);
+      if (resolved.key === project) return true;
+      if (normalizedDirs && item.session.workspaceKind !== 'dialogue') {
+        const rawDir =
+          item.session.taskProjectDir ?? item.session.projectDir ?? item.session.workingDir ?? null;
+        if (rawDir && normalizedDirs.has(normalizeProjectDirKey(rawDir))) return true;
+      }
+      return false;
+    }),
   };
 }
 
@@ -216,8 +275,9 @@ function collectWorkingDirsForRunnerProject(
   for (const th of threads) {
     if (th.executorId !== runnerId) continue;
     if (deriveThreadProject(th).key !== project) continue;
-    const raw = th.projectDir ?? th.workingDir;
-    if (raw && raw.trim()) dirs.add(raw.trim());
+    for (const raw of [th.projectDir, th.workingDir]) {
+      if (raw && raw.trim()) dirs.add(raw.trim());
+    }
   }
   return dirs.size > 0 ? [...dirs] : null;
 }
@@ -225,6 +285,7 @@ function collectWorkingDirsForRunnerProject(
 export function searchCachedThreadsAsConversationResults(
   threads: readonly UnifiedThread[],
   request: ConversationSearchRequest,
+  projectFilter?: string,
 ): ConversationSearchResponse {
   const query = request.query.trim();
   if (!query) return emptyConversationSearchResponse('');
@@ -234,10 +295,11 @@ export function searchCachedThreadsAsConversationResults(
   const results: ConversationSearchResultItem[] = [];
 
   for (const th of threads) {
-    if (isOrcaWorkerThread(th) || th.isBuddyThread) continue;
+    if ((isOrcaWorkerThread(th) && th.status !== 'archived') || th.isBuddyThread) continue;
+    const project = deriveThreadProject(th);
+    if (projectFilter && projectFilter !== 'all' && project.key !== projectFilter) continue;
     const title = conversationSearchTitle(th.title ?? '', request.unnamedLabel);
     const preview = th.preview ?? '';
-    const project = deriveThreadProject(th);
     const titleMatch = parsed.explicit
       ? matchExplicitConversationSearchText(title, parsed)
       : (() => {
@@ -371,6 +433,9 @@ export async function searchConversationsAcrossRunners(params: {
 
   const targets = [...runnerMap.values()];
   const hasOnlineRunner = targets.some((target) => target.online);
+  const projectResolver = buildSearchProjectResolver(params.cachedThreads);
+  const remoteLimit =
+    params.project === NO_PROJECT_KEY ? Math.max(limit * 4, 100) : limit;
   let fallbackRunnerCount = 0;
 
   const pages = await Promise.all(
@@ -382,7 +447,7 @@ export async function searchConversationsAcrossRunners(params: {
       );
       const baseRequest: ConversationSearchRequest = {
         query: requestQuery,
-        limit,
+        limit: remoteLimit,
         sortBy: params.sortBy,
         semanticMode: 'keyword',
         unnamedLabel: params.unnamedLabel,
@@ -395,11 +460,11 @@ export async function searchConversationsAcrossRunners(params: {
 
       const runCachedFallback = (): ConversationSearchResponse => {
         fallbackRunnerCount += 1;
-        const local = searchCachedThreadsAsConversationResults(
+        return searchCachedThreadsAsConversationResults(
           cachedByRunner.get(target.deviceId) ?? [],
-          baseRequest,
+          { ...baseRequest, limit },
+          params.project,
         );
-        return filterResultsByProjectKey(local, params.project);
       };
 
       if (!target.online) {
@@ -418,17 +483,21 @@ export async function searchConversationsAcrossRunners(params: {
         const filtered = filterResultsByProjectKey(
           filterResultsByRequestFilters(stamped, baseRequest),
           params.project,
+          projectResolver,
+          workingDirs,
         );
-        const withoutWorkers: ConversationSearchResponse = {
+        const visibleResults: ConversationSearchResponse = {
           ...filtered,
           results: filtered.results.filter(
-            (item) => item.session.status !== 'deleted' && item.session.orcaRole !== 'worker',
+            (item) =>
+              item.session.status !== 'deleted' &&
+              !(item.session.orcaRole === 'worker' && item.session.status !== 'archived'),
           ),
         };
-        if (ignoredWorkingDirs && withoutWorkers.results.length === 0) {
+        if (ignoredWorkingDirs && visibleResults.results.length === 0) {
           return runCachedFallback();
         }
-        return withoutWorkers;
+        return visibleResults;
       } catch {
         return runCachedFallback();
       }

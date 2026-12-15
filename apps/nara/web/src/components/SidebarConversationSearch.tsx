@@ -26,6 +26,7 @@ import {
 import { api } from '../api';
 import {
   buildHighlightSegments,
+  buildSearchProjectResolver,
   deriveSearchSessionProjectLabel,
   findQueryMatchIndices,
   loadConversationSearchSortBy,
@@ -52,6 +53,7 @@ export interface SearchResultNavigationTarget {
 
 export interface SidebarConversationSearchProps {
   query: string;
+  authScopeKey?: string;
   runners: readonly RunnerDevice[];
   threads: readonly UnifiedThread[];
   statusMode: 'active' | 'archived';
@@ -179,6 +181,7 @@ export function focusFirstConversationSearchItem(container: HTMLElement | null):
 
 export function SidebarConversationSearch({
   query,
+  authScopeKey = '',
   runners,
   threads,
   statusMode,
@@ -240,6 +243,10 @@ export function SidebarConversationSearch({
     () => listProjectFacets(mergedCachedThreads),
     [mergedCachedThreads],
   );
+  const projectResolver = useMemo(
+    () => buildSearchProjectResolver(mergedCachedThreads),
+    [mergedCachedThreads],
+  );
 
   const trimmed = query.trim();
   const effectiveMatchAll = matchAll || parseConversationSearchQuery(trimmed).all;
@@ -266,9 +273,10 @@ export function SidebarConversationSearch({
   useEffect(() => {
     requestSeqRef.current += 1;
     const seq = requestSeqRef.current;
+    setFanout(null);
+    onFirstResultChange?.(null);
     if (!trimmed) {
       setSearchStatus('idle');
-      setFanout(null);
       return;
     }
     setSearchStatus('searching');
@@ -294,6 +302,7 @@ export function SidebarConversationSearch({
         })
         .catch(() => {
           if (seq !== requestSeqRef.current) return;
+          setFanout(null);
           setSearchStatus('error');
         });
     }, delayMs);
@@ -303,6 +312,7 @@ export function SidebarConversationSearch({
       window.clearTimeout(timer);
     };
   }, [
+    authScopeKey,
     trimmed,
     effectiveMatchAll,
     statusFilter,
@@ -312,12 +322,17 @@ export function SidebarConversationSearch({
     unnamedLabel,
     hasOnlineRunner,
     runnerOnlineKey,
+    onFirstResultChange,
   ]);
 
-  const results = fanout?.response.results ?? [];
+  const results = searchStatus === 'done' ? (fanout?.response.results ?? []) : [];
 
   useEffect(() => {
     if (!onFirstResultChange) return;
+    if (searchStatus !== 'done') {
+      onFirstResultChange(null);
+      return;
+    }
     const first = results[0];
     if (!first) {
       onFirstResultChange(null);
@@ -325,7 +340,7 @@ export function SidebarConversationSearch({
     }
     const target = buildResultTarget(first, first.contentHit);
     onFirstResultChange(target);
-  }, [onFirstResultChange, results]);
+  }, [onFirstResultChange, results, searchStatus]);
 
   const activeFilterCount =
     Number(matchAll) +
@@ -723,7 +738,7 @@ export function SidebarConversationSearch({
               const displayTitle = conversationSearchTitle(item.session.title, unnamedLabel);
               const isArchived = item.session.status === 'archived';
               const isSelected = selectedThreadId === headerTarget.threadId;
-              const projectLabel = deriveSearchSessionProjectLabel(item.session);
+              const projectLabel = deriveSearchSessionProjectLabel(item.session, projectResolver);
               const updatedMs = Date.parse(item.session.updatedAt);
               const timeLabel = Number.isFinite(updatedMs)
                 ? (formatRelativeScheduleTime(updatedMs, translateTime) ?? '')
