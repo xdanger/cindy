@@ -68,6 +68,19 @@ function formatCompactRelativeTime(
   return t('time.compact.year', { count: Math.floor(diffMs / YEAR_MS) });
 }
 
+function buddyTaskStatusLabel(
+  status: PartnerTaskStatus,
+  unreadDone: boolean,
+  t: (key: MessageKey, params?: Record<string, string | number>) => string,
+): string | null {
+  if (status === 'error') return t('buddy.tasks.status.error');
+  if (status === 'awaiting') return t('buddy.tasks.status.awaiting');
+  if (status === 'running') return t('buddy.tasks.status.running');
+  if (status === 'pending') return unreadDone ? t('buddy.tasks.status.unreadDone') : null;
+  if (status === 'snoozed') return t('buddy.tasks.status.snoozed');
+  return t('buddy.tasks.status.done');
+}
+
 function BuddyTaskStatusIcon({
   status,
   unreadDone,
@@ -540,7 +553,13 @@ export function BuddySidebar({
                               ? 'archive'
                               : null
                           : null;
-                      const archiveBlocked = archiveAction === 'archive' && item.isRunning;
+                      const archiveBlocked =
+                        archiveAction === 'archive' &&
+                        (item.isRunning ||
+                          thread.running ||
+                          (thread.executorOnline && thread.autoContinuePending === true) ||
+                          Boolean(thread.orcaWorkers?.some((w) => w.running)));
+                      const taskStatusLabel = buddyTaskStatusLabel(item.status, item.unreadDone, t);
                       const archiveLabel = archiveBlocked
                         ? t('threadMenu.archiveRunningBlocked')
                         : t(
@@ -601,6 +620,9 @@ export function BuddySidebar({
                             </span>
                             <span className="nara-buddy-task-main">
                               <span className="nara-buddy-task-title">{taskTitle}</span>
+                              {taskStatusLabel && (
+                                <span className="nara-sr-only"> ({taskStatusLabel})</span>
+                              )}
                               {taskTime && <span className="nara-buddy-task-time">{taskTime}</span>}
                             </span>
                           </button>

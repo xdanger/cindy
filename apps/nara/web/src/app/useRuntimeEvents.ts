@@ -1827,6 +1827,20 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           });
           return changed ? next : prev;
         });
+        const curDeep = shared.deepLinkThreadRef?.current;
+        if (curDeep?.id === threadKey) {
+          const { hasError: _hasError, ...rest } = curDeep;
+          const nextDeep: UnifiedThread = {
+            ...rest,
+            needsYou: true,
+            unreadAttention: false,
+            activityCompletionToken: null,
+            waitingOn: 'user' as const,
+            pendingInteractionCount: curDeep.pendingInteractionCount + 1,
+          };
+          shared.deepLinkThreadRef.current = nextDeep;
+          shared.setDeepLinkThread?.(nextDeep);
+        }
         shared.setBuddies((prev) => {
           let changed = false;
           const next = prev.map((b) => {

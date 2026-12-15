@@ -815,5 +815,55 @@ describe('BuddyAvatarStack and BuddySidebar', () => {
     expect(container.querySelector('.nara-buddy-task-row.active')?.textContent).toContain(
       'Older unread',
     );
+    const srLabels = [...container.querySelectorAll('.nara-buddy-task-row .nara-sr-only')].map(
+      (el) => el.textContent?.trim(),
+    );
+    expect(srLabels).toContain('(Running)');
+
+    const awaitingLeadWithRunningWorker = makeDispatchedTask({
+      id: 'dev-a::s-orca-lead',
+      sessionId: 's-orca-lead',
+      executorId: 'dev-a',
+      title: 'Awaiting lead',
+      orcaRole: 'lead',
+      running: false,
+      needsYou: true,
+      createdBySession: { sessionId: 's-main', botId: 'clara' },
+      updatedAt: now - 5_000,
+    });
+    const runningWorker = makeDispatchedTask({
+      id: 'dev-a::s-orca-worker',
+      sessionId: 's-orca-worker',
+      executorId: 'dev-a',
+      title: 'Worker',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 's-orca-lead',
+      running: true,
+      updatedAt: now - 4_000,
+    });
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BuddySidebar
+            buddies={[clara]}
+            threads={[awaitingLeadWithRunningWorker, runningWorker]}
+            activeBuddyId="dev-a::clara"
+            activeThreadId="dev-a::s-orca-lead"
+            toggleSidebarShortcut="Cmd+B"
+            onToggleSidebar={vi.fn()}
+            onSelectBuddy={vi.fn()}
+            onSelectThread={vi.fn()}
+            onArchiveToggleThread={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    const leadArchiveBtn = container.querySelector<HTMLButtonElement>(
+      '.nara-buddy-task-wrap button.nara-thread-row-action',
+    );
+    expect(leadArchiveBtn?.disabled).toBe(true);
+    expect(container.querySelector('.nara-buddy-task-row .nara-sr-only')?.textContent?.trim()).toBe(
+      '(Needs your input)',
+    );
   });
 });
