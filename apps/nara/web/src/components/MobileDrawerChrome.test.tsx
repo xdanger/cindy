@@ -102,7 +102,7 @@ describe('MobileDrawerDock', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders Threads, Buddies, Automations, and Projects without Status and routes their taps', () => {
+  it('renders Buddies, Threads, Automations, and Projects without Status and routes their taps', () => {
     const props = makeDockProps({ navSection: 'buddy' });
     act(() => {
       root.render(
@@ -118,22 +118,42 @@ describe('MobileDrawerDock', () => {
     expect(
       tabs.map((tab) => tab.querySelector('.nara-mobile-dock-tab-label')?.textContent?.trim()),
     ).toEqual([
-      'Threads',
       'Buddies',
+      'Threads',
       'Automations',
       'Projects',
     ]);
-    expect(tabs[1]?.getAttribute('aria-current')).toBe('page');
+    expect(tabs[0]?.getAttribute('aria-current')).toBe('page');
+    expect(tabs[0]?.classList.contains('active')).toBe(true);
+    expect(tabs[1]?.getAttribute('aria-current')).toBeNull();
     expect(tabs.some((tab) => tab.textContent?.includes('Status'))).toBe(false);
 
     act(() => {
-      tabs[1]?.click();
+      tabs[0]?.click();
     });
     expect(props.onSelectBuddies).toHaveBeenCalledTimes(1);
+    act(() => {
+      tabs[1]?.click();
+    });
+    expect(props.onSelectThreads).toHaveBeenCalledTimes(1);
     act(() => {
       tabs[3]?.click();
     });
     expect(props.onSelectProjects).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <MobileDrawerDock {...makeDockProps({ navSection: 'threads' })} />
+        </I18nProvider>,
+      );
+    });
+    const threadsActiveTabs = [
+      ...container.querySelectorAll<HTMLButtonElement>('.nara-mobile-dock-tab'),
+    ];
+    expect(threadsActiveTabs[0]?.getAttribute('aria-current')).toBeNull();
+    expect(threadsActiveTabs[1]?.getAttribute('aria-current')).toBe('page');
+    expect(threadsActiveTabs[1]?.classList.contains('active')).toBe(true);
   });
 
   it('omits the Buddies tab when no buddies are available', () => {
@@ -168,9 +188,10 @@ describe('MobileDrawerDock', () => {
     });
 
     const tabs = [...container.querySelectorAll<HTMLButtonElement>('.nara-mobile-dock-tab')];
+    expect(tabs[0]?.querySelector('.nara-mobile-dock-badge.needs')).not.toBeNull();
+    expect(tabs[0]?.querySelector('.nara-mobile-dock-badge.running')).toBeNull();
     expect(tabs[0]?.getAttribute('aria-description')).toBe('Need you');
     expect(tabs[1]?.querySelector('.nara-mobile-dock-badge.needs')).not.toBeNull();
-    expect(tabs[1]?.querySelector('.nara-mobile-dock-badge.running')).toBeNull();
     expect(tabs[1]?.getAttribute('aria-description')).toBe('Need you');
     expect(tabs[2]?.querySelector('.nara-mobile-dock-badge.running')).not.toBeNull();
     expect(tabs[2]?.getAttribute('aria-description')).toBe('Running');
@@ -190,9 +211,9 @@ describe('MobileDrawerDock', () => {
     });
 
     const updatedTabs = [...container.querySelectorAll<HTMLButtonElement>('.nara-mobile-dock-tab')];
-    expect(updatedTabs[0]?.getAttribute('aria-description')).toBeNull();
-    expect(updatedTabs[1]?.querySelector('.nara-mobile-dock-badge.running')).not.toBeNull();
-    expect(updatedTabs[1]?.getAttribute('aria-description')).toBe('Running');
+    expect(updatedTabs[0]?.querySelector('.nara-mobile-dock-badge.running')).not.toBeNull();
+    expect(updatedTabs[0]?.getAttribute('aria-description')).toBe('Running');
+    expect(updatedTabs[1]?.getAttribute('aria-description')).toBeNull();
     expect(updatedTabs[2]?.querySelector('.nara-mobile-dock-badge.offline')).not.toBeNull();
     expect(updatedTabs[2]?.getAttribute('aria-description')).toBe('Failed');
   });
