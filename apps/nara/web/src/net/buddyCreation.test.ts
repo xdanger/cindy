@@ -41,6 +41,18 @@ afterEach(() => {
   vi.useRealTimers();
 });
 describe('remote creation', () => {
+  it('advances demo reply time only for a reply to the main conversation on its own device', () => {
+    const { bots } = setup();
+    const before = bots.listRawBots(device);
+    const at = Date.now();
+    const session = 'sess-buddy-clara-main';
+    bots.recordReply(device, 'ordinary-task', at);
+    bots.recordReply('runner-linux', session, at);
+    expect(bots.listRawBots(device)).toEqual(before);
+    bots.recordReply(device, session, at);
+    expect(bots.listRawBots(device).find((row) => row.id === 'bot-clara')?.lastReplyAt).toBe(at);
+  });
+
   it('requires enabled actions and a form issued for the create resource', async () => {
     const { transport } = setup();
     expect(await creationTarget(device, locale, transport)).toEqual({

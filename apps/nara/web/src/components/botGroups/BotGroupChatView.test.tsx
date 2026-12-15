@@ -104,7 +104,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
     vi.restoreAllMocks();
   });
 
-  it('interleaves buddies and group chats by activity and triggers group selection', () => {
+  it('interleaves buddies and group chats by incoming reply time and triggers group selection', () => {
     const now = Date.now();
     const runner = makeRunner();
     const entries: BotGroupHostEntry[] = [
@@ -151,7 +151,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
       root.render(
         <I18nProvider>
           <BuddyStrip tasks={new Map()} query="" isMobile={false}
-            buddies={[makeBuddy('buddy:cindy', 'Cindy', now - 30_000)]}
+            buddies={[{ ...makeBuddy('buddy:cindy', 'Cindy', now), lastReplyAt: now - 30_000 }]}
             botGroups={groups}
             threads={[]}
             activeBuddyId={null}

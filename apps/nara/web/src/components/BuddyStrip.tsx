@@ -6,7 +6,6 @@ import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n';
 import type { BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
 import {
-  resolveBotGroupActivityAt,
   resolveBotGroupPictureUrl,
   resolveBotGroupPreviewText,
   resolveBotGroupRunningState,
@@ -107,8 +106,10 @@ export function BuddyStrip({
   activeBuddyId,
   activeGroupId,
   isMobile,
+  drawerOpen,
   query,
   onSelectBuddy,
+  onClearBuddy,
   onShowTasks,
   onSelectGroup,
   onOpenBuddySettings,
@@ -125,7 +126,9 @@ export function BuddyStrip({
   activeBuddyId: string | null;
   activeGroupId?: string | null;
   isMobile: boolean;
+  drawerOpen?: boolean;
   query: string;
+  onClearBuddy?: () => void;
   onShowTasks?: (buddy: BuddyProfile) => void;
   onSelectBuddy: (buddy: BuddyProfile) => void;
   onSelectGroup?: (group: UnifiedBotGroup) => void;
@@ -149,7 +152,7 @@ export function BuddyStrip({
   );
   const menuRef = useRef<HTMLDivElement>(null);
   const [stop, setStop] = useState('');
-  const frozen = isMobile || hover || focus || scrolling || !!menu;
+  const frozen = isMobile ? !!drawerOpen : hover || focus || scrolling || !!menu;
   const order = useRef<string[]>([]);
   const positions = useRef(new Map<string, number>());
   const selected = activeGroupId ? 'group:' + activeGroupId : 'buddy:' + activeBuddyId;
@@ -164,8 +167,8 @@ export function BuddyStrip({
         primary,
         group: null as UnifiedBotGroup | null,
         name: buddy.name,
-        pin: buddy.pinnedAt ?? 0,
-        time: buddy.lastActivityAt || primary?.updatedAt || 0,
+        pin: Number((buddy.pinnedAt ?? 0) > 0),
+        time: buddy.lastReplyAt ?? 0,
         matches: buddyMatchesQuery(buddy, primary, dispatched, query),
         needs: buddy.needsYou,
         running: buddy.running,
@@ -191,7 +194,14 @@ export function BuddyStrip({
         group,
         name,
         pin: 0,
-        time: resolveBotGroupActivityAt(group, detail),
+        time: Math.max(
+          group.item.display.lastReplyAt ?? 0,
+          detail?.lastReplyAt ?? 0,
+          detail?.lastMessage?.authorKind === 'bot' ||
+            (detail?.lastMessage?.authorKind === 'user' && detail.lastMessage.isSelf === false)
+            ? detail.lastMessage.createdAt
+            : 0,
+        ),
         matches: groupMatchesQuery(
           group,
           name,
@@ -448,7 +458,8 @@ export function BuddyStrip({
                 .join(' ')}
               onClick={(e) => {
                 e.currentTarget.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
-                if (buddy) onSelectBuddy(buddy);
+                if (buddy && selected === key && onClearBuddy) onClearBuddy();
+                else if (buddy) onSelectBuddy(buddy);
                 else if (group) onSelectGroup?.(group);
               }}
               onContextMenu={(e) => {

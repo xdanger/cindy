@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, type ComponentProps } from 'react';
+import { AppSidebarSwitch } from '../app/AppSidebarSwitch';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -109,20 +110,22 @@ describe('BuddyStrip', () => {
 
   it('keeps both creation options and moves focus to the available action', () => {
     const open = vi.fn();
-    act(() => root.render(
-      <I18nProvider>
-        <BuddyStrip
-          buddies={[]}
-          tasks={new Map()}
-          threads={[]}
-          activeBuddyId={null}
-          isMobile={false}
-          query=""
-          creation={{ buddy: true, group: false, open }}
-          onSelectBuddy={vi.fn()}
-        />
-      </I18nProvider>,
-    ));
+    act(() =>
+      root.render(
+        <I18nProvider>
+          <BuddyStrip
+            buddies={[]}
+            tasks={new Map()}
+            threads={[]}
+            activeBuddyId={null}
+            isMobile={false}
+            query=""
+            creation={{ buddy: true, group: false, open }}
+            onSelectBuddy={vi.fn()}
+          />
+        </I18nProvider>,
+      ),
+    );
     const trigger = container.querySelector<HTMLButtonElement>('.nara-create-trigger')!;
     expect(trigger.tabIndex).toBe(0);
     act(() => trigger.click());
@@ -134,6 +137,36 @@ describe('BuddyStrip', () => {
     expect(open).toHaveBeenCalledWith('buddy');
     expect(document.activeElement).toBe(trigger);
     expect(document.querySelector('[role=menu]')).toBeNull();
+  });
+
+  it('orders by incoming replies alone and applies new replies when the drawer closes', () => {
+    const early = makeBuddy({ name: 'Early', lastReplyAt: 10, lastActivityAt: 98000 });
+    const later = makeBuddy({ id: 'x::later', name: 'Later', lastReplyAt: 20, lastActivityAt: 25 });
+    const legacy = makeBuddy({ id: 'x::legacy', name: 'Unknown', lastActivityAt: 99000 });
+    const pinned = makeBuddy({ id: 'x::pin', name: 'Pinned', pinnedAt: 1, lastReplyAt: 7 });
+    const newerPin = makeBuddy({ id: 'x::pin2', name: 'Newer pin', pinnedAt: 50, lastReplyAt: 5 });
+    const show = (drawerOpen: boolean, lastReplyAt: number) => {
+      act(() =>
+        root.render(
+          <I18nProvider>
+            <BuddyStrip
+              buddies={[legacy, { ...early, lastReplyAt }, newerPin, pinned, later]}
+              tasks={new Map()}
+              threads={[makeThread({ updatedAt: 100000 })]}
+              activeBuddyId={null}
+              isMobile
+              drawerOpen={drawerOpen}
+              query=""
+              onSelectBuddy={vi.fn()}
+            />
+          </I18nProvider>,
+        ),
+      );
+      return Array.from(container.querySelectorAll('.nara-strip-name'), (el) => el.textContent);
+    };
+    expect(show(false, 10)).toEqual(['Pinned', 'Newer pin', 'Later', 'Early', 'Unknown']);
+    expect(show(true, 30)).toEqual(['Pinned', 'Newer pin', 'Later', 'Early', 'Unknown']);
+    expect(show(false, 30)).toEqual(['Pinned', 'Newer pin', 'Early', 'Later', 'Unknown']);
   });
 
   it('keeps pinned buddies first, selects one tab stop and searches previews without removing the strip', () => {
@@ -244,6 +277,74 @@ describe('BuddyStrip', () => {
     expect(show).toHaveBeenCalledWith(second);
     expect(select).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    'toggles the selected buddy like the exit chip without navigating (mobile=%s)',
+    (isMobile) => {
+      const buddy = makeBuddy();
+      const ordinary = makeDispatchedTask({ id: 'studio::outside', title: 'Ordinary thread' });
+      const navigate = vi.fn();
+      const selectBuddy = vi.fn();
+      const setMobileDrawerOpen = vi.fn();
+      const props = {
+        shared: { setSearchOpen: vi.fn(), setSearchQuery: vi.fn() },
+        routing: { navigate, navSection: 'buddy', threadTabsByThread: {} },
+        prefs: {
+          isMobile,
+          setMobileDrawerOpen,
+          filters: DEFAULT_THREAD_FILTERS,
+          displayShortcuts: {},
+        },
+        lifecycle: { versionUpdate: {} },
+        orca: { sidebarThreads: [ordinary] },
+        pendingState: { pendingCreationsById: {} },
+        session: { selectBuddy },
+        sync: {},
+        actions: {},
+        syncDiag: {},
+        creation: { actions: { buddy: true, group: true, open: vi.fn() }, stages: {} },
+        workspaceNavSection: 'buddy',
+        activeBuddy: buddy,
+        buddies: [buddy],
+        buddySidebarThreads: [],
+        threads: [ordinary],
+        nonBuddyThreads: [ordinary],
+        runners: [],
+        onlineRunnerIds: new Set(),
+        statusMode: 'active',
+        filter: 'all',
+        searchQuery: '',
+        searchOpen: false,
+        mobileAccountTriggerRef: { current: null },
+        initials: 'A',
+      } as unknown as ComponentProps<typeof AppSidebarSwitch>;
+      act(() =>
+        root.render(
+          <I18nProvider>
+            <AppSidebarSwitch {...props} />
+          </I18nProvider>,
+        ),
+      );
+      const avatar = container.querySelector<HTMLButtonElement>('.nara-strip-item[aria-current]')!;
+      expect(container.querySelector('[data-buddy-exit]')).not.toBeNull();
+      expect(container.textContent).not.toContain(ordinary.title);
+      act(() => avatar.click());
+      expect(container.querySelector('[data-buddy-exit]')).toBeNull();
+      expect(avatar.hasAttribute('aria-current')).toBe(false);
+      expect(container.textContent).toContain(ordinary.title);
+      expect(navigate).not.toHaveBeenCalled();
+      expect(selectBuddy).not.toHaveBeenCalled();
+      expect(setMobileDrawerOpen).not.toHaveBeenCalled();
+      act(() => avatar.click());
+      expect(selectBuddy).toHaveBeenCalledWith(buddy);
+      expect(container.querySelector('[data-buddy-exit]')).not.toBeNull();
+      expect(avatar.getAttribute('aria-current')).toBe('page');
+      expect(setMobileDrawerOpen).toHaveBeenCalledTimes(isMobile ? 1 : 0);
+      act(() => container.querySelector<HTMLButtonElement>('[data-buddy-exit]')!.click());
+      expect(avatar.hasAttribute('aria-current')).toBe(false);
+      expect(container.textContent).toContain(ordinary.title);
+    },
+  );
 
   it('renders buddy tasks as standard rows, preserving owner URLs, selection and the all-threads exit', () => {
     const buddy = makeBuddy();

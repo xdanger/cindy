@@ -37,6 +37,7 @@ interface DemoBotMemory extends BuddyMemoryDetail {}
 
 interface DemoBotRecord {
   id: string;
+  lastReplyAt?: number;
   home?: string;
   createdAt?: number;
   stage?: 'preparing' | 'failed' | 'ready';
@@ -257,6 +258,9 @@ export function createDemoBuddySettings(
       bots.push({...bots[0]!,id,name,avatar:name[0]!,canonicalSessionId:id,sessions:[{id}]});
     }
   }
+  bots.forEach((bot, index) => {
+    bot.lastReplyAt = now - (index + 1) * 60_000;
+  });
   const supports = (id: string) =>
     id === 'runner-studio' || (id === 'runner-linux' && scenario === 'default');
   const onDevice = (id: string) => bots.filter((bot) => (bot.home ?? 'runner-studio') === id);
@@ -268,6 +272,7 @@ export function createDemoBuddySettings(
       if (!bots.includes(bot)) return;
       bot.stage = fail ? 'failed' : 'ready';
       if (!fail) {
+        bot.lastReplyAt = Date.now();
         bot.canonicalSessionId = 'session-' + bot.id;
         bot.sessions = [{ id: bot.canonicalSessionId }];
         onReady?.(device, bot.id, bot.canonicalSessionId, bot.name);
@@ -342,6 +347,7 @@ export function createDemoBuddySettings(
       status: bot.status,
       canonicalSessionId: bot.canonicalSessionId,
       sessions: bot.sessions,
+      lastReplyAt: bot.lastReplyAt,
     }));
   };
 
@@ -368,6 +374,7 @@ export function createDemoBuddySettings(
         canonicalSessionId: bot.canonicalSessionId,
         canonicalThreadId,
         sessionIds: bot.sessions.map((s) => s.id),
+        lastReplyAt: bot.lastReplyAt,
         lastActivityAt: records.get(canonicalThreadId)?.thread.updatedAt ?? at - 9 * HOUR,
         running: !!count && bot.id === 'bot-dash',
         needsYou: !!count && (bot.id === 'bot-cindy'||bot.name==='Sage'),
@@ -1110,6 +1117,7 @@ export function createDemoBuddySettings(
         display: {
           title: bot.name,
           subtitle: bot.description,
+          lastReplyAt: bot.lastReplyAt,
           timestamp: bot.createdAt ?? now - (index + 1) * HOUR,
           avatar: {
             kind: bot.avatar.startsWith('cindy://avatar/')
@@ -1144,7 +1152,7 @@ export function createDemoBuddySettings(
               },
             ]
           : [],
-        revision: `${bot.currentVersion}:${bot.status}:${bot.canonicalSessionId}`,
+        revision: `${bot.currentVersion}:${bot.status}:${bot.canonicalSessionId}:${bot.lastReplyAt ?? 0}`,
       }));
     return {
       collectionId: TEAMMATES_COLLECTION_ID,
@@ -1154,6 +1162,12 @@ export function createDemoBuddySettings(
   };
 
   return {
+    recordReply(deviceId: string, sessionId: string, at: number) {
+      const bot = onDevice(deviceId).find((row) => row.canonicalSessionId === sessionId);
+      if (!bot || !sessionId || (bot.lastReplyAt ?? 0) >= at) return;
+      bot.lastReplyAt = at;
+      onChanged(deviceId);
+    },
     listRawBots,
     listBuddyProfiles,
     handleManifest,

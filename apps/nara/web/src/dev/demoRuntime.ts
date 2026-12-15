@@ -1213,6 +1213,7 @@ function createDemoController(
         rec.thread.running = false;
         rec.thread.updatedAt = completedAt;
         rec.inTurn = false;
+        buddySettings.recordReply(deviceId, sessionId, completedAt);
         const isoCompleted = new Date(completedAt).toISOString();
         pushRemote(deviceId, 'local-db:sessions:patched', {
           sessionId,
