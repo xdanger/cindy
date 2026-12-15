@@ -134,9 +134,10 @@ export interface CachedComposerModelPref {
   speed: false | true | 'ultrafast';
 }
 export interface CachedLastViewedRoute {
-  kind: 'threads' | 'buddy';
+  kind: 'threads' | 'buddy' | 'bot-group';
   statusMode?: 'active' | 'archived';
   buddyId?: string;
+  groupId?: string;
   threadId?: string;
   tabId?: string;
   workerId?: string;

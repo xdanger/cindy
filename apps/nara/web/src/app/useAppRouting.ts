@@ -107,7 +107,7 @@ export function useAppRouting({
 
   const isOverlayOpen = isOverlayRoute(route);
   const navSection: NavSection =
-    route.kind === 'buddy' || route.kind === 'buddy-settings'
+    route.kind === 'buddy' || route.kind === 'buddy-settings' || route.kind === 'bot-group'
       ? 'buddy'
       : route.kind === 'automations'
         ? 'automations'
@@ -472,6 +472,13 @@ export function useRouteThreadReconciliation({
           ...(route.workerId ? { workerId: route.workerId } : {}),
         },
       });
+    } else if (route.kind === 'bot-group') {
+      void api.saveScopePrefs({
+        lastViewedRoute: {
+          kind: 'bot-group',
+          groupId: route.groupId,
+        },
+      });
     }
   }, [authenticated, route]);
 
@@ -503,6 +510,17 @@ export function useRouteThreadReconciliation({
             ...(savedRoute.threadId ? { threadId: savedRoute.threadId } : {}),
             ...(savedRoute.tabId ? { tabId: savedRoute.tabId } : {}),
             ...(savedRoute.workerId ? { workerId: savedRoute.workerId } : {}),
+          },
+          true,
+        );
+        return;
+      }
+      if (savedRoute?.kind === 'bot-group' && savedRoute.groupId) {
+        if (isMobile) setMobileDrawerOpen(false);
+        navigate(
+          {
+            kind: 'bot-group',
+            groupId: savedRoute.groupId,
           },
           true,
         );
@@ -686,6 +704,14 @@ export function useRouteThreadReconciliation({
     };
 
     const workspace = effectiveBackgroundRoute;
+
+    if (workspace.kind === 'bot-group') {
+      if (getActiveThreadId() !== null) {
+        clearActiveThreadView();
+      }
+      setDeepLinkUnavailableId(null);
+      return;
+    }
 
     if (workspace.kind === 'buddy') {
       const targetBuddy =

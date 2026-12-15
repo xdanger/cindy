@@ -225,6 +225,9 @@ function isValidInternalNaraPathSegments(segments: readonly string[]): boolean {
       }
       return false;
     }
+    if (segments[1] === 'groups') {
+      return segments.length === 3 && Boolean(segments[2]);
+    }
     if (segments.length === 3) return true;
     if (segments.length === 6 && segments[3] === 'threads') return true;
     if (segments[3] === 'settings') {
@@ -377,6 +380,11 @@ export type NaraRoute =
       deviceId?: string;
     }
   | {
+      kind: 'bot-group';
+      groupId: string;
+      deviceId?: string;
+    }
+  | {
       kind: 'threads';
       statusMode: 'active' | 'archived';
       threadId?: string;
@@ -398,7 +406,7 @@ export type NaraRoute =
 
 export type WorkspaceRoute = Extract<
   NaraRoute,
-  { kind: 'buddy' | 'threads' | 'automations' | 'projects' | 'plugin-page' }
+  { kind: 'buddy' | 'bot-group' | 'threads' | 'automations' | 'projects' | 'plugin-page' }
 >;
 export type OverlayRoute = Extract<
   NaraRoute,
@@ -417,6 +425,7 @@ export function isOverlayRoute(route: NaraRoute): route is OverlayRoute {
 export function isWorkspaceRoute(route: NaraRoute): route is WorkspaceRoute {
   return (
     route.kind === 'buddy' ||
+    route.kind === 'bot-group' ||
     route.kind === 'threads' ||
     route.kind === 'automations' ||
     route.kind === 'projects' ||
@@ -573,6 +582,13 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
         };
       }
       return { kind: 'buddy', buddyId: BUILTIN_CINDY_BUDDY_ID };
+    }
+    if (rest[0] === 'groups' && rest[1]) {
+      return {
+        kind: 'bot-group',
+        groupId: rest[1],
+        ...(deviceId ? { deviceId } : {}),
+      };
     }
     if (rest.length >= 2) {
       const buddyId = `${rest[0]}::${rest[1]}`;
@@ -749,6 +765,10 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
       }
       break;
     }
+    case 'bot-group': {
+      pathname = `/buddies/groups/${encodeSeg(route.groupId)}`;
+      break;
+    }
     case 'threads': {
       if (route.threadId) {
         const parsed = parseThreadKey(route.threadId);
@@ -836,6 +856,12 @@ export function routesEqual(a: NaraRoute, b: NaraRoute): boolean {
         b.kind === 'buddy-settings' &&
         a.buddyId === b.buddyId &&
         a.section === b.section &&
+        (a.deviceId ?? null) === (b.deviceId ?? null)
+      );
+    case 'bot-group':
+      return (
+        b.kind === 'bot-group' &&
+        a.groupId === b.groupId &&
         (a.deviceId ?? null) === (b.deviceId ?? null)
       );
     case 'threads':

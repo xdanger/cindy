@@ -1,0 +1,624 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AlertCircle, ArrowDown } from 'lucide-react';
+import {
+  canPostNewBotGroupTopic,
+  type BotGroupMemberView,
+  type BotGroupMessageView,
+  type BotGroupRemoteChatData,
+} from '@cindy/maker-shared/botGroupChat';
+import {
+  BOT_GROUP_BOT_BROADCAST_LABELS,
+  BOT_GROUP_BROADCAST_MENTION_LABELS,
+  resolveBotGroupMentions,
+} from '@cindy/maker-shared/botGroupMentions';
+import {
+  canMentionAllInBotGroup,
+  chatGroupMentionRoster,
+} from '@cindy/maker-shared/botGroupPresentation';
+import {
+  BOT_MESSAGE_TIME_GROUP_MS,
+  formatBotTimelineDate,
+  isSameBotTimelineDay,
+} from '@cindy/maker-shared/botTimeline';
+import { useI18n } from '../../i18n';
+import {
+  resolveBotGroupExternal,
+  resolveBotGroupPictureUrl,
+  resolveBotGroupSidebarMembers,
+  resolveBotGroupTitle,
+  type BotGroupExecutionTier,
+  type BotGroupLocalReadState,
+  type UnifiedBotGroup,
+} from '../../net/botGroups';
+import { RichAnswerHostProvider, type RichAnswerHost } from '../../richAnswerHost';
+import type { ComposerSendMode } from '../../shortcuts';
+import type { BuddyProfile, RunnerDevice } from '../../types';
+import { useBotGroupChat } from '../../useBotGroupChat';
+import { useDocumentVisible } from '../../useDocumentVisible';
+import type { LightboxImageTarget } from '../DesktopMediaViews';
+import { ImageLightbox } from '../attachments/ImageLightbox';
+import { BotGroupComposer, type BotGroupComposerHandle } from './BotGroupComposer';
+import { BotGroupHeader } from './BotGroupHeader';
+import { BotGroupLiveStrip } from './BotGroupLiveStrip';
+import { BotGroupMessageRow } from './BotGroupMessageRow';
+import { BotGroupPlanFollowUpRow } from './BotGroupPlanCard';
+
+const NEAR_BOTTOM_PX = 72;
+const MARK_READ_DEBOUNCE_MS = 300;
+const LOCATE_FLASH_MS = 1_400;
+
+type TimelineBlock =
+  | { kind: 'date'; key: string; label: string }
+  | { kind: 'unread'; key: string }
+  | { kind: 'joined'; key: string; names: string[] }
+  | { kind: 'message'; key: string; message: BotGroupMessageView; continued: boolean };
+
+function compareSeq(a: string | undefined, b: string | undefined): number {
+  if (!a || !b) return 0;
+  try {
+    const ba = BigInt(a);
+    const bb = BigInt(b);
+    return ba > bb ? 1 : ba < bb ? -1 : 0;
+  } catch {
+    return a.localeCompare(b);
+  }
+}
+
+export function BotGroupChatView({
+  authenticated,
+  accountScope,
+  groupId,
+  preferredDeviceId,
+  unifiedGroup,
+  buddies,
+  runners,
+  sendMode,
+  allowMarkRead = true,
+  isMobile,
+  leadingControl,
+  onDetailLoaded,
+  onReadRecorded,
+}: {
+  authenticated: boolean;
+  accountScope: string | null;
+  groupId: string;
+  preferredDeviceId?: string | null;
+  unifiedGroup: UnifiedBotGroup | null;
+  buddies: readonly BuddyProfile[];
+  runners: readonly RunnerDevice[];
+  sendMode: ComposerSendMode;
+  allowMarkRead?: boolean;
+  isMobile: boolean;
+  leadingControl?: ReactNode;
+  onDetailLoaded?: (
+    deviceId: string,
+    detail: BotGroupRemoteChatData,
+    executionTier?: BotGroupExecutionTier,
+  ) => void;
+  onReadRecorded?: (groupId: string, patch: BotGroupLocalReadState) => void;
+}) {
+  const { t, locale } = useI18n();
+  const documentVisible = useDocumentVisible();
+  const {
+    group,
+    activeDeviceId,
+    hostOnline,
+    loading,
+    errorKey,
+    actionErrorKey,
+    busyAction,
+    pendingSends,
+    clearActionError,
+    reload,
+    sendMessage,
+    stopRound,
+    continueRound,
+    markRead,
+    startPlan,
+    dismissPlan,
+    continuePlan,
+    retryPlan,
+    setPlanAutoContinue,
+    skipPlanStep,
+  } = useBotGroupChat({
+    authenticated,
+    accountScope,
+    groupId,
+    preferredDeviceId,
+    unifiedGroup,
+    runners,
+    onDetailLoaded,
+    onReadRecorded,
+  });
+
+  const [quoteTarget, setQuoteTarget] = useState<BotGroupMessageView | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [lightboxTarget, setLightboxTarget] = useState<LightboxImageTarget | null>(null);
+  const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const [initialReadSeq, setInitialReadSeq] = useState<string | null>(null);
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<BotGroupComposerHandle | null>(null);
+  const isNearBottomRef = useRef(true);
+  const hasScrolledInitialRef = useRef<string | null>(null);
+  const lastTailKeyRef = useRef<string>('');
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setQuoteTarget(null);
+    setHighlightedId(null);
+    setShowJumpLatest(false);
+    setInitialReadSeq(null);
+    isNearBottomRef.current = true;
+    hasScrolledInitialRef.current = null;
+    lastTailKeyRef.current = '';
+  }, [groupId]);
+
+  useEffect(() => {
+    if (!group || initialReadSeq !== null) return;
+    if (group.serverBacked && group.readSequence && (group.serverUnread?.count ?? 0) > 0) {
+      setInitialReadSeq(group.readSequence);
+    }
+  }, [group, initialReadSeq]);
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current);
+    };
+  }, []);
+
+  const scrollToBottom = useCallback((instant: boolean) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: instant || reduced ? 'auto' : 'smooth',
+    });
+    isNearBottomRef.current = true;
+    setShowJumpLatest(false);
+  }, []);
+
+  const visibleMessages = useMemo(
+    () => (group ? group.messages.filter((m) => !m.threadRootId) : []),
+    [group],
+  );
+
+  const latestTailKey = useMemo(() => {
+    const lastMsg = visibleMessages.at(-1);
+    const lastPending = pendingSends.at(-1);
+    return `${lastMsg?.id ?? ''}:${lastMsg?.sequence ?? ''}:${lastPending?.clientId ?? ''}`;
+  }, [visibleMessages, pendingSends]);
+
+  useEffect(() => {
+    if (!group) return;
+    if (hasScrolledInitialRef.current !== group.id) {
+      hasScrolledInitialRef.current = group.id;
+      lastTailKeyRef.current = latestTailKey;
+      requestAnimationFrame(() => scrollToBottom(true));
+      return;
+    }
+    if (latestTailKey !== lastTailKeyRef.current) {
+      lastTailKeyRef.current = latestTailKey;
+      if (isNearBottomRef.current || pendingSends.length > 0) {
+        requestAnimationFrame(() => scrollToBottom(false));
+      } else {
+        setShowJumpLatest(true);
+      }
+    }
+  }, [group, latestTailKey, pendingSends.length, scrollToBottom]);
+
+  useEffect(() => {
+    if (!group || !allowMarkRead || !documentVisible || !hostOnline) return undefined;
+    if (!isNearBottomRef.current) return undefined;
+    const timer = setTimeout(() => {
+      if (isNearBottomRef.current) {
+        void markRead(group);
+      }
+    }, MARK_READ_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [group, latestTailKey, allowMarkRead, documentVisible, hostOnline, markRead]);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const near = distance <= NEAR_BOTTOM_PX;
+    isNearBottomRef.current = near;
+    setShowJumpLatest(!near);
+    if (near && group && allowMarkRead && documentVisible && hostOnline) {
+      void markRead(group);
+    }
+  }, [group, allowMarkRead, documentVisible, hostOnline, markRead]);
+
+  const selfMember = useMemo(
+    () => group?.members.find((m) => m.isSelf === true) ?? null,
+    [group],
+  );
+  const canPostTopic = useMemo(
+    () =>
+      group
+        ? canPostNewBotGroupTopic({
+            chatMode: group.chatMode,
+            topicPostPermission: group.topicPostPermission,
+            viewerRole: selfMember?.role,
+          })
+        : true,
+    [group, selfMember],
+  );
+  const canExecute = Boolean(
+    group &&
+      hostOnline &&
+      !group.archived &&
+      !group.dissolvedAt &&
+      group.supportsGroupExecution !== false &&
+      canPostTopic,
+  );
+
+  const mentionLabels = useMemo(() => {
+    if (!group) return [];
+    const labels = new Set<string>([
+      ...BOT_GROUP_BROADCAST_MENTION_LABELS,
+      ...BOT_GROUP_BOT_BROADCAST_LABELS,
+      t('botGroup.composer.everyone'),
+      t('botGroup.composer.allBuddies'),
+    ]);
+    for (const member of group.members) {
+      if (member.name.trim()) labels.add(member.name.trim());
+      if (member.displayName?.trim()) labels.add(member.displayName.trim());
+      if (member.nickname?.trim()) labels.add(member.nickname.trim());
+    }
+    return [...labels];
+  }, [group, t]);
+
+  const mentionRoster = useMemo(
+    () =>
+      group
+        ? chatGroupMentionRoster(
+            group.members,
+            group.conversationKind === 'direct' ? 'direct' : undefined,
+            group.assistantEnabled !== false,
+          )
+        : [],
+    [group],
+  );
+
+  const handleRichAnswerSend = useCallback(
+    async (text: string): Promise<boolean> => {
+      if (!canExecute || !group) return false;
+      const allowAll = canMentionAllInBotGroup(group);
+      const allowAllBots =
+        group.supportsMentionAudiences === true && group.allowMentionAllBots === true;
+      const mentions = resolveBotGroupMentions(text, {
+        members: mentionRoster,
+        allLabels: allowAll
+          ? [...BOT_GROUP_BROADCAST_MENTION_LABELS, t('botGroup.composer.everyone')]
+          : [],
+        allBotLabels: allowAllBots
+          ? [...BOT_GROUP_BOT_BROADCAST_LABELS, t('botGroup.composer.allBuddies')]
+          : [],
+      });
+      const res = await sendMessage({ text, mentions });
+      return res.ok;
+    },
+    [canExecute, group, mentionRoster, sendMessage, t],
+  );
+
+  const answerHost = useMemo<RichAnswerHost>(
+    () => ({
+      stateScope: `${accountScope ?? 'anon'}:bot-group:${groupId}`,
+      send: canExecute ? (text) => handleRichAnswerSend(text) : null,
+      callPlugin: null,
+    }),
+    [accountScope, groupId, canExecute, handleRichAnswerSend],
+  );
+
+  const handleJumpToMessage = useCallback((messageId: string) => {
+    const container = scrollRef.current;
+    if (!container) return;
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(messageId)
+        : messageId.replace(/"/g, '\\"');
+    const target = container.querySelector<HTMLElement>(`[data-bot-group-msg-id="${escaped}"]`);
+    if (!target) return;
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedId(messageId);
+    if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = setTimeout(() => setHighlightedId(null), LOCATE_FLASH_MS);
+  }, []);
+
+  const handleMentionMember = useCallback((member: BotGroupMemberView) => {
+    composerRef.current?.insertMemberMention(member);
+  }, []);
+
+  const timelineBlocks = useMemo<TimelineBlock[]>(() => {
+    if (!group) return [];
+    const blocks: TimelineBlock[] = [];
+    const now = Date.now();
+    let prevDateTs: number | null = null;
+    let prevMsg: BotGroupMessageView | null = null;
+    let unreadInserted = false;
+    let joinedNames: string[] = [];
+    let joinedFirstId = '';
+
+    const flushJoined = () => {
+      if (joinedNames.length === 0) return;
+      blocks.push({ kind: 'joined', key: `joined:${joinedFirstId}`, names: joinedNames });
+      joinedNames = [];
+      joinedFirstId = '';
+    };
+
+    for (const msg of visibleMessages) {
+      if (msg.kind === 'notice' && msg.authorKind === 'system' && msg.noticeCode === 'member-joined') {
+        if (!joinedFirstId) joinedFirstId = msg.id;
+        const name = msg.authorName.trim() || msg.content.trim();
+        if (name && !joinedNames.includes(name)) joinedNames.push(name);
+        prevMsg = null;
+        continue;
+      }
+      flushJoined();
+
+      if (prevDateTs === null || !isSameBotTimelineDay(prevDateTs, msg.createdAt)) {
+        blocks.push({
+          kind: 'date',
+          key: `date:${msg.id}`,
+          label: formatBotTimelineDate(msg.createdAt, locale, now),
+        });
+        prevDateTs = msg.createdAt;
+        prevMsg = null;
+      }
+
+      if (
+        !unreadInserted &&
+        initialReadSeq &&
+        msg.serverSequence &&
+        compareSeq(msg.serverSequence, initialReadSeq) > 0
+      ) {
+        unreadInserted = true;
+        blocks.push({ kind: 'unread', key: `unread:${msg.id}` });
+        prevMsg = null;
+      }
+
+      const sameAuthor =
+        prevMsg !== null &&
+        prevMsg.kind === 'message' &&
+        msg.kind === 'message' &&
+        prevMsg.authorKind === msg.authorKind &&
+        (prevMsg.isSelf !== false) === (msg.isSelf !== false) &&
+        prevMsg.authorBotId === msg.authorBotId &&
+        prevMsg.authorName === msg.authorName &&
+        msg.createdAt - prevMsg.createdAt < BOT_MESSAGE_TIME_GROUP_MS;
+
+      blocks.push({
+        kind: 'message',
+        key: msg.id,
+        message: msg,
+        continued: sameAuthor,
+      });
+      prevMsg = msg.kind === 'message' ? msg : null;
+    }
+    flushJoined();
+    return blocks;
+  }, [group, visibleMessages, locale, initialReadSeq]);
+
+  const waitingPlan = useMemo(
+    () => group?.plans.find((plan) => plan.status === 'waiting') ?? null,
+    [group],
+  );
+
+  const fallbackTitle = unifiedGroup ? resolveBotGroupTitle(unifiedGroup, locale) : groupId;
+  const fallbackMembers = useMemo(
+    () =>
+      unifiedGroup ? resolveBotGroupSidebarMembers(unifiedGroup, buddies, locale, group) : [],
+    [unifiedGroup, buddies, locale, group],
+  );
+  const fallbackPictureUrl = unifiedGroup ? resolveBotGroupPictureUrl(unifiedGroup) : null;
+  const fallbackExternal = unifiedGroup ? resolveBotGroupExternal(unifiedGroup, group) : false;
+
+  return (
+    <div className="nara-thread-view nara-bg-view">
+      <BotGroupHeader
+        group={group}
+        fallbackTitle={fallbackTitle}
+        fallbackMembers={fallbackMembers}
+        fallbackPictureUrl={fallbackPictureUrl}
+        fallbackExternal={fallbackExternal}
+        executorId={activeDeviceId}
+        hostOnline={hostOnline}
+        canMention={canExecute}
+        isMobile={isMobile}
+        leadingControl={leadingControl}
+        onMentionMember={handleMentionMember}
+      />
+
+      <div className="nara-thread-body-wrap">
+        <div
+          ref={scrollRef}
+          className="nara-thread-scroll nara-bg-scroll"
+          onScroll={handleScroll}
+        >
+          <div className="nara-thread-column nara-bg-column">
+            {group?.hasMoreBefore && (
+              <div className="nara-bg-older-note">{t('botGroup.timeline.olderOnDesktop')}</div>
+            )}
+
+            {!group && loading && (
+              <div className="nara-bg-empty-state">
+                <span className="nara-bg-live-dot" aria-hidden="true" />
+              </div>
+            )}
+
+            {!group && !loading && errorKey && (
+              <div className="nara-bg-error-state">
+                <AlertCircle size={16} aria-hidden="true" />
+                <span>{t(errorKey)}</span>
+                <button
+                  type="button"
+                  className="nara-bg-btn-quiet"
+                  onClick={() => void reload()}
+                >
+                  {t('botGroup.plan.retry')}
+                </button>
+              </div>
+            )}
+
+            {group && timelineBlocks.length === 0 && pendingSends.length === 0 && (
+              <div className="nara-bg-empty-state">{t('botGroup.preview.empty')}</div>
+            )}
+
+            {group && (
+              <RichAnswerHostProvider value={answerHost}>
+                {timelineBlocks.map((block) => {
+                  if (block.kind === 'date') {
+                    return (
+                      <div key={block.key} className="nara-bg-divider">
+                        <span className="nara-bg-divider-line" />
+                        <span className="nara-bg-divider-label">{block.label}</span>
+                        <span className="nara-bg-divider-line" />
+                      </div>
+                    );
+                  }
+                  if (block.kind === 'unread') {
+                    return (
+                      <div key={block.key} className="nara-bg-unread-divider">
+                        <span className="nara-bg-unread-divider-line" />
+                        <span className="nara-bg-unread-divider-label">
+                          {t('botGroup.timeline.newMessages')}
+                        </span>
+                        <span className="nara-bg-unread-divider-line" />
+                      </div>
+                    );
+                  }
+                  if (block.kind === 'joined') {
+                    const shown = block.names.slice(0, 3).join(', ');
+                    const extra = block.names.length - 3;
+                    const label =
+                      extra > 0
+                        ? t('botGroup.timeline.joinedMore', { names: shown, count: extra })
+                        : t('botGroup.timeline.joined', { names: shown });
+                    return (
+                      <div key={block.key} className="nara-bg-divider">
+                        <span className="nara-bg-divider-line" />
+                        <span className="nara-bg-divider-label">{label}</span>
+                        <span className="nara-bg-divider-line" />
+                      </div>
+                    );
+                  }
+                  return (
+                    <BotGroupMessageRow
+                      key={block.key}
+                      group={group}
+                      message={block.message}
+                      continued={block.continued}
+                      mentionLabels={mentionLabels}
+                      executorId={activeDeviceId}
+                      hostOnline={hostOnline}
+                      canExecute={canExecute}
+                      canQuote={canExecute}
+                      busyAction={busyAction}
+                      highlighted={highlightedId === block.message.id}
+                      onQuote={(msg) => {
+                        setQuoteTarget(msg);
+                        composerRef.current?.focus();
+                      }}
+                      onJumpToMessage={handleJumpToMessage}
+                      onMentionAuthor={handleMentionMember}
+                      onContinueRound={() => void continueRound()}
+                      onStartPlan={(planId) => void startPlan(planId)}
+                      onDismissPlan={(planId) => void dismissPlan(planId)}
+                      onSetPlanAutoContinue={(planId, next) =>
+                        void setPlanAutoContinue(planId, next)
+                      }
+                      onSkipPlanStep={(planId, pos, executionId) =>
+                        void skipPlanStep(planId, pos, executionId)
+                      }
+                      onOpenLightbox={setLightboxTarget}
+                    />
+                  );
+                })}
+              </RichAnswerHostProvider>
+            )}
+
+            {pendingSends.map((pending) => (
+              <div key={pending.clientId} className="nara-bg-msg is-self is-pending">
+                <div className="nara-msg-user-row nara-bg-self-row nara-pending-send-row">
+                  <div className="nara-msg-user-bubble nara-bg-self-bubble">
+                    <div className="nara-bg-plain-text">{pending.text}</div>
+                  </div>
+                </div>
+              </div>
+            ))}
+
+            {group && waitingPlan && (
+              <BotGroupPlanFollowUpRow
+                plan={waitingPlan}
+                canExecute={canExecute}
+                busyAction={busyAction}
+                onContinue={(planId) => void continuePlan(planId)}
+                onRetry={(planId) => void retryPlan(planId)}
+                onStop={() => void stopRound()}
+              />
+            )}
+
+            {group && (
+              <BotGroupLiveStrip
+                group={group}
+                executorId={activeDeviceId}
+                hostOnline={hostOnline}
+                busyAction={busyAction}
+                onStop={() => void stopRound()}
+              />
+            )}
+          </div>
+        </div>
+
+        {showJumpLatest && (
+          <button
+            type="button"
+            className="nara-bg-jump-pill"
+            onClick={() => scrollToBottom(false)}
+            aria-label={t('botGroup.timeline.jumpLatest')}
+            title={t('botGroup.timeline.jumpLatest')}
+          >
+            <ArrowDown size={14} />
+          </button>
+        )}
+      </div>
+
+      {actionErrorKey && (
+        <div className="nara-bg-action-error" role="alert">
+          <AlertCircle size={14} aria-hidden="true" />
+          <span>{t(actionErrorKey)}</span>
+          <button
+            type="button"
+            className="nara-bg-btn-quiet nara-bg-btn-xs"
+            onClick={clearActionError}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      <BotGroupComposer
+        ref={composerRef}
+        group={group}
+        executorId={activeDeviceId}
+        hostOnline={hostOnline}
+        sendMode={sendMode}
+        quoteTarget={quoteTarget}
+        busyAction={busyAction}
+        onClearQuote={() => setQuoteTarget(null)}
+        onSend={async (params) => {
+          setInitialReadSeq(null);
+          return sendMessage(params);
+        }}
+        onStop={() => void stopRound()}
+      />
+
+      <ImageLightbox target={lightboxTarget} onClose={() => setLightboxTarget(null)} />
+    </div>
+  );
+}

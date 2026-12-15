@@ -1,5 +1,6 @@
 import type { ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import {
+  BOT_GROUP_SEND_TIMEOUT_MS,
   ORCA_EXECUTION_DEVICES_CHANNEL,
   PLUGIN_COLLECTION,
   PLUGIN_OAUTH_CHANNEL,
@@ -21,6 +22,7 @@ import {
   type RemoteResourceManifestResponse,
   type Topic,
 } from '@cindy/device-link';
+import { BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
 import {
   emptyConversationSearchResponse,
   type ConversationSearchRequest,
@@ -100,7 +102,8 @@ export type EndpointTimeoutKey =
   | 'orcaWorkerArchiveInvoke'
   | 'remoteDesktopRpc'
   | 'mcpAppsOpenRpc'
-  | 'pluginOauthRpc';
+  | 'pluginOauthRpc'
+  | 'botGroupSendRpc';
 
 export type EndpointTimeoutTable = Readonly<Record<EndpointTimeoutKey, number>>;
 
@@ -1105,10 +1108,20 @@ export const HOST_ENDPOINTS = {
     RemoteActionInvokeResponse | null
   >({
     channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
-    timeout: 'runnerInvoke',
+    timeout: (_deviceId, request) =>
+      request.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID && request.actionId === 'send'
+        ? 'botGroupSendRpc'
+        : 'runnerInvoke',
     invokeTimeout: 'runnerInvoke',
-    invokeOptions: (_deviceId, request) =>
-      request.collectionId === PLUGIN_COLLECTION ? { noResultCache: true } : undefined,
+    invokeOptions: (_deviceId, request) => {
+      if (request.collectionId === PLUGIN_COLLECTION) return { noResultCache: true };
+      if (request.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID) {
+        return request.actionId === 'send'
+          ? { noResultCache: true, timeoutMs: BOT_GROUP_SEND_TIMEOUT_MS }
+          : { noResultCache: true };
+      }
+      return undefined;
+    },
   }),
   pluginOauthRequest: deviceEndpoint<
     [deviceId: string, request: unknown, opts?: { timeoutMs?: number }],

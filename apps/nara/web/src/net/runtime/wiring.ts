@@ -5,7 +5,10 @@ import {
   invalidateRunnerModelAutoRefreshForDevice,
   observeRunnerPresenceForModelAutoRefresh,
   observeRunnerVersionsForModelAutoRefresh,
+  parseBotGroupViewKey,
   resetRunnerModelAutoRefresh,
+  subscribeBotGroupViewOnLeader,
+  unsubscribeBotGroupViewOnLeader,
 } from './runners';
 import type { BrowserRuntimeContext } from './context';
 import type { BrowserNaraRuntimeOptions } from './helpers';
@@ -126,6 +129,15 @@ export function createRuntimeTabHub(
           runtime.leaderConfigRetainers.delete(deviceId);
           release();
         }
+      }
+    },
+    onBotGroupViewDiff: ({ added, removed }) => {
+      if (!runtime.auth.getState().authenticated) return;
+      for (const viewKey of added) {
+        subscribeBotGroupViewOnLeader(runtime, viewKey);
+      }
+      for (const viewKey of removed) {
+        unsubscribeBotGroupViewOnLeader(runtime, viewKey);
       }
     },
     onPeerForegroundResume: () => {
@@ -551,6 +563,12 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): () => void
           runtime.dropLiveGenerations(snap.deviceId);
         } else if (becameConnectable) {
           runtime.flushPendingOfflineRevalidationsForDevice(snap.deviceId);
+          for (const viewKey of runtime.tabHub.getAllBotGroupViews()) {
+            const parsed = parseBotGroupViewKey(viewKey);
+            if (parsed?.deviceId === snap.deviceId) {
+              subscribeBotGroupViewOnLeader(runtime, viewKey);
+            }
+          }
         }
         runtime.cachedRunners = runtime.cachedRunners.map((r) =>
           r.deviceId === snap.deviceId

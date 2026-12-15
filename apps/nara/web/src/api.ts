@@ -211,6 +211,7 @@ const DIRECT_API_KEYS: readonly DirectApiKey[] = Object.keys({
   peekCachedRunnerMeta: 1,
   getDeviceConfigSnapshot: 1,
   retainDeviceConfig: 1,
+  retainBotGroupView: 1,
   refreshRunnerPluginsForPicker: 1,
   refreshRunnerPluginsIfStale: 1,
   getCachedRunnerMeta: 1,

@@ -1,0 +1,831 @@
+import type {
+  RemoteActionInvokeRequest,
+  RemoteActionInvokeResponse,
+  RemoteCollectionDescriptor,
+  RemoteCollectionItem,
+  RemoteCollectionListRequest,
+  RemoteCollectionListResponse,
+  RemoteResource,
+  RemoteResourceGetRequest,
+  RemoteResourceRef,
+} from '@cindy/device-link';
+import {
+  BOT_GROUP_CHAT_PRIMITIVE,
+  BOT_GROUP_EXECUTION_PRIMITIVE,
+  BOT_GROUP_MEMBER_LINK_REL,
+  BOT_GROUP_READ_ONLY_PRIMITIVE,
+  BOT_GROUP_REMOTE_COLLECTION_ID,
+  BOT_GROUP_REMOTE_RESOURCE_KIND,
+  type BotGroupAttachment,
+  type BotGroupDetail,
+  type BotGroupMemberView,
+  type BotGroupMention,
+  type BotGroupMessageView,
+  type BotGroupPlanView,
+  type BotGroupRemoteChatData,
+} from '@cindy/maker-shared/botGroupChat';
+import { DEMO_CLARA_AVATAR_URL } from './demoBuddySettings';
+import { DEMO_MAIL_BANNER_URL } from './demoFiles';
+
+export const DEMO_HOUSEHOLD_GROUP_ID = '11111111-1111-4111-8111-111111111111';
+export const DEMO_SQUAD_GROUP_ID = '22222222-2222-4222-8222-222222222222';
+export const DEMO_HOUSEHOLD_MSG_1_ID = '11111111-1111-4111-8111-000000000001';
+export const DEMO_HOUSEHOLD_MSG_2_ID = '11111111-1111-4111-8111-000000000002';
+export const DEMO_HOUSEHOLD_MSG_3_ID = '11111111-1111-4111-8111-000000000003';
+export const DEMO_HOUSEHOLD_MSG_4_ID = '11111111-1111-4111-8111-000000000004';
+
+interface DemoGroupState {
+  detail: BotGroupDetail;
+  devices: readonly string[];
+  localReadAt: number;
+  revision: number;
+}
+
+function groupRef(groupId: string): RemoteResourceRef {
+  return {
+    collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+    kind: BOT_GROUP_REMOTE_RESOURCE_KIND,
+    id: groupId,
+  };
+}
+
+function buildInitialGroups(now: number): Map<string, DemoGroupState> {
+  const householdMembers: BotGroupMemberView[] = [
+    {
+      botId: 'human-self',
+      actorId: 'human-self',
+      actorKind: 'human',
+      name: 'Alex Chen',
+      displayName: 'Alex Chen',
+      role: 'owner',
+      isSelf: true,
+      avatar: '',
+      avatarColor: 'blue',
+      status: 'active',
+    },
+    {
+      botId: 'bot-cindy',
+      actorId: 'bot-cindy',
+      actorKind: 'bot',
+      name: 'Cindy',
+      displayName: 'Cindy',
+      avatar: 'cindy://avatar/preset/cindy',
+      avatarColor: 'amber',
+      status: 'active',
+      isOwned: true,
+      assistant: true,
+      homeDeviceId: 'runner-studio',
+    },
+    {
+      botId: 'bot-clara',
+      actorId: 'bot-clara',
+      actorKind: 'bot',
+      name: 'Clara',
+      displayName: 'Clara',
+      avatar: DEMO_CLARA_AVATAR_URL,
+      avatarColor: 'pink',
+      status: 'active',
+      isOwned: true,
+      homeDeviceId: 'runner-studio',
+    },
+    {
+      botId: 'human-lin',
+      actorId: 'human-lin',
+      actorKind: 'human',
+      name: 'Maya Lin',
+      displayName: 'Maya Lin',
+      role: 'member',
+      isSelf: false,
+      avatar: '',
+      avatarColor: 'teal',
+      status: 'active',
+    },
+  ];
+
+  const householdMessages: BotGroupMessageView[] = [
+    {
+      id: DEMO_HOUSEHOLD_MSG_1_ID,
+      sequence: 1,
+      serverSequence: '101',
+      kind: 'message',
+      authorKind: 'user',
+      isSelf: false,
+      authorBotId: 'human-lin',
+      authorName: 'Maya Lin',
+      content: 'Weekend grocery run is tomorrow morning — @Cindy can you organize what we still need?',
+      mentions: { all: false, botIds: ['bot-cindy'] },
+      noticeCode: null,
+      planId: null,
+      files: [],
+      attachments: [],
+      createdAt: now - 42 * 60_000,
+    },
+    {
+      id: DEMO_HOUSEHOLD_MSG_2_ID,
+      sequence: 2,
+      serverSequence: '102',
+      kind: 'message',
+      authorKind: 'bot',
+      authorBotId: 'bot-cindy',
+      authorName: 'Cindy',
+      content: [
+        'Here is the updated weekend checklist for **household**:',
+        '',
+        '```cindy-ui',
+        JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'supply-row', kind: 'row' }),
+        JSON.stringify({ seq: 2, op: 'create', id: 's1', kind: 'stat', parent: 'supply-row', props: { label: 'Pantry', value: 2, suffix: ' items' } }),
+        JSON.stringify({ seq: 3, op: 'create', id: 's2', kind: 'stat', parent: 'supply-row', props: { label: 'Produce', value: 3, suffix: ' items' } }),
+        JSON.stringify({ seq: 4, op: 'create', id: 's3', kind: 'stat', parent: 'supply-row', props: { label: 'Restock', value: 1, suffix: ' item' } }),
+        JSON.stringify({ seq: 5, op: 'create', id: 'add-btn', kind: 'button', props: { label: 'Add berries to list', action: { type: 'send', text: '@Cindy also add strawberries and blueberries to the list' } } }),
+        '```',
+      ].join('\n'),
+      mentions: { all: false, botIds: [] },
+      noticeCode: null,
+      planId: null,
+      files: [],
+      attachments: [],
+      createdAt: now - 40 * 60_000,
+    },
+    {
+      id: DEMO_HOUSEHOLD_MSG_3_ID,
+      sequence: 3,
+      serverSequence: '103',
+      kind: 'message',
+      authorKind: 'user',
+      isSelf: true,
+      authorBotId: 'human-self',
+      authorName: 'Alex Chen',
+      content: 'Looks great! @Clara please check if the smart thermostat schedule is ready for Sunday.',
+      mentions: { all: false, botIds: ['bot-clara'] },
+      quote: {
+        messageId: DEMO_HOUSEHOLD_MSG_2_ID,
+        authorKind: 'bot',
+        authorName: 'Cindy',
+        excerpt: 'Here is the updated weekend checklist for household:',
+        attachmentCount: 0,
+        attachmentName: null,
+        sequence: 2,
+      },
+      noticeCode: null,
+      planId: null,
+      files: [],
+      attachments: [],
+      createdAt: now - 16 * 60_000,
+    },
+    {
+      id: DEMO_HOUSEHOLD_MSG_4_ID,
+      sequence: 4,
+      serverSequence: '104',
+      kind: 'message',
+      authorKind: 'bot',
+      authorBotId: 'bot-clara',
+      authorName: 'Clara',
+      content:
+        'Checked! Living room drops to **20°C** at 22:30 and warms to **22°C** at 07:30 Sunday. Attached the weekly schedule snapshot.',
+      mentions: { all: false, botIds: [] },
+      noticeCode: null,
+      planId: null,
+      files: [],
+      attachments: [
+        {
+          id: 'hg-att-1',
+          name: 'thermostat-schedule.png',
+          category: 'image',
+          mimeType: 'image/png',
+          size: 48_120,
+          url: DEMO_MAIL_BANNER_URL,
+          path: null,
+        },
+      ],
+      createdAt: now - 4 * 60_000,
+    },
+  ];
+
+  const household: BotGroupDetail = {
+    id: DEMO_HOUSEHOLD_GROUP_ID,
+    name: 'household',
+    serverBacked: true,
+    readSequence: '103',
+    serverUnread: { count: 1, mentioned: false },
+    notificationMode: 'all',
+    replyMode: 'mentioned',
+    speakingMode: 'auto',
+    members: householdMembers,
+    organizerBotId: 'bot-cindy',
+    projectDir: null,
+    lastMessage: {
+      authorKind: 'bot',
+      authorName: 'Clara',
+      preview: 'Checked! Living room drops to 20°C at 22:30 and warms to 22°C at 07:30 Sunday.',
+      createdAt: now - 4 * 60_000,
+    },
+    lastReplyAt: now - 4 * 60_000,
+    speakingBotIds: [],
+    planningBotId: null,
+    openPlan: null,
+    createdAt: now - 7 * 86_400_000,
+    updatedAt: now - 4 * 60_000,
+    messages: householdMessages,
+    hasMoreBefore: true,
+    round: {
+      status: 'idle',
+      speakers: [],
+      canContinue: false,
+      canStop: false,
+    },
+    plans: [],
+    supportsMentionAudiences: true,
+    allowMentionAllBots: true,
+    supportsMemberMentionAll: true,
+    allowMemberMentionAll: true,
+    supportsOwnedStop: true,
+    supportsScopedStop: true,
+    supportsNotificationSettings: true,
+    revision: 4,
+  };
+
+  const squadMembers: BotGroupMemberView[] = [
+    {
+      botId: 'bot-cindy',
+      actorKind: 'bot',
+      name: 'Cindy',
+      displayName: 'Cindy',
+      avatar: 'cindy://avatar/preset/cindy',
+      avatarColor: 'amber',
+      status: 'active',
+      isOwned: true,
+      homeDeviceId: 'runner-studio',
+    },
+    {
+      botId: 'bot-dash',
+      actorKind: 'bot',
+      name: 'Dash',
+      displayName: 'Dash',
+      avatar: 'cindy://avatar/preset/dash',
+      avatarColor: 'blue',
+      status: 'active',
+      isOwned: true,
+      homeDeviceId: 'runner-studio',
+    },
+    {
+      botId: 'bot-lizi',
+      actorKind: 'bot',
+      name: 'Lizi',
+      displayName: 'Lizi',
+      avatar: 'cindy://avatar/preset/lizi',
+      avatarColor: 'green',
+      status: 'active',
+      isOwned: true,
+      homeDeviceId: 'runner-studio',
+    },
+  ];
+
+  const squadPlan: BotGroupPlanView = {
+    id: 'demo-plan-release',
+    status: 'proposed',
+    kind: 'work',
+    canManage: true,
+    canStop: true,
+    autoContinue: false,
+    canSetAutoContinue: true,
+    organizerBotId: 'bot-cindy',
+    organizerName: 'Cindy',
+    steps: [
+      {
+        position: 1,
+        botId: 'bot-dash',
+        botName: 'Dash',
+        task: 'Verify web bundle build & unit test suite',
+        status: 'pending',
+        canStop: false,
+      },
+      {
+        position: 2,
+        botId: 'bot-lizi',
+        botName: 'Lizi',
+        task: 'Draft release highlights across 12 locales',
+        status: 'pending',
+        canStop: false,
+      },
+    ],
+    currentStep: null,
+    workDir: null,
+    branch: 'nara',
+    createdAt: now - 35 * 60_000,
+    updatedAt: now - 35 * 60_000,
+  };
+
+  const squadMessages: BotGroupMessageView[] = [
+    {
+      id: 'sq-msg-1',
+      sequence: 1,
+      kind: 'message',
+      authorKind: 'user',
+      isSelf: true,
+      authorBotId: null,
+      authorName: 'Alex Chen',
+      content: 'Prep the Nara weekly release checklist and verify CI.',
+      mentions: { all: true, botIds: [] },
+      noticeCode: null,
+      planId: null,
+      files: [],
+      attachments: [],
+      createdAt: now - 38 * 60_000,
+    },
+    {
+      id: 'sq-msg-2',
+      sequence: 2,
+      kind: 'message',
+      authorKind: 'bot',
+      authorBotId: 'bot-dash',
+      authorName: 'Dash',
+      content: 'Ran the preflight typecheck and smoke check on `apps/nara`. Ready for the release plan.',
+      mentions: { all: false, botIds: [] },
+      noticeCode: null,
+      planId: null,
+      files: [],
+      liveTask: {
+        taskId: 'task-preflight',
+        deviceId: 'runner-studio',
+        title: 'Nara preflight checks',
+        state: 'idle',
+        requesterName: 'Alex Chen',
+        botName: 'Dash',
+        summary: 'Typecheck & unit tests green (0 errors)',
+      },
+      liveTasks: [
+        {
+          taskId: 'task-preflight',
+          deviceId: 'runner-studio',
+          title: 'Nara preflight checks',
+          state: 'idle',
+          requesterName: 'Alex Chen',
+          botName: 'Dash',
+          summary: 'Typecheck & unit tests green (0 errors)',
+        },
+      ],
+      attachments: [],
+      createdAt: now - 36 * 60_000,
+    },
+    {
+      id: 'sq-msg-3',
+      sequence: 3,
+      kind: 'plan',
+      authorKind: 'bot',
+      authorBotId: 'bot-cindy',
+      authorName: 'Cindy',
+      content: 'Proposed a 2-step release plan.',
+      mentions: { all: false, botIds: [] },
+      noticeCode: null,
+      planId: squadPlan.id,
+      files: [],
+      attachments: [],
+      createdAt: now - 35 * 60_000,
+    },
+  ];
+
+  const squad: BotGroupDetail = {
+    id: DEMO_SQUAD_GROUP_ID,
+    name: 'Nara Release Squad',
+    serverBacked: false,
+    replyMode: 'all',
+    speakingMode: 'auto',
+    members: squadMembers,
+    organizerBotId: 'bot-cindy',
+    projectDir: null,
+    lastMessage: {
+      authorKind: 'bot',
+      authorName: 'Cindy',
+      preview: 'Proposed a 2-step release plan.',
+      createdAt: now - 35 * 60_000,
+    },
+    lastReplyAt: now - 35 * 60_000,
+    speakingBotIds: [],
+    planningBotId: null,
+    openPlan: {
+      id: squadPlan.id,
+      status: 'proposed',
+      currentStep: null,
+      stepCount: 2,
+      currentBotName: 'Dash',
+      currentStepStatus: 'pending',
+    },
+    createdAt: now - 3 * 86_400_000,
+    updatedAt: now - 35 * 60_000,
+    messages: squadMessages,
+    hasMoreBefore: false,
+    round: {
+      status: 'idle',
+      speakers: [],
+      canContinue: false,
+      canStop: false,
+    },
+    plans: [squadPlan],
+    supportsDivision: true,
+    supportsOwnedStop: true,
+  };
+
+  return new Map<string, DemoGroupState>([
+    [household.id, { detail: household, devices: ['runner-studio', 'runner-linux'], localReadAt: 0, revision: 1 }],
+    [squad.id, { detail: squad, devices: ['runner-studio'], localReadAt: now - 40 * 60_000, revision: 1 }],
+  ]);
+}
+
+function toCollectionItem(state: DemoGroupState): RemoteCollectionItem {
+  const { detail } = state;
+  const last = detail.lastMessage;
+  const preview = last
+    ? last.authorKind === 'user' && last.isSelf !== false
+      ? `You: ${last.preview}`
+      : last.authorName
+        ? `${last.authorName}: ${last.preview}`
+        : last.preview
+    : undefined;
+  const phase =
+    detail.round.speakers.length > 0
+      ? 'running'
+      : detail.openPlan?.status === 'proposed' || detail.openPlan?.status === 'waiting'
+        ? 'needs-interaction'
+        : 'idle';
+  return {
+    ref: groupRef(detail.id),
+    display: {
+      title: detail.name,
+      subtitle: detail.members.map((m) => m.displayName || m.name).join('、'),
+      ...(preview ? { preview } : {}),
+      timestamp: Math.max(detail.lastMessage?.createdAt ?? 0, detail.createdAt),
+      lastReplyAt: detail.lastReplyAt,
+      ...(detail.serverBacked ? {} : { lastReadAt: state.localReadAt }),
+      teammateActivity: { phase },
+    },
+    links: detail.members
+      .filter((m) => m.actorKind !== 'human')
+      .map((member) => ({
+        rel: BOT_GROUP_MEMBER_LINK_REL,
+        target: {
+          kind: 'resource' as const,
+          ref: { collectionId: 'teammates', kind: 'bot', id: member.botId },
+        },
+        label: member.displayName || member.name,
+      })),
+    revision: `demo-rev-${state.revision}`,
+  };
+}
+
+function toRemoteChatData(detail: BotGroupDetail, deviceId: string): BotGroupRemoteChatData {
+  const isDesktop = deviceId === 'runner-studio';
+  return {
+    ...detail,
+    projectDir: null,
+    projectDirName: null,
+    supportsGroupExecution: true,
+    supportsAttachments: isDesktop,
+    supportsReadReceipts: detail.serverBacked === true,
+    ...(detail.serverBacked ? {} : { supportsLocalReadSync: true }),
+    supportsPersonalMask: isDesktop && detail.serverBacked === true,
+    supportsMemberRemoval: detail.serverBacked === true,
+    supportsSettingsManagement: detail.serverBacked === true,
+  };
+}
+
+export function createDemoBotGroups(
+  scenario: string,
+  emitChanged: (deviceId: string, groupId: string) => void,
+) {
+  const states =
+    scenario === 'empty' || scenario === 'login'
+      ? new Map<string, DemoGroupState>()
+      : buildInitialGroups(Date.now());
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const seenClientIds = new Set<string>();
+
+  const notify = (state: DemoGroupState) => {
+    state.revision += 1;
+    for (const devId of state.devices) {
+      emitChanged(devId, state.detail.id);
+    }
+  };
+
+  const clearGroupTimer = (groupId: string) => {
+    const timer = timers.get(groupId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timers.delete(groupId);
+    }
+  };
+
+  const collectionDescriptor: RemoteCollectionDescriptor = {
+    id: BOT_GROUP_REMOTE_COLLECTION_ID,
+    title: 'Groups',
+    resourceKind: BOT_GROUP_REMOTE_RESOURCE_KIND,
+  };
+
+  return {
+    collectionDescriptor,
+    handleList(deviceId: string, request: RemoteCollectionListRequest): RemoteCollectionListResponse {
+      if (request.collectionId !== BOT_GROUP_REMOTE_COLLECTION_ID) {
+        return { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, items: [], revision: '0' };
+      }
+      const items: RemoteCollectionItem[] = [];
+      for (const state of states.values()) {
+        if (!state.devices.includes(deviceId)) continue;
+        items.push(toCollectionItem(state));
+      }
+      return {
+        collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+        items,
+        revision: items.map((item) => item.revision).join('|') || '0',
+      };
+    },
+    handleGet(deviceId: string, request: RemoteResourceGetRequest): RemoteResource | null {
+      const state = states.get(request.ref.id);
+      if (!state || !state.devices.includes(deviceId)) return null;
+      const primitive =
+        deviceId === 'runner-studio' ? BOT_GROUP_CHAT_PRIMITIVE : BOT_GROUP_EXECUTION_PRIMITIVE;
+      const data = toRemoteChatData(state.detail, deviceId);
+      const listItem = toCollectionItem(state);
+      return {
+        ref: groupRef(state.detail.id),
+        revision: `demo-rev-${state.revision}`,
+        display: listItem.display,
+        blocks: [
+          {
+            id: 'chat',
+            primitive,
+            fallbackMarkdown: '',
+            data,
+          },
+        ],
+        links: listItem.links,
+        actions: [],
+      };
+    },
+    handleInvoke(
+      deviceId: string,
+      request: RemoteActionInvokeRequest,
+    ): RemoteActionInvokeResponse | null {
+      const groupId = request.resourceRef?.id;
+      if (!groupId) return null;
+      const state = states.get(groupId);
+      if (!state || !state.devices.includes(deviceId)) return null;
+      const input = (request.input ?? {}) as Record<string, unknown>;
+      const { detail } = state;
+
+      if (request.actionId === 'read') {
+        if (detail.serverBacked && typeof input.messageId === 'string') {
+          const msg = detail.messages.find((m) => m.id === input.messageId);
+          if (msg?.serverSequence) {
+            detail.readSequence = msg.serverSequence;
+            detail.serverUnread = { count: 0, mentioned: false };
+            notify(state);
+          }
+        } else if (typeof input.at === 'number') {
+          state.localReadAt = Math.max(state.localReadAt, input.at);
+          notify(state);
+        }
+        return { effects: [] };
+      }
+
+      if (request.actionId === 'send') {
+        const clientId = typeof input.clientId === 'string' ? input.clientId : '';
+        if (clientId && seenClientIds.has(clientId)) {
+          return { effects: [{ kind: 'refresh-resource', ref: groupRef(groupId) }] };
+        }
+        if (clientId) seenClientIds.add(clientId);
+        const textValue = typeof input.text === 'string' ? input.text.trim() : '';
+        const rawMentions = (input.mentions ?? {}) as Partial<BotGroupMention>;
+        const mentions: BotGroupMention = {
+          all: rawMentions.all === true,
+          ...(rawMentions.allBots === true ? { allBots: true } : {}),
+          botIds: Array.isArray(rawMentions.botIds)
+            ? rawMentions.botIds.filter((id): id is string => typeof id === 'string')
+            : [],
+        };
+        const quoteInput = input.quote as { messageId?: string } | undefined;
+        const quotedMsg = quoteInput?.messageId
+          ? detail.messages.find((m) => m.id === quoteInput.messageId)
+          : undefined;
+        const rawAttachments = Array.isArray(input.attachments) ? input.attachments : [];
+        const attachments: BotGroupAttachment[] = rawAttachments.flatMap((raw, idx) => {
+          if (!raw || typeof raw !== 'object') return [];
+          const rec = raw as Record<string, unknown>;
+          const name = typeof rec.name === 'string' ? rec.name : `file-${idx + 1}`;
+          return [
+            {
+              id: typeof rec.id === 'string' ? rec.id : `demo-att-${Date.now()}-${idx}`,
+              name,
+              category:
+                rec.category === 'image' ||
+                rec.category === 'pdf' ||
+                rec.category === 'text' ||
+                rec.category === 'office'
+                  ? rec.category
+                  : 'file',
+              mimeType: typeof rec.mimeType === 'string' ? rec.mimeType : '',
+              size: typeof rec.size === 'number' ? rec.size : 0,
+              url: typeof rec.url === 'string' ? rec.url : null,
+              path: null,
+            },
+          ];
+        });
+        const now = Date.now();
+        const nextSeq = (detail.messages.at(-1)?.sequence ?? 0) + 1;
+        const nextServerSeq = detail.serverBacked ? String(100 + nextSeq) : undefined;
+        const userMessage: BotGroupMessageView = {
+          id: `demo-msg-${nextSeq}-${now}`,
+          sequence: nextSeq,
+          ...(nextServerSeq ? { serverSequence: nextServerSeq } : {}),
+          kind: 'message',
+          authorKind: 'user',
+          isSelf: true,
+          authorBotId: 'human-self',
+          authorName: 'Alex Chen',
+          content: textValue,
+          mentions,
+          ...(quotedMsg
+            ? {
+                quote: {
+                  messageId: quotedMsg.id,
+                  authorKind: quotedMsg.authorKind === 'user' ? 'user' : 'bot',
+                  authorName: quotedMsg.authorName,
+                  excerpt: quotedMsg.content.slice(0, 120),
+                  attachmentCount: quotedMsg.attachments.length,
+                  attachmentName: quotedMsg.attachments[0]?.name ?? null,
+                  sequence: quotedMsg.sequence,
+                },
+              }
+            : {}),
+          noticeCode: null,
+          planId: null,
+          files: [],
+          attachments,
+          createdAt: now,
+        };
+        detail.messages = [...detail.messages, userMessage];
+        detail.lastMessage = {
+          authorKind: 'user',
+          isSelf: true,
+          authorName: 'Alex Chen',
+          preview: textValue || attachments[0]?.name || '',
+          createdAt: now,
+        };
+        detail.updatedAt = now;
+        if (nextServerSeq) detail.readSequence = nextServerSeq;
+        if (detail.serverBacked) detail.serverUnread = { count: 0, mentioned: false };
+
+        const targetBot =
+          detail.members.find((m) => m.actorKind === 'bot' && mentions.botIds.includes(m.botId)) ??
+          detail.members.find((m) => m.actorKind === 'bot');
+
+        if (targetBot) {
+          clearGroupTimer(groupId);
+          detail.round = {
+            status: 'running',
+            speakers: [
+              {
+                botId: targetBot.botId,
+                sessionId: null,
+                activity: 'reply',
+                sourceMessageId: userMessage.id,
+                isSelfRequested: true,
+                startedAt: now,
+                executionStatus: 'running',
+              },
+            ],
+            canContinue: false,
+            canStop: true,
+          };
+          detail.speakingBotIds = [targetBot.botId];
+          notify(state);
+
+          const timer = setTimeout(() => {
+            timers.delete(groupId);
+            const replyAt = Date.now();
+            const replySeq = (detail.messages.at(-1)?.sequence ?? 0) + 1;
+            const replyServerSeq = detail.serverBacked ? String(100 + replySeq) : undefined;
+            const replyText = `Got it — noted "${textValue || attachments[0]?.name || 'your update'}" for **${detail.name}**.`;
+            const botMsg: BotGroupMessageView = {
+              id: `demo-msg-${replySeq}-${replyAt}`,
+              sequence: replySeq,
+              ...(replyServerSeq ? { serverSequence: replyServerSeq } : {}),
+              kind: 'message',
+              authorKind: 'bot',
+              authorBotId: targetBot.botId,
+              authorName: targetBot.displayName || targetBot.name,
+              content: replyText,
+              mentions: { all: false, botIds: [] },
+              noticeCode: null,
+              planId: null,
+              files: [],
+              attachments: [],
+              createdAt: replyAt,
+            };
+            detail.messages = [...detail.messages, botMsg];
+            detail.lastMessage = {
+              authorKind: 'bot',
+              authorName: botMsg.authorName,
+              preview: replyText,
+              createdAt: replyAt,
+            };
+            detail.lastReplyAt = replyAt;
+            detail.updatedAt = replyAt;
+            detail.round = { status: 'idle', speakers: [], canContinue: false, canStop: false };
+            detail.speakingBotIds = [];
+            notify(state);
+          }, 900);
+          timers.set(groupId, timer);
+        } else {
+          notify(state);
+        }
+        return { effects: [{ kind: 'refresh-resource', ref: groupRef(groupId) }] };
+      }
+
+      if (request.actionId === 'stop') {
+        clearGroupTimer(groupId);
+        detail.round = { status: 'idle', speakers: [], canContinue: false, canStop: false };
+        detail.speakingBotIds = [];
+        notify(state);
+        return { effects: [{ kind: 'refresh-resource', ref: groupRef(groupId) }] };
+      }
+
+      if (request.actionId === 'continue') {
+        const bot = detail.members.find((m) => m.actorKind === 'bot');
+        if (bot) {
+          const now = Date.now();
+          const seq = (detail.messages.at(-1)?.sequence ?? 0) + 1;
+          const msg: BotGroupMessageView = {
+            id: `demo-msg-${seq}-${now}`,
+            sequence: seq,
+            kind: 'message',
+            authorKind: 'bot',
+            authorBotId: bot.botId,
+            authorName: bot.displayName || bot.name,
+            content: 'Continuing with the next follow-up item.',
+            mentions: { all: false, botIds: [] },
+            noticeCode: null,
+            planId: null,
+            files: [],
+            attachments: [],
+            createdAt: now,
+          };
+          detail.messages = [...detail.messages, msg];
+          detail.lastMessage = {
+            authorKind: 'bot',
+            authorName: msg.authorName,
+            preview: msg.content,
+            createdAt: now,
+          };
+          detail.lastReplyAt = now;
+          detail.round = { status: 'idle', speakers: [], canContinue: false, canStop: false };
+          notify(state);
+        }
+        return { effects: [{ kind: 'refresh-resource', ref: groupRef(groupId) }] };
+      }
+
+      if (
+        request.actionId === 'plan-start' ||
+        request.actionId === 'plan-dismiss' ||
+        request.actionId === 'plan-continue' ||
+        request.actionId === 'plan-retry' ||
+        request.actionId === 'plan-auto-continue'
+      ) {
+        const planId = typeof input.planId === 'string' ? input.planId : '';
+        const plan = detail.plans.find((p) => p.id === planId);
+        if (plan) {
+          if (request.actionId === 'plan-auto-continue') {
+            plan.autoContinue = input.autoContinue === true;
+          } else if (request.actionId === 'plan-dismiss') {
+            plan.status = 'dismissed';
+            detail.openPlan = null;
+          } else if (request.actionId === 'plan-start') {
+            plan.status = 'waiting';
+            plan.currentStep = 1;
+            if (plan.steps[0]) plan.steps[0].status = 'done';
+            detail.openPlan = {
+              id: plan.id,
+              status: 'waiting',
+              currentStep: 2,
+              stepCount: plan.steps.length,
+              currentBotName: plan.steps[1]?.botName ?? null,
+              currentStepStatus: 'pending',
+            };
+          } else if (request.actionId === 'plan-continue' || request.actionId === 'plan-retry') {
+            for (const step of plan.steps) step.status = 'done';
+            plan.status = 'done';
+            plan.currentStep = null;
+            detail.openPlan = null;
+          }
+          plan.updatedAt = Date.now();
+          notify(state);
+        }
+        return { effects: [{ kind: 'refresh-resource', ref: groupRef(groupId) }] };
+      }
+
+      return { effects: [] };
+    },
+    dispose() {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+    },
+  };
+}

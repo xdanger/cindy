@@ -5,6 +5,7 @@ import { resolveHorizontalScrollEdges, type HorizontalScrollEdges } from '../res
 import type { BuddyProfile } from '../types';
 import { AccountAvatarButton, type ServerConnectionState } from './AccountAvatarButton';
 import { BuddyAvatarStack } from './BuddyAvatar';
+import { BotGroupAvatar } from './botGroups/BotGroupAvatar';
 import { isImeComposing } from '../ime';
 
 export function SidebarToggleButton({
@@ -40,6 +41,9 @@ export interface MobileDrawerChromeProps {
   title: string;
   navSection: 'buddy' | 'threads' | 'automations' | 'projects' | 'status' | 'settings' | 'usage';
   buddies: BuddyProfile[];
+  hasBotGroups?: boolean;
+  botGroupsNeedsYou?: boolean;
+  botGroupsRunning?: boolean;
   activeBuddyId: string | null;
   initials: string;
   accountAvatarUrl?: string | null;
@@ -135,6 +139,9 @@ export function MobileDrawerHeader({
 export function MobileDrawerDock({
   navSection,
   buddies,
+  hasBotGroups = false,
+  botGroupsNeedsYou = false,
+  botGroupsRunning = false,
   activeBuddyId,
   threadsNeedsYouCount,
   automationsAlertCount,
@@ -157,6 +164,9 @@ export function MobileDrawerDock({
   MobileDrawerChromeProps,
   | 'navSection'
   | 'buddies'
+  | 'hasBotGroups'
+  | 'botGroupsNeedsYou'
+  | 'botGroupsRunning'
   | 'activeBuddyId'
   | 'threadsNeedsYouCount'
   | 'automationsAlertCount'
@@ -247,8 +257,8 @@ export function MobileDrawerDock({
     };
   }, [searchOpen, navSection, buddies.length, syncScrollEdges]);
 
-  const buddiesNeedsYou = buddies.some((b) => b.needsYou);
-  const buddiesRunning = buddies.some((b) => b.running);
+  const buddiesNeedsYou = buddies.some((b) => b.needsYou) || botGroupsNeedsYou;
+  const buddiesRunning = buddies.some((b) => b.running) || botGroupsRunning;
   const threadsStatusDesc = threadsNeedsYouCount > 0 ? t('threads.needYou') : undefined;
   const buddiesStatusDesc = buddiesNeedsYou
     ? t('threads.needYou')
@@ -339,7 +349,7 @@ export function MobileDrawerDock({
         aria-label={t('nav.primary')}
         onScroll={syncScrollEdges}
       >
-        {buddies.length > 0 && (
+        {(buddies.length > 0 || hasBotGroups) && (
           <button
             type="button"
             className={`nara-mobile-dock-tab ${navSection === 'buddy' ? 'active' : ''}`}
@@ -348,11 +358,15 @@ export function MobileDrawerDock({
             aria-description={buddiesStatusDesc}
           >
             <span className="nara-mobile-dock-tab-icon">
-              <BuddyAvatarStack
-                buddies={buddies}
-                activeBuddyId={activeBuddyId}
-                size={20}
-              />
+              {buddies.length > 0 ? (
+                <BuddyAvatarStack
+                  buddies={buddies}
+                  activeBuddyId={activeBuddyId}
+                  size={20}
+                />
+              ) : (
+                <BotGroupAvatar members={[]} size={20} />
+              )}
               {buddiesNeedsYou ? (
                 <span className="nara-mobile-dock-badge needs" aria-hidden="true" />
               ) : buddiesRunning ? (

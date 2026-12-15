@@ -247,24 +247,43 @@ export function BuddyAvatarStack({
   );
 }
 
-export function BuddyAvatar({
-  buddy,
+export interface BotAvatarIdentity {
+  name: string;
+  avatar?: string | null;
+  avatarUrl?: string | null;
+  avatarColor?: string | null;
+  executorId?: string | null;
+  executorOnline?: boolean;
+}
+
+export function BotIdentityAvatar({
+  identity,
   size = 32,
+  className,
 }: {
-  buddy: BuddyProfile;
+  identity: BotAvatarIdentity;
   size?: number;
+  className?: string;
 }) {
   const resolvePresence = useExecutorPresence();
-  const executorOnline = resolvePresence(buddy.executorId, buddy.executorOnline) === 'online';
-  const rawAvatar = buddy.avatar?.trim() ?? '';
+  const executorId = identity.executorId?.trim() ?? '';
+  const executorOnline = executorId
+    ? resolvePresence(executorId, identity.executorOnline !== false) === 'online'
+    : identity.executorOnline !== false;
+  const rawAvatarUrl = identity.avatarUrl?.trim() ?? '';
+  const rawAvatar = identity.avatar?.trim() ?? '';
   const presetArtwork = PRESET_AVATARS[rawAvatar.toLowerCase()] ?? null;
   const directArtwork =
-    !presetArtwork && rawAvatar && DIRECT_IMAGE_AVATAR_RE.test(rawAvatar) ? rawAvatar : null;
+    rawAvatarUrl && DIRECT_IMAGE_AVATAR_RE.test(rawAvatarUrl)
+      ? rawAvatarUrl
+      : !presetArtwork && rawAvatar && DIRECT_IMAGE_AVATAR_RE.test(rawAvatar)
+        ? rawAvatar
+        : null;
   const staticArtwork = presetArtwork ?? directArtwork;
   const managedUrl =
     !staticArtwork && MANAGED_BLOB_AVATAR_RE.test(rawAvatar) ? rawAvatar : null;
   const hasImageSource = Boolean(staticArtwork || managedUrl);
-  const managed = useManagedBuddyAvatar(buddy.executorId, managedUrl, executorOnline);
+  const managed = useManagedBuddyAvatar(executorId, managedUrl, executorOnline);
 
   const [failedStaticArtwork, setFailedStaticArtwork] = useState<string | null>(null);
   const retriedStaticArtworkRef = useRef<string | null>(null);
@@ -299,11 +318,11 @@ export function BuddyAvatar({
 
   const isLoading = !visibleArtwork && managed.pending;
   const isEmoji = !hasImageSource && isSingleEmojiGrapheme(rawAvatar);
-  const label = visibleArtwork ? '' : isEmoji ? rawAvatar : resolveBuddyInitial(buddy.name);
+  const label = visibleArtwork ? '' : isEmoji ? rawAvatar : resolveBuddyInitial(identity.name);
 
-  const rawColor = buddy.avatarColor?.trim() ?? '';
+  const rawColor = identity.avatarColor?.trim() ?? '';
   const hexColor = !visibleArtwork && HEX_COLOR_RE.test(rawColor) ? rawColor : null;
-  const hue = !visibleArtwork && !hexColor ? resolveHue(rawColor) : null;
+  const hue = !visibleArtwork && !hexColor ? resolveHue(rawColor || identity.name) : null;
 
   const style: CSSProperties = {
     width: size,
@@ -316,7 +335,7 @@ export function BuddyAvatar({
 
   return (
     <span
-      className={`nara-buddy-avatar${visibleArtwork ? ' has-image' : ''}${isLoading ? ' is-loading' : ''}`}
+      className={`nara-buddy-avatar${visibleArtwork ? ' has-image' : ''}${isLoading ? ' is-loading' : ''}${className ? ` ${className}` : ''}`}
       data-hue={hue ?? undefined}
       style={style}
       aria-hidden="true"
@@ -340,5 +359,26 @@ export function BuddyAvatar({
         label
       )}
     </span>
+  );
+}
+
+export function BuddyAvatar({
+  buddy,
+  size = 32,
+}: {
+  buddy: BuddyProfile;
+  size?: number;
+}) {
+  return (
+    <BotIdentityAvatar
+      identity={{
+        name: buddy.name,
+        avatar: buddy.avatar,
+        avatarColor: buddy.avatarColor,
+        executorId: buddy.executorId,
+        executorOnline: buddy.executorOnline,
+      }}
+      size={size}
+    />
   );
 }
