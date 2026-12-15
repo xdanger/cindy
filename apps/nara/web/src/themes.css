@@ -21,8 +21,8 @@
 /* Text Size scale tokens (matching Amp's 5-step scale) */
 :root {
   --nara-text-scale: 1;
-  --nara-accent: #462b7e;
-  --nara-ring: #462b7e;
+  --nara-accent: #edc12d;
+  --nara-ring: #8a6500;
   --nara-diff-add-filtered: #3a72b8;
   --nara-diff-remove-filtered: #a65514;
   --nara-buddy-hue-red: #f7ded9;
@@ -37,8 +37,8 @@
 }
 
 :root[data-theme="dark"] {
-  --nara-accent: #a28fe1;
-  --nara-ring: #a28fe1;
+  --nara-accent: #ffd54a;
+  --nara-ring: #ffd54a;
   --nara-diff-add-filtered: #5b9be0;
   --nara-diff-remove-filtered: #d98a4a;
   --nara-buddy-hue-red: #4a2e2a;
@@ -360,7 +360,6 @@
 }
 
 /* ─── Theme 3: Remarkable Dusk (Violet alpenglow over Queenstown) ─────────── */
-/* Matches Nara's default :root tokens in styles/tokens.css; anchored explicitly here. */
 :root[data-palette="theme-3"] {
   --nara-background: #fbfafe;
   --nara-shell: #f3f1f8;

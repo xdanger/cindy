@@ -174,7 +174,7 @@
 }
 
 .nara-load-older-btn:focus-visible {
-  outline: 2px solid var(--nara-accent);
+  outline: 2px solid var(--nara-ring);
   outline-offset: 2px;
 }
 

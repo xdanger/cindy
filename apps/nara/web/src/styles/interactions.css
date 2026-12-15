@@ -355,7 +355,7 @@
 }
 
 .nara-icard-step-seg.is-answered {
-  background: color-mix(in srgb, var(--nara-accent) 78%, var(--nara-fg));
+  background: color-mix(in srgb, var(--nara-ring) 78%, var(--nara-fg));
 }
 
 .nara-icard-step-seg.is-current {
@@ -364,7 +364,7 @@
 }
 
 .nara-icard-step-seg.is-current.is-answered {
-  background: var(--nara-accent);
+  background: var(--nara-ring);
 }
 
 .nara-icard-step-counter,
@@ -684,7 +684,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--nara-accent);
+  color: var(--nara-ring);
   background: color-mix(in srgb, var(--nara-accent) 10%, transparent);
 }
 

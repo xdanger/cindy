@@ -1151,7 +1151,7 @@
 }
 
 .nara-plan-ring-fill {
-  stroke: var(--nara-accent);
+  stroke: var(--nara-ring);
   transition: stroke-dashoffset 0.4s ease, stroke 0.2s ease;
 }
 
@@ -1257,7 +1257,7 @@
 }
 
 .nara-plan-step-icon.is-current {
-  color: var(--nara-accent);
+  color: var(--nara-ring);
 }
 
 .nara-plan-step-glyph {

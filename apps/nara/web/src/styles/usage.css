@@ -116,7 +116,7 @@ button.nara-usage-line {
 }
 
 button.nara-usage-line:focus-visible {
-  outline: 2px solid var(--nara-accent);
+  outline: 2px solid var(--nara-ring);
   outline-offset: -2px;
   border-radius: 8px;
 }
@@ -677,7 +677,7 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
 }
 
 .nara-usage-col:focus-visible {
-  outline: 2px solid var(--nara-accent);
+  outline: 2px solid var(--nara-ring);
   outline-offset: 1px;
 }
 

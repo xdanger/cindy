@@ -21,8 +21,8 @@ function ErrorBoundaryFallback() {
         alignItems: 'center',
         justifyContent: 'center',
         padding: 24,
-        background: 'var(--nara-shell, #14111f)',
-        color: 'var(--nara-fg, #d4d2db)',
+        background: 'var(--nara-shell, #090e14)',
+        color: 'var(--nara-fg, #d2d4d6)',
         fontFamily: 'system-ui, -apple-system, sans-serif',
       }}
     >
@@ -32,8 +32,8 @@ function ErrorBoundaryFallback() {
           width: '100%',
           padding: 24,
           borderRadius: 12,
-          border: '1px solid var(--nara-border, rgba(165,146,229,0.12))',
-          background: 'var(--nara-surface, #1e1a2e)',
+          border: '1px solid var(--nara-border, rgba(157,159,166,0.12))',
+          background: 'var(--nara-surface, #0f161e)',
           display: 'flex',
           flexDirection: 'column',
           gap: 12,

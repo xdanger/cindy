@@ -275,9 +275,9 @@
 }
 
 .nara-rd-key.on {
-  border-color: var(--nara-accent);
-  color: var(--nara-accent);
-  box-shadow: inset 0 0 0 1px var(--nara-accent);
+  border-color: var(--nara-ring);
+  color: var(--nara-ring);
+  box-shadow: inset 0 0 0 1px var(--nara-ring);
 }
 
 .nara-rd-key.warn {
@@ -291,7 +291,7 @@
 }
 
 .nara-rd-key:focus-visible {
-  outline: 2px solid var(--nara-accent);
+  outline: 2px solid var(--nara-ring);
   outline-offset: 1px;
 }
 

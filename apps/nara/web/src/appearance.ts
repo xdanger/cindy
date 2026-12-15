@@ -21,8 +21,7 @@ export const COLOR_PALETTE_IDS = [
 
 export type ColorPaletteId = (typeof COLOR_PALETTE_IDS)[number];
 
-/** Default matches Nara's original purple-tinted Remarkable Dusk palette. */
-export const DEFAULT_COLOR_PALETTE: ColorPaletteId = 'theme-3';
+export const DEFAULT_COLOR_PALETTE: ColorPaletteId = 'theme-4';
 
 export interface ColorPaletteDefinition {
   id: ColorPaletteId;

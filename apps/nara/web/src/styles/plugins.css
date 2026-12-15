@@ -463,7 +463,7 @@
 
 .nara-plugin-row-check {
   flex-shrink: 0;
-  color: var(--nara-accent);
+  color: var(--nara-ring);
 }
 
 .nara-plugin-oauth-modal {
