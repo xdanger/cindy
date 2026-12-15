@@ -1,4 +1,9 @@
-import { isScopedPeer } from '@cindy/device-link';
+import {
+  botGroupViewTopic,
+  isBotGroupViewTopic,
+  isScopedPeer,
+  type Topic,
+} from '@cindy/device-link';
 import type { BrowserRuntimeContext } from './context';
 import type { RejoinDeviceResult } from '../runtimeContract';
 import {
@@ -58,6 +63,68 @@ export function getDeviceConfigSnapshot(runtime: BrowserRuntimeContext, deviceId
     return runtime.mirroredDeviceConfigs.get(deviceId) ?? runtime.deviceConfigs.getSnapshot(deviceId);
   }
   return runtime.deviceConfigs.getSnapshot(deviceId);
+}
+
+export function encodeBotGroupViewKey(deviceId: string, groupId?: string): string {
+  const cleanDevice = deviceId.trim();
+  const cleanGroup = groupId?.trim() ?? '';
+  if (!cleanDevice) return '';
+  return cleanGroup ? `${cleanDevice}::${cleanGroup}` : cleanDevice;
+}
+
+export function parseBotGroupViewKey(
+  viewKey: string,
+): { deviceId: string; groupId?: string } | null {
+  const idx = viewKey.indexOf('::');
+  if (idx < 0) {
+    const deviceId = viewKey.trim();
+    return deviceId ? { deviceId } : null;
+  }
+  const deviceId = viewKey.slice(0, idx).trim();
+  const groupId = viewKey.slice(idx + 2).trim();
+  if (!deviceId) return null;
+  return groupId ? { deviceId, groupId } : { deviceId };
+}
+
+export function subscribeBotGroupViewOnLeader(
+  runtime: BrowserRuntimeContext,
+  viewKey: string,
+): void {
+  const parsed = parseBotGroupViewKey(viewKey);
+  if (!parsed) return;
+  const topic = botGroupViewTopic(parsed.groupId);
+  const topics: Topic[] = isBotGroupViewTopic(topic) ? ['sessions', topic] : ['sessions'];
+  void runtime.controller.subscribe?.(parsed.deviceId, topics)?.catch(() => undefined);
+}
+
+export function unsubscribeBotGroupViewOnLeader(
+  runtime: BrowserRuntimeContext,
+  viewKey: string,
+): void {
+  const parsed = parseBotGroupViewKey(viewKey);
+  if (!parsed) return;
+  const topic = botGroupViewTopic(parsed.groupId);
+  if (!isBotGroupViewTopic(topic)) return;
+  void runtime.controller.unsubscribe?.(parsed.deviceId, [topic])?.catch(() => undefined);
+}
+
+export function retainBotGroupView(
+  runtime: BrowserRuntimeContext,
+  deviceId: string,
+  groupId?: string,
+): () => void {
+  const viewKey = encodeBotGroupViewKey(deviceId, groupId);
+  if (!viewKey) return () => undefined;
+  const retainer = runtime.tabHub.retainLocalBotGroupView(viewKey);
+  if (!runtime.isFollowerProxy() && retainer.added && runtime.auth.getState().authenticated) {
+    subscribeBotGroupViewOnLeader(runtime, viewKey);
+  }
+  return () => {
+    const { removed } = retainer.release();
+    if (removed && !runtime.isFollowerProxy()) {
+      unsubscribeBotGroupViewOnLeader(runtime, viewKey);
+    }
+  };
 }
 
 export function retainDeviceConfig(runtime: BrowserRuntimeContext, deviceId: string): () => void {

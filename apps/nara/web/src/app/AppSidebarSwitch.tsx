@@ -5,8 +5,11 @@ import {
   AccountAvatarButton,
   type ServerConnectionState,
 } from '../components/AccountAvatarButton';
+import type { BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
 import { BuddyAvatarStack } from '../components/BuddyAvatar';
+import { BotGroupAvatar } from '../components/botGroups/BotGroupAvatar';
 import { BuddySidebar } from '../components/BuddySidebar';
+import type { BotGroupLocalReadState, UnifiedBotGroup } from '../net/botGroups';
 import type { MobileDrawerChromeProps } from '../components/MobileDrawerChrome';
 import { ThreadSidebar, type SidebarFilter } from '../components/ThreadSidebar';
 import { UpdateNoticeButton } from '../components/UpdateNoticeButton';
@@ -49,6 +52,9 @@ export interface AppIconRailProps {
   prefs: ReturnType<typeof useAppPreferences>;
   lifecycle: ReturnType<typeof useAppLifecycle>;
   buddies: BuddyProfile[];
+  botGroups?: UnifiedBotGroup[];
+  botGroupsNeedsYou?: boolean;
+  botGroupsRunning?: boolean;
   workspaceNavSection: 'buddy' | 'threads' | 'automations' | 'projects';
   activeBuddy: BuddyProfile | null;
   threadsRailTitle: string;
@@ -78,6 +84,9 @@ export function AppIconRail({
   prefs,
   lifecycle,
   buddies,
+  botGroups = [],
+  botGroupsNeedsYou = false,
+  botGroupsRunning = false,
   workspaceNavSection,
   activeBuddy,
   threadsRailTitle,
@@ -107,9 +116,9 @@ export function AppIconRail({
   const { isOverlayOpen, navigate } = routing;
   const onSelectAutomations = () => navigate({ kind: 'automations' });
   const onSelectProjects = () => navigate({ kind: 'projects' });
-  const buddiesNeedsYou = buddies.some((b) => b.needsYou);
-  const buddiesRunning = buddies.some((b) => b.running);
-  const singleBuddy = buddies.length === 1 ? buddies[0]! : null;
+  const buddiesNeedsYou = buddies.some((b) => b.needsYou) || botGroupsNeedsYou;
+  const buddiesRunning = buddies.some((b) => b.running) || botGroupsRunning;
+  const singleBuddy = buddies.length === 1 && botGroups.length === 0 ? buddies[0]! : null;
   const buddiesRailLabel = singleBuddy
     ? resolveBuddyPresence(resolvePresence, singleBuddy) === 'offline'
       ? t('buddy.offlineLabel', { name: singleBuddy.name })
@@ -119,7 +128,7 @@ export function AppIconRail({
   return (
     <nav className="nara-rail" aria-label={t('nav.primary')} inert={isOverlayOpen}>
       <div className="nara-rail-group">
-        {buddies.length > 0 && (
+        {(buddies.length > 0 || botGroups.length > 0) && (
           <>
             <button
               type="button"
@@ -129,11 +138,15 @@ export function AppIconRail({
               aria-label={buddiesRailLabel}
               aria-current={workspaceNavSection === 'buddy' ? 'page' : undefined}
             >
-              <BuddyAvatarStack
-                buddies={buddies}
-                activeBuddyId={activeBuddy?.id ?? null}
-                size={32}
-              />
+              {buddies.length > 0 ? (
+                <BuddyAvatarStack
+                  buddies={buddies}
+                  activeBuddyId={activeBuddy?.id ?? null}
+                  size={32}
+                />
+              ) : (
+                <BotGroupAvatar members={[]} size={30} />
+              )}
               {buddiesNeedsYou ? (
                 <span className="nara-rail-buddy-dot needs" />
               ) : buddiesRunning ? (
@@ -234,6 +247,12 @@ export interface AppSidebarSwitchProps {
   actions: ReturnType<typeof useThreadActions>;
   workspaceNavSection: 'buddy' | 'threads' | 'automations' | 'projects';
   buddies: BuddyProfile[];
+  botGroups: UnifiedBotGroup[];
+  botGroupDetails: Readonly<Record<string, BotGroupRemoteChatData>>;
+  botGroupReads: Readonly<Record<string, BotGroupLocalReadState>>;
+  botGroupsNeedsYou: boolean;
+  botGroupsRunning: boolean;
+  activeGroupId: string | null;
   activeBuddy: BuddyProfile | null;
   activeBuddyId: string | null;
   activeBuddyThreads: UnifiedThread[];
@@ -274,6 +293,7 @@ export interface AppSidebarSwitchProps {
   automationsRunningCount: number;
   drawerNewsSlot: ReactNode;
   onSelectThreadsNav: () => void;
+  onSelectBotGroup: (group: UnifiedBotGroup) => void;
   onOpenBuddySettings: (buddy: BuddyProfile, deviceId?: string) => void;
   onOpenNewThread: (executorId?: string | null, workingDir?: string | null) => void;
   onOpenNewProject: () => void;
@@ -292,6 +312,12 @@ export function AppSidebarSwitch({
   actions,
   workspaceNavSection,
   buddies,
+  botGroups,
+  botGroupDetails,
+  botGroupReads,
+  botGroupsNeedsYou,
+  botGroupsRunning,
+  activeGroupId,
   activeBuddy,
   activeBuddyId,
   activeBuddyThreads,
@@ -332,6 +358,7 @@ export function AppSidebarSwitch({
   automationsRunningCount,
   drawerNewsSlot,
   onSelectThreadsNav,
+  onSelectBotGroup,
   onOpenBuddySettings,
   onOpenNewThread,
   onOpenNewProject,
@@ -388,6 +415,9 @@ export function AppSidebarSwitch({
             : t('threads.title'),
     navSection,
     buddies,
+    hasBotGroups: botGroups.length > 0,
+    botGroupsNeedsYou,
+    botGroupsRunning,
     activeBuddyId: activeBuddy?.id ?? null,
     initials,
     accountAvatarUrl,
@@ -415,10 +445,15 @@ export function AppSidebarSwitch({
       onSetSearchQuery('');
       onSetSearchOpen(false);
       onSetAccountOpen(false);
-      if (workspaceNavSection === 'buddy' && activeBuddy) return;
+      if (workspaceNavSection === 'buddy' && (activeBuddy || activeGroupId)) return;
       const target = activeBuddy ?? pickDefaultBuddy(buddies, activeBuddyId);
-      if (!target) return;
-      onSelectBuddy(target);
+      if (target) {
+        onSelectBuddy(target);
+        return;
+      }
+      if (botGroups[0]) {
+        onSelectBotGroup(botGroups[0]);
+      }
     },
     onSelectThreads: () => {
       onSetAccountOpen(false);
@@ -484,8 +519,12 @@ export function AppSidebarSwitch({
     return (
       <BuddySidebar
         buddies={buddies}
+        botGroups={botGroups}
+        botGroupDetails={botGroupDetails}
+        botGroupReads={botGroupReads}
         threads={buddySidebarThreads}
         activeBuddyId={activeBuddy?.id ?? null}
+        activeGroupId={activeGroupId}
         activeThreadId={activeThreadId}
         toggleSidebarShortcut={displayShortcuts.toggleSidebar}
         isMobile={isMobile}
@@ -499,6 +538,10 @@ export function AppSidebarSwitch({
         onToggleSidebar={() => onSetSidebarOpen(false)}
         onSelectBuddy={(buddy) => {
           onSelectBuddy(buddy);
+          closeSearchAndDrawerOnMobile();
+        }}
+        onSelectGroup={(group) => {
+          onSelectBotGroup(group);
           closeSearchAndDrawerOnMobile();
         }}
         onSelectThread={(buddy, thread) => {

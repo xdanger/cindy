@@ -1,5 +1,6 @@
 import type { BrowserRuntimeContext } from './context';
 import { createRuntimeError } from './helpers';
+import { subscribeBotGroupViewOnLeader } from './runners';
 import type { Topic } from '@cindy/device-link';
 import { resolveAuthCacheScope } from '../localCache';
 import type { RpcCallOptions } from '../tabSyncHub';
@@ -71,6 +72,9 @@ export function resubscribeAllHubPeers(runtime: BrowserRuntimeContext): void {
     if (!deviceId || runtime.leaderConfigRetainers.has(deviceId)) continue;
     void runtime.controller.subscribe?.(deviceId, ['sessions'])?.catch(() => undefined);
     runtime.leaderConfigRetainers.set(deviceId, runtime.deviceConfigs.retainDevice(deviceId));
+  }
+  for (const viewKey of runtime.tabHub.getAllBotGroupViews()) {
+    subscribeBotGroupViewOnLeader(runtime, viewKey);
   }
 }
 

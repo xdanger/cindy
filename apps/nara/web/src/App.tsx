@@ -29,6 +29,13 @@ import { disposeMcpAppRuntime, syncMcpAppAuthState } from './mcpApps/mcpAppRunti
 import type { ThreadRightSidebarController } from './components/ThreadRightSidebar';
 import type { SidebarFilter } from './components/ThreadSidebar';
 import { ThreadView } from './components/ThreadView';
+import { BotGroupChatView } from './components/botGroups/BotGroupChatView';
+import {
+  resolveBotGroupRunningState,
+  resolveBotGroupUnreadInfo,
+  type UnifiedBotGroup,
+} from './net/botGroups';
+import { useBotGroups } from './useBotGroups';
 import type { ThreadViewProps } from './components/thread/types';
 import type { WebPluginAuthIdentity } from './net/pluginOauthClient';
 import { useDismissableLayer } from './components/useDismissableLayer';
@@ -806,13 +813,31 @@ export function App() {
     statusMode,
   );
   const workspaceNavSection: 'buddy' | 'threads' | 'automations' | 'projects' =
-    effectiveBackgroundRoute.kind === 'buddy'
+    effectiveBackgroundRoute.kind === 'buddy' || effectiveBackgroundRoute.kind === 'bot-group'
       ? 'buddy'
       : effectiveBackgroundRoute.kind === 'automations'
         ? 'automations'
         : effectiveBackgroundRoute.kind === 'projects'
           ? 'projects'
           : 'threads';
+  const activeBotGroupId =
+    effectiveBackgroundRoute.kind === 'bot-group' ? effectiveBackgroundRoute.groupId : null;
+  const activeBotGroupPreferredDeviceId =
+    effectiveBackgroundRoute.kind === 'bot-group'
+      ? (effectiveBackgroundRoute.deviceId ?? null)
+      : null;
+  const botGroupsState = useBotGroups({
+    authenticated: Boolean(auth?.authenticated),
+    accountScope: authScopeKey || null,
+    runners,
+  });
+  const activeBotGroup = useMemo(
+    () =>
+      activeBotGroupId
+        ? (botGroupsState.groups.find((g) => g.id === activeBotGroupId) ?? null)
+        : null,
+    [activeBotGroupId, botGroupsState.groups],
+  );
   const selectedProjectId =
     effectiveBackgroundRoute.kind === 'projects'
       ? (effectiveBackgroundRoute.projectId ?? null)
@@ -1341,19 +1366,36 @@ export function App() {
     pendingState.setNewThreadWorkingDir,
   ]);
 
+  const handleSelectBotGroup = useCallback(
+    (group: UnifiedBotGroup) => {
+      if (prefs.isMobile) {
+        prefs.setMobileDrawerOpen(false);
+      }
+      routing.navigate({ kind: 'bot-group', groupId: group.id });
+    },
+    [prefs.isMobile, prefs.setMobileDrawerOpen, routing],
+  );
+
   const handleSelectBuddiesNav = useCallback(() => {
     if (!prefs.isMobile && !prefs.desktopSidebarOpen) {
       prefs.setSidebarOpen(true);
     }
-    if (workspaceNavSection === 'buddy' && activeBuddy) return;
+    if (workspaceNavSection === 'buddy' && (activeBuddy || activeBotGroupId)) return;
     const target = activeBuddy ?? pickDefaultBuddy(buddies, activeBuddyId);
     if (target) {
       session.selectBuddy(target);
+      return;
+    }
+    if (botGroupsState.groups[0]) {
+      handleSelectBotGroup(botGroupsState.groups[0]);
     }
   }, [
     activeBuddy,
     activeBuddyId,
+    activeBotGroupId,
+    botGroupsState.groups,
     buddies,
+    handleSelectBotGroup,
     prefs.desktopSidebarOpen,
     prefs.isMobile,
     prefs.setSidebarOpen,
@@ -1616,7 +1658,20 @@ export function App() {
 
   const threadsNeedsYouCount = orca.sidebarThreads.filter((th) => th.needsYou).length;
   const buddiesNeedsYouCount = buddies.filter((b) => b.needsYou).length;
-  const totalNeedsYouCount = threadsNeedsYouCount + buddiesNeedsYouCount;
+  const botGroupsNeedsYouCount = botGroupsState.groups.filter((g) => {
+    if (g.id === activeBotGroupId) return false;
+    const detail = botGroupsState.detailByGroupId[g.id];
+    if (detail?.archived) return false;
+    const unread = resolveBotGroupUnreadInfo(g, botGroupsState.readStateByGroupId[g.id], detail);
+    const run = resolveBotGroupRunningState(g, detail);
+    return (unread.unread && !unread.muted) || run.awaiting;
+  }).length;
+  const botGroupsRunning = botGroupsState.groups.some((g) => {
+    const detail = botGroupsState.detailByGroupId[g.id];
+    if (detail?.archived) return false;
+    return resolveBotGroupRunningState(g, detail).running;
+  });
+  const totalNeedsYouCount = threadsNeedsYouCount + buddiesNeedsYouCount + botGroupsNeedsYouCount;
   const automationsAlertCount = schedules.filter((s) => s.unreadFailedCount > 0).length;
   const automationsRunningCount = schedules.filter((s) => s.running).length;
   const activeThreadSchedules = activeThread
@@ -1769,6 +1824,12 @@ export function App() {
       actions={actions}
       workspaceNavSection={workspaceNavSection}
       buddies={buddies}
+      botGroups={botGroupsState.groups}
+      botGroupDetails={botGroupsState.detailByGroupId}
+      botGroupReads={botGroupsState.readStateByGroupId}
+      botGroupsNeedsYou={botGroupsNeedsYouCount > 0}
+      botGroupsRunning={botGroupsRunning}
+      activeGroupId={activeBotGroupId}
       activeBuddy={activeBuddy}
       activeBuddyId={activeBuddyId}
       activeBuddyThreads={activeBuddyThreads}
@@ -1809,6 +1870,7 @@ export function App() {
       automationsRunningCount={automationsRunningCount}
       drawerNewsSlot={renderNewsButton('drawer')}
       onSelectThreadsNav={handleSelectThreadsNav}
+      onSelectBotGroup={handleSelectBotGroup}
       onOpenBuddySettings={handleOpenBuddySettings}
       onOpenNewThread={openNewThread}
       onOpenNewProject={() => setNewProjectOpen(true)}
@@ -1902,6 +1964,9 @@ export function App() {
                     prefs={prefs}
                     lifecycle={lifecycle}
                     buddies={buddies}
+                    botGroups={botGroupsState.groups}
+                    botGroupsNeedsYou={botGroupsNeedsYouCount > 0}
+                    botGroupsRunning={botGroupsRunning}
                     workspaceNavSection={workspaceNavSection}
                     activeBuddy={activeBuddy}
                     threadsRailTitle={threadsRailTitle}
@@ -2055,6 +2120,24 @@ export function App() {
                           routing.navigate({ kind: 'settings', section: 'plugins' })
                         }
                         onToast={actions.showToast}
+                      />
+                    ) : activeBotGroupId ? (
+                      <BotGroupChatView
+                        authenticated={Boolean(auth?.authenticated)}
+                        accountScope={authScopeKey || null}
+                        groupId={activeBotGroupId}
+                        preferredDeviceId={activeBotGroupPreferredDeviceId}
+                        unifiedGroup={activeBotGroup}
+                        buddies={buddies}
+                        runners={runners}
+                        sendMode={prefs.sendMode}
+                        allowMarkRead={
+                          !routing.isOverlayOpen && !(prefs.isMobile && prefs.mobileDrawerOpen)
+                        }
+                        isMobile={prefs.isMobile}
+                        leadingControl={sidebarToggleControl}
+                        onDetailLoaded={botGroupsState.recordGroupDetail}
+                        onReadRecorded={botGroupsState.recordGroupRead}
                       />
                     ) : workspaceNavSection === 'projects' ? (
                       <ProjectsView

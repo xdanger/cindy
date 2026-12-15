@@ -498,6 +498,7 @@ export interface NaraRuntime extends Omit<EndpointClient<HostEndpointMap>, 'remo
   peekCachedRunnerMeta(deviceId: string): RunnerMetaResponse | null;
   getDeviceConfigSnapshot(deviceId: string): DeviceConfigSnapshot | null;
   retainDeviceConfig(deviceId: string): () => void;
+  retainBotGroupView(deviceId: string, groupId?: string): () => void;
   getCachedRunnerMeta(deviceId: string): Promise<RunnerMetaResponse | null>;
   peekCachedRunnerWorkdirs(deviceId: string): string[] | null;
   getRunnerProjectCatalog(deviceId: string): Promise<RunnerProjectCatalog>;

@@ -247,6 +247,7 @@ type HubMessage<TEvent> =
       fromTabId: string;
       subscribedThreads: string[];
       retainedConfigDevices: string[];
+      botGroupViews?: string[];
       visible?: boolean;
       foregroundResume?: boolean;
       accountScope?: string | null;
@@ -287,6 +288,7 @@ export interface TabSyncHubOptions<TEvent> {
   ) => void;
   onThreadSubscriptionDiff?: (diff: { added: string[]; removed: string[] }) => void;
   onConfigRetainDiff?: (diff: { added: string[]; removed: string[] }) => void;
+  onBotGroupViewDiff?: (diff: { added: string[]; removed: string[] }) => void;
   onPeerForegroundResume?: (fromTabId: string) => void;
   getAccountScope?: () => string | null;
   getAccountScopeGeneration?: () => number;
@@ -361,6 +363,7 @@ export class TabSyncHub<TEvent, TRpcSchema extends RpcSchema = RpcSchema> {
   private readonly onLeaderConfirmedFn: TabSyncHubOptions<TEvent>['onLeaderConfirmed'];
   private readonly onThreadSubscriptionDiffFn: TabSyncHubOptions<TEvent>['onThreadSubscriptionDiff'];
   private readonly onConfigRetainDiffFn: TabSyncHubOptions<TEvent>['onConfigRetainDiff'];
+  private readonly onBotGroupViewDiffFn: TabSyncHubOptions<TEvent>['onBotGroupViewDiff'];
   private readonly onPeerForegroundResumeFn: TabSyncHubOptions<TEvent>['onPeerForegroundResume'];
   private readonly getAccountScopeFn: TabSyncHubOptions<TEvent>['getAccountScope'];
   private readonly getAccountScopeGenerationFn: TabSyncHubOptions<TEvent>['getAccountScopeGeneration'];
@@ -394,12 +397,15 @@ export class TabSyncHub<TEvent, TRpcSchema extends RpcSchema = RpcSchema> {
   // Local tab's own desired subscriptions (preserved across leader failovers!)
   private readonly localSubscribedThreads = new Set<string>();
   private readonly localRetainedConfigs = new Map<string, number>();
+  private readonly localBotGroupViews = new Map<string, number>();
   private configRetainGeneration = 0;
+  private botGroupViewGeneration = 0;
   private accountBoundaryCrossed = false;
 
   // Leader-side aggregated ref-count maps across ALL tabs (including self)
   private readonly peerThreads = new Map<string, Set<string>>();
   private readonly peerConfigs = new Map<string, Set<string>>();
+  private readonly peerBotGroupViews = new Map<string, Set<string>>();
   private readonly peerVisible = new Map<string, boolean>();
   private readonly peerLastSeen = new Map<string, number>();
 
@@ -422,6 +428,7 @@ export class TabSyncHub<TEvent, TRpcSchema extends RpcSchema = RpcSchema> {
     this.onLeaderConfirmedFn = opts.onLeaderConfirmed;
     this.onThreadSubscriptionDiffFn = opts.onThreadSubscriptionDiff;
     this.onConfigRetainDiffFn = opts.onConfigRetainDiff;
+    this.onBotGroupViewDiffFn = opts.onBotGroupViewDiff;
     this.onPeerForegroundResumeFn = opts.onPeerForegroundResume;
     this.getAccountScopeFn = opts.getAccountScope;
     this.getAccountScopeGenerationFn = opts.getAccountScopeGeneration;
@@ -457,6 +464,7 @@ export class TabSyncHub<TEvent, TRpcSchema extends RpcSchema = RpcSchema> {
         // Seed leader's peer maps with our own local subscriptions
         this.peerThreads.set(this.tabId, new Set(this.localSubscribedThreads));
         this.peerConfigs.set(this.tabId, new Set(this.localRetainedConfigs.keys()));
+        this.peerBotGroupViews.set(this.tabId, new Set(this.localBotGroupViews.keys()));
         this.postLeaderReady();
       } else {
         // Demoted from leader: clear remote peer maps and announce our own state to new leader
@@ -465,6 +473,9 @@ export class TabSyncHub<TEvent, TRpcSchema extends RpcSchema = RpcSchema> {
         }
         for (const key of [...this.peerConfigs.keys()]) {
           if (key !== this.tabId) this.peerConfigs.delete(key);
+        }
+        for (const key of [...this.peerBotGroupViews.keys()]) {
+          if (key !== this.tabId) this.peerBotGroupViews.delete(key);
         }
         this.peerVisible.clear();
         this.peerLastSeen.clear();
@@ -599,6 +610,7 @@ export class TabSyncHub<TEvent, TRpcSchema extends RpcSchema = RpcSchema> {
       this.leaderTerm += 1;
       this.peerThreads.set(this.tabId, new Set(this.localSubscribedThreads));
       this.peerConfigs.set(this.tabId, new Set(this.localRetainedConfigs.keys()));
+      this.peerBotGroupViews.set(this.tabId, new Set(this.localBotGroupViews.keys()));
       this.postLeaderReady();
     } else {
       this.announcePeerState();
@@ -702,17 +714,23 @@ export class TabSyncHub<TEvent, TRpcSchema extends RpcSchema = RpcSchema> {
   }
 
   clearAccountScopedSubscriptions(opts?: { markBoundary?: boolean }): void {
-    const hadLocal = this.localSubscribedThreads.size > 0 || this.localRetainedConfigs.size > 0;
+    const hadLocal =
+      this.localSubscribedThreads.size > 0 ||
+      this.localRetainedConfigs.size > 0 ||
+      this.localBotGroupViews.size > 0;
     if (opts?.markBoundary !== false) {
       this.accountBoundaryCrossed = true;
     }
     this.localSubscribedThreads.clear();
     this.localRetainedConfigs.clear();
+    this.localBotGroupViews.clear();
     this.peerThreads.clear();
     this.peerConfigs.clear();
+    this.peerBotGroupViews.clear();
     this.announcedReplacementLeaderTabId = null;
     this.pendingReplacementEvents = null;
     this.configRetainGeneration += 1;
+    this.botGroupViewGeneration += 1;
     if (!this.isLeader() && hadLocal) {
       this.announcePeerState();
     }
@@ -770,6 +788,60 @@ export class TabSyncHub<TEvent, TRpcSchema extends RpcSchema = RpcSchema> {
       for (const id of set) result.add(id);
     }
     return result;
+  }
+
+  retainLocalBotGroupView(viewKey: string): { added: boolean; release: () => { removed: boolean } } {
+    const retainGen = this.botGroupViewGeneration;
+    const prevHas = this.isLeader() ? this.isBotGroupViewRetained(viewKey) : false;
+    const prevCount = this.localBotGroupViews.get(viewKey) ?? 0;
+    this.localBotGroupViews.set(viewKey, prevCount + 1);
+    let added = false;
+
+    if (this.isLeader()) {
+      this.peerBotGroupViews.set(this.tabId, new Set(this.localBotGroupViews.keys()));
+      added = !prevHas;
+    } else if (prevCount === 0) {
+      this.announcePeerState();
+    }
+
+    let released = false;
+    return {
+      added,
+      release: () => {
+        if (released || retainGen !== this.botGroupViewGeneration) return { removed: false };
+        released = true;
+        const cur = this.localBotGroupViews.get(viewKey) ?? 0;
+        if (cur <= 1) {
+          this.localBotGroupViews.delete(viewKey);
+        } else {
+          this.localBotGroupViews.set(viewKey, cur - 1);
+        }
+        if (this.isLeader()) {
+          this.peerBotGroupViews.set(this.tabId, new Set(this.localBotGroupViews.keys()));
+          return { removed: !this.isBotGroupViewRetained(viewKey) };
+        }
+        if (cur <= 1) {
+          this.announcePeerState();
+        }
+        return { removed: false };
+      },
+    };
+  }
+
+  getAllBotGroupViews(): Set<string> {
+    const result = new Set<string>(this.localBotGroupViews.keys());
+    for (const set of this.peerBotGroupViews.values()) {
+      for (const id of set) result.add(id);
+    }
+    return result;
+  }
+
+  isBotGroupViewRetained(viewKey: string): boolean {
+    if (this.localBotGroupViews.has(viewKey)) return true;
+    for (const set of this.peerBotGroupViews.values()) {
+      if (set.has(viewKey)) return true;
+    }
+    return false;
   }
 
   isThreadSubscribed(threadId: string): boolean {
@@ -1014,6 +1086,7 @@ export class TabSyncHub<TEvent, TRpcSchema extends RpcSchema = RpcSchema> {
       fromTabId: this.tabId,
       subscribedThreads: [...this.localSubscribedThreads],
       retainedConfigDevices: [...this.localRetainedConfigs.keys()],
+      botGroupViews: [...this.localBotGroupViews.keys()],
       visible,
       ...(opts?.foregroundResume ? { foregroundResume: true } : {}),
       ...(this.getAccountScopeFn ? { accountScope: this.getAccountScopeFn() } : {}),
@@ -1122,16 +1195,22 @@ export class TabSyncHub<TEvent, TRpcSchema extends RpcSchema = RpcSchema> {
 
     const prevThreads = this.getAllSubscribedThreads();
     const prevConfigs = this.getAllRetainedConfigDevices();
+    const prevBotGroupViews = this.getAllBotGroupViews();
     for (const peerId of expired) {
       this.peerLastSeen.delete(peerId);
       this.peerThreads.delete(peerId);
       this.peerConfigs.delete(peerId);
+      this.peerBotGroupViews.delete(peerId);
       this.peerVisible.delete(peerId);
     }
-    this.emitPeerDiffs(prevThreads, prevConfigs);
+    this.emitPeerDiffs(prevThreads, prevConfigs, prevBotGroupViews);
   }
 
-  private emitPeerDiffs(prevThreads: Set<string>, prevConfigs: Set<string>): void {
+  private emitPeerDiffs(
+    prevThreads: Set<string>,
+    prevConfigs: Set<string>,
+    prevBotGroupViews: Set<string>,
+  ): void {
     const nextThreads = this.getAllSubscribedThreads();
     const threadDiff = diffSets(prevThreads, nextThreads);
     if (threadDiff.added.length > 0 || threadDiff.removed.length > 0) {
@@ -1141,6 +1220,11 @@ export class TabSyncHub<TEvent, TRpcSchema extends RpcSchema = RpcSchema> {
     const configDiff = diffSets(prevConfigs, nextConfigs);
     if (configDiff.added.length > 0 || configDiff.removed.length > 0) {
       this.onConfigRetainDiffFn?.(configDiff);
+    }
+    const nextBotGroupViews = this.getAllBotGroupViews();
+    const botGroupViewDiff = diffSets(prevBotGroupViews, nextBotGroupViews);
+    if (botGroupViewDiff.added.length > 0 || botGroupViewDiff.removed.length > 0) {
+      this.onBotGroupViewDiffFn?.(botGroupViewDiff);
     }
   }
 
@@ -1380,20 +1464,27 @@ export class TabSyncHub<TEvent, TRpcSchema extends RpcSchema = RpcSchema> {
             ? msg.accountScope !== this.getAccountScopeFn()
             : this.accountBoundaryCrossed;
         if (scopeMismatch) {
-          if (this.peerThreads.has(msg.fromTabId) || this.peerConfigs.has(msg.fromTabId)) {
+          if (
+            this.peerThreads.has(msg.fromTabId) ||
+            this.peerConfigs.has(msg.fromTabId) ||
+            this.peerBotGroupViews.has(msg.fromTabId)
+          ) {
             const prevThreads = this.getAllSubscribedThreads();
             const prevConfigs = this.getAllRetainedConfigDevices();
+            const prevBotGroupViews = this.getAllBotGroupViews();
             this.peerLastSeen.delete(msg.fromTabId);
             this.peerVisible.delete(msg.fromTabId);
             this.peerThreads.delete(msg.fromTabId);
             this.peerConfigs.delete(msg.fromTabId);
-            this.emitPeerDiffs(prevThreads, prevConfigs);
+            this.peerBotGroupViews.delete(msg.fromTabId);
+            this.emitPeerDiffs(prevThreads, prevConfigs, prevBotGroupViews);
           }
           return;
         }
       }
       const prevThreads = this.getAllSubscribedThreads();
       const prevConfigs = this.getAllRetainedConfigDevices();
+      const prevBotGroupViews = this.getAllBotGroupViews();
       this.peerLastSeen.set(msg.fromTabId, this.nowFn());
       this.peerVisible.set(msg.fromTabId, msg.visible !== false);
       this.peerThreads.set(
@@ -1404,7 +1495,11 @@ export class TabSyncHub<TEvent, TRpcSchema extends RpcSchema = RpcSchema> {
         msg.fromTabId,
         new Set(Array.isArray(msg.retainedConfigDevices) ? msg.retainedConfigDevices : []),
       );
-      this.emitPeerDiffs(prevThreads, prevConfigs);
+      this.peerBotGroupViews.set(
+        msg.fromTabId,
+        new Set(Array.isArray(msg.botGroupViews) ? msg.botGroupViews : []),
+      );
+      this.emitPeerDiffs(prevThreads, prevConfigs, prevBotGroupViews);
       if (msg.foregroundResume) {
         this.onPeerForegroundResumeFn?.(msg.fromTabId);
       }
@@ -1415,11 +1510,13 @@ export class TabSyncHub<TEvent, TRpcSchema extends RpcSchema = RpcSchema> {
       if (!this.isLeader() || msg.fromTabId === this.tabId) return;
       const prevThreads = this.getAllSubscribedThreads();
       const prevConfigs = this.getAllRetainedConfigDevices();
+      const prevBotGroupViews = this.getAllBotGroupViews();
       this.peerLastSeen.delete(msg.fromTabId);
       this.peerVisible.delete(msg.fromTabId);
       this.peerThreads.delete(msg.fromTabId);
       this.peerConfigs.delete(msg.fromTabId);
-      this.emitPeerDiffs(prevThreads, prevConfigs);
+      this.peerBotGroupViews.delete(msg.fromTabId);
+      this.emitPeerDiffs(prevThreads, prevConfigs, prevBotGroupViews);
       return;
     }
 

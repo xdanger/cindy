@@ -49,6 +49,7 @@ import {
 import * as authOps from './runtime/auth';
 import * as cacheSync from './runtime/cacheSync';
 import {
+  BOT_GROUP_SEND_RPC_TIMEOUT_MS,
   DISCOVER_SSO_RPC_TIMEOUT_MS,
   LIST_SCHEDULES_RPC_TIMEOUT_MS,
   MCP_APPS_OPEN_RPC_TIMEOUT_MS,
@@ -151,6 +152,7 @@ const HOST_ENDPOINT_TIMEOUTS: EndpointTimeoutTable = {
   remoteDesktopRpc: REMOTE_DESKTOP_INVOKE_MS + REMOTE_DESKTOP_PROXY_MARGIN_MS,
   mcpAppsOpenRpc: MCP_APPS_OPEN_RPC_TIMEOUT_MS,
   pluginOauthRpc: PLUGIN_OAUTH_RPC_TIMEOUT_MS,
+  botGroupSendRpc: BOT_GROUP_SEND_RPC_TIMEOUT_MS,
 };
 
 const PUBLIC_RUNTIME_METHODS = {
@@ -173,6 +175,7 @@ const PUBLIC_RUNTIME_METHODS = {
   peekCachedRunnerMeta: runnerOps.peekCachedRunnerMeta,
   getDeviceConfigSnapshot: runnerOps.getDeviceConfigSnapshot,
   retainDeviceConfig: runnerOps.retainDeviceConfig,
+  retainBotGroupView: runnerOps.retainBotGroupView,
   peekCachedRunnerWorkdirs: runnerOps.peekCachedRunnerWorkdirs,
   peekCachedRunnerProjectAliases: runnerOps.peekCachedRunnerProjectAliases,
   getCachedRunnerMeta: runnerOps.getCachedRunnerMeta,

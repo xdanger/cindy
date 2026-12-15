@@ -11,9 +11,22 @@ import {
   Settings2,
   X,
 } from 'lucide-react';
+import type { BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
 import type { PartnerTaskStatus } from '@cindy/maker-shared/partner-workspace-tasks';
 import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from '../ime';
+import {
+  resolveBotGroupActivityAt,
+  resolveBotGroupExternal,
+  resolveBotGroupPictureUrl,
+  resolveBotGroupPreviewText,
+  resolveBotGroupRunningState,
+  resolveBotGroupSidebarMembers,
+  resolveBotGroupTitle,
+  resolveBotGroupUnreadInfo,
+  type BotGroupLocalReadState,
+  type UnifiedBotGroup,
+} from '../net/botGroups';
 import { isBuddyMainThread, pickPrimaryThreadForBuddy } from '../net/buddies';
 import {
   BUDDY_DISPATCHED_TASKS_COLLAPSED_LIMIT,
@@ -24,6 +37,7 @@ import {
 import type { BuddyProfile, UnifiedThread } from '../types';
 import { useMinuteClock } from '../useMinuteClock';
 import { BuddyAvatar } from './BuddyAvatar';
+import { BotGroupAvatar } from './botGroups/BotGroupAvatar';
 import {
   MobileDrawerDock,
   MobileDrawerHeader,
@@ -138,10 +152,27 @@ function buddyMatchesQuery(
   return dispatchedTasks.some((item) => threadMatchesQuery(item.thread, q));
 }
 
+function groupMatchesQuery(
+  group: UnifiedBotGroup,
+  title: string,
+  preview: string,
+  memberNames: readonly string[],
+  rawQuery: string,
+): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+  if (title.toLowerCase().includes(q) || preview.toLowerCase().includes(q)) return true;
+  return memberNames.some((name) => name.toLowerCase().includes(q));
+}
+
 export function BuddySidebar({
   buddies,
+  botGroups = [],
+  botGroupDetails = {},
+  botGroupReads = {},
   threads,
   activeBuddyId,
+  activeGroupId = null,
   activeThreadId = null,
   toggleSidebarShortcut,
   isMobile = false,
@@ -149,6 +180,7 @@ export function BuddySidebar({
   sidebarBottomSlot,
   onToggleSidebar,
   onSelectBuddy,
+  onSelectGroup,
   onSelectThread,
   onOpenBuddySettings,
   contextMenuThreadId = null,
@@ -160,8 +192,12 @@ export function BuddySidebar({
   onArchiveToggleThread,
 }: {
   buddies: readonly BuddyProfile[];
+  botGroups?: readonly UnifiedBotGroup[];
+  botGroupDetails?: Readonly<Record<string, BotGroupRemoteChatData>>;
+  botGroupReads?: Readonly<Record<string, BotGroupLocalReadState>>;
   threads: readonly UnifiedThread[];
   activeBuddyId: string | null;
+  activeGroupId?: string | null;
   activeThreadId?: string | null;
   toggleSidebarShortcut: string;
   isMobile?: boolean;
@@ -169,6 +205,7 @@ export function BuddySidebar({
   sidebarBottomSlot?: ReactNode;
   onToggleSidebar: () => void;
   onSelectBuddy: (buddy: BuddyProfile) => void;
+  onSelectGroup?: (group: UnifiedBotGroup) => void;
   onSelectThread?: (buddy: BuddyProfile, thread: UnifiedThread) => void;
   onOpenBuddySettings?: (buddy: BuddyProfile, deviceId?: string) => void;
   contextMenuThreadId?: string | null;
@@ -184,7 +221,7 @@ export function BuddySidebar({
   ) => void;
   onArchiveToggleThread?: (thread: UnifiedThread) => void;
 }) {
-  const { t, tp } = useI18n();
+  const { t, tp, locale } = useI18n();
   const resolvePresence = useExecutorPresence();
   const minuteNow = useMinuteClock();
   const [snoozeTickMs, setSnoozeTickMs] = useState(0);
@@ -266,18 +303,53 @@ export function BuddySidebar({
     }
   }, [activeThreadId, dispatchedTasksByBuddyId]);
 
-  const visibleBuddies = useMemo(
-    () =>
-      buddies.filter((buddy) =>
-        buddyMatchesQuery(
-          buddy,
-          primaryThreadByBuddyId.get(buddy.id) ?? null,
-          dispatchedTasksByBuddyId.get(buddy.id) ?? [],
-          query,
-        ),
-      ),
-    [buddies, primaryThreadByBuddyId, dispatchedTasksByBuddyId, query],
-  );
+  const visibleEntries = useMemo(() => {
+    const entries: Array<
+      | { kind: 'buddy'; id: string; activityAt: number; buddy: BuddyProfile }
+      | {
+          kind: 'group';
+          id: string;
+          activityAt: number;
+          group: UnifiedBotGroup;
+          title: string;
+          preview: string;
+          detail: BotGroupRemoteChatData | null;
+        }
+    > = [];
+    for (const buddy of buddies) {
+      const primaryThread = primaryThreadByBuddyId.get(buddy.id) ?? null;
+      const dispatchedTasks = dispatchedTasksByBuddyId.get(buddy.id) ?? [];
+      if (!buddyMatchesQuery(buddy, primaryThread, dispatchedTasks, query)) continue;
+      entries.push({
+        kind: 'buddy',
+        id: `buddy:${buddy.id}`,
+        activityAt: buddy.lastActivityAt || primaryThread?.updatedAt || 0,
+        buddy,
+      });
+    }
+    for (const group of botGroups) {
+      const detail = botGroupDetails[group.id] ?? null;
+      const title = resolveBotGroupTitle(group, locale);
+      const preview = resolveBotGroupPreviewText(group, locale);
+      const members = resolveBotGroupSidebarMembers(group, buddies, locale, detail);
+      const memberNames = members.map((m) => m.displayName || m.name);
+      if (!groupMatchesQuery(group, title, preview, memberNames, query)) continue;
+      entries.push({
+        kind: 'group',
+        id: `group:${group.id}`,
+        activityAt: resolveBotGroupActivityAt(group, detail),
+        group,
+        title,
+        preview,
+        detail,
+      });
+    }
+    entries.sort((a, b) => {
+      if (b.activityAt !== a.activityAt) return b.activityAt - a.activityAt;
+      return a.id.localeCompare(b.id);
+    });
+    return entries;
+  }, [buddies, botGroups, botGroupDetails, primaryThreadByBuddyId, dispatchedTasksByBuddyId, query, locale]);
 
   const toggleBuddyExpand = (buddyId: string, currentlyExpanded: boolean) => {
     const nextExpanded = !currentlyExpanded;
@@ -342,9 +414,11 @@ export function BuddySidebar({
                     e.stopPropagation();
                     if (searchQuery) setSearchQuery('');
                     else setSearchOpen(false);
-                  } else if (e.key === 'Enter' && visibleBuddies[0]) {
+                  } else if (e.key === 'Enter' && visibleEntries[0]) {
                     e.preventDefault();
-                    onSelectBuddy(visibleBuddies[0]);
+                    const first = visibleEntries[0];
+                    if (first.kind === 'buddy') onSelectBuddy(first.buddy);
+                    else onSelectGroup?.(first.group);
                   } else if (
                     e.key === 'ArrowDown' &&
                     !e.metaKey &&
@@ -385,13 +459,106 @@ export function BuddySidebar({
           handleThreadListKeyDown(e);
         }}
       >
-        {visibleBuddies.length === 0 ? (
+        {visibleEntries.length === 0 ? (
           <div className="nara-empty-muted">
             {query.trim() ? t('buddy.emptyFiltered') : t('buddy.listEmpty')}
           </div>
         ) : (
-          visibleBuddies.map((buddy) => {
-            const active = buddy.id === activeBuddyId;
+          visibleEntries.map((entry) => {
+            if (entry.kind === 'group') {
+              const { group, title, preview, detail } = entry;
+              const selected = group.id === activeGroupId;
+              const members = resolveBotGroupSidebarMembers(group, buddies, locale, detail);
+              const pictureUrl = detail?.avatarUrl ?? resolveBotGroupPictureUrl(group);
+              const isExternal = resolveBotGroupExternal(group, detail);
+              const unreadInfo = resolveBotGroupUnreadInfo(group, botGroupReads[group.id], detail);
+              const runningState = resolveBotGroupRunningState(group, detail);
+              const timeLabel = formatCompactRelativeTime(entry.activityAt, effectiveNowMs, t);
+              const speakingNames =
+                detail && detail.round.speakers.length > 0
+                  ? detail.round.speakers.map((speaker) => {
+                      const member = detail.members.find((m) => m.botId === speaker.botId);
+                      return member?.displayName || member?.name || speaker.botId;
+                    })
+                  : [];
+              const liveText =
+                speakingNames.length > 0
+                  ? t('botGroup.status.replying', { names: speakingNames.join(', ') })
+                  : null;
+              const fallbackPreview =
+                liveText ||
+                preview ||
+                members.map((m) => m.displayName || m.name).join(', ') ||
+                t('botGroup.preview.empty');
+              const showUnreadBadge = !selected && unreadInfo.unread;
+              const offline = !group.hasOnlineHost;
+              return (
+                <div key={entry.id} role="listitem" className="nara-buddy-group">
+                  <div
+                    className={`nara-thread-row-wrap nara-buddy-row-wrap ${selected ? 'active' : ''}`}
+                  >
+                    <button
+                      type="button"
+                      className={`nara-thread-row nara-buddy-row nara-bot-group-row ${selected ? 'active' : ''} ${runningState.awaiting || showUnreadBadge ? 'needs-you' : ''} ${offline ? 'is-offline' : ''}`}
+                      onClick={() => onSelectGroup?.(group)}
+                      title={title}
+                      aria-current={selected ? 'page' : undefined}
+                    >
+                      <div className={`nara-buddy-row-avatar-wrap ${offline ? 'offline' : ''}`}>
+                        <BotGroupAvatar
+                          members={members}
+                          groupName={title}
+                          pictureUrl={pictureUrl}
+                          executorId={group.primaryDeviceId}
+                          executorOnline={group.hasOnlineHost}
+                          size={30}
+                        />
+                        {runningState.awaiting ? (
+                          <span className="nara-buddy-row-state-dot needs" aria-hidden="true" />
+                        ) : runningState.running ? (
+                          <span className="nara-buddy-row-state-dot running" aria-hidden="true" />
+                        ) : null}
+                      </div>
+                      <div className="nara-thread-body">
+                        <div className="nara-buddy-row-head">
+                          <span className="nara-bot-group-title-wrap">
+                            <span className="nara-thread-title">{title}</span>
+                            {isExternal && (
+                              <span className="nara-bg-ext-badge">{t('botGroup.external')}</span>
+                            )}
+                          </span>
+                          {timeLabel && <span className="nara-bot-group-time">{timeLabel}</span>}
+                        </div>
+                        <div className="nara-bot-group-sub">
+                          <span
+                            className={`nara-thread-preview ${runningState.running ? 'is-live' : ''}`}
+                          >
+                            {runningState.running && (
+                              <span className="nara-bg-live-dot" aria-hidden="true" />
+                            )}
+                            <span className="nara-bot-group-preview-text">{fallbackPreview}</span>
+                          </span>
+                          {showUnreadBadge &&
+                            (unreadInfo.muted ? (
+                              <span className="nara-bg-unread-muted-dot" aria-hidden="true" />
+                            ) : unreadInfo.count > 1 || unreadInfo.mentioned ? (
+                              <span
+                                className={`nara-bg-unread-pill ${unreadInfo.mentioned ? 'is-mention' : ''}`}
+                              >
+                                {unreadInfo.count > 99 ? '99+' : unreadInfo.count}
+                              </span>
+                            ) : (
+                              <span className="nara-bg-unread-dot" aria-hidden="true" />
+                            ))}
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              );
+            }
+            const buddy = entry.buddy;
+            const active = buddy.id === activeBuddyId && !activeGroupId;
             const presence = resolveBuddyPresence(resolvePresence, buddy);
             const primaryThread = primaryThreadByBuddyId.get(buddy.id) ?? null;
             const dispatchedTasks = dispatchedTasksByBuddyId.get(buddy.id) ?? [];
@@ -681,7 +848,9 @@ export function BuddySidebar({
           {...mobileChrome}
           searchInputRef={searchInputRef}
           onSubmitSearch={() => {
-            if (visibleBuddies[0]) onSelectBuddy(visibleBuddies[0]);
+            const first = visibleEntries[0];
+            if (first?.kind === 'buddy') onSelectBuddy(first.buddy);
+            else if (first?.kind === 'group') onSelectGroup?.(first.group);
           }}
           onFocusFirstResult={() => Boolean(focusFirstThreadListRow(listRef.current))}
         />

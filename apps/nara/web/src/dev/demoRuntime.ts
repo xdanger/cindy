@@ -122,6 +122,8 @@ import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpda
 import type { ConversationSearchRequest } from '@cindy/maker-shared/conversation-search';
 import { searchDemoConversations } from './demoConversationSearch';
 import { DEMO_CLARA_AVATAR_URL, createDemoBuddySettings } from './demoBuddySettings';
+import { createDemoBotGroups } from './demoBotGroups';
+import { BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
 import {
   demoFileBinary,
   demoFileMimeType,
@@ -895,6 +897,18 @@ function createDemoController(
       resourceRefs: [ref],
     });
   });
+  const demoBotGroups = createDemoBotGroups(scenario, (deviceId, groupId) => {
+    pushRemote(deviceId, REMOTE_RESOURCE_CHANGED_CHANNEL, {
+      collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      resourceRefs: [
+        {
+          collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+          kind: 'bot-group',
+          id: groupId,
+        },
+      ],
+    });
+  });
   const demoTurnChangeSet = buildDemoTurnChangeSet(Date.now());
 
   const clearThreadTimers = (threadId: string) => {
@@ -906,6 +920,7 @@ function createDemoController(
 
   const clearAllTimers = () => {
     for (const threadId of [...activeTimers.keys()]) clearThreadTimers(threadId);
+    demoBotGroups.dispose();
   };
 
   const scheduleGenerationTicks = (rec: DemoThreadRecord, timers: Array<ReturnType<typeof setTimeout>>) => {
@@ -1673,11 +1688,17 @@ function createDemoController(
             ...buddyManifest.collections,
             demoPluginsHost.pluginCollectionDescriptor(deviceId),
             demoSessionResources.collectionDescriptor,
+            ...(scenario !== 'empty' && scenario !== 'login'
+              ? [demoBotGroups.collectionDescriptor]
+              : []),
           ],
         };
       }
       case REMOTE_RESOURCE_LIST_CHANNEL: {
         const req = args[0] as RemoteCollectionListRequest;
+        if (req?.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID) {
+          return demoBotGroups.handleList(deviceId, req);
+        }
         const listed = ghostCards.handleList(deviceId, req);
         if (listed !== undefined) return listed;
         if (req?.collectionId === PLUGIN_COLLECTION) {
@@ -1690,6 +1711,9 @@ function createDemoController(
       }
       case REMOTE_RESOURCE_GET_CHANNEL: {
         const req = args[0] as RemoteResourceGetRequest;
+        if (req?.ref?.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID) {
+          return demoBotGroups.handleGet(deviceId, req);
+        }
         const cardRes = ghostCards.handleGet(deviceId, req);
         if (cardRes !== undefined) return cardRes;
         if (req?.ref?.collectionId === PLUGIN_COLLECTION) {
@@ -1699,6 +1723,12 @@ function createDemoController(
       }
       case REMOTE_RESOURCE_INVOKE_CHANNEL: {
         const req = args[0] as RemoteActionInvokeRequest;
+        if (
+          req?.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID ||
+          req?.resourceRef?.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID
+        ) {
+          return demoBotGroups.handleInvoke(deviceId, req);
+        }
         if (
           req?.collectionId === PLUGIN_COLLECTION ||
           req?.resourceRef?.collectionId === PLUGIN_COLLECTION

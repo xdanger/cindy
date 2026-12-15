@@ -34,5 +34,6 @@
 @import './styles/ghost-cards.css';
 @import './styles/plugins.css';
 @import './styles/buddy-settings.css';
+@import './styles/bot-group.css';
 @import './styles/system-cards.css';
 @import './styles/command-palette.css';

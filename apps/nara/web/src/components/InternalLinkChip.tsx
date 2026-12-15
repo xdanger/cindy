@@ -665,6 +665,16 @@ function describeInternalLink(
         fallback,
       };
     }
+    case 'bot-group': {
+      const label = shortEntityId(route.groupId);
+      return {
+        icon: renderGlyph(<Bot size={13} strokeWidth={1.85} />),
+        label,
+        meta: null,
+        tooltip: buildTooltip(label, null, true, route.deviceId),
+        fallback: true,
+      };
+    }
     case 'automations': {
       if (!route.scheduleId) {
         const label = t('nav.automations');
