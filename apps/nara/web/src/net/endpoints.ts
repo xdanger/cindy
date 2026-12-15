@@ -22,6 +22,11 @@ import {
   type Topic,
 } from '@cindy/device-link';
 import {
+  emptyConversationSearchResponse,
+  type ConversationSearchRequest,
+  type ConversationSearchResponse,
+} from '@cindy/maker-shared/conversation-search';
+import {
   MCP_APPS_INVOKE,
   MCP_APP_VIEW_PACKAGE_CAPABILITY,
 } from '@cindy/maker-shared/mcp-apps';
@@ -1026,6 +1031,17 @@ export const HOST_ENDPOINTS = {
     retryOnFailover: true,
     parse: (raw) => parseOrcaExecutionDevices(raw),
     onError: () => [],
+  }),
+  searchRunnerConversations: deviceEndpoint<
+    [deviceId: string, request: ConversationSearchRequest],
+    ConversationSearchResponse
+  >({
+    channel: 'local-db:conversations:search',
+    emptyDevice: () => emptyConversationSearchResponse(''),
+    payload: (request) => [request],
+    retryOnFailover: true,
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
   }),
   removeRunnerProject: deviceEndpoint<[deviceId: string, dir: string], void, unknown>({
     channel: 'local-db:recent-workdirs:remove',

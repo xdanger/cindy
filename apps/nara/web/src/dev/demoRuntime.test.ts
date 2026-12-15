@@ -793,4 +793,25 @@ describe('demoRuntime', () => {
       rt.dispose();
     }
   });
+
+  it('searches demo conversation titles and messages and rejects legacy hosts', async () => {
+    const rt = createDemoRuntime('default');
+    await rt.bootstrap();
+    const res = await rt.searchRunnerConversations('runner-studio', {
+      query: 'WebSocket',
+      limit: 10,
+    });
+    expect(res.results.length).toBeGreaterThan(0);
+    const firstHit = res.results.find((item) => item.contentHits.length > 0)?.contentHits[0];
+    expect(firstHit?.snippet).toContain('<mark>');
+    expect(firstHit?.snippet).not.toContain('":"');
+
+    const legacy = createDemoRuntime('legacy');
+    await legacy.bootstrap();
+    await expect(
+      legacy.searchRunnerConversations('runner-studio', { query: 'WebSocket', limit: 10 }),
+    ).rejects.toThrow();
+    rt.dispose();
+    legacy.dispose();
+  });
 });

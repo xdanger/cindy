@@ -217,6 +217,7 @@ const DIRECT_API_KEYS: readonly DirectApiKey[] = Object.keys({
   peekCachedRunnerWorkdirs: 1,
   getRunnerWorkdirs: 1,
   getRunnerProjectCatalog: 1,
+  searchRunnerConversations: 1,
   saveRunnerProject: 1,
   removeRunnerProject: 1,
   listRunnerDirectory: 1,

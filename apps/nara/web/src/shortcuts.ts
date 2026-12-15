@@ -10,6 +10,7 @@ import { createScopedStore } from './scopedStorage';
 export type ShortcutCategory = 'navigation' | 'threads' | 'composer' | 'selection' | 'general';
 
 export type ShortcutActionId =
+  | 'commandPalette'
   | 'toggleSidebar'
   | 'toggleRightSidebar'
   | 'goBuddy'
@@ -145,6 +146,15 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     editable: true,
   },
   {
+    id: 'commandPalette',
+    category: 'navigation',
+    labelKey: 'shortcuts.action.commandPalette.label',
+    descKey: 'shortcuts.action.commandPalette.desc',
+    defaultCombo: 'Mod+K',
+    allowInInput: true,
+    editable: true,
+  },
+  {
     id: 'openShortcuts',
     category: 'navigation',
     labelKey: 'shortcuts.action.openShortcuts.label',
@@ -153,7 +163,6 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     allowInInput: true,
     editable: true,
   },
-  // Reserve Mod+K for the upcoming command palette and full-text search.
   {
     id: 'newThread',
     category: 'threads',

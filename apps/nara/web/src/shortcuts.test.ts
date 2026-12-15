@@ -46,19 +46,23 @@ describe('Nara keyboard shortcuts registry', () => {
     expect(formatShortcutForAria('Enter', true)).toBe('Enter');
   });
 
-  it('resolves overrides, keeps Mod+K reserved, and detects binding conflicts', () => {
+  it('resolves overrides, binds Mod+K to commandPalette, and detects binding conflicts', () => {
     const defaults = resolveShortcutBindings({});
+    expect(defaults.commandPalette).toBe('Mod+K');
     expect(defaults.newThread).toBe('Mod+Shift+O');
     expect(defaults.searchThreads).toBe('Mod+Shift+K');
-    expect(Object.values(defaults)).not.toContain('Mod+K');
     expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+Shift+O')).toBe('newThread');
     expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+Shift+K')).toBe('searchThreads');
-    expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+K')).toBeNull();
+    expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+K')).toBe('commandPalette');
     expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+Shift+B')).toBeNull();
+
+    const macCmdK = { key: 'k', code: 'KeyK', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false };
+    const winCtrlK = { key: 'k', code: 'KeyK', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false };
+    expect(matchGlobalShortcutAction(macCmdK, defaults, true, { inInput: true })).toBe('commandPalette');
+    expect(matchGlobalShortcutAction(winCtrlK, defaults, false, { inInput: true })).toBe('commandPalette');
 
     const overridden = resolveShortcutBindings({
       toggleSidebar: 'Mod+Shift+B',
-      // Non-editable actions ignore overrides
       sendMessage: 'Alt+Enter',
     });
     expect(overridden.toggleSidebar).toBe('Mod+Shift+B');
