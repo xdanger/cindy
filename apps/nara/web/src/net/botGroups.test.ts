@@ -20,11 +20,14 @@ import {
   botGroupResourceRef,
   buildBotGroupClientDescriptor,
   buildUnifiedBotGroups,
+  clearArchivedFlagInCachedBotGroupDetails,
   isBotGroupUnsupportedError,
+  peekCachedBotGroupDetail,
   resolveBotGroupErrorKey,
   resolveBotGroupRunningState,
   resolveBotGroupSidebarMembers,
   resolveBotGroupUnreadInfo,
+  writeCachedBotGroupDetail,
   type BotGroupHostEntry,
 } from './botGroups';
 import {
@@ -418,5 +421,26 @@ describe('demoBotGroups fixture', () => {
 
     expect([REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL]).toHaveLength(3);
     expect(BOT_GROUP_REMOTE_RESOURCE_KIND).toBe('bot-group');
+  });
+
+  it('clears stale archived flag in cached details when a restored group reappears in active list', () => {
+    const demo = createDemoBotGroups('default', () => undefined);
+    const detail = botGroupChatDataFromResource(
+      demo.handleGet('runner-studio', {
+        client: buildBotGroupClientDescriptor('en'),
+        ref: botGroupResourceRef(DEMO_HOUSEHOLD_GROUP_ID),
+      })!,
+    )!;
+    const scope = 'test-archived-reconcile';
+    writeCachedBotGroupDetail(scope, { ...detail, archived: true });
+    expect(peekCachedBotGroupDetail(scope, DEMO_HOUSEHOLD_GROUP_ID)?.archived).toBe(true);
+
+    const cleared = clearArchivedFlagInCachedBotGroupDetails(
+      scope,
+      new Set([DEMO_HOUSEHOLD_GROUP_ID]),
+    );
+    expect(cleared).toEqual([DEMO_HOUSEHOLD_GROUP_ID]);
+    expect(peekCachedBotGroupDetail(scope, DEMO_HOUSEHOLD_GROUP_ID)?.archived).toBe(false);
+    demo.dispose();
   });
 });

@@ -19,14 +19,26 @@ import {
 import { splitBotGroupMentionSegments } from '@cindy/maker-shared/botGroupMentions';
 import { formatBotTimelineClock } from '@cindy/maker-shared/botTimeline';
 import { api } from '../../api';
+import {
+  categorizeAttachment,
+  formatAttachmentBytes,
+  isFetchableDesktopMediaUrl,
+} from '../../attachments';
+import { resolveDesktopMediaTarget, type DesktopMediaContext } from '../../desktopMedia';
+import { resolveLinkedFilePreviewTarget, type FilePreviewTarget } from '../../filePreview';
 import { useI18n } from '../../i18n';
 import { buildRemoteThumbCacheKey, remoteMediaCache } from '../../net/browserMedia';
 import { AssistantBody, assistantPlainText } from '../AssistantBody';
 import { BotIdentityAvatar } from '../BuddyAvatar';
-import type { LightboxImageTarget } from '../DesktopMediaViews';
+import {
+  DesktopFileDownloadButton,
+  MediaCategoryIcon,
+  type LightboxImageTarget,
+} from '../DesktopMediaViews';
 import { BotGroupPlanCard } from './BotGroupPlanCard';
 
 const DIRECT_URL_RE = /^(?:https?:\/\/|data:image\/|blob:|\/)/i;
+const DIRECT_FILE_LINK_RE = /^https?:\/\//i;
 
 function formatBytes(size: number): string {
   if (!Number.isFinite(size) || size <= 0) return '';
@@ -165,15 +177,21 @@ function GroupMessageAttachments({
   executorId,
   hostOnline,
   onOpenLightbox,
+  onOpenFile,
 }: {
   attachments: readonly BotGroupAttachment[];
   executorId: string | null;
   hostOnline: boolean;
   onOpenLightbox: (target: LightboxImageTarget) => void;
+  onOpenFile?: (target: FilePreviewTarget) => void;
 }) {
+  const { locale } = useI18n();
   if (attachments.length === 0) return null;
   const images = attachments.filter((a) => a.category === 'image');
   const files = attachments.filter((a) => a.category !== 'image');
+  const mediaContext: DesktopMediaContext | null = executorId
+    ? { executorId, executorOnline: hostOnline }
+    : null;
 
   return (
     <div className="nara-bg-attachments">
@@ -192,15 +210,120 @@ function GroupMessageAttachments({
       )}
       {files.length > 0 && (
         <div className="nara-bg-attach-files">
-          {files.map((att) => (
-            <span key={att.id} className="nara-bg-attach-chip">
-              <FileText size={13} aria-hidden="true" />
-              <span className="nara-bg-attach-chip-name">{att.name}</span>
-              {att.size > 0 && (
-                <span className="nara-bg-attach-chip-size">{formatBytes(att.size)}</span>
-              )}
-            </span>
-          ))}
+          {files.map((att) => {
+            const rawUrl = att.url?.trim() ?? '';
+            const sizeLabel = att.size > 0 ? formatAttachmentBytes(att.size, locale) : '';
+            const titleText = sizeLabel ? `${att.name} · ${sizeLabel}` : att.name;
+            if (rawUrl && DIRECT_FILE_LINK_RE.test(rawUrl)) {
+              return (
+                <a
+                  key={att.id}
+                  href={rawUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  download={att.name}
+                  className="nara-msg-attach-chip is-downloadable"
+                  title={titleText}
+                >
+                  <span className="nara-msg-attach-chip-icon" aria-hidden="true">
+                    <MediaCategoryIcon category={categorizeAttachment(att.name)} size={12.5} />
+                  </span>
+                  <span className="nara-msg-attach-chip-name">{att.name}</span>
+                  {sizeLabel && <span className="nara-msg-attach-chip-size">{sizeLabel}</span>}
+                </a>
+              );
+            }
+            if (rawUrl && mediaContext && executorId) {
+              const resolved = resolveDesktopMediaTarget(rawUrl, mediaContext, {
+                kindHint: 'file',
+              });
+              if (resolved.kind === 'desktop-file' || resolved.kind === 'desktop-image') {
+                const mediaKind = resolved.kind === 'desktop-file' ? resolved.mediaKind : 'file';
+                const previewTarget =
+                  onOpenFile && resolved.kind === 'desktop-file'
+                    ? resolveLinkedFilePreviewTarget(
+                        { fetchUrl: resolved.fetchUrl, fileName: att.name, mediaKind },
+                        mediaContext,
+                      )
+                    : null;
+                if (previewTarget && previewTarget.kind !== 'binary' && onOpenFile) {
+                  return (
+                    <button
+                      key={att.id}
+                      type="button"
+                      className="nara-msg-attach-chip is-downloadable"
+                      onClick={() => onOpenFile(previewTarget)}
+                      title={titleText}
+                    >
+                      <span className="nara-msg-attach-chip-icon" aria-hidden="true">
+                        <MediaCategoryIcon
+                          category={categorizeAttachment(att.name)}
+                          mediaKind={mediaKind}
+                          size={12.5}
+                        />
+                      </span>
+                      <span className="nara-msg-attach-chip-name">{att.name}</span>
+                      {sizeLabel && <span className="nara-msg-attach-chip-size">{sizeLabel}</span>}
+                    </button>
+                  );
+                }
+                return (
+                  <DesktopFileDownloadButton
+                    key={att.id}
+                    executorId={executorId}
+                    executorOnline={hostOnline}
+                    fetchUrl={resolved.fetchUrl}
+                    fileName={att.name}
+                    size={att.size > 0 ? att.size : undefined}
+                    mediaKind={mediaKind}
+                    variant="chip"
+                  />
+                );
+              }
+              if (resolved.kind === 'external-link') {
+                return (
+                  <a
+                    key={att.id}
+                    href={resolved.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    download={att.name}
+                    className="nara-msg-attach-chip is-downloadable"
+                    title={titleText}
+                  >
+                    <span className="nara-msg-attach-chip-icon" aria-hidden="true">
+                      <MediaCategoryIcon category={categorizeAttachment(att.name)} size={12.5} />
+                    </span>
+                    <span className="nara-msg-attach-chip-name">{att.name}</span>
+                    {sizeLabel && <span className="nara-msg-attach-chip-size">{sizeLabel}</span>}
+                  </a>
+                );
+              }
+              if (isFetchableDesktopMediaUrl(rawUrl)) {
+                return (
+                  <DesktopFileDownloadButton
+                    key={att.id}
+                    executorId={executorId}
+                    executorOnline={hostOnline}
+                    fetchUrl={rawUrl}
+                    fileName={att.name}
+                    size={att.size > 0 ? att.size : undefined}
+                    mediaKind="file"
+                    variant="chip"
+                  />
+                );
+              }
+            }
+            return (
+              <span key={att.id} className="nara-bg-attach-chip" title={titleText}>
+                <FileText size={13} aria-hidden="true" />
+                <span className="nara-bg-attach-chip-name">{att.name}</span>
+                {att.size > 0 && (
+                  <span className="nara-bg-attach-chip-size">{formatBytes(att.size)}</span>
+                )}
+              </span>
+            );
+          })}
         </div>
       )}
     </div>
@@ -247,6 +370,7 @@ export function BotGroupMessageRow({
   onSetPlanAutoContinue,
   onSkipPlanStep,
   onOpenLightbox,
+  onOpenFile,
 }: {
   group: BotGroupRemoteChatData;
   message: BotGroupMessageView;
@@ -267,6 +391,7 @@ export function BotGroupMessageRow({
   onSetPlanAutoContinue: (planId: string, next: boolean) => void;
   onSkipPlanStep: (planId: string, position: number, executionId?: string) => void;
   onOpenLightbox: (target: LightboxImageTarget) => void;
+  onOpenFile?: (target: FilePreviewTarget) => void;
 }) {
   const { t, locale } = useI18n();
 
@@ -401,6 +526,7 @@ export function BotGroupMessageRow({
                       executorId={executorId}
                       hostOnline={hostOnline}
                       onOpenLightbox={onOpenLightbox}
+                      onOpenFile={onOpenFile}
                     />
                   </>
                 )}
@@ -423,7 +549,9 @@ export function BotGroupMessageRow({
     message.kind === 'plan' && message.planId
       ? (group.plans.find((p) => p.id === message.planId) ?? null)
       : null;
-  const mediaContext = executorId ? { executorId, executorOnline: hostOnline } : undefined;
+  const mediaContext = executorId
+    ? { executorId, executorOnline: hostOnline, onPreviewFile: onOpenFile }
+    : undefined;
   const hasHumans = group.members.some((m) => m.actorKind === 'human');
 
   return (
@@ -592,6 +720,7 @@ export function BotGroupMessageRow({
                 executorId={executorId}
                 hostOnline={hostOnline}
                 onOpenLightbox={onOpenLightbox}
+                onOpenFile={onOpenFile}
               />
             </div>
           ) : (
@@ -607,6 +736,7 @@ export function BotGroupMessageRow({
                 executorId={executorId}
                 hostOnline={hostOnline}
                 onOpenLightbox={onOpenLightbox}
+                onOpenFile={onOpenFile}
               />
             </div>
           )}

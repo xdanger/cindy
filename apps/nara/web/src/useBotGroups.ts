@@ -9,6 +9,7 @@ import {
   botGroupReadStore,
   botGroupsListStore,
   buildUnifiedBotGroups,
+  clearArchivedFlagInCachedBotGroupDetails,
   isBotGroupUnsupportedError,
   listRemoteBotGroupsOnDevice,
   peekCachedBotGroupDetail,
@@ -70,6 +71,8 @@ export function useBotGroups({
   const entriesByDeviceRef = useRef<Map<string, BotGroupHostEntry[]>>(new Map());
   const executionTierByHostGroupRef = useRef<Map<string, BotGroupExecutionTier>>(new Map());
   const unsupportedDeviceVersionRef = useRef<Map<string, string>>(new Map());
+  const deviceRequestSeqRef = useRef<Map<string, number>>(new Map());
+  const wasDocumentVisibleRef = useRef(documentVisible);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingDevicesRef = useRef<Set<string> | null>(null);
   const generationRef = useRef(0);
@@ -111,6 +114,7 @@ export function useBotGroups({
     entriesByDeviceRef.current.clear();
     executionTierByHostGroupRef.current.clear();
     unsupportedDeviceVersionRef.current.clear();
+    deviceRequestSeqRef.current.clear();
     if (!authenticated || !accountScope) {
       setGroups([]);
       setReadStateByGroupId({});
@@ -173,6 +177,11 @@ export function useBotGroups({
       setLoading(true);
       try {
         const now = Date.now();
+        const requestSeqs = candidates.map((deviceId) => {
+          const seq = (deviceRequestSeqRef.current.get(deviceId) ?? 0) + 1;
+          deviceRequestSeqRef.current.set(deviceId, seq);
+          return seq;
+        });
         const results = await Promise.allSettled(
           candidates.map(async (deviceId) => {
             const items = await listRemoteBotGroupsOnDevice(deviceId, localeRef.current);
@@ -182,19 +191,26 @@ export function useBotGroups({
         if (generationRef.current !== startGen) return;
 
         let changed = false;
+        const activeGroupIds = new Set<string>();
         for (let i = 0; i < candidates.length; i += 1) {
           const deviceId = candidates[i]!;
+          if (deviceRequestSeqRef.current.get(deviceId) !== requestSeqs[i]) {
+            continue;
+          }
           const result = results[i]!;
           const runner = runnerById.get(deviceId);
           if (result.status === 'fulfilled') {
             unsupportedDeviceVersionRef.current.delete(deviceId);
             const deviceName = runner?.name ?? deviceId;
-            const entries: BotGroupHostEntry[] = result.value.items.map((item) => ({
-              deviceId,
-              deviceName,
-              item,
-              fetchedAt: now,
-            }));
+            const entries: BotGroupHostEntry[] = result.value.items.map((item) => {
+              activeGroupIds.add(item.ref.id);
+              return {
+                deviceId,
+                deviceName,
+                item,
+                fetchedAt: now,
+              };
+            });
             entriesByDeviceRef.current.set(deviceId, entries);
             changed = true;
           } else if (isBotGroupUnsupportedError(result.reason)) {
@@ -202,6 +218,26 @@ export function useBotGroups({
             if (entriesByDeviceRef.current.delete(deviceId)) {
               changed = true;
             }
+          }
+        }
+        if (activeGroupIds.size > 0) {
+          const restoredIds = clearArchivedFlagInCachedBotGroupDetails(
+            scopeRef.current,
+            activeGroupIds,
+          );
+          if (restoredIds.length > 0) {
+            setDetailByGroupId((prev) => {
+              let updated = false;
+              const next = { ...prev };
+              for (const id of restoredIds) {
+                const detail = next[id];
+                if (detail?.archived) {
+                  next[id] = { ...detail, archived: false };
+                  updated = true;
+                }
+              }
+              return updated ? next : prev;
+            });
           }
         }
         if (changed) {
@@ -257,12 +293,17 @@ export function useBotGroups({
   }, [authenticated, accountScope, stableOnlineRunnerIds, refreshGroups, recomputeUnified]);
 
   useEffect(() => {
+    const wasVisible = wasDocumentVisibleRef.current;
+    wasDocumentVisibleRef.current = documentVisible;
     if (!authenticated || !documentVisible || stableOnlineRunnerIds.length === 0) return undefined;
     const releases = stableOnlineRunnerIds.map((deviceId) => api.retainBotGroupView(deviceId));
+    if (!wasVisible) {
+      void refreshGroups(stableOnlineRunnerIds);
+    }
     return () => {
       for (const release of releases) release();
     };
-  }, [authenticated, documentVisible, stableOnlineRunnerIds]);
+  }, [authenticated, documentVisible, stableOnlineRunnerIds, refreshGroups]);
 
   useEffect(() => {
     if (!authenticated) return undefined;
@@ -297,6 +338,10 @@ export function useBotGroups({
       } else if (event.type === 'runner-removed') {
         const data = event.data as { deviceId?: string } | undefined;
         if (data?.deviceId) {
+          deviceRequestSeqRef.current.set(
+            data.deviceId,
+            (deviceRequestSeqRef.current.get(data.deviceId) ?? 0) + 1,
+          );
           unsupportedDeviceVersionRef.current.delete(data.deviceId);
           if (entriesByDeviceRef.current.delete(data.deviceId)) {
             recomputeUnified();

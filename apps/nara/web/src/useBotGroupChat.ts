@@ -118,6 +118,9 @@ export function useBotGroupChat({
   const loadSeqRef = useRef(0);
   const activeDeviceIdRef = useRef<string | null>(null);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryAttemptRef = useRef(0);
+  const wasDocumentVisibleRef = useRef(documentVisible);
   const lastReadMarkerRef = useRef<string>('');
 
   const runnerById = useMemo(
@@ -168,6 +171,11 @@ export function useBotGroupChat({
   useEffect(() => {
     groupEpochRef.current += 1;
     loadSeqRef.current += 1;
+    retryAttemptRef.current = 0;
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     lastReadMarkerRef.current = '';
     setFailedHosts(new Set());
     setPendingSends([]);
@@ -202,6 +210,11 @@ export function useBotGroupChat({
         }
         setGroup(res.data);
         setErrorKey(null);
+        retryAttemptRef.current = 0;
+        if (retryTimerRef.current !== null) {
+          clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
+        }
         setPendingSends((prev) =>
           prev.filter(
             (pending) =>
@@ -255,11 +268,50 @@ export function useBotGroupChat({
   }, [authenticated, groupId, activeDeviceId, hostOnline, loadFromHost]);
 
   useEffect(() => {
+    const wasVisible = wasDocumentVisibleRef.current;
+    wasDocumentVisibleRef.current = documentVisible;
     if (!authenticated || !documentVisible || !groupId || !activeDeviceId || !hostOnline) {
       return undefined;
     }
-    return api.retainBotGroupView(activeDeviceId, groupId);
-  }, [authenticated, documentVisible, groupId, activeDeviceId, hostOnline]);
+    const release = api.retainBotGroupView(activeDeviceId, groupId);
+    if (!wasVisible) {
+      retryAttemptRef.current = 0;
+      void loadFromHost(activeDeviceId, true);
+    }
+    return release;
+  }, [authenticated, documentVisible, groupId, activeDeviceId, hostOnline, loadFromHost]);
+
+  useEffect(() => {
+    if (
+      group ||
+      loading ||
+      !errorKey ||
+      !authenticated ||
+      !documentVisible ||
+      !groupId ||
+      !activeDeviceId ||
+      !hostOnline
+    ) {
+      if (retryTimerRef.current !== null) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      return undefined;
+    }
+    const attempt = retryAttemptRef.current;
+    const delayMs = Math.min(30_000, 3_000 * 2 ** Math.min(attempt, 4));
+    retryTimerRef.current = setTimeout(() => {
+      retryTimerRef.current = null;
+      retryAttemptRef.current = attempt + 1;
+      void loadFromHost(activeDeviceId, true);
+    }, delayMs);
+    return () => {
+      if (retryTimerRef.current !== null) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
+  }, [group, loading, errorKey, authenticated, documentVisible, groupId, activeDeviceId, hostOnline, loadFromHost]);
 
   useEffect(() => {
     if (!authenticated || !groupId) return undefined;

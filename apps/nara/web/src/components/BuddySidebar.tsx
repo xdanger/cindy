@@ -328,7 +328,6 @@ export function BuddySidebar({
     }
     for (const group of botGroups) {
       const detail = botGroupDetails[group.id] ?? null;
-      if (detail?.archived) continue;
       const title = resolveBotGroupTitle(group, locale);
       const preview = resolveBotGroupPreviewText(group, locale);
       const members = resolveBotGroupSidebarMembers(group, buddies, locale, detail);

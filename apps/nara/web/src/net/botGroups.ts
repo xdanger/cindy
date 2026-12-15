@@ -1315,6 +1315,41 @@ export function writeCachedBotGroupDetail(
   botGroupDetailStore.set(scope, next);
 }
 
+export function clearArchivedFlagInCachedBotGroupDetails(
+  scope: string | null,
+  activeGroupIds: ReadonlySet<string>,
+): string[] {
+  if (!scope || activeGroupIds.size === 0) return [];
+  const clearedIds: string[] = [];
+  const prev = botGroupDetailStore.get(scope);
+  let storeChanged = false;
+  const next: Record<string, BotGroupRemoteChatData> = { ...prev };
+  for (const groupId of activeGroupIds) {
+    const key = `${scope}::${groupId}`;
+    const mem = detailMemoryCache.get(key);
+    if (mem?.archived) {
+      const updated: BotGroupRemoteChatData = { ...mem, archived: false };
+      detailMemoryCache.set(key, updated);
+      next[groupId] = updated;
+      storeChanged = true;
+      clearedIds.push(groupId);
+      continue;
+    }
+    const persisted = prev[groupId];
+    if (persisted?.archived) {
+      const updated: BotGroupRemoteChatData = { ...persisted, archived: false };
+      detailMemoryCache.set(key, updated);
+      next[groupId] = updated;
+      storeChanged = true;
+      clearedIds.push(groupId);
+    }
+  }
+  if (storeChanged) {
+    botGroupDetailStore.set(scope, next);
+  }
+  return clearedIds;
+}
+
 export function updateLocalBotGroupRead(
   scope: string | null,
   groupId: string,

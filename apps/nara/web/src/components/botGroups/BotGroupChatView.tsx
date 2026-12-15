@@ -21,6 +21,8 @@ import {
   isSameBotTimelineDay,
 } from '@cindy/maker-shared/botTimeline';
 import { useI18n } from '../../i18n';
+import type { FilePreviewTarget } from '../../filePreview';
+import { lazyView } from '../../lazyView';
 import {
   resolveBotGroupExternal,
   resolveBotGroupPictureUrl,
@@ -42,6 +44,11 @@ import { BotGroupHeader } from './BotGroupHeader';
 import { BotGroupLiveStrip } from './BotGroupLiveStrip';
 import { BotGroupMessageRow } from './BotGroupMessageRow';
 import { BotGroupPlanFollowUpRow } from './BotGroupPlanCard';
+
+const FilePreviewModal = lazyView(
+  () => import('../FilePreviewModal'),
+  (mod) => mod.FilePreviewModal,
+);
 
 const NEAR_BOTTOM_PX = 72;
 const MARK_READ_DEBOUNCE_MS = 300;
@@ -109,7 +116,6 @@ export function BotGroupChatView({
     busyAction,
     pendingSends,
     clearActionError,
-    reload,
     sendMessage,
     stopRound,
     continueRound,
@@ -131,11 +137,16 @@ export function BotGroupChatView({
     onReadRecorded,
   });
 
-  const [quoteTarget, setQuoteTarget] = useState<BotGroupMessageView | null>(null);
+  const [quoteState, setQuoteState] = useState<{
+    groupId: string;
+    message: BotGroupMessageView;
+  } | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [lightboxTarget, setLightboxTarget] = useState<LightboxImageTarget | null>(null);
+  const [filePreviewTarget, setFilePreviewTarget] = useState<FilePreviewTarget | null>(null);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [initialReadSeq, setInitialReadSeq] = useState<string | null>(null);
+  const quoteTarget = quoteState?.groupId === groupId ? quoteState.message : null;
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<BotGroupComposerHandle | null>(null);
@@ -145,8 +156,9 @@ export function BotGroupChatView({
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    setQuoteTarget(null);
     setHighlightedId(null);
+    setLightboxTarget(null);
+    setFilePreviewTarget(null);
     setShowJumpLatest(false);
     setInitialReadSeq(null);
     isNearBottomRef.current = true;
@@ -455,13 +467,6 @@ export function BotGroupChatView({
               <div className="nara-bg-error-state">
                 <AlertCircle size={16} aria-hidden="true" />
                 <span>{t(errorKey)}</span>
-                <button
-                  type="button"
-                  className="nara-bg-btn-quiet"
-                  onClick={() => void reload()}
-                >
-                  {t('botGroup.plan.retry')}
-                </button>
               </div>
             )}
 
@@ -521,7 +526,7 @@ export function BotGroupChatView({
                       busyAction={busyAction}
                       highlighted={highlightedId === block.message.id}
                       onQuote={(msg) => {
-                        setQuoteTarget(msg);
+                        setQuoteState({ groupId, message: msg });
                         composerRef.current?.focus();
                       }}
                       onJumpToMessage={handleJumpToMessage}
@@ -536,6 +541,7 @@ export function BotGroupChatView({
                         void skipPlanStep(planId, pos, executionId)
                       }
                       onOpenLightbox={setLightboxTarget}
+                      onOpenFile={setFilePreviewTarget}
                     />
                   );
                 })}
@@ -610,7 +616,12 @@ export function BotGroupChatView({
         sendMode={sendMode}
         quoteTarget={quoteTarget}
         busyAction={busyAction}
-        onClearQuote={() => setQuoteTarget(null)}
+        onClearQuote={() =>
+          setQuoteState((cur) => (cur?.groupId === groupId ? null : cur))
+        }
+        onRestoreQuote={(targetGroupId, msg) =>
+          setQuoteState({ groupId: targetGroupId, message: msg })
+        }
         onSend={async (params) => {
           setInitialReadSeq(null);
           return sendMessage(params);
@@ -619,6 +630,13 @@ export function BotGroupChatView({
       />
 
       <ImageLightbox target={lightboxTarget} onClose={() => setLightboxTarget(null)} />
+      {filePreviewTarget && activeDeviceId && (
+        <FilePreviewModal
+          target={filePreviewTarget}
+          mediaContext={{ executorId: activeDeviceId, executorOnline: hostOnline }}
+          onClose={() => setFilePreviewTarget(null)}
+        />
+      )}
     </div>
   );
 }

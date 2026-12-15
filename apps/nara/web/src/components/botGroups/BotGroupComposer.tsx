@@ -73,6 +73,13 @@ interface DraftAttachmentItem {
   failed: boolean;
 }
 
+interface SavedFailedDraft {
+  text: string;
+  attachments: DraftAttachmentItem[];
+  quoteTarget: BotGroupMessageView | null;
+  retryAttempt: { signature: string; clientId: string } | null;
+}
+
 function buildRetrySignature(
   groupId: string,
   text: string,
@@ -97,6 +104,7 @@ export const BotGroupComposer = forwardRef<
     quoteTarget: BotGroupMessageView | null;
     busyAction: string | null;
     onClearQuote: () => void;
+    onRestoreQuote?: (groupId: string, quote: BotGroupMessageView) => void;
     onSend: (params: {
       text: string;
       mentions: BotGroupMention;
@@ -115,6 +123,7 @@ export const BotGroupComposer = forwardRef<
     quoteTarget,
     busyAction,
     onClearQuote,
+    onRestoreQuote,
     onSend,
     onStop,
   },
@@ -126,7 +135,7 @@ export const BotGroupComposer = forwardRef<
   const [trackedMentions, setTrackedMentions] = useState<BotGroupTrackedMention[]>([]);
   const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
-  const [sending, setSending] = useState(false);
+  const [sendingGroups, setSendingGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [attachments, setAttachments] = useState<DraftAttachmentItem[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [lastSelfSendByGroup, setLastSelfSendByGroup] = useState<Record<string, number>>({});
@@ -139,12 +148,21 @@ export const BotGroupComposer = forwardRef<
   const uploadAbortsRef = useRef<Map<string, AbortController>>(new Map());
   const liveDraftIdsRef = useRef<Set<string>>(new Set());
   const retryAttemptRef = useRef<{ signature: string; clientId: string } | null>(null);
+  const failedDraftByGroupRef = useRef<Map<string, SavedFailedDraft>>(new Map());
+  const mountedRef = useRef(true);
   const textRef = useRef(text);
   textRef.current = text;
   const caretRef = useRef(caret);
   caretRef.current = caret;
+  const quoteTargetRef = useRef(quoteTarget);
+  quoteTargetRef.current = quoteTarget;
+  const onRestoreQuoteRef = useRef(onRestoreQuote);
+  onRestoreQuoteRef.current = onRestoreQuote;
 
   const groupId = group?.id ?? '';
+  const activeGroupIdRef = useRef(groupId);
+  activeGroupIdRef.current = groupId;
+  const sending = Boolean(groupId && sendingGroups.has(groupId));
 
   const disposeAttachmentItems = useCallback((items: readonly DraftAttachmentItem[], discardRemote: boolean) => {
     for (const item of items) {
@@ -161,12 +179,41 @@ export const BotGroupComposer = forwardRef<
     }
   }, []);
 
+  const executorIdRef = useRef(executorId);
+  executorIdRef.current = executorId;
+
   useEffect(() => {
-    setText('');
-    setCaret(0);
+    const saved = groupId ? failedDraftByGroupRef.current.get(groupId) : undefined;
+    if (saved && groupId) {
+      failedDraftByGroupRef.current.delete(groupId);
+    }
     setTrackedMentions([]);
     setMentionDismissedAt(null);
     setMentionIndex(0);
+    if (saved) {
+      setText(saved.text);
+      setCaret(saved.text.length);
+      retryAttemptRef.current = saved.retryAttempt;
+      const matchingAttachments = saved.attachments.filter(
+        (item) => Boolean(executorIdRef.current) && item.deviceId === executorIdRef.current,
+      );
+      const droppedAttachments = saved.attachments.filter(
+        (item) => !executorIdRef.current || item.deviceId !== executorIdRef.current,
+      );
+      if (droppedAttachments.length > 0) {
+        disposeAttachmentItems(droppedAttachments, false);
+      }
+      setAttachments((prev) => {
+        disposeAttachmentItems(prev, true);
+        return matchingAttachments;
+      });
+      if (saved.quoteTarget) {
+        onRestoreQuoteRef.current?.(groupId, saved.quoteTarget);
+      }
+      return;
+    }
+    setText('');
+    setCaret(0);
     retryAttemptRef.current = null;
     setAttachments((prev) => {
       disposeAttachmentItems(prev, true);
@@ -175,8 +222,14 @@ export const BotGroupComposer = forwardRef<
   }, [groupId, disposeAttachmentItems]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       disposeAttachmentItems(attachmentsRef.current, true);
+      for (const draft of failedDraftByGroupRef.current.values()) {
+        disposeAttachmentItems(draft.attachments, false);
+      }
+      failedDraftByGroupRef.current.clear();
     };
   }, [disposeAttachmentItems]);
 
@@ -504,6 +557,7 @@ export const BotGroupComposer = forwardRef<
 
   const handleSubmit = useCallback(async () => {
     if (submitDisabled || !group) return;
+    const submitGroupId = group.id;
     const payloadText = text.trim();
     const mentions = resolveBotGroupMentions(payloadText, {
       members: mentionRoster,
@@ -513,14 +567,15 @@ export const BotGroupComposer = forwardRef<
     });
     const prevDraftAttachments = attachmentsRef.current;
     const toSendAttachments = uploadedAttachments;
-    const quoteId = quoteTarget?.id;
-    const signature = buildRetrySignature(group.id, payloadText, quoteId, toSendAttachments);
+    const capturedQuote = quoteTarget;
+    const quoteId = capturedQuote?.id;
+    const signature = buildRetrySignature(submitGroupId, payloadText, quoteId, toSendAttachments);
     const reusedClientId =
       retryAttemptRef.current?.signature === signature
         ? retryAttemptRef.current.clientId
         : undefined;
 
-    setSending(true);
+    setSendingGroups((prev) => new Set([...prev, submitGroupId]));
     setText('');
     setCaret(0);
     setTrackedMentions([]);
@@ -535,27 +590,65 @@ export const BotGroupComposer = forwardRef<
       attachments: toSendAttachments,
       clientId: reusedClientId,
     });
-    setSending(false);
+    if (!mountedRef.current) {
+      disposeAttachmentItems(prevDraftAttachments, false);
+      return;
+    }
+    setSendingGroups((prev) => {
+      if (!prev.has(submitGroupId)) return prev;
+      const next = new Set(prev);
+      next.delete(submitGroupId);
+      return next;
+    });
     if (result.ok) {
-      retryAttemptRef.current = null;
+      const priorSaved = failedDraftByGroupRef.current.get(submitGroupId);
+      if (priorSaved) {
+        disposeAttachmentItems(priorSaved.attachments, false);
+        failedDraftByGroupRef.current.delete(submitGroupId);
+      }
+      if (activeGroupIdRef.current === submitGroupId) {
+        retryAttemptRef.current = null;
+      }
       disposeAttachmentItems(prevDraftAttachments, false);
       const now = Date.now();
-      setLastSelfSendByGroup((prev) => ({ ...prev, [group.id]: now }));
+      setLastSelfSendByGroup((prev) => ({ ...prev, [submitGroupId]: now }));
       setNowMs(now);
-    } else {
-      if (result.uncertain) {
-        retryAttemptRef.current = { signature, clientId: result.clientId };
-        if (prevDraftAttachments.length > 0) {
-          setAttachments(prevDraftAttachments);
+      return;
+    }
+
+    const nextRetry = result.uncertain ? { signature, clientId: result.clientId } : null;
+    const restoredAttachments = result.uncertain ? prevDraftAttachments : [];
+    if (!result.uncertain) {
+      disposeAttachmentItems(prevDraftAttachments, false);
+    }
+
+    if (activeGroupIdRef.current === submitGroupId) {
+      retryAttemptRef.current = nextRetry;
+      if (restoredAttachments.length > 0) {
+        if (attachmentsRef.current.length === 0) {
+          setAttachments(restoredAttachments);
+        } else {
+          disposeAttachmentItems(restoredAttachments, false);
         }
-      } else {
-        retryAttemptRef.current = null;
-        disposeAttachmentItems(prevDraftAttachments, false);
       }
       if (!textRef.current && payloadText) {
         setText(payloadText);
         setCaret(payloadText.length);
       }
+      if (!quoteTargetRef.current && capturedQuote) {
+        onRestoreQuoteRef.current?.(submitGroupId, capturedQuote);
+      }
+    } else {
+      const priorSaved = failedDraftByGroupRef.current.get(submitGroupId);
+      if (priorSaved) {
+        disposeAttachmentItems(priorSaved.attachments, false);
+      }
+      failedDraftByGroupRef.current.set(submitGroupId, {
+        text: payloadText,
+        attachments: restoredAttachments,
+        quoteTarget: capturedQuote,
+        retryAttempt: nextRetry,
+      });
     }
   }, [
     submitDisabled,

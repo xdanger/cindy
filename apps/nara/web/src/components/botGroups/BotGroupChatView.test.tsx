@@ -25,7 +25,11 @@ import {
   BOT_GROUP_REMOTE_RESOURCE_KIND,
 } from '@cindy/maker-shared/botGroupChat';
 import { api } from '../../api';
-import { DEMO_HOUSEHOLD_GROUP_ID, createDemoBotGroups } from '../../dev/demoBotGroups';
+import {
+  DEMO_HOUSEHOLD_GROUP_ID,
+  DEMO_SQUAD_GROUP_ID,
+  createDemoBotGroups,
+} from '../../dev/demoBotGroups';
 import { I18nProvider } from '../../i18n';
 import {
   botGroupResourceRef,
@@ -276,6 +280,229 @@ describe('BuddySidebar and BotGroupChatView', () => {
           req.actionId === 'send',
       ),
     ).toBe(true);
+    demo.dispose();
+  });
+
+  it('preserves quote and clientId on uncertain retry and isolates failed drafts across group switches', async () => {
+    const demo = createDemoBotGroups('default', () => undefined);
+    vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
+    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async (deviceId, req) =>
+      demo.handleGet(deviceId, req),
+    );
+
+    const sentInputs: Array<Record<string, unknown>> = [];
+    let sendCallIndex = 0;
+    let rejectDeferredSend: ((err: Error) => void) | null = null;
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (deviceId, req) => {
+      if (req.actionId === 'send') {
+        sendCallIndex += 1;
+        sentInputs.push((req.input as Record<string, unknown>) ?? {});
+        if (sendCallIndex === 1) {
+          throw new Error('RPC timeout');
+        }
+        if (sendCallIndex === 2) {
+          return demo.handleInvoke(deviceId, req);
+        }
+        return new Promise((_resolve, reject) => {
+          rejectDeferredSend = reject;
+        });
+      }
+      return demo.handleInvoke(deviceId, req);
+    });
+
+    const runner = makeRunner();
+    const listRes = demo.handleList('runner-studio', {
+      client: { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE], locale: 'en' },
+      collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      limit: 200,
+    });
+    const unified = buildUnifiedBotGroups(
+      listRes.items.map((item) => ({
+        deviceId: 'runner-studio',
+        deviceName: 'Mac Studio',
+        item,
+        fetchedAt: Date.now(),
+      })),
+      [runner],
+    );
+    const household = unified.find((g) => g.id === DEMO_HOUSEHOLD_GROUP_ID)!;
+    const squad = unified.find((g) => g.id === DEMO_SQUAD_GROUP_ID)!;
+
+    const renderGroup = (groupId: string, unifiedGroup: typeof household) => {
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <BotGroupChatView
+              authenticated
+              accountScope="test-scope-retry"
+              groupId={groupId}
+              unifiedGroup={unifiedGroup}
+              buddies={[]}
+              runners={[runner]}
+              sendMode="enter"
+              isMobile={false}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    renderGroup(DEMO_HOUSEHOLD_GROUP_ID, household);
+    await flushUi(6);
+
+    const quoteBtn = container.querySelector<HTMLButtonElement>('button.nara-bg-msg-action-btn');
+    expect(quoteBtn).not.toBeNull();
+    act(() => {
+      quoteBtn!.click();
+    });
+    await flushUi(2);
+    expect(container.querySelector('.nara-bg-composer-quote')).not.toBeNull();
+
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea.nara-bg-textarea')!;
+    const setValue = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!;
+    act(() => {
+      setValue.call(textarea, 'Quoted retry message');
+      textarea.selectionStart = 20;
+      textarea.selectionEnd = 20;
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flushUi(2);
+    act(() => {
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+    });
+    await flushUi(6);
+
+    expect(textarea.value).toBe('Quoted retry message');
+    expect(container.querySelector('.nara-bg-composer-quote')).not.toBeNull();
+
+    act(() => {
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+    });
+    await flushUi(6);
+
+    expect(sentInputs).toHaveLength(2);
+    expect(sentInputs[0]?.clientId).toBe(sentInputs[1]?.clientId);
+    expect(sentInputs[0]?.quote).toEqual(sentInputs[1]?.quote);
+
+    act(() => {
+      setValue.call(textarea, 'Group A pending draft');
+      textarea.selectionStart = 21;
+      textarea.selectionEnd = 21;
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flushUi(2);
+    act(() => {
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+    });
+    await flushUi(2);
+
+    renderGroup(DEMO_SQUAD_GROUP_ID, squad);
+    await flushUi(4);
+
+    act(() => {
+      rejectDeferredSend?.(new Error('RPC timeout'));
+    });
+    await flushUi(4);
+
+    expect(container.querySelector<HTMLTextAreaElement>('textarea.nara-bg-textarea')!.value).toBe(
+      '',
+    );
+
+    renderGroup(DEMO_HOUSEHOLD_GROUP_ID, household);
+    await flushUi(4);
+    expect(container.querySelector<HTMLTextAreaElement>('textarea.nara-bg-textarea')!.value).toBe(
+      'Group A pending draft',
+    );
+    demo.dispose();
+  });
+
+  it('omits manual refresh button on initial load error and renders interactive file links', async () => {
+    vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'remoteResourceGet').mockRejectedValue(new Error('network error'));
+
+    const runner = makeRunner();
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BotGroupChatView
+            authenticated
+            accountScope="test-scope-err"
+            groupId="33333333-3333-4333-8333-333333333333"
+            unifiedGroup={null}
+            buddies={[]}
+            runners={[runner]}
+            sendMode="enter"
+            isMobile={false}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushUi(6);
+
+    const errState = container.querySelector('.nara-bg-error-state');
+    expect(errState).not.toBeNull();
+    expect(errState!.querySelector('button')).toBeNull();
+  });
+
+  it('renders non-image group attachments as interactive controls when URL is available', async () => {
+    const demo = createDemoBotGroups('default', () => undefined);
+    const baseRes = demo.handleGet('runner-studio', {
+      client: { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE], locale: 'en' },
+      ref: botGroupResourceRef(DEMO_HOUSEHOLD_GROUP_ID),
+    })!;
+    const rep = baseRes.blocks.find((r) => r.primitive === BOT_GROUP_CHAT_PRIMITIVE)!;
+    const data = rep.data as { messages: Array<Record<string, unknown>> };
+    const firstMsg = data.messages[0]!;
+    firstMsg.attachments = [
+      {
+        id: 'att-pdf-1',
+        name: 'receipt.pdf',
+        category: 'file',
+        size: 2048,
+        url: 'https://example.com/receipt.pdf',
+      },
+    ];
+
+    vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
+    vi.spyOn(api, 'remoteResourceGet').mockResolvedValue(baseRes);
+
+    const runner = makeRunner();
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BotGroupChatView
+            authenticated
+            accountScope="test-scope-files"
+            groupId={DEMO_HOUSEHOLD_GROUP_ID}
+            unifiedGroup={null}
+            buddies={[]}
+            runners={[runner]}
+            sendMode="enter"
+            isMobile={false}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushUi(6);
+
+    const fileLink = container.querySelector<HTMLAnchorElement>('a.nara-msg-attach-chip');
+    expect(fileLink).not.toBeNull();
+    expect(fileLink!.getAttribute('href')).toBe('https://example.com/receipt.pdf');
+    expect(fileLink!.textContent).toContain('receipt.pdf');
     demo.dispose();
   });
 });
