@@ -688,6 +688,7 @@ export function reconcileBuddyAttentionAfterTerminalThreadPatch(
   const nextBuddies = buddies.map((b) => {
     const matchedMembers = listAttentionThreadsForBuddy(activeThreads, b);
     const memberPairs = b.memberKeys ?? [{ executorId: b.executorId, botId: b.botId }];
+    const migratedPairs = b.migratedMemberKeys ?? [];
     const touchesCanonical = b.canonicalThreadId === removedThreadKey;
     const touchesMemberList = b.memberThreadIds?.includes(removedThreadKey) ?? false;
     const touchesSessionIds = b.sessionIds.some(
@@ -697,9 +698,13 @@ export function reconcileBuddyAttentionAfterTerminalThreadPatch(
     const touchesRemovedBuddyThread =
       targetThread != null &&
       targetThread.isBuddyThread === true &&
-      memberPairs.some(
+      (memberPairs.some(
         (m) => targetThread.executorId === m.executorId && targetThread.companionId === m.botId,
-      );
+      ) ||
+        (isTeammateTaskRole(targetThread.companionRole) &&
+          migratedPairs.some(
+            (m) => targetThread.executorId === m.executorId && targetThread.companionId === m.botId,
+          )));
     if (
       !touchesCanonical &&
       !touchesMemberList &&
@@ -726,6 +731,10 @@ export function reconcileBuddyAttentionAfterTerminalThreadPatch(
       (activeThreads.length === 0 && hasRemainingKnownMembers && b.needsYou);
     const oldBadgeKey = b.canonicalThreadId ?? `buddy:${b.id}`;
     const nextCanonical = touchesCanonical ? null : b.canonicalThreadId;
+    const remainingHasNonCanonicalAttention =
+      activeThreads.length > 0
+        ? remainingActiveMembers.some((t) => t.needsYou && t.id !== nextCanonical)
+        : remainingNeedsYou && Boolean(b.hasNonCanonicalAttention);
     const newBadgeKey = nextCanonical ?? `buddy:${b.id}`;
     if (oldBadgeKey !== newBadgeKey) {
       badgeUpdates.push({ key: oldBadgeKey, needsAttention: false });
@@ -737,6 +746,7 @@ export function reconcileBuddyAttentionAfterTerminalThreadPatch(
       ...(touchesMemberList ? { memberThreadIds: remainingMemberThreadIds } : {}),
       ...(touchesSessionIds ? { sessionIds: remainingSessionIds } : {}),
       needsYou: remainingNeedsYou,
+      hasNonCanonicalAttention: remainingHasNonCanonicalAttention,
     };
   });
   return { changed, buddies: changed ? nextBuddies : [...buddies], badgeUpdates };

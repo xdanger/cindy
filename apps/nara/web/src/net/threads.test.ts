@@ -6826,4 +6826,148 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
     ]);
     expect(agg.getCachedThread('siena::sess-siena-topic')).toBeDefined();
   });
+
+  it('preserves cached buddies beyond 200 when teammates response is potentially truncated and follows nextCursor when provided', async () => {
+    let now = 5_000;
+    let useCursorPagination = false;
+    const allBots = Array.from({ length: 201 }, (_, idx) => ({
+      id: `bot-${idx + 1}`,
+      name: `Bot ${idx + 1}`,
+      status: 'active',
+      canonicalSessionId: `sess-${idx + 1}`,
+      sessions: [{ id: `sess-${idx + 1}` }],
+    }));
+
+    const controller = {
+      listDevices: vi.fn(async () => [
+        {
+          deviceId: 'dev-many',
+          name: 'dev-many',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          platform: 'darwin',
+          appVersion: '0.20.0',
+          lastSeenAt: now,
+          transport: 'agent-net' as const,
+          path: 'p2p-direct',
+          rttMs: 10,
+          linked: true,
+          isSelf: false,
+        },
+      ]),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === 'maker:remote-resources:list') {
+          const req = (args[0] ?? {}) as { cursor?: string };
+          if (!useCursorPagination) {
+            return {
+              collectionId: 'teammates',
+              revision: 'capped-1',
+              items: allBots.slice(0, 200).map((bot) => ({
+                ref: { collectionId: 'teammates', kind: 'bot', id: bot.id },
+                display: { title: bot.name, timestamp: 1000, status: { label: 'Available', tone: 'positive' } },
+                links: [{ rel: 'conversation', target: { kind: 'session', sessionId: bot.canonicalSessionId } }],
+                revision: bot.id,
+              })),
+            };
+          }
+          if (!req.cursor) {
+            return {
+              collectionId: 'teammates',
+              revision: 'page-1',
+              nextCursor: 'cursor-2',
+              items: allBots.slice(0, 200).map((bot) => ({
+                ref: { collectionId: 'teammates', kind: 'bot', id: bot.id },
+                display: { title: bot.name, timestamp: 1000, status: { label: 'Available', tone: 'positive' } },
+                links: [{ rel: 'conversation', target: { kind: 'session', sessionId: bot.canonicalSessionId } }],
+                revision: bot.id,
+              })),
+            };
+          }
+          return {
+            collectionId: 'teammates',
+            revision: 'page-2',
+            items: allBots.slice(200).map((bot) => ({
+              ref: { collectionId: 'teammates', kind: 'bot', id: bot.id },
+              display: { title: bot.name, timestamp: 1000, status: { label: 'Available', tone: 'positive' } },
+              links: [{ rel: 'conversation', target: { kind: 'session', sessionId: bot.canonicalSessionId } }],
+              revision: bot.id,
+            })),
+          };
+        }
+        if (channel === 'local-db:bots:list') {
+          return allBots;
+        }
+        if (channel === 'local-db:sessions:list') {
+          return [
+            {
+              id: 'sess-201',
+              title: 'Bot 201 chat',
+              status: 'active',
+              source: 'bot',
+              companion: { id: 'bot-201', role: 'canonical' },
+              updatedAt: 2000,
+              createdAt: 1000,
+            },
+          ];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    agg.hydrateFromCache({
+      threads: [],
+      buddies: [
+        {
+          id: 'dev-many::bot-201',
+          botId: 'bot-201',
+          executorId: 'dev-many',
+          executorName: 'dev-many',
+          executorOnline: true,
+          name: 'Bot 201',
+          description: null,
+          avatar: null,
+          avatarColor: null,
+          status: 'active',
+          canonicalSessionId: 'sess-201',
+          canonicalThreadId: 'dev-many::sess-201',
+          sessionIds: ['sess-201'],
+          lastActivityAt: 1500,
+          running: false,
+          needsYou: false,
+        },
+        {
+          id: 'dev-many::bot-removed',
+          botId: 'bot-removed',
+          executorId: 'dev-many',
+          executorName: 'dev-many',
+          executorOnline: true,
+          name: 'Removed Bot',
+          description: null,
+          avatar: null,
+          avatarColor: null,
+          status: 'active',
+          canonicalSessionId: 'sess-removed',
+          canonicalThreadId: 'dev-many::sess-removed',
+          sessionIds: ['sess-removed'],
+          lastActivityAt: 900,
+          running: false,
+          needsYou: false,
+        },
+      ],
+    });
+
+    const cappedSync = await agg.syncAll({ status: 'active', force: true });
+    expect(cappedSync.buddies.some((b) => b.botId === 'bot-201')).toBe(true);
+    expect(cappedSync.buddies.some((b) => b.botId === 'bot-removed')).toBe(true);
+
+    useCursorPagination = true;
+    now += 200_000;
+    const paginatedSync = await agg.syncAll({ status: 'active', force: true });
+    expect(paginatedSync.buddies.some((b) => b.botId === 'bot-201')).toBe(true);
+    expect(paginatedSync.buddies.some((b) => b.botId === 'bot-removed')).toBe(false);
+  });
 });

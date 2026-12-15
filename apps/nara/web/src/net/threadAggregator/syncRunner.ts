@@ -305,8 +305,13 @@ export async function syncSingleRunner(
 
     const activeBySession = indexActiveSessions(rawActive);
     const botsFetchOk = botsResult.ok;
+    const botsRosterComplete = botsResult.ok && botsResult.complete;
     const remoteBots = botsResult.bots;
-    const botIdBySession = buildBotSessionIndex(botsFetchOk, remoteBots, cachedBotIdBySession);
+    const botIdBySession = buildBotSessionIndex(
+      botsRosterComplete,
+      remoteBots,
+      cachedBotIdBySession,
+    );
     const sessionRows = unwrapArray(rawSessions);
     const rawSessionCount = sessionRows.length;
     const existingSessionIds = new Set<string>();
@@ -389,7 +394,7 @@ export async function syncSingleRunner(
     const aliasUpdatedRunnerIds = reconcileRunnerBuddies(
       ctx,
       runner,
-      botsFetchOk,
+      botsRosterComplete,
       remoteBots,
       botIdBySession,
     );

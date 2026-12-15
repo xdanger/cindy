@@ -24,11 +24,11 @@ export function collectCachedBotSessions(
 }
 
 export function buildBotSessionIndex(
-  botsFetchOk: boolean,
+  botsRosterComplete: boolean,
   remoteBots: ParsedRemoteBots,
   cachedBotIdBySession: ReadonlyMap<string, string>,
 ): Map<string, string> {
-  const botIdBySession = new Map<string, string>(botsFetchOk ? [] : cachedBotIdBySession);
+  const botIdBySession = new Map<string, string>(botsRosterComplete ? [] : cachedBotIdBySession);
   for (const bot of remoteBots) {
     for (const sid of bot.sessionIds) {
       botIdBySession.set(sid, bot.botId);
@@ -80,14 +80,14 @@ function mergeMigratedAliasesIntoProfile(
 export function reconcileRunnerBuddies(
   ctx: ThreadAggregatorContext,
   runner: RunnerDevice,
-  botsFetchOk: boolean,
+  botsRosterComplete: boolean,
   remoteBots: ParsedRemoteBots,
   botIdBySession: ReadonlyMap<string, string>,
 ): string[] {
   const aliasUpdatedRunnerIds = new Set<string>();
   const seenBuddyIds = new Set<string>();
   const byBotId = new Map<string, BuddyProfile>();
-  if (!botsFetchOk) {
+  if (!botsRosterComplete) {
     for (const cached of ctx.buddyCache.values()) {
       if (cached.executorId !== runner.deviceId) continue;
       seenBuddyIds.add(cached.id);
@@ -163,7 +163,7 @@ export function reconcileRunnerBuddies(
     }
     let profile = byBotId.get(bid);
     if (!profile) {
-      if (botsFetchOk) continue;
+      if (botsRosterComplete) continue;
       const bKey = makeBuddyKey(runner.deviceId, bid);
       seenBuddyIds.add(bKey);
       profile = {
@@ -202,7 +202,7 @@ export function reconcileRunnerBuddies(
   for (const profile of byBotId.values()) {
     ctx.buddyCache.set(profile.id, profile);
   }
-  if (botsFetchOk) {
+  if (botsRosterComplete) {
     const removedCustom: BuddyProfile[] = [];
     for (const [bKey, cached] of ctx.buddyCache.entries()) {
       if (cached.executorId === runner.deviceId && !seenBuddyIds.has(bKey)) {

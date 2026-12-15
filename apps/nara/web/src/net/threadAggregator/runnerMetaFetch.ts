@@ -137,14 +137,30 @@ export async function fetchRunnerRecentWorkdirs(
   }
 }
 
+const TEAMMATES_LIST_LIMIT = 200;
+const MAX_TEAMMATES_PAGES = 20;
+
 const TEAMMATES_LIST_REQUEST: RemoteCollectionListRequest = {
   client: {
     protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
     primitives: ['status', 'session-link'],
   },
   collectionId: 'teammates',
-  limit: 200,
+  limit: TEAMMATES_LIST_LIMIT,
 };
+
+function readTeammatesPageMeta(raw: unknown): { rawItemCount: number; nextCursor: string | null } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { rawItemCount: 0, nextCursor: null };
+  }
+  const record = raw as Record<string, unknown>;
+  const rawItemCount = Array.isArray(record.items) ? record.items.length : 0;
+  const nextCursor =
+    typeof record.nextCursor === 'string' && record.nextCursor.trim().length > 0
+      ? record.nextCursor.trim()
+      : null;
+  return { rawItemCount, nextCursor };
+}
 
 const MISSING_TEAMMATES_COLLECTION_RE =
   /remote resource collection\s+['"]?teammates['"]?\s+does not exist/i;
@@ -183,24 +199,65 @@ export async function fetchRunnerBots(
   ctx: ThreadAggregatorContext,
   deviceId: string,
   skipMeta: boolean,
-): Promise<{ ok: boolean; bots: ReturnType<typeof parseRemoteBots>; transientError: boolean }> {
+): Promise<{
+  ok: boolean;
+  complete: boolean;
+  bots: ReturnType<typeof parseRemoteBots>;
+  transientError: boolean;
+}> {
   if (skipMeta) {
-    return { ok: false, bots: [], transientError: false };
+    return { ok: false, complete: false, bots: [], transientError: false };
   }
   try {
-    const res = await ctx.controller.invoke(deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [
+    const firstRes = await ctx.controller.invoke(deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [
       TEAMMATES_LIST_REQUEST,
     ]);
-    const parsed = parseTeammatesCollection(res);
-    if (parsed !== null) {
+    const firstParsed = parseTeammatesCollection(firstRes);
+    if (firstParsed !== null) {
+      const botsById = new Map(firstParsed.map((bot) => [bot.botId, bot]));
+      let { rawItemCount: lastRawItemCount, nextCursor } = readTeammatesPageMeta(firstRes);
+      let paginationComplete = true;
+      const seenCursors = new Set<string>();
+      let pageCount = 1;
+      while (nextCursor) {
+        if (pageCount >= MAX_TEAMMATES_PAGES || seenCursors.has(nextCursor)) {
+          paginationComplete = false;
+          break;
+        }
+        seenCursors.add(nextCursor);
+        const pageRes = await ctx.controller.invoke(deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [
+          { ...TEAMMATES_LIST_REQUEST, cursor: nextCursor },
+        ]);
+        const pageParsed = parseTeammatesCollection(pageRes);
+        if (pageParsed === null) {
+          paginationComplete = false;
+          break;
+        }
+        for (const bot of pageParsed) {
+          if (!botsById.has(bot.botId)) botsById.set(bot.botId, bot);
+        }
+        const meta = readTeammatesPageMeta(pageRes);
+        lastRawItemCount = meta.rawItemCount;
+        nextCursor = meta.nextCursor;
+        pageCount += 1;
+      }
+
+      const parsed = [...botsById.values()];
+      let complete =
+        paginationComplete && nextCursor === null && lastRawItemCount < TEAMMATES_LIST_LIMIT;
       if (parsed.length === 0) {
-        return { ok: true, bots: parsed, transientError: false };
+        return { ok: true, complete, bots: parsed, transientError: false };
       }
       try {
         const legacyRes = await ctx.controller.invoke(deviceId, 'local-db:bots:list', []);
+        const legacyBots = parseRemoteBots(legacyRes);
+        if (!complete && paginationComplete && nextCursor === null && legacyBots.length <= parsed.length) {
+          complete = true;
+        }
         return {
           ok: true,
-          bots: supplementRemoteBotsWithLegacy(parsed, parseRemoteBots(legacyRes)),
+          complete,
+          bots: supplementRemoteBotsWithLegacy(parsed, legacyBots),
           transientError: false,
         };
       } catch (legacyErr) {
@@ -210,6 +267,7 @@ export async function fetchRunnerBots(
           isExplicitUnsupportedChannelError(legacyErr);
         return {
           ok: true,
+          complete,
           bots: retainCachedPersonalSessions(ctx, deviceId, parsed),
           transientError: !unsupported,
         };
@@ -217,14 +275,19 @@ export async function fetchRunnerBots(
     }
   } catch (err) {
     if (!isTeammatesCollectionFallbackError(err)) {
-      return { ok: false, bots: [], transientError: true };
+      return { ok: false, complete: false, bots: [], transientError: true };
     }
   }
   try {
     const res = await ctx.controller.invoke(deviceId, 'local-db:bots:list', []);
-    return { ok: true, bots: parseRemoteBots(res), transientError: false };
+    return { ok: true, complete: true, bots: parseRemoteBots(res), transientError: false };
   } catch (err) {
-    return { ok: false, bots: [], transientError: !isUnsupportedChannelError(err) };
+    return {
+      ok: false,
+      complete: false,
+      bots: [],
+      transientError: !isUnsupportedChannelError(err),
+    };
   }
 }
 

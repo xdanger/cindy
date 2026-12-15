@@ -751,4 +751,86 @@ describe('buddies', () => {
     expect(afterDelete.buddies[0]?.needsYou).toBe(false);
     expect(afterDelete.badgeUpdates).toEqual([{ key: 'dev-a::s-main', needsAttention: false }]);
   });
+
+  it('clears migrated task attention on terminal archive/delete patches while ignoring obsolete migrated canonical chats', () => {
+    const mergedRuk = makeBuddy({
+      id: 'siena::ruk',
+      botId: 'ruk',
+      name: 'ruk',
+      executorId: 'siena',
+      canonicalSessionId: 'sess-siena',
+      canonicalThreadId: 'siena::sess-siena',
+      sessionIds: ['sess-siena'],
+      migratedMemberKeys: [{ executorId: 'evora', botId: 'ruk' }],
+      migratedCanonicalThreadIds: ['evora::sess-evora'],
+      needsYou: true,
+      hasNonCanonicalAttention: true,
+    });
+    const sienaCanonical = makeThread({
+      id: 'siena::sess-siena',
+      sessionId: 'sess-siena',
+      executorId: 'siena',
+      companionId: 'ruk',
+      companionRole: 'canonical',
+      isBuddyThread: true,
+      needsYou: false,
+      updatedAt: 200,
+    });
+    const evoraRoutine = makeThread({
+      id: 'evora::sess-routine',
+      sessionId: 'sess-routine',
+      executorId: 'evora',
+      companionId: 'ruk',
+      companionRole: 'routine',
+      isBuddyThread: true,
+      needsYou: true,
+      updatedAt: 300,
+    });
+    const obsoleteEvoraCanonical = makeThread({
+      id: 'evora::sess-evora',
+      sessionId: 'sess-evora',
+      executorId: 'evora',
+      companionId: 'ruk',
+      companionRole: 'canonical',
+      isBuddyThread: true,
+      needsYou: true,
+      updatedAt: 100,
+    });
+
+    const afterObsoleteCanonicalDelete = reconcileBuddyAttentionAfterTerminalThreadPatch(
+      [mergedRuk],
+      [sienaCanonical, evoraRoutine],
+      obsoleteEvoraCanonical.id,
+      obsoleteEvoraCanonical,
+    );
+    expect(afterObsoleteCanonicalDelete.changed).toBe(false);
+    expect(afterObsoleteCanonicalDelete.buddies[0]?.needsYou).toBe(true);
+
+    const archivedRoutine = { ...evoraRoutine, status: 'archived' as const };
+    const afterRoutineArchive = reconcileBuddyAttentionAfterTerminalThreadPatch(
+      [mergedRuk],
+      [sienaCanonical, archivedRoutine],
+      archivedRoutine.id,
+      archivedRoutine,
+    );
+    expect(afterRoutineArchive.changed).toBe(true);
+    expect(afterRoutineArchive.buddies[0]?.needsYou).toBe(false);
+    expect(afterRoutineArchive.buddies[0]?.hasNonCanonicalAttention).toBe(false);
+    expect(afterRoutineArchive.badgeUpdates).toEqual([
+      { key: 'siena::sess-siena', needsAttention: false },
+    ]);
+
+    const afterRoutineDelete = reconcileBuddyAttentionAfterTerminalThreadPatch(
+      [mergedRuk],
+      [sienaCanonical],
+      evoraRoutine.id,
+      evoraRoutine,
+    );
+    expect(afterRoutineDelete.changed).toBe(true);
+    expect(afterRoutineDelete.buddies[0]?.needsYou).toBe(false);
+    expect(afterRoutineDelete.buddies[0]?.hasNonCanonicalAttention).toBe(false);
+    expect(afterRoutineDelete.badgeUpdates).toEqual([
+      { key: 'siena::sess-siena', needsAttention: false },
+    ]);
+  });
 });
