@@ -45,6 +45,7 @@ function hydrateBuddyEntry(
     executorOnline: false,
     running: false,
     needsYou: false,
+    hasNonCanonicalAttention: false,
     sessionIds: [...buddy.sessionIds],
   });
   return true;

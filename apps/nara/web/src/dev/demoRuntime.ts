@@ -1683,6 +1683,9 @@ function createDemoController(
         if (req?.collectionId === PLUGIN_COLLECTION) {
           return demoPluginsHost.handleList(deviceId);
         }
+        if (req?.collectionId === 'teammates') {
+          return buddySettings.handleList(deviceId, req);
+        }
         return demoSessionResources.list(req);
       }
       case REMOTE_RESOURCE_GET_CHANNEL: {

@@ -710,6 +710,47 @@ describe('BuddyAvatarStack and BuddySidebar', () => {
     expect(visibleRows[0]?.textContent).toContain('Cindy');
   });
 
+  it('renders and searches buddy lastMessagePreview when primary thread has no preview', () => {
+    const ruk = makeBuddy({
+      id: 'siena::ruk',
+      botId: 'ruk',
+      executorId: 'siena',
+      executorName: 'siena',
+      name: 'Ruk',
+      description: 'Infra buddy',
+      lastMessagePreview: 'Migrated checklist ready',
+    });
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BuddySidebar
+            buddies={[ruk]}
+            threads={[]}
+            activeBuddyId={null}
+            toggleSidebarShortcut="⌘B"
+            onToggleSidebar={vi.fn()}
+            onSelectBuddy={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.querySelector('.nara-buddy-row')?.textContent).toContain('Migrated checklist ready');
+
+    const searchBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Search"]');
+    act(() => {
+      searchBtn?.click();
+    });
+    const input = container.querySelector<HTMLInputElement>('.nara-search-input');
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(input, 'checklist');
+      input?.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(container.querySelectorAll('.nara-buddy-row')).toHaveLength(1);
+  });
+
   it('keeps an active task visible when priority drops below the collapsed limit, carries owner buddyId on context menu, and blocks archive during auto-continue', () => {
     const now = Date.now();
     const clara = makeBuddy({

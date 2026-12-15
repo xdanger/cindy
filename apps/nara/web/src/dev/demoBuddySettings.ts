@@ -4,6 +4,9 @@ import {
   type RemoteActionDescriptor,
   type RemoteActionInvokeRequest,
   type RemoteActionInvokeResponse,
+  type RemoteCollectionItem,
+  type RemoteCollectionListRequest,
+  type RemoteCollectionListResponse,
   type RemoteResource,
   type RemoteResourceBlock,
   type RemoteResourceGetRequest,
@@ -949,10 +952,76 @@ export function createDemoBuddySettings(
     return { effects: [] };
   };
 
+  const handleList = (
+    deviceId: string,
+    request: RemoteCollectionListRequest,
+  ): RemoteCollectionListResponse => {
+    if (deviceId !== 'runner-studio' || request.collectionId !== TEAMMATES_COLLECTION_ID) {
+      return {
+        collectionId: TEAMMATES_COLLECTION_ID,
+        revision: 'empty',
+        items: [],
+      };
+    }
+    const items: RemoteCollectionItem[] = bots
+      .filter((bot) => bot.status !== 'archived' && bot.status !== 'deleting')
+      .map((bot, index) => ({
+        ref: {
+          collectionId: TEAMMATES_COLLECTION_ID,
+          kind: 'bot',
+          id: bot.id,
+        },
+        display: {
+          title: bot.name,
+          subtitle: bot.description,
+          timestamp: now - (index + 1) * HOUR,
+          avatar: {
+            kind: bot.avatar.startsWith('cindy://avatar/')
+              ? 'asset'
+              : bot.avatar.startsWith('cindy-media://')
+                ? 'media'
+                : 'text',
+            value: bot.avatar,
+            fallbackText: Array.from(bot.name.trim())[0] ?? 'B',
+            color: bot.avatarColor,
+          },
+          status: {
+            label:
+              bot.status === 'paused'
+                ? 'Paused'
+                : bot.status === 'error'
+                  ? 'Needs attention'
+                  : 'Available',
+            tone:
+              bot.status === 'error'
+                ? 'critical'
+                : bot.status === 'paused'
+                  ? 'neutral'
+                  : 'positive',
+          },
+        },
+        links: bot.canonicalSessionId
+          ? [
+              {
+                rel: 'conversation',
+                target: { kind: 'session', sessionId: bot.canonicalSessionId },
+              },
+            ]
+          : [],
+        revision: `${bot.currentVersion}:${bot.status}:${bot.canonicalSessionId}`,
+      }));
+    return {
+      collectionId: TEAMMATES_COLLECTION_ID,
+      revision: items.map((item) => item.revision).join('|'),
+      items,
+    };
+  };
+
   return {
     listRawBots,
     listBuddyProfiles,
     handleManifest,
+    handleList,
     handleGet,
     handleInvoke,
   };

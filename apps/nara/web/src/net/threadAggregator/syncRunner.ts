@@ -386,7 +386,18 @@ export async function syncSingleRunner(
       baselineInvalidated,
       executorOnline,
     });
-    reconcileRunnerBuddies(ctx, runner, botsFetchOk, remoteBots, botIdBySession);
+    const aliasUpdatedRunnerIds = reconcileRunnerBuddies(
+      ctx,
+      runner,
+      botsFetchOk,
+      remoteBots,
+      botIdBySession,
+    );
+    for (const updatedRunnerId of aliasUpdatedRunnerIds) {
+      if (!batch.authoritativeRunnerIds.includes(updatedRunnerId)) {
+        batch.authoritativeRunnerIds.push(updatedRunnerId);
+      }
+    }
 
     ctx.runnerBackoff.delete(runner.deviceId);
     if (effectiveForce && (ctx.pendingForceRefreshKeys.get(syncKey) ?? 0) <= myRunnerSyncSeq) {

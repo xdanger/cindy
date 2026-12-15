@@ -1,6 +1,20 @@
+import {
+  REMOTE_RESOURCE_LIST_CHANNEL,
+  REMOTE_RESOURCE_PROTOCOL_VERSION,
+  type RemoteCollectionListRequest,
+} from '@cindy/device-link';
 import type { RunnerDevice } from '../../types';
-import { parseRemoteBots } from '../buddies';
-import { isUnsupportedChannelError } from '../channelErrors';
+import {
+  makeBuddyKey,
+  parseRemoteBots,
+  parseTeammatesCollection,
+  supplementRemoteBotsWithLegacy,
+} from '../buddies';
+import {
+  isDeviceMissingChannelError,
+  isExplicitUnsupportedChannelError,
+  isUnsupportedChannelError,
+} from '../channelErrors';
 import {
   extractRecentWorkdirPaths,
   parseHostProjectAliases,
@@ -123,6 +137,48 @@ export async function fetchRunnerRecentWorkdirs(
   }
 }
 
+const TEAMMATES_LIST_REQUEST: RemoteCollectionListRequest = {
+  client: {
+    protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
+    primitives: ['status', 'session-link'],
+  },
+  collectionId: 'teammates',
+  limit: 200,
+};
+
+const MISSING_TEAMMATES_COLLECTION_RE =
+  /remote resource collection\s+['"]?teammates['"]?\s+does not exist/i;
+
+function isTeammatesCollectionFallbackError(error: unknown): boolean {
+  if (
+    isDeviceMissingChannelError(error) ||
+    isUnsupportedChannelError(error) ||
+    isExplicitUnsupportedChannelError(error)
+  ) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return MISSING_TEAMMATES_COLLECTION_RE.test(message);
+}
+
+function retainCachedPersonalSessions(
+  ctx: ThreadAggregatorContext,
+  deviceId: string,
+  bots: ReturnType<typeof parseRemoteBots>,
+): ReturnType<typeof parseRemoteBots> {
+  return bots.map((bot) => {
+    const cached = ctx.buddyCache.get(makeBuddyKey(deviceId, bot.botId));
+    if (!cached) return bot;
+    const sessionIds = new Set<string>(bot.sessionIds);
+    for (const sid of cached.sessionIds) sessionIds.add(sid);
+    return {
+      ...bot,
+      templateId: bot.templateId ?? cached.templateId ?? null,
+      sessionIds: [...sessionIds],
+    };
+  });
+}
+
 export async function fetchRunnerBots(
   ctx: ThreadAggregatorContext,
   deviceId: string,
@@ -130,6 +186,39 @@ export async function fetchRunnerBots(
 ): Promise<{ ok: boolean; bots: ReturnType<typeof parseRemoteBots>; transientError: boolean }> {
   if (skipMeta) {
     return { ok: false, bots: [], transientError: false };
+  }
+  try {
+    const res = await ctx.controller.invoke(deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [
+      TEAMMATES_LIST_REQUEST,
+    ]);
+    const parsed = parseTeammatesCollection(res);
+    if (parsed !== null) {
+      if (parsed.length === 0) {
+        return { ok: true, bots: parsed, transientError: false };
+      }
+      try {
+        const legacyRes = await ctx.controller.invoke(deviceId, 'local-db:bots:list', []);
+        return {
+          ok: true,
+          bots: supplementRemoteBotsWithLegacy(parsed, parseRemoteBots(legacyRes)),
+          transientError: false,
+        };
+      } catch (legacyErr) {
+        const unsupported =
+          isDeviceMissingChannelError(legacyErr) ||
+          isUnsupportedChannelError(legacyErr) ||
+          isExplicitUnsupportedChannelError(legacyErr);
+        return {
+          ok: true,
+          bots: retainCachedPersonalSessions(ctx, deviceId, parsed),
+          transientError: !unsupported,
+        };
+      }
+    }
+  } catch (err) {
+    if (!isTeammatesCollectionFallbackError(err)) {
+      return { ok: false, bots: [], transientError: true };
+    }
   }
   try {
     const res = await ctx.controller.invoke(deviceId, 'local-db:bots:list', []);

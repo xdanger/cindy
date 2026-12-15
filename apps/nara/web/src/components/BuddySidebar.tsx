@@ -129,6 +129,7 @@ function buddyMatchesQuery(
   if (
     buddy.name.toLowerCase().includes(q) ||
     (buddy.description?.toLowerCase().includes(q) ?? false) ||
+    (buddy.lastMessagePreview?.toLowerCase().includes(q) ?? false) ||
     buddy.executorName.toLowerCase().includes(q) ||
     (primaryThread != null && threadMatchesQuery(primaryThread, q))
   ) {
@@ -420,7 +421,11 @@ export function BuddySidebar({
               displayedTasks.length - BUDDY_DISPATCHED_TASKS_COLLAPSED_LIMIT,
             );
             const isContextOpen = Boolean(primaryThread && contextMenuThreadId === primaryThread.id);
-            const preview = primaryThread?.preview?.trim() || buddy.description?.trim() || null;
+            const preview =
+              primaryThread?.preview?.trim() ||
+              buddy.lastMessagePreview?.trim() ||
+              buddy.description?.trim() ||
+              null;
             const offline = presence === 'offline';
             const rowTitle = offline
               ? t('buddy.offlineLabel', { name: buddy.name })
