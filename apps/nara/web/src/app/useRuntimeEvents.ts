@@ -915,6 +915,14 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         threadKey: string,
         opts?: { preserveInFlightDeepLink?: boolean },
       ) => {
+        const removedThread =
+          shared.threadsRef.current.find((t) => t.id === threadKey) ??
+          (shared.deepLinkThreadRef?.current?.id === threadKey
+            ? shared.deepLinkThreadRef.current
+            : null) ??
+          (api.getCachedThreads('active')?.threads ?? []).find((t) => t.id === threadKey) ??
+          (api.getCachedThreads('archived')?.threads ?? []).find((t) => t.id === threadKey) ??
+          null;
         updateThreads((prev) => {
           const filtered = prev.filter((t) => t.id !== threadKey);
           return filtered.length === prev.length ? prev : filtered;
@@ -933,6 +941,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           shared.buddiesRef.current,
           [...activeThreadsById.values()],
           threadKey,
+          removedThread,
         );
         if (reconciled.changed) {
           for (const upd of reconciled.badgeUpdates) {
@@ -1749,6 +1758,14 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           if (push.status === 'deleted') {
             applyDeletedThreadRemoval(threadKey);
           } else if (push.status === 'archived') {
+            const removedThread =
+              shared.threadsRef.current.find((t) => t.id === threadKey) ??
+              (shared.deepLinkThreadRef?.current?.id === threadKey
+                ? shared.deepLinkThreadRef.current
+                : null) ??
+              (api.getCachedThreads('active')?.threads ?? []).find((t) => t.id === threadKey) ??
+              (api.getCachedThreads('archived')?.threads ?? []).find((t) => t.id === threadKey) ??
+              null;
             if (shared.statusModeRef.current === 'active') {
               updateThreads((prev) => {
                 const filtered = prev.filter((t) => t.id !== threadKey);
@@ -1769,6 +1786,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               shared.buddiesRef.current,
               [...activeThreadsById.values()],
               threadKey,
+              removedThread,
             );
             if (reconciled.changed) {
               for (const upd of reconciled.badgeUpdates) {

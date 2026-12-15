@@ -508,5 +508,30 @@ describe('buddies', () => {
       'dev-a::s-main',
       'dev-a::s-routine',
     ]);
+
+    const buddyWithRoutineAttention = makeBuddy({
+      ...buddy,
+      needsYou: true,
+    });
+    const archivedRoutine = { ...threads[1]!, status: 'archived' as const };
+    const afterArchive = reconcileBuddyAttentionAfterTerminalThreadPatch(
+      [buddyWithRoutineAttention],
+      [threads[0]!, archivedRoutine],
+      archivedRoutine.id,
+      archivedRoutine,
+    );
+    expect(afterArchive.changed).toBe(true);
+    expect(afterArchive.buddies[0]?.needsYou).toBe(false);
+    expect(afterArchive.badgeUpdates).toEqual([{ key: 'dev-a::s-main', needsAttention: false }]);
+
+    const afterDelete = reconcileBuddyAttentionAfterTerminalThreadPatch(
+      [buddyWithRoutineAttention],
+      [threads[0]!],
+      threads[1]!.id,
+      threads[1]!,
+    );
+    expect(afterDelete.changed).toBe(true);
+    expect(afterDelete.buddies[0]?.needsYou).toBe(false);
+    expect(afterDelete.badgeUpdates).toEqual([{ key: 'dev-a::s-main', needsAttention: false }]);
   });
 });
