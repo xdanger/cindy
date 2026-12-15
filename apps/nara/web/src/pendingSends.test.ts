@@ -67,6 +67,19 @@ describe('presentPendingSends', () => {
     expect(presentPendingSends(queued.retained, projection, new Set(['c'])).retained).toEqual([]);
   });
 
+  it('rebuilds a dispatched bubble after an attachment-only edit', () => {
+    const original = createPendingSend({
+      clientId: 'c', mode: 'enqueue', text: 'same', attachments: [IMAGE], now: 5000,
+    })!;
+    const edited = { ...projection, pendingQueue: [{ clientId: 'c', text: 'same', files: [] }] };
+    const queued = presentPendingSends([original], edited, new Set());
+    const dispatched = presentPendingSends(queued.retained, null, new Set());
+    const bubble = dispatched.tailPendingSends[0]!.userItem;
+    expect(bubble.createdAtMs).toBe(original.userItem.createdAtMs);
+    expect(bubble.images ?? []).toHaveLength(0);
+    expect(original.userItem.images).toHaveLength(1);
+  });
+
   it('keeps idle sends in the transcript unless the queue pauses', () => {
     const idle = { ...send, mode: 'send' as const };
     const view = presentPendingSends([idle], projection, new Set());

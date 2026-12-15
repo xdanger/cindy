@@ -67,12 +67,20 @@ export function reconcilePendingSends(
     const observed = queued || projection?.queueSnapshot?.dispatchClientId === clientId ||
       projection?.steeringQueueClientIds?.includes(clientId) ||
       projection?.unsentInputs?.some((entry) => entry.item.clientId === clientId);
-    if (queued && queued.text !== send.item.text) {
+    if (queued && queued !== send.item) {
+      const refreshed = createPendingSend({
+        clientId,
+        mode: send.mode,
+        text: queued.text,
+        attachments: queued.files ?? [],
+        slashCommandRanges: queued.slashCommandRanges,
+        now: send.userItem.createdAtMs,
+      });
       next.push({
         ...send,
         observed: true,
         item: queued,
-        userItem: { ...send.userItem, text: queued.text },
+        userItem: refreshed?.userItem ?? send.userItem,
       });
     } else {
       next.push(observed && !send.observed ? { ...send, observed: true } : send);

@@ -653,6 +653,27 @@ describe('ThreadView optimistic send', () => {
     expect(onSend).toHaveBeenCalledOnce();
   });
 
+  it('rechecks after reconnecting without a new queue projection', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    seedDraft('offline for a while');
+    const onSend = vi.fn(async () => undefined);
+    const receipt = vi.fn().mockRejectedValue(new Error('offline'));
+    renderView({ onSend, receipt });
+    await flushMicrotasks();
+    await clickSend();
+    await act(async () => { await vi.advanceTimersByTimeAsync(8 * SEND_RECEIPT_DELAY_MS); });
+    expect(receipt).toHaveBeenCalledTimes(3);
+    expect(pendingRow()).not.toBeNull();
+    receipt.mockResolvedValue({ state: 'removed', inputProjection: null });
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(SEND_RECEIPT_DELAY_MS);
+    });
+    expect(receipt).toHaveBeenCalledTimes(4);
+    expect(pendingRow()).toBeNull();
+    expect(onSend).toHaveBeenCalledOnce();
+  });
+
   it.each(['removed', 'accepted', 'pending', 'unknown'] as const)('checks the %s receipt before retiring an acknowledged bubble', async (state) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     seedDraft('never echoed');

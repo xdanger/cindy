@@ -618,8 +618,8 @@ export function usePendingSendsReconcile({
       window.clearTimeout(timer);
       checks.current.delete(clientId);
     }
-    for (const clientId of waiting) {
-      if (!getReceipt.current || checks.current.has(clientId)) continue;
+    const check = (clientId: string) => {
+      if (!getReceipt.current || checks.current.has(clientId)) return;
       const schedule = (attempt: number) => {
         const timer = window.setTimeout(async () => {
           const receipt = await getReceipt.current?.(activeThreadId, clientId).catch(() => null);
@@ -641,7 +641,12 @@ export function usePendingSendsReconcile({
         checks.current.set(clientId, timer);
       };
       schedule(0);
-    }
+    };
+    if (!waiting.size) return;
+    const resumeChecks = () => waiting.forEach(check);
+    resumeChecks();
+    window.addEventListener('online', resumeChecks);
+    return () => window.removeEventListener('online', resumeChecks);
   }, [activeThreadId, pendingSendKey, retained, inputProjection, updatePendingSends]);
 
   useEffect(() => {
