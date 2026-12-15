@@ -9,6 +9,7 @@ import {
 import { compareThreadsByRecency, getThreadRecencyTimestamp } from '../threadFilters';
 import { makeThreadKey, parseThreadKey } from '../threadKey';
 import type { BuddyProfile, RunnerDevice, UnifiedThread } from '../types';
+import { isTeammateTaskRole } from './threadAggregator/normalize';
 
 export const LAST_BUDDY_STORAGE_KEY = 'nara_last_buddy_id';
 export const BUILTIN_CINDY_BUDDY_ID = 'buddy:cindy';
@@ -405,6 +406,7 @@ export function listThreadsForBuddy(
 
   return sortBuddyThreads(
     threads.filter((t) => {
+      if (isTeammateTaskRole(t.companionRole)) return false;
       if (memberThreadSet.has(t.id)) return true;
       return memberPairs.some(
         (m) => t.executorId === m.executorId && t.companionId === m.botId,
@@ -412,6 +414,28 @@ export function listThreadsForBuddy(
     }),
     buddy.canonicalThreadId,
   );
+}
+
+export function listAttentionThreadsForBuddy(
+  threads: readonly UnifiedThread[],
+  buddy: BuddyProfile,
+): UnifiedThread[] {
+  const memberPairs = buddy.memberKeys ?? [{ executorId: buddy.executorId, botId: buddy.botId }];
+  const memberThreadSet = new Set(buddy.memberThreadIds ?? []);
+  if (buddy.canonicalThreadId) memberThreadSet.add(buddy.canonicalThreadId);
+  for (const sid of buddy.sessionIds) {
+    memberThreadSet.add(`${buddy.executorId}::${sid}`);
+  }
+
+  return threads.filter((t) => {
+    if (isTeammateTaskRole(t.companionRole) && (!t.isBuddyThread || t.status !== 'active')) {
+      return false;
+    }
+    if (memberThreadSet.has(t.id)) return true;
+    return memberPairs.some(
+      (m) => t.executorId === m.executorId && t.companionId === m.botId,
+    );
+  });
 }
 
 /**
@@ -441,6 +465,7 @@ export function reconcileBuddyAttentionAfterTerminalThreadPatch(
   buddies: readonly BuddyProfile[],
   activeThreads: readonly UnifiedThread[],
   removedThreadKey: string,
+  removedThread?: UnifiedThread | null,
 ): {
   changed: boolean;
   buddies: BuddyProfile[];
@@ -448,15 +473,30 @@ export function reconcileBuddyAttentionAfterTerminalThreadPatch(
 } {
   let changed = false;
   const badgeUpdates: Array<{ key: string; needsAttention: boolean }> = [];
+  const targetThread =
+    removedThread ?? activeThreads.find((t) => t.id === removedThreadKey) ?? null;
   const nextBuddies = buddies.map((b) => {
-    const matchedMembers = listThreadsForBuddy(activeThreads, b);
+    const matchedMembers = listAttentionThreadsForBuddy(activeThreads, b);
+    const memberPairs = b.memberKeys ?? [{ executorId: b.executorId, botId: b.botId }];
     const touchesCanonical = b.canonicalThreadId === removedThreadKey;
     const touchesMemberList = b.memberThreadIds?.includes(removedThreadKey) ?? false;
     const touchesSessionIds = b.sessionIds.some(
       (sid) => `${b.executorId}::${sid}` === removedThreadKey,
     );
     const touchesMatched = matchedMembers.some((t) => t.id === removedThreadKey);
-    if (!touchesCanonical && !touchesMemberList && !touchesSessionIds && !touchesMatched) {
+    const touchesRemovedBuddyThread =
+      targetThread != null &&
+      targetThread.isBuddyThread === true &&
+      memberPairs.some(
+        (m) => targetThread.executorId === m.executorId && targetThread.companionId === m.botId,
+      );
+    if (
+      !touchesCanonical &&
+      !touchesMemberList &&
+      !touchesSessionIds &&
+      !touchesMatched &&
+      !touchesRemovedBuddyThread
+    ) {
       return b;
     }
     changed = true;

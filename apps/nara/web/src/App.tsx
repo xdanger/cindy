@@ -57,6 +57,7 @@ import {
   pickDefaultBuddy,
   removeBuddyMemberFromList,
 } from './net/buddies';
+import { isBuddyPersonalThread } from './net/buddyTasks';
 import { projectSidebarThreadsWithOrca } from './orca';
 import { mergeThreadsWithPendingCreations } from './pendingThreadCreation';
 import { projectDeviceId } from './projects';
@@ -767,7 +768,11 @@ export function App() {
       projectSidebarThreadsWithOrca(
         applyScheduleBindingsToThreads(
           mergeThreadsWithPendingCreations(
-            threads.filter((item) => !item.isBuddyThread),
+            threads.filter((item) =>
+              statusMode === 'archived'
+                ? item.status === 'archived' && !isBuddyPersonalThread(item)
+                : !item.isBuddyThread,
+            ),
             pendingState.pendingCreationsById,
             statusMode,
           ),
@@ -778,6 +783,18 @@ export function App() {
       ),
     [threads, pendingState.pendingCreationsById, statusMode, scheduleIndex, includeArchivedOrcaWorkers],
   );
+  const buddySidebarThreads = useMemo(() => {
+    if (!deepLinkThread || threads.some((item) => item.id === deepLinkThread.id)) return threads;
+    const runner = runners.find((r) => r.deviceId === deepLinkThread.executorId);
+    const enriched = runner
+      ? {
+          ...deepLinkThread,
+          executorName: runner.name || deepLinkThread.executorName,
+          executorOnline: Boolean(runner.online && runner.remoteControlEnabled),
+        }
+      : deepLinkThread;
+    return [...threads, enriched];
+  }, [threads, deepLinkThread, runners]);
   const effectiveBackgroundRoute = resolveBackgroundWorkspaceRoute(
     routing.route,
     routing.backgroundRoute,
@@ -806,6 +823,14 @@ export function App() {
   const [newProjectOpen, setNewProjectOpen] = useState(false);
 
   useEffect(() => {
+    if (workspaceNavSection === 'buddy') {
+      if (statusMode !== 'active') {
+        setStatusMode('active');
+        return;
+      }
+      if (limitPerRunnerRef.current < MAX_THREADS_PER_RUNNER) sync.showOlderThreads('buddy');
+      return;
+    }
     if (workspaceNavSection !== 'projects') return;
     if (statusMode !== 'active') {
       setStatusMode('active');
@@ -1634,11 +1659,11 @@ export function App() {
   const isResolvingDeepLink =
     Boolean(routeTargetThreadId) && !activeThread && deepLinkUnavailableId !== routeTargetThreadId;
 
-  const activeThreadBuddy = activeThread
-    ? workspaceNavSection === 'buddy' && activeBuddy
-      ? activeBuddy
-      : activeThread.isBuddyThread
-        ? (buddies.find(
+  const activeThreadBuddy =
+    activeThread && isBuddyPersonalThread(activeThread)
+      ? workspaceNavSection === 'buddy' && activeBuddy
+        ? activeBuddy
+        : (buddies.find(
             (b) =>
               b.canonicalThreadId === activeThread.id ||
               b.memberThreadIds?.includes(activeThread.id) ||
@@ -1649,8 +1674,7 @@ export function App() {
                     m.botId === activeThread.companionId,
                 )),
           ) ?? null)
-        : null
-    : null;
+      : null;
 
   const activeThreadBuddySettingsAction = activeThreadBuddy ? (
     <button
@@ -1732,6 +1756,7 @@ export function App() {
       activeBuddyId={activeBuddyId}
       activeBuddyThreads={activeBuddyThreads}
       threads={threads}
+      buddySidebarThreads={buddySidebarThreads}
       nonBuddyThreads={nonBuddyThreads}
       activeThreadId={activeThreadId}
       projectOrders={projectOrders}

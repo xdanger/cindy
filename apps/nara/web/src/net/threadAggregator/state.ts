@@ -260,6 +260,7 @@ function clearExpiredErrorAttentionOnThread(
     thread.waitingOn === 'user' ? resolveThreadWaitingOn(thread, false, now) : thread.waitingOn;
   if (
     !thread.needsYou &&
+    !thread.hasError &&
     thread.unreadAttention !== true &&
     thread.pendingInteractionCount === 0 &&
     thread.waitingOn === nextWaitingOn
@@ -268,8 +269,9 @@ function clearExpiredErrorAttentionOnThread(
   }
   ctx.pendingCountKind.delete(key);
   ctx.lastKnownInteractionIds.delete(key);
+  const { hasError: _hasError, ...rest } = thread;
   ctx.cache.set(key, {
-    ...thread,
+    ...rest,
     pendingInteractionCount: 0,
     needsYou: false,
     unreadAttention: false,

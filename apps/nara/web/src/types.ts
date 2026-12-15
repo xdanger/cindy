@@ -165,6 +165,13 @@ export interface ThreadTaskMove {
   sessionId: string;
 }
 
+export interface ThreadCreatedBySession {
+  sessionId: string;
+  deviceId?: string;
+  botId?: string;
+  groupId?: string;
+}
+
 export interface OrcaEnableTeamOptions {
   workerAgent: 'claude-code' | 'codex' | 'pi' | 'acp';
   role: string;
@@ -260,7 +267,9 @@ export interface UnifiedThread {
   projectName: string | null;
   projectIcon?: string | null;
   companionId?: string | null;
+  companionRole?: string | null;
   isBuddyThread?: boolean;
+  createdBySession?: ThreadCreatedBySession | null;
   agentKind: string | null;
   model: string | null;
   providerId?: string | null;
@@ -298,9 +307,14 @@ export interface UnifiedThread {
   snoozedUntil?: string | null;
   snoozedAt?: string | null;
   userSendAt?: string | null;
+  inboxHandledAt?: string | null;
+  imInboxBound?: boolean;
+  interruptedTurnStartedAt?: number | null;
+  autoContinuePending?: boolean;
   tags?: TaskTag[];
   running: boolean;
   needsYou: boolean;
+  hasError?: boolean;
   unreadAttention?: boolean;
   activityCompletionToken?: string | null;
   messageCount?: number;

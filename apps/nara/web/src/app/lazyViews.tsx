@@ -17,6 +17,14 @@ import {
   resolveWorkdirDisplayName,
   toProjectAliasMap,
 } from '../net/projectNaming';
+import {
+  asIsoTimestampOrNull,
+  asNonBlankStringOrNull,
+  asTrimmedStringOrNull,
+  isRecord,
+  parseCreatedBySession,
+  readPositiveTimeMs,
+} from '../net/threadAggregator/normalize';
 import { parseOrcaRemoteLead } from '../orca';
 import { parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { sideChatCreatedAtOf } from '../sideChatHistory';
@@ -195,6 +203,7 @@ export function synthesizeDeepLinkThread(
   threadId: string,
   session: Record<string, unknown> | null,
   runners: readonly RunnerDevice[],
+  activity?: { inTurn?: boolean; pendingInteractions?: readonly unknown[] },
 ): UnifiedThread | null {
   if (!session || session.status === 'deleted') return null;
   const parsed = parseThreadKey(threadId);
@@ -225,18 +234,46 @@ export function synthesizeDeepLinkThread(
       })
     : null;
   const status = session?.status === 'archived' ? 'archived' : 'active';
+  const companion = isRecord(session?.companion) ? session.companion : null;
+  const companionId = asTrimmedStringOrNull(companion?.id);
+  const companionRole = asTrimmedStringOrNull(companion?.role);
+  const source = asTrimmedStringOrNull(session?.source);
+  const createdBySession = parseCreatedBySession(session?.createdBySession);
+  const isBuddyThread =
+    companionRole !== 'collab' &&
+    (Boolean(companionId) || source?.toLowerCase() === 'bot');
+  const archivedAt = asIsoTimestampOrNull(session?.archivedAt);
+  const pinnedAt = asIsoTimestampOrNull(session?.pinnedAt);
+  const snoozedUntil = asNonBlankStringOrNull(session?.snoozedUntil);
+  const snoozedAt = asNonBlankStringOrNull(session?.snoozedAt);
+  const userSendAt = asIsoTimestampOrNull(session?.userSendAt);
+  const inboxHandledAt =
+    'inboxHandledAt' in session ? asIsoTimestampOrNull(session.inboxHandledAt) : undefined;
+  const imInboxBound = session?.imInboxBound === true;
+  const interruptedTurnStartedAt = readPositiveTimeMs(session?.interruptedTurnStartedAt) ?? null;
+  const autoContinuePending = session?.autoContinuePending === true;
+  const executorOnline = Boolean(runner?.online && runner?.remoteControlEnabled);
+  const running = Boolean(activity?.inTurn && executorOnline);
+  const pendingInteractionCount = Array.isArray(activity?.pendingInteractions)
+    ? activity.pendingInteractions.length
+    : 0;
+  const needsYou = pendingInteractionCount > 0;
   const now = Date.now();
   return {
     id: threadId,
     sessionId: parsed.sessionId,
     executorId: parsed.executorId,
     executorName: runner?.name ?? parsed.executorId.slice(0, 8),
-    executorOnline: Boolean(runner?.online && runner?.remoteControlEnabled),
+    executorOnline,
     title,
     preview: null,
     workingDir,
     projectDir,
     projectName,
+    ...(companionId ? { companionId } : {}),
+    ...(companionRole ? { companionRole } : {}),
+    ...(createdBySession ? { createdBySession } : {}),
+    isBuddyThread,
     remoteHostId,
     agentKind: typeof session?.agentKind === 'string' ? session.agentKind : null,
     model: typeof session?.model === 'string' ? session.model : null,
@@ -253,18 +290,27 @@ export function synthesizeDeepLinkThread(
         ? session.orcaLeadSessionId.trim()
         : null,
     orcaRemoteLead: parseOrcaRemoteLead(session?.orcaRemoteLead),
-    source: typeof session?.source === 'string' && session.source.trim() ? session.source.trim() : null,
+    source,
     ...(parsePluginSessionSource(session?.pluginSession)
       ? { pluginSession: parsePluginSessionSource(session?.pluginSession) }
       : {}),
     taskMove: parseThreadTaskMove(session?.taskMove),
     sideChatCreatedAt: sideChatCreatedAtOf(session),
     status,
-    pinned: Boolean(session?.pinned),
-    running: false,
-    needsYou: false,
-    waitingOn: 'none',
-    pendingInteractionCount: 0,
+    ...(archivedAt ? { archivedAt } : {}),
+    pinned: Boolean(session?.pinned || pinnedAt),
+    pinnedAt,
+    snoozedUntil,
+    snoozedAt,
+    userSendAt,
+    ...(inboxHandledAt !== undefined ? { inboxHandledAt } : {}),
+    ...(imInboxBound ? { imInboxBound: true } : {}),
+    interruptedTurnStartedAt,
+    autoContinuePending,
+    running,
+    needsYou,
+    waitingOn: needsYou ? 'user' : 'none',
+    pendingInteractionCount,
     createdAt: parseMessageTimestamp(session?.createdAt) ?? now,
     updatedAt: parseMessageTimestamp(session?.updatedAt) ?? now,
   };

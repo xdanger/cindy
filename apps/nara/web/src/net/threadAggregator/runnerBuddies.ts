@@ -1,7 +1,7 @@
 import { makeThreadKey } from '../../threadKey';
 import type { BuddyProfile, RunnerDevice } from '../../types';
 import { makeBuddyKey, type parseRemoteBots } from '../buddies';
-import { extractSessionId } from './normalize';
+import { extractSessionId, isTeammateTaskRole } from './normalize';
 import type { ThreadAggregatorContext } from './types';
 
 export type ParsedRemoteBots = ReturnType<typeof parseRemoteBots>;
@@ -103,6 +103,16 @@ export function reconcileRunnerBuddies(
   for (const t of allRunnerCached) {
     const bid = t.companionId ?? botIdBySession.get(t.sessionId) ?? null;
     if (!bid) continue;
+    if (isTeammateTaskRole(t.companionRole)) {
+      if (t.isBuddyThread && t.status === 'active') {
+        const profile = byBotId.get(bid);
+        if (profile) {
+          if (t.running) profile.running = true;
+          if (t.needsYou) profile.needsYou = true;
+        }
+      }
+      continue;
+    }
     let profile = byBotId.get(bid);
     if (!profile) {
       const bKey = makeBuddyKey(runner.deviceId, bid);

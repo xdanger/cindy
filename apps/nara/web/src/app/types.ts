@@ -58,6 +58,7 @@ export interface ThreadContextMenuState {
   threadId: string;
   position: { x: number; y: number };
   isMainBuddyThread?: boolean;
+  buddyId?: string;
 }
 
 export interface ToastNoticeState {

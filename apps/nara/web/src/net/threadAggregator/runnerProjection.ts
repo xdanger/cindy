@@ -36,6 +36,7 @@ import {
   isAutomationRow,
   isExemptErrorAttentionThread,
   isRecord,
+  parseCreatedBySession,
   readPositiveTimeMs,
   resolveWaitingOn,
   stripLegacySchedulePrefix,
@@ -204,10 +205,15 @@ export function indexActiveSessions(rawActive: unknown): Map<string, ActiveSessi
         : undefined;
     const activityCompletionToken =
       unreadAttention && phase !== 'error' ? rawCompletionToken : undefined;
+    const hasError =
+      !running &&
+      !interactionPending &&
+      (worktreeProvisioningFailed || (phase === 'error' && needsInteraction));
     activeBySession.set(sid, {
       running,
       runningRecencyEligible,
       needsYou: pendingCount > 0 || needsInteraction,
+      hasError,
       unreadAttention,
       ...(activityCompletionToken ? { activityCompletionToken } : {}),
       pendingCount,
@@ -254,11 +260,14 @@ function prepareRunnerSessions(
     const createdAt = asTimestamp(row.createdAt, prev?.createdAt ?? updatedAt);
     const workingDir = asTrimmedStringOrNull(row.workingDir);
     const companion = isRecord(row.companion) ? row.companion : null;
+    const companionRole = asTrimmedStringOrNull(companion?.role);
     const companionId =
       asTrimmedStringOrNull(companion?.id) || params.botIdBySession.get(sid) || null;
+    const createdBySession = parseCreatedBySession(row.createdBySession);
     const isBuddyThread =
-      Boolean(companionId) ||
-      (typeof row.source === 'string' && row.source.toLowerCase() === 'bot');
+      companionRole !== 'collab' &&
+      (Boolean(companionId) ||
+        (typeof row.source === 'string' && row.source.toLowerCase() === 'bot'));
     const patchedStatus = livePatch ? livePatch.status : null;
     const patchedFields = livePatch ? livePatch.fields : null;
     if (!isBuddyThread && patchedStatus !== null && patchedStatus !== params.status) continue;
@@ -296,6 +305,8 @@ function prepareRunnerSessions(
       workspaceKind,
       remoteHostId,
       companionId,
+      companionRole,
+      createdBySession,
       isBuddyThread,
       orcaRole,
       patchedStatus,
@@ -341,6 +352,8 @@ function buildUnifiedThread(
     workspaceKind,
     remoteHostId,
     companionId,
+    companionRole,
+    createdBySession,
     isBuddyThread,
     orcaRole,
     patchedStatus,
@@ -411,6 +424,14 @@ function buildUnifiedThread(
   let effectivePendingCount = pendingInteractionCount;
   let effectivePendingCountKind = pendingCountKind;
   let effectiveUnreadAttention = unreadAttention;
+  const hasNewerError = inFlight !== undefined && inFlight.errorSeq > params.activitySeqBeforeFetch;
+  const hasRealPendingInteraction =
+    liveCount > 0 || (effectivePendingCount > 0 && effectivePendingCountKind !== 'attention');
+  let effectiveHasError = hasRealPendingInteraction
+    ? false
+    : hasNewerError
+      ? Boolean(inFlight.hasError)
+      : Boolean(worktreeProvisioningFailed || (activeMeta?.hasError && effectiveNeedsYou));
   if (
     !isExemptError &&
     !worktreeProvisioningFailed &&
@@ -443,6 +464,7 @@ function buildUnifiedThread(
       effectivePendingCount = 0;
       effectivePendingCountKind = null;
       effectiveUnreadAttention = false;
+      effectiveHasError = false;
     }
   } else if (
     params.status === 'active' &&
@@ -484,6 +506,25 @@ function buildUnifiedThread(
     patchedFields && 'userSendAt' in patchedFields
       ? (patchedFields.userSendAt ?? null)
       : asIsoTimestampOrNull(row.userSendAt);
+  const effectiveArchivedAt =
+    patchedFields && 'archivedAt' in patchedFields
+      ? (patchedFields.archivedAt ?? null)
+      : asIsoTimestampOrNull(row.archivedAt);
+  const effectiveInboxHandledAt =
+    patchedFields && 'inboxHandledAt' in patchedFields
+      ? (patchedFields.inboxHandledAt ?? null)
+      : 'inboxHandledAt' in row
+        ? asIsoTimestampOrNull(row.inboxHandledAt)
+        : prev?.inboxHandledAt;
+  const effectiveImInboxBound = row.imInboxBound === true;
+  const effectiveInterruptedTurnStartedAt =
+    patchedFields && 'interruptedTurnStartedAt' in patchedFields
+      ? (patchedFields.interruptedTurnStartedAt ?? null)
+      : (readPositiveTimeMs(row.interruptedTurnStartedAt) ?? null);
+  const effectiveAutoContinuePending =
+    patchedFields && 'autoContinuePending' in patchedFields
+      ? Boolean(patchedFields.autoContinuePending)
+      : row.autoContinuePending === true;
   const effectiveTags =
     patchedFields && patchedFields.tags !== undefined
       ? patchedFields.tags
@@ -624,6 +665,8 @@ function buildUnifiedThread(
     projectName,
     projectIcon: (compKey && params.parsedAliases.icons.get(compKey)) || null,
     companionId,
+    ...(companionRole ? { companionRole } : {}),
+    ...(createdBySession ? { createdBySession } : {}),
     isBuddyThread,
     agentKind: asNonBlankStringOrNull(row.agentKind),
     model: asNonBlankStringOrNull(row.model),
@@ -656,14 +699,24 @@ function buildUnifiedThread(
     sideChatCreatedAt: sideChatCreatedAtOf(row) ?? prev?.sideChatCreatedAt,
     ...(automationThread ? { isAutomationThread: true } : {}),
     status: effectiveStatus,
+    ...(effectiveArchivedAt ? { archivedAt: effectiveArchivedAt } : {}),
     pinned: effectivePinned,
     pinnedAt: effectivePinnedAt,
     snoozedUntil: effectiveSnoozedUntil,
     snoozedAt: effectiveSnoozedAt,
     userSendAt: effectiveUserSendAt,
+    ...(effectiveInboxHandledAt !== undefined ? { inboxHandledAt: effectiveInboxHandledAt } : {}),
+    ...(effectiveImInboxBound ? { imInboxBound: true } : {}),
+    ...(effectiveInterruptedTurnStartedAt !== undefined
+      ? { interruptedTurnStartedAt: effectiveInterruptedTurnStartedAt }
+      : {}),
+    ...(effectiveAutoContinuePending !== undefined
+      ? { autoContinuePending: effectiveAutoContinuePending }
+      : {}),
     tags: effectiveTags,
     running,
     needsYou: effectiveNeedsYou,
+    ...(effectiveHasError ? { hasError: true } : {}),
     ...(effectiveUnreadAttention !== undefined ? { unreadAttention: effectiveUnreadAttention } : {}),
     ...(effectiveCompletionToken ? { activityCompletionToken: effectiveCompletionToken } : {}),
     ...(rawMessageCount !== undefined ? { messageCount: rawMessageCount } : {}),

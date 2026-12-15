@@ -6,6 +6,7 @@ import type {
   OrcaRemoteLeadInfo,
   RunnerDevice,
   RunnerSyncError,
+  ThreadCreatedBySession,
   ThreadTaskMove,
   ThreadsResponse,
   UnifiedThread,
@@ -109,6 +110,8 @@ export interface LiveSessionFieldPatch {
   snoozedUntil?: string | null;
   snoozedAt?: string | null;
   userSendAt?: string | null;
+  archivedAt?: string | null;
+  inboxHandledAt?: string | null;
   workingDir?: string | null;
   projectDir?: string | null;
   workspaceKind?: string | null;
@@ -119,6 +122,8 @@ export interface LiveSessionFieldPatch {
   taskMove?: ThreadTaskMove | null;
   activeTurnStartedAt?: number | null;
   lastTurnEndedAt?: number | null;
+  interruptedTurnStartedAt?: number | null;
+  autoContinuePending?: boolean;
 }
 
 export interface LiveSessionPatch {
@@ -161,6 +166,7 @@ export interface ActiveSessionMeta {
   running: boolean;
   runningRecencyEligible: boolean;
   needsYou: boolean;
+  hasError: boolean;
   unreadAttention: boolean;
   activityCompletionToken?: string;
   pendingCount: number;
@@ -201,6 +207,8 @@ export interface InFlightThreadActivity {
   ordinaryErrorSeq: number;
   hasOrdinaryErrorAttention: boolean;
   ordinaryErrorDeadline?: SessionErrorAttentionDeadline;
+  hasError?: boolean;
+  errorSeq: number;
 }
 
 export interface PreparedSessionRow {
@@ -215,6 +223,8 @@ export interface PreparedSessionRow {
   workspaceKind: string | null;
   remoteHostId: string | null;
   companionId: string | null;
+  companionRole: string | null;
+  createdBySession: ThreadCreatedBySession | null;
   isBuddyThread: boolean;
   orcaRole: string | null;
   patchedStatus: ThreadStatus | 'deleted' | null;

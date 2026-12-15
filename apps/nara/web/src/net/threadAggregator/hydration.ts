@@ -67,6 +67,8 @@ export function hydrateFromCache(
     const {
       runningActivityAt: _runningActivityAt,
       activityCompletionToken: _activityCompletionToken,
+      hasError: _hasError,
+      autoContinuePending: _autoContinuePending,
       ...persistedThread
     } = thread;
     ctx.cache.set(thread.id, {

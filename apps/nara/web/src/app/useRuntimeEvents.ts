@@ -15,6 +15,7 @@ import {
 import type { MessageKey } from '../i18n';
 import { parseMessageTimestamp } from '../messageOrder';
 import {
+  listAttentionThreadsForBuddy,
   listThreadsForBuddy,
   reconcileBuddyAttentionAfterTerminalThreadPatch,
 } from '../net/buddies';
@@ -26,7 +27,9 @@ import {
   type DecodedRemotePush,
 } from '../net/remoteEvents';
 import {
+  asIsoTimestampOrNull,
   isExemptErrorAttentionThread,
+  readPositiveTimeMs,
   resolveNextRunningActivityAt,
   resolveThreadWaitingOn,
 } from '../net/threadAggregator/normalize';
@@ -92,6 +95,7 @@ type SessionActivityPush = Extract<DecodedRemotePush, { kind: 'session-activity'
 
 interface SessionActivityThreadUpdate {
   running: boolean;
+  classified: SessionActivityPush['classified'];
   lastActivityAtMs: number | undefined;
   listNeedsAttention: boolean;
   effectiveAttention: boolean | undefined;
@@ -119,6 +123,17 @@ function computeNextActivityThread(
     : u.effectiveAttention === false || u.clearsPhase
       ? false
       : t.needsYou;
+  const nextHasError =
+    u.hasKnownPendingInteraction
+      ? false
+      : u.classified === 'error' && u.effectiveAttention === true && !nextRunning
+        ? true
+        : nextRunning ||
+            u.clearsPhase ||
+            u.effectiveAttention === false ||
+            u.classified === 'interaction'
+          ? false
+          : Boolean(t.hasError);
   const resolvedUnreadAttention = u.hasKnownPendingInteraction
     ? false
     : nextUnreadAttention(t.unreadAttention, u.phase, u.effectiveAttention);
@@ -147,6 +162,7 @@ function computeNextActivityThread(
     t.running === nextRunning &&
     t.runningActivityAt === nextRunningActivityAt &&
     t.needsYou === nextNeedsYou &&
+    Boolean(t.hasError) === nextHasError &&
     Boolean(t.unreadAttention) === Boolean(resolvedUnreadAttention) &&
     (t.activityCompletionToken ?? null) === (resolvedCompletionToken ?? null) &&
     t.waitingOn === nextWaitingOn &&
@@ -154,7 +170,7 @@ function computeNextActivityThread(
   ) {
     return t;
   }
-  const { runningActivityAt: _runningActivityAt, ...rest } = t;
+  const { runningActivityAt: _runningActivityAt, hasError: _hasError, ...rest } = t;
   return {
     ...rest,
     running: nextRunning,
@@ -162,6 +178,7 @@ function computeNextActivityThread(
       ? { runningActivityAt: nextRunningActivityAt }
       : {}),
     needsYou: nextNeedsYou,
+    ...(nextHasError ? { hasError: true } : {}),
     unreadAttention: resolvedUnreadAttention,
     ...(nextCompletionToken !== undefined
       ? { activityCompletionToken: nextCompletionToken }
@@ -282,8 +299,30 @@ function applySessionMetadataPatchToThreads(
         : th.orcaLeadSessionId;
     const nextOrcaRemoteLead =
       'orcaRemoteLead' in patch ? parseOrcaRemoteLead(patch.orcaRemoteLead) : th.orcaRemoteLead;
+    const nextArchivedAt =
+      'archivedAt' in patch ? asIsoTimestampOrNull(patch.archivedAt) : th.archivedAt;
+    const nextInboxHandledAt =
+      'inboxHandledAt' in patch ? asIsoTimestampOrNull(patch.inboxHandledAt) : th.inboxHandledAt;
+    const nextImInboxBound =
+      'imInboxBound' in patch ? patch.imInboxBound === true : th.imInboxBound;
+    const nextInterruptedTurnStartedAt =
+      'interruptedTurnStartedAt' in patch
+        ? (readPositiveTimeMs(patch.interruptedTurnStartedAt) ?? null)
+        : th.interruptedTurnStartedAt;
+    const nextAutoContinuePending =
+      'autoContinuePending' in patch
+        ? patch.autoContinuePending === true
+        : th.autoContinuePending;
+    const {
+      archivedAt: _archivedAt,
+      inboxHandledAt: _inboxHandledAt,
+      imInboxBound: _imInboxBound,
+      interruptedTurnStartedAt: _interruptedTurnStartedAt,
+      autoContinuePending: _autoContinuePending,
+      ...rest
+    } = th;
     return {
-      ...th,
+      ...rest,
       title: nextTitle,
       pinnedAt: nextPinnedAt,
       pinned: 'pinnedAt' in patch ? nextPinnedAt !== null : th.pinned,
@@ -293,6 +332,15 @@ function applySessionMetadataPatchToThreads(
       orcaRole: nextOrcaRole,
       orcaLeadSessionId: nextOrcaLeadSessionId,
       orcaRemoteLead: nextOrcaRemoteLead,
+      ...(nextArchivedAt ? { archivedAt: nextArchivedAt } : {}),
+      ...(nextInboxHandledAt !== undefined ? { inboxHandledAt: nextInboxHandledAt } : {}),
+      ...(nextImInboxBound ? { imInboxBound: true } : {}),
+      ...(nextInterruptedTurnStartedAt !== undefined
+        ? { interruptedTurnStartedAt: nextInterruptedTurnStartedAt }
+        : {}),
+      ...(nextAutoContinuePending !== undefined
+        ? { autoContinuePending: nextAutoContinuePending }
+        : {}),
       ...('tags' in patch ? { tags: normalizeTaskTags(patch.tags) } : {}),
     };
   });
@@ -559,6 +607,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         }
         const update: SessionActivityThreadUpdate = {
           running,
+          classified,
           lastActivityAtMs: item.lastActivityAtMs,
           listNeedsAttention,
           effectiveAttention,
@@ -668,7 +717,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           const next = prev.map((b) => {
             const members =
               curShared.statusModeRef.current === 'active'
-                ? listThreadsForBuddy(nextThreads, b)
+                ? listAttentionThreadsForBuddy(nextThreads, b)
                 : [];
             const directTouch = b.canonicalThreadId
               ? touchedBuddyThreadKeys.get(b.canonicalThreadId)
@@ -807,6 +856,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               t.waitingOn === 'user' ? resolveThreadWaitingOn(t, false) : t.waitingOn;
             if (
               !t.needsYou &&
+              !t.hasError &&
               t.unreadAttention !== true &&
               t.pendingInteractionCount === 0 &&
               t.waitingOn === nextWaitingOn
@@ -814,8 +864,9 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               return t;
             }
             changed = true;
+            const { hasError: _hasError, ...rest } = t;
             return {
-              ...t,
+              ...rest,
               needsYou: false,
               unreadAttention: false,
               activityCompletionToken: null,
@@ -864,6 +915,14 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         threadKey: string,
         opts?: { preserveInFlightDeepLink?: boolean },
       ) => {
+        const removedThread =
+          shared.threadsRef.current.find((t) => t.id === threadKey) ??
+          (shared.deepLinkThreadRef?.current?.id === threadKey
+            ? shared.deepLinkThreadRef.current
+            : null) ??
+          (api.getCachedThreads('active')?.threads ?? []).find((t) => t.id === threadKey) ??
+          (api.getCachedThreads('archived')?.threads ?? []).find((t) => t.id === threadKey) ??
+          null;
         updateThreads((prev) => {
           const filtered = prev.filter((t) => t.id !== threadKey);
           return filtered.length === prev.length ? prev : filtered;
@@ -882,6 +941,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           shared.buddiesRef.current,
           [...activeThreadsById.values()],
           threadKey,
+          removedThread,
         );
         if (reconciled.changed) {
           for (const upd of reconciled.badgeUpdates) {
@@ -1658,9 +1718,30 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             'tags' in patch ||
             'orcaRole' in patch ||
             'orcaLeadSessionId' in patch ||
-            'orcaRemoteLead' in patch
+            'orcaRemoteLead' in patch ||
+            'archivedAt' in patch ||
+            'inboxHandledAt' in patch ||
+            'imInboxBound' in patch ||
+            'interruptedTurnStartedAt' in patch ||
+            'autoContinuePending' in patch
           ) {
             updateThreads((prev) => applySessionMetadataPatchToThreads(prev, threadKey, patch));
+            const curDeep = shared.deepLinkThreadRef?.current;
+            if (curDeep?.id === threadKey) {
+              const nextDeep = applySessionMetadataPatchToThreads([curDeep], threadKey, patch)[0];
+              if (nextDeep && nextDeep !== curDeep) {
+                shared.deepLinkThreadRef.current = nextDeep;
+                shared.setDeepLinkThread?.(nextDeep);
+              }
+            }
+          }
+          if (push.status === 'archived' || push.status === 'active') {
+            const curDeep = shared.deepLinkThreadRef?.current;
+            if (curDeep?.id === threadKey && curDeep.status !== push.status) {
+              const nextDeep: UnifiedThread = { ...curDeep, status: push.status };
+              shared.deepLinkThreadRef.current = nextDeep;
+              shared.setDeepLinkThread?.(nextDeep);
+            }
           }
           const activityTs = parseMessageTimestamp(patch.lastActivityAt ?? patch.userSendAt);
           if (activityTs != null) {
@@ -1677,6 +1758,14 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           if (push.status === 'deleted') {
             applyDeletedThreadRemoval(threadKey);
           } else if (push.status === 'archived') {
+            const removedThread =
+              shared.threadsRef.current.find((t) => t.id === threadKey) ??
+              (shared.deepLinkThreadRef?.current?.id === threadKey
+                ? shared.deepLinkThreadRef.current
+                : null) ??
+              (api.getCachedThreads('active')?.threads ?? []).find((t) => t.id === threadKey) ??
+              (api.getCachedThreads('archived')?.threads ?? []).find((t) => t.id === threadKey) ??
+              null;
             if (shared.statusModeRef.current === 'active') {
               updateThreads((prev) => {
                 const filtered = prev.filter((t) => t.id !== threadKey);
@@ -1697,6 +1786,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               shared.buddiesRef.current,
               [...activeThreadsById.values()],
               threadKey,
+              removedThread,
             );
             if (reconciled.changed) {
               for (const upd of reconciled.badgeUpdates) {
@@ -1743,8 +1833,9 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           const next = prev.map((t) => {
             if (t.id !== threadKey) return t;
             changed = true;
+            const { hasError: _hasError, ...rest } = t;
             return {
-              ...t,
+              ...rest,
               needsYou: true,
               unreadAttention: false,
               activityCompletionToken: null,
@@ -1754,13 +1845,27 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           });
           return changed ? next : prev;
         });
+        const curDeep = shared.deepLinkThreadRef?.current;
+        if (curDeep?.id === threadKey) {
+          const { hasError: _hasError, ...rest } = curDeep;
+          const nextDeep: UnifiedThread = {
+            ...rest,
+            needsYou: true,
+            unreadAttention: false,
+            activityCompletionToken: null,
+            waitingOn: 'user' as const,
+            pendingInteractionCount: curDeep.pendingInteractionCount + 1,
+          };
+          shared.deepLinkThreadRef.current = nextDeep;
+          shared.setDeepLinkThread?.(nextDeep);
+        }
         shared.setBuddies((prev) => {
           let changed = false;
           const next = prev.map((b) => {
             const belongs =
               b.canonicalThreadId === threadKey ||
               (shared.statusModeRef.current === 'active' &&
-                listThreadsForBuddy(nextThreads, b).some((t) => t.id === threadKey));
+                listAttentionThreadsForBuddy(nextThreads, b).some((t) => t.id === threadKey));
             if (!belongs || b.needsYou) return b;
             changed = true;
             return { ...b, needsYou: true };

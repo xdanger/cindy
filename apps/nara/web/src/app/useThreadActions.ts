@@ -27,7 +27,7 @@ import { threadDraftSync } from '../draftSync';
 import { withFileTabLine } from '../filePreview';
 import { formatThreadDisplayTitle, type MessageKey } from '../i18n';
 import { removeDeletedMessages } from '../messageOrder';
-import { listThreadsForBuddy } from '../net/buddies';
+import { listAttentionThreadsForBuddy, listThreadsForBuddy } from '../net/buddies';
 import { readRemotePush } from '../net/remoteEvents';
 import {
   buildRosterWorkerThreads,
@@ -650,7 +650,7 @@ export function useThreadActions({
         const next = prev.map((b) => {
           const members =
             shared.statusModeRef.current === 'active'
-              ? listThreadsForBuddy(shared.threadsRef.current, b)
+              ? listAttentionThreadsForBuddy(shared.threadsRef.current, b)
               : [];
           if (b.canonicalThreadId !== threadKey && !members.some((t) => t.id === threadKey)) {
             return b;
@@ -760,8 +760,10 @@ export function useThreadActions({
                 }
                 const nextPendingCount = th.unreadAttention === true ? 0 : th.pendingInteractionCount;
                 const nextNeedsYou = nextPendingCount > 0;
+                const { hasError: _hasError, ...rest } = th;
                 return {
-                  ...th,
+                  ...rest,
+                  ...(nextNeedsYou && th.hasError ? { hasError: true } : {}),
                   unreadAttention: false,
                   activityCompletionToken: null,
                   pendingInteractionCount: nextPendingCount,
@@ -1046,19 +1048,21 @@ export function useThreadActions({
   );
 
   const buildUrlForThread = useCallback(
-    (thread: UnifiedThread): string => {
+    (thread: UnifiedThread, explicitBuddyId?: string | null): string => {
       const buddyId =
-        routeRef.current.kind === 'buddy' && thread.isBuddyThread
-          ? routeRef.current.buddyId
-          : null;
+        explicitBuddyId !== undefined
+          ? explicitBuddyId
+          : routeRef.current.kind === 'buddy' && thread.isBuddyThread
+            ? routeRef.current.buddyId
+            : null;
       return buildThreadShareUrl(thread, window.location.origin, buddyId);
     },
     [routeRef],
   );
 
   const handleCopyThreadLink = useCallback(
-    async (thread: UnifiedThread) => {
-      const url = buildUrlForThread(thread);
+    async (thread: UnifiedThread, explicitBuddyId?: string | null) => {
+      const url = buildUrlForThread(thread, explicitBuddyId);
       const copied = await copyTextToClipboard(url);
       showToast(
         t(copied ? 'threadMenu.toast.linkCopied' : 'threadMenu.toast.copyFailed'),
@@ -1069,8 +1073,8 @@ export function useThreadActions({
   );
 
   const handleOpenThreadInNewTab = useCallback(
-    (thread: UnifiedThread) => {
-      const url = buildUrlForThread(thread);
+    (thread: UnifiedThread, explicitBuddyId?: string | null) => {
+      const url = buildUrlForThread(thread, explicitBuddyId);
       window.open(url, '_blank', 'noopener,noreferrer');
     },
     [buildUrlForThread],
@@ -1749,7 +1753,11 @@ export function useThreadActions({
         }
         return;
       }
-      if (thread.running) {
+      if (
+        thread.running ||
+        thread.autoContinuePending === true ||
+        thread.orcaWorkers?.some((w) => w.running)
+      ) {
         showToast(t('threadMenu.archiveRunningBlocked'), 'error');
         return;
       }

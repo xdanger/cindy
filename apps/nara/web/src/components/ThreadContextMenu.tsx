@@ -510,8 +510,19 @@ export function ThreadContextMenu({
               <MenuActionItem
                 icon={<Archive size={14} />}
                 label={t('threadMenu.archive')}
-                disabled={caps.writesBlocked || thread.running}
-                title={thread.running ? t('threadMenu.archiveRunningBlocked') : undefined}
+                disabled={
+                  caps.writesBlocked ||
+                  thread.running ||
+                  (thread.executorOnline && thread.autoContinuePending === true) ||
+                  Boolean(thread.orcaWorkers?.some((w) => w.running))
+                }
+                title={
+                  thread.running ||
+                  (thread.executorOnline && thread.autoContinuePending === true) ||
+                  Boolean(thread.orcaWorkers?.some((w) => w.running))
+                    ? t('threadMenu.archiveRunningBlocked')
+                    : undefined
+                }
                 onMouseEnter={() => scheduleSubmenuClose()}
                 onClick={() => {
                   onClose();

@@ -584,7 +584,6 @@ export function useRouteThreadReconciliation({
               const synth = synthesizeDeepLinkThread(targetId, resolvedCached.session, runners);
               if (synth) {
                 deepLinkFailedKeyRef.current.delete(targetId);
-                if (navKind === 'buddy') synth.isBuddyThread = true;
                 deepLinkThreadRef.current = synth;
                 setDeepLinkThread(synth);
                 if (cached.session) {
@@ -634,7 +633,10 @@ export function useRouteThreadReconciliation({
           );
           if (cur.kind !== navKind || cur.threadId !== targetId) return;
           const resolved = resolveDeepLinkSession(data);
-          const synth = synthesizeDeepLinkThread(targetId, resolved.session, runners);
+          const synth = synthesizeDeepLinkThread(targetId, resolved.session, runners, {
+            inTurn: data.inTurn,
+            pendingInteractions: data.pendingInteractions,
+          });
           if (!synth) {
             if (deepLinkThreadRef.current?.id === targetId) {
               deepLinkThreadRef.current = null;
@@ -659,7 +661,6 @@ export function useRouteThreadReconciliation({
             return;
           }
           deepLinkFailedKeyRef.current.delete(targetId);
-          if (navKind === 'buddy') synth.isBuddyThread = true;
           setDeepLinkThread(synth);
           reconcileUrlTabForResolvedThread(targetId, cur.tabId, cur.line);
           void openThread(synth, navKind, {

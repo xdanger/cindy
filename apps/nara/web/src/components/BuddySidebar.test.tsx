@@ -58,9 +58,11 @@ function makeThread(overrides: Partial<UnifiedThread> = {}): UnifiedThread {
     projectDir: null,
     projectName: null,
     companionId: 'bot-1',
+    companionRole: 'canonical',
     isBuddyThread: true,
     agentKind: 'claude-code',
     model: 'claude-opus-5-5',
+    source: 'bot',
     status: 'active',
     pinned: false,
     running: false,
@@ -71,6 +73,17 @@ function makeThread(overrides: Partial<UnifiedThread> = {}): UnifiedThread {
     updatedAt: 2000,
     ...overrides,
   };
+}
+
+function makeDispatchedTask(overrides: Partial<UnifiedThread> = {}): UnifiedThread {
+  return makeThread({
+    companionId: null,
+    companionRole: null,
+    isBuddyThread: false,
+    source: 'desktop',
+    preview: null,
+    ...overrides,
+  });
 }
 
 describe('BuddyAvatarStack and BuddySidebar', () => {
@@ -196,27 +209,52 @@ describe('BuddyAvatarStack and BuddySidebar', () => {
     expect(container.querySelector('.nara-buddy-row')?.textContent).toContain('Clara');
   });
 
-  it('keeps secondary buddy conversations reachable beneath the active buddy and in search', () => {
-    const cindy = makeBuddy({
+  it('does not list multi-device buddy sessions under a merged buddy and instead toggles dispatched tasks', () => {
+    const now = Date.now();
+    const mergedCindy = makeBuddy({
       id: 'buddy:cindy',
-      botId: 'bot-cindy',
+      botId: 'cindy-default',
+      templateId: 'cindy',
+      executorId: 'siena',
+      executorName: 'siena (+2)',
       name: 'Cindy',
-      canonicalThreadId: 'exec-1::sess-cindy',
-      sessionIds: ['sess-cindy', 'sess-cindy-routine'],
+      canonicalSessionId: 's-siena',
+      canonicalThreadId: 'siena::s-siena',
+      canonicalThreadIds: ['siena::s-siena', 'evora::s-evora'],
+      sessionIds: ['s-siena', 's-evora'],
+      memberKeys: [
+        { executorId: 'siena', botId: 'cindy-default' },
+        { executorId: 'evora', botId: 'cindy-default' },
+      ],
+      memberThreadIds: ['siena::s-siena', 'evora::s-evora'],
     });
-    const mainThread = makeThread({
-      id: 'exec-1::sess-cindy',
-      sessionId: 'sess-cindy',
-      companionId: 'bot-cindy',
+    const mainSiena = makeThread({
+      id: 'siena::s-siena',
+      sessionId: 's-siena',
+      executorId: 'siena',
+      executorName: 'siena',
+      companionId: 'cindy-default',
       title: 'Cindy',
-      updatedAt: 5000,
+      updatedAt: now - 30_000,
     });
-    const routineThread = makeThread({
-      id: 'exec-1::sess-cindy-routine',
-      sessionId: 'sess-cindy-routine',
-      companionId: 'bot-cindy',
-      title: '[Schedule] Cindy · Review memory',
-      updatedAt: 4000,
+    const mainEvora = makeThread({
+      id: 'evora::s-evora',
+      sessionId: 's-evora',
+      executorId: 'evora',
+      executorName: 'evora',
+      companionId: 'cindy-default',
+      title: 'Cindy',
+      updatedAt: now - 120_000,
+    });
+    const dispatched = makeDispatchedTask({
+      id: 'siena::s-codex',
+      sessionId: 's-codex',
+      executorId: 'siena',
+      executorName: 'siena',
+      title: 'Siena Codex settings',
+      running: true,
+      createdBySession: { sessionId: 's-siena', botId: 'cindy-default' },
+      updatedAt: now - 5_000,
     });
     const onSelectBuddy = vi.fn();
     const onSelectThread = vi.fn();
@@ -225,10 +263,10 @@ describe('BuddyAvatarStack and BuddySidebar', () => {
       root.render(
         <I18nProvider>
           <BuddySidebar
-            buddies={[cindy]}
-            threads={[mainThread, routineThread]}
+            buddies={[mergedCindy]}
+            threads={[mainSiena, mainEvora, dispatched]}
             activeBuddyId="buddy:cindy"
-            activeThreadId="exec-1::sess-cindy"
+            activeThreadId="siena::s-siena"
             toggleSidebarShortcut="⌘B"
             onToggleSidebar={vi.fn()}
             onSelectBuddy={onSelectBuddy}
@@ -238,18 +276,32 @@ describe('BuddyAvatarStack and BuddySidebar', () => {
       );
     });
 
-    const subRows = container.querySelectorAll<HTMLButtonElement>('.nara-buddy-subthread-row');
-    expect(subRows).toHaveLength(1);
-    expect(subRows[0]?.textContent).toContain('[Schedule] Cindy · Review memory');
+    expect(container.querySelectorAll('.nara-buddy-task-row')).toHaveLength(0);
+    const expandBtn = container.querySelector<HTMLButtonElement>('.nara-buddy-expand-btn');
+    expect(expandBtn).not.toBeNull();
+    expect(expandBtn?.getAttribute('aria-expanded')).toBe('false');
+    expect(expandBtn?.getAttribute('aria-label')).toBe('1 session');
 
     act(() => {
-      subRows[0]?.click();
+      expandBtn?.click();
     });
-    expect(onSelectThread).toHaveBeenCalledWith(cindy, routineThread);
     expect(onSelectBuddy).not.toHaveBeenCalled();
+    expect(expandBtn?.getAttribute('aria-expanded')).toBe('true');
+
+    const taskRows = container.querySelectorAll<HTMLButtonElement>('.nara-buddy-task-row');
+    expect(taskRows).toHaveLength(1);
+    expect(taskRows[0]?.textContent).toContain('Siena Codex settings');
+    expect(taskRows[0]?.textContent).toContain('now');
+    expect(taskRows[0]?.querySelector('.nara-working-light')).not.toBeNull();
+
+    act(() => {
+      taskRows[0]?.click();
+    });
+    expect(onSelectThread).toHaveBeenCalledWith(mergedCindy, dispatched);
   });
 
-  it('orders secondary active tasks by priority and exposes focusable quick-archive actions', () => {
+  it('orders dispatched tasks by priority, truncates at 3 with show more/less, and exposes quick-archive actions', () => {
+    const now = Date.now();
     const clara = makeBuddy({
       id: 'dev-a::clara',
       botId: 'clara',
@@ -261,17 +313,63 @@ describe('BuddyAvatarStack and BuddySidebar', () => {
       avatarColor: null,
       canonicalSessionId: 's-main',
       canonicalThreadId: 'dev-a::s-main',
-      sessionIds: ['s-main', 's-idle', 's-unread', 's-running', 's-awaiting', 's-offline'],
+      sessionIds: ['s-main'],
     });
     const onArchiveToggleThread = vi.fn();
-    const threads = [
-      makeThread({ id: 'dev-a::s-idle', sessionId: 's-idle', executorId: 'dev-a', companionId: 'clara', title: 'Idle task', updatedAt: 900 }),
-      makeThread({ id: 'dev-a::s-offline', sessionId: 's-offline', executorId: 'dev-a', companionId: 'clara', title: 'Offline task', executorOnline: false, updatedAt: 800 }),
-      makeThread({ id: 'dev-a::s-unread', sessionId: 's-unread', executorId: 'dev-a', companionId: 'clara', title: 'Unread done', unreadAttention: true, updatedAt: 400 }),
-      makeThread({ id: 'dev-a::s-running', sessionId: 's-running', executorId: 'dev-a', companionId: 'clara', title: 'Running task', running: true, updatedAt: 300 }),
-      makeThread({ id: 'dev-a::s-awaiting', sessionId: 's-awaiting', executorId: 'dev-a', companionId: 'clara', title: 'Awaiting task', needsYou: true, updatedAt: 200 }),
-      makeThread({ id: 'dev-a::s-main', sessionId: 's-main', executorId: 'dev-a', companionId: 'clara', title: 'Main', updatedAt: 100 }),
-    ];
+    const idleTask = makeDispatchedTask({
+      id: 'dev-a::s-idle',
+      sessionId: 's-idle',
+      executorId: 'dev-a',
+      title: 'Idle task',
+      createdBySession: { sessionId: 's-main', botId: 'clara' },
+      updatedAt: now - 5 * 60_000,
+    });
+    const offlineTask = makeDispatchedTask({
+      id: 'dev-a::s-offline',
+      sessionId: 's-offline',
+      executorId: 'dev-a',
+      title: 'Offline task',
+      executorOnline: false,
+      createdBySession: { sessionId: 's-main', botId: 'clara' },
+      updatedAt: now - 10 * 60_000,
+    });
+    const unreadTask = makeDispatchedTask({
+      id: 'dev-a::s-unread',
+      sessionId: 's-unread',
+      executorId: 'dev-a',
+      title: 'Unread done',
+      needsYou: true,
+      unreadAttention: true,
+      createdBySession: { sessionId: 's-main', botId: 'clara' },
+      updatedAt: now - 15 * 60_000,
+    });
+    const runningTask = makeDispatchedTask({
+      id: 'dev-a::s-running',
+      sessionId: 's-running',
+      executorId: 'dev-a',
+      title: 'Running task',
+      running: true,
+      createdBySession: { sessionId: 's-main', botId: 'clara' },
+      updatedAt: now - 20 * 60_000,
+    });
+    const awaitingTask = makeDispatchedTask({
+      id: 'dev-a::s-awaiting',
+      sessionId: 's-awaiting',
+      executorId: 'dev-a',
+      title: 'Awaiting task',
+      needsYou: true,
+      createdBySession: { sessionId: 's-main', botId: 'clara' },
+      updatedAt: now - 25 * 60_000,
+    });
+    const mainChat = makeThread({
+      id: 'dev-a::s-main',
+      sessionId: 's-main',
+      executorId: 'dev-a',
+      companionId: 'clara',
+      title: 'Main',
+      updatedAt: now - 30 * 60_000,
+    });
+    const threads = [idleTask, offlineTask, unreadTask, runningTask, awaitingTask, mainChat];
 
     act(() => {
       root.render(
@@ -291,16 +389,32 @@ describe('BuddyAvatarStack and BuddySidebar', () => {
       );
     });
 
-    const subWraps = [...container.querySelectorAll<HTMLElement>('.nara-buddy-subthread-wrap')];
-    expect(subWraps.map((w) => w.querySelector('.nara-buddy-subthread-title')?.textContent)).toEqual([
+    const expandBtn = container.querySelector<HTMLButtonElement>('.nara-buddy-expand-btn')!;
+    act(() => {
+      expandBtn.click();
+    });
+
+    expect(
+      [...container.querySelectorAll('.nara-buddy-task-title')].map((el) => el.textContent),
+    ).toEqual(['Awaiting task', 'Running task', 'Unread done']);
+
+    const moreBtn = container.querySelector<HTMLButtonElement>('.nara-buddy-tasks-more');
+    expect(moreBtn?.textContent).toBe('Show 2 more');
+    act(() => {
+      moreBtn?.click();
+    });
+
+    const taskWraps = [...container.querySelectorAll<HTMLElement>('.nara-buddy-task-wrap')];
+    expect(taskWraps.map((w) => w.querySelector('.nara-buddy-task-title')?.textContent)).toEqual([
       'Awaiting task',
       'Running task',
       'Unread done',
       'Idle task',
       'Offline task',
     ]);
+    expect(container.querySelector('.nara-buddy-tasks-more')?.textContent).toBe('Show less');
 
-    const actions = subWraps.map((w) =>
+    const actions = taskWraps.map((w) =>
       w.querySelector<HTMLButtonElement>('button.nara-thread-row-action'),
     );
     expect(actions[0]?.disabled).toBe(false);
@@ -314,7 +428,7 @@ describe('BuddyAvatarStack and BuddySidebar', () => {
       actions[3]!.click();
     });
     expect(onArchiveToggleThread).toHaveBeenCalledTimes(1);
-    expect(onArchiveToggleThread).toHaveBeenCalledWith(threads[0]);
+    expect(onArchiveToggleThread).toHaveBeenCalledWith(idleTask);
 
     act(() => {
       root.render(
@@ -337,36 +451,404 @@ describe('BuddyAvatarStack and BuddySidebar', () => {
     expect(container.querySelector('button.nara-thread-row-action')).toBeNull();
   });
 
-  it('omits quick-archive actions for every host main chat of a merged built-in buddy', () => {
-    const mergedCindy = makeBuddy({
-      id: 'buddy:cindy',
-      botId: 'cindy-default',
-      templateId: 'cindy',
+  it('auto-expands when an active dispatched task is opened or matched by search', () => {
+    const now = Date.now();
+    const clara = makeBuddy({
+      id: 'dev-a::clara',
+      botId: 'clara',
       executorId: 'dev-a',
-      executorName: 'Studio (+1)',
-      name: 'Cindy',
-      canonicalSessionId: 's-a',
-      canonicalThreadId: 'dev-a::s-a',
-      canonicalThreadIds: ['dev-a::s-a', 'dev-b::s-b'],
-      sessionIds: ['s-a', 's-b', 's-task'],
-      memberKeys: [
-        { executorId: 'dev-a', botId: 'cindy-default' },
-        { executorId: 'dev-b', botId: 'cindy-default' },
-      ],
+      name: 'Clara',
+      canonicalSessionId: 's-main',
+      canonicalThreadId: 'dev-a::s-main',
+      sessionIds: ['s-main'],
     });
-    const threads = [
-      makeThread({ id: 'dev-a::s-a', sessionId: 's-a', executorId: 'dev-a', companionId: 'cindy-default', title: 'Main A', updatedAt: 300 }),
-      makeThread({ id: 'dev-b::s-b', sessionId: 's-b', executorId: 'dev-b', companionId: 'cindy-default', title: 'Main B', updatedAt: 200 }),
-      makeThread({ id: 'dev-a::s-task', sessionId: 's-task', executorId: 'dev-a', companionId: 'cindy-default', title: 'Task', updatedAt: 100 }),
-    ];
+    const dispatched = makeDispatchedTask({
+      id: 'dev-a::s-invoice',
+      sessionId: 's-invoice',
+      executorId: 'dev-a',
+      title: 'Monthly invoice audit',
+      createdBySession: { sessionId: 's-main', botId: 'clara' },
+      updatedAt: now - 3 * 60_000,
+    });
+
     act(() => {
       root.render(
         <I18nProvider>
           <BuddySidebar
-            buddies={[mergedCindy]}
-            threads={threads}
+            buddies={[clara]}
+            threads={[dispatched]}
+            activeBuddyId="dev-a::clara"
+            activeThreadId="dev-a::s-invoice"
+            toggleSidebarShortcut="Cmd+B"
+            onToggleSidebar={vi.fn()}
+            onSelectBuddy={vi.fn()}
+            onSelectThread={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const buddyRow = container.querySelector<HTMLButtonElement>('.nara-buddy-row');
+    expect(buddyRow?.classList.contains('has-active-child')).toBe(true);
+    expect(buddyRow?.classList.contains('active')).toBe(false);
+    const taskRow = container.querySelector<HTMLButtonElement>('.nara-buddy-task-row');
+    expect(taskRow?.classList.contains('active')).toBe(true);
+    expect(taskRow?.textContent).toContain('Monthly invoice audit');
+    expect(taskRow?.textContent).toContain('3m');
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BuddySidebar
+            buddies={[clara]}
+            threads={[dispatched]}
+            activeBuddyId="dev-a::clara"
+            activeThreadId="dev-a::s-main"
+            toggleSidebarShortcut="Cmd+B"
+            onToggleSidebar={vi.fn()}
+            onSelectBuddy={vi.fn()}
+            onSelectThread={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(container.querySelectorAll('.nara-buddy-task-row')).toHaveLength(0);
+
+    const searchBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Search"]');
+    act(() => {
+      searchBtn?.click();
+    });
+    const input = container.querySelector<HTMLInputElement>('.nara-search-input');
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(input, 'invoice');
+      input?.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(container.querySelectorAll('.nara-buddy-task-row')).toHaveLength(1);
+    expect(container.querySelector('.nara-buddy-task-title')?.textContent).toBe(
+      'Monthly invoice audit',
+    );
+    expect(container.querySelector('.nara-buddy-expand-btn')).toBeNull();
+  });
+
+  it('supports ArrowRight/ArrowLeft expand toggle and auto-reveals deep-linked tasks beyond the collapsed limit', () => {
+    const now = Date.now();
+    const clara = makeBuddy({
+      id: 'dev-a::clara',
+      botId: 'clara',
+      executorId: 'dev-a',
+      name: 'Clara',
+      canonicalSessionId: 's-main',
+      canonicalThreadId: 'dev-a::s-main',
+      sessionIds: ['s-main'],
+    });
+    const tasks = [1, 2, 3, 4].map((n) =>
+      makeDispatchedTask({
+        id: `dev-a::s-t${n}`,
+        sessionId: `s-t${n}`,
+        executorId: 'dev-a',
+        title: `Task ${n}`,
+        createdBySession: { sessionId: 's-main', botId: 'clara' },
+        updatedAt: now - n * 60_000,
+      }),
+    );
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BuddySidebar
+            buddies={[clara]}
+            threads={tasks}
+            activeBuddyId="dev-a::clara"
+            activeThreadId="dev-a::s-main"
+            toggleSidebarShortcut="Cmd+B"
+            onToggleSidebar={vi.fn()}
+            onSelectBuddy={vi.fn()}
+            onSelectThread={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const buddyRow = container.querySelector<HTMLButtonElement>('.nara-buddy-row')!;
+    expect(container.querySelectorAll('.nara-buddy-task-row')).toHaveLength(0);
+
+    act(() => {
+      buddyRow.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    expect(container.querySelectorAll('.nara-buddy-task-row')).toHaveLength(3);
+
+    act(() => {
+      buddyRow.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    });
+    expect(container.querySelectorAll('.nara-buddy-task-row')).toHaveLength(0);
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BuddySidebar
+            buddies={[clara]}
+            threads={tasks}
+            activeBuddyId="dev-a::clara"
+            activeThreadId="dev-a::s-t4"
+            toggleSidebarShortcut="Cmd+B"
+            onToggleSidebar={vi.fn()}
+            onSelectBuddy={vi.fn()}
+            onSelectThread={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.querySelectorAll('.nara-buddy-task-row')).toHaveLength(4);
+    expect(container.querySelector('.nara-buddy-task-row.active')?.textContent).toContain('Task 4');
+
+    const lessBtn = container.querySelector<HTMLButtonElement>('.nara-buddy-tasks-more');
+    expect(lessBtn?.textContent).toBe('Show less');
+    act(() => {
+      lessBtn?.click();
+    });
+    expect(container.querySelectorAll('.nara-buddy-task-row')).toHaveLength(3);
+
+    const updatedTasks = tasks.map((item, idx) =>
+      idx === 0 ? { ...item, updatedAt: now - 1_000 } : item,
+    );
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BuddySidebar
+            buddies={[clara]}
+            threads={updatedTasks}
+            activeBuddyId="dev-a::clara"
+            activeThreadId="dev-a::s-t4"
+            toggleSidebarShortcut="Cmd+B"
+            onToggleSidebar={vi.fn()}
+            onSelectBuddy={vi.fn()}
+            onSelectThread={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(container.querySelectorAll('.nara-buddy-task-row')).toHaveLength(3);
+
+    const expandBtn = container.querySelector<HTMLButtonElement>('.nara-buddy-expand-btn')!;
+    act(() => {
+      expandBtn.click();
+    });
+    expect(container.querySelectorAll('.nara-buddy-task-row')).toHaveLength(0);
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BuddySidebar
+            buddies={[clara]}
+            threads={updatedTasks.map((item) => ({ ...item, updatedAt: item.updatedAt + 500 }))}
+            activeBuddyId="dev-a::clara"
+            activeThreadId="dev-a::s-t4"
+            toggleSidebarShortcut="Cmd+B"
+            onToggleSidebar={vi.fn()}
+            onSelectBuddy={vi.fn()}
+            onSelectThread={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(container.querySelectorAll('.nara-buddy-task-row')).toHaveLength(0);
+  });
+
+  it('matches visible primary chat preview text when searching buddies', () => {
+    const cindy = makeBuddy({
+      id: 'buddy:cindy',
+      botId: 'bot-cindy',
+      name: 'Cindy',
+      description: 'Personal assistant',
+      canonicalThreadId: 'exec-1::sess-cindy',
+      sessionIds: ['sess-cindy'],
+    });
+    const clara = makeBuddy({
+      id: 'exec-1::bot-clara',
+      botId: 'bot-clara',
+      name: 'Clara',
+      description: 'Finance & Ops',
+      canonicalThreadId: 'exec-1::sess-clara',
+      sessionIds: ['sess-clara'],
+    });
+    const cindyMain = makeThread({
+      id: 'exec-1::sess-cindy',
+      sessionId: 'sess-cindy',
+      companionId: 'bot-cindy',
+      preview: 'Quarterly roadmap digest',
+    });
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BuddySidebar
+            buddies={[cindy, clara]}
+            threads={[cindyMain]}
             activeBuddyId="buddy:cindy"
-            activeThreadId="dev-a::s-a"
+            toggleSidebarShortcut="⌘B"
+            onToggleSidebar={vi.fn()}
+            onSelectBuddy={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const searchBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Search"]');
+    act(() => {
+      searchBtn?.click();
+    });
+    const input = container.querySelector<HTMLInputElement>('.nara-search-input');
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(input, 'roadmap');
+      input?.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const visibleRows = container.querySelectorAll('.nara-buddy-row');
+    expect(visibleRows).toHaveLength(1);
+    expect(visibleRows[0]?.textContent).toContain('Cindy');
+  });
+
+  it('keeps an active task visible when priority drops below the collapsed limit, carries owner buddyId on context menu, and blocks archive during auto-continue', () => {
+    const now = Date.now();
+    const clara = makeBuddy({
+      id: 'dev-a::clara',
+      botId: 'clara',
+      executorId: 'dev-a',
+      name: 'Clara',
+      canonicalSessionId: 's-main',
+      canonicalThreadId: 'dev-a::s-main',
+      sessionIds: ['s-main'],
+    });
+    const onThreadContextMenu = vi.fn();
+    const autoContinueTask = makeDispatchedTask({
+      id: 'dev-a::s-auto',
+      sessionId: 's-auto',
+      executorId: 'dev-a',
+      title: 'Auto continue',
+      running: false,
+      autoContinuePending: true,
+      createdBySession: { sessionId: 's-main', botId: 'clara' },
+      updatedAt: now - 10_000,
+    });
+    const newerIdle = [1, 2].map((n) =>
+      makeDispatchedTask({
+        id: `dev-a::s-new-${n}`,
+        sessionId: `s-new-${n}`,
+        executorId: 'dev-a',
+        title: `Newer ${n}`,
+        createdBySession: { sessionId: 's-main', botId: 'clara' },
+        updatedAt: now - (n + 1) * 60_000,
+      }),
+    );
+    const olderUnread = makeDispatchedTask({
+      id: 'dev-a::s-older',
+      sessionId: 's-older',
+      executorId: 'dev-a',
+      title: 'Older unread',
+      needsYou: true,
+      unreadAttention: true,
+      createdBySession: { sessionId: 's-main', botId: 'clara' },
+      updatedAt: now - 30 * 60_000,
+    });
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BuddySidebar
+            buddies={[clara]}
+            threads={[autoContinueTask, ...newerIdle, olderUnread]}
+            activeBuddyId="dev-a::clara"
+            activeThreadId="dev-a::s-older"
+            toggleSidebarShortcut="Cmd+B"
+            onToggleSidebar={vi.fn()}
+            onSelectBuddy={vi.fn()}
+            onSelectThread={vi.fn()}
+            onThreadContextMenu={onThreadContextMenu}
+            onArchiveToggleThread={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.querySelectorAll('.nara-buddy-task-row')).toHaveLength(3);
+    const firstArchiveBtn = container.querySelector<HTMLButtonElement>(
+      '.nara-buddy-task-wrap button.nara-thread-row-action',
+    );
+    expect(firstArchiveBtn?.disabled).toBe(true);
+
+    const firstTaskWrap = container.querySelector<HTMLElement>('.nara-buddy-task-wrap')!;
+    act(() => {
+      firstTaskWrap.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 30 }),
+      );
+    });
+    expect(onThreadContextMenu).toHaveBeenCalledWith(
+      autoContinueTask,
+      expect.objectContaining({ x: 20, y: 30 }),
+      false,
+      'dev-a::clara',
+    );
+
+    const clearedOlder = { ...olderUnread, needsYou: false, unreadAttention: false };
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BuddySidebar
+            buddies={[clara]}
+            threads={[autoContinueTask, ...newerIdle, clearedOlder]}
+            activeBuddyId="dev-a::clara"
+            activeThreadId="dev-a::s-older"
+            toggleSidebarShortcut="Cmd+B"
+            onToggleSidebar={vi.fn()}
+            onSelectBuddy={vi.fn()}
+            onSelectThread={vi.fn()}
+            onThreadContextMenu={onThreadContextMenu}
+            onArchiveToggleThread={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.querySelectorAll('.nara-buddy-task-row')).toHaveLength(4);
+    expect(container.querySelector('.nara-buddy-task-row.active')?.textContent).toContain(
+      'Older unread',
+    );
+    const srLabels = [...container.querySelectorAll('.nara-buddy-task-row .nara-sr-only')].map(
+      (el) => el.textContent?.trim(),
+    );
+    expect(srLabels).toContain('(Running)');
+
+    const awaitingLeadWithRunningWorker = makeDispatchedTask({
+      id: 'dev-a::s-orca-lead',
+      sessionId: 's-orca-lead',
+      executorId: 'dev-a',
+      title: 'Awaiting lead',
+      orcaRole: 'lead',
+      running: false,
+      needsYou: true,
+      createdBySession: { sessionId: 's-main', botId: 'clara' },
+      updatedAt: now - 5_000,
+    });
+    const runningWorker = makeDispatchedTask({
+      id: 'dev-a::s-orca-worker',
+      sessionId: 's-orca-worker',
+      executorId: 'dev-a',
+      title: 'Worker',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 's-orca-lead',
+      running: true,
+      updatedAt: now - 4_000,
+    });
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BuddySidebar
+            buddies={[clara]}
+            threads={[awaitingLeadWithRunningWorker, runningWorker]}
+            activeBuddyId="dev-a::clara"
+            activeThreadId="dev-a::s-orca-lead"
             toggleSidebarShortcut="Cmd+B"
             onToggleSidebar={vi.fn()}
             onSelectBuddy={vi.fn()}
@@ -376,10 +858,12 @@ describe('BuddyAvatarStack and BuddySidebar', () => {
         </I18nProvider>,
       );
     });
-    const subWraps = [...container.querySelectorAll<HTMLElement>('.nara-buddy-subthread-wrap')];
-    expect(subWraps).toHaveLength(2);
-    const actions = subWraps.map((w) => w.querySelector('button.nara-thread-row-action'));
-    expect(actions[0]).toBeNull();
-    expect(actions[1]).not.toBeNull();
+    const leadArchiveBtn = container.querySelector<HTMLButtonElement>(
+      '.nara-buddy-task-wrap button.nara-thread-row-action',
+    );
+    expect(leadArchiveBtn?.disabled).toBe(true);
+    expect(container.querySelector('.nara-buddy-task-row .nara-sr-only')?.textContent?.trim()).toBe(
+      '(Needs your input)',
+    );
   });
 });

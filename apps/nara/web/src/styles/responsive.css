@@ -77,6 +77,23 @@
   padding-right: 40px;
 }
 
+.nara-sidebar.is-mobile .nara-thread-row.nara-buddy-row.has-tasks {
+  padding-right: 72px;
+}
+
+.nara-sidebar.is-mobile .nara-thread-row.nara-buddy-task-row {
+  min-height: 36px;
+  padding: 6px 10px;
+}
+
+.nara-sidebar.is-mobile .nara-buddy-task-title {
+  font-size: 0.8125rem;
+}
+
+.nara-sidebar.is-mobile .nara-buddy-tasks-more {
+  height: 32px;
+}
+
 .nara-sidebar.is-mobile .nara-thread-title {
   font-size: 0.875rem;
 }
