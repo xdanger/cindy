@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" width="640" height="240" role="img" aria-label="">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f6f3eb"/>
+      <stop offset="1" stop-color="#ece8dd"/>
+    </linearGradient>
+    <linearGradient id="avatarYellow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f4c430"/>
+      <stop offset="1" stop-color="#d99616"/>
+    </linearGradient>
+    <linearGradient id="avatarBlue" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4c7cf0"/>
+      <stop offset="1" stop-color="#6b5ce7"/>
+    </linearGradient>
+    <linearGradient id="avatarGreen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2f9e6b"/>
+      <stop offset="1" stop-color="#2a86a8"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="240" fill="url(#bg)"/>
+
+  <g>
+    <rect x="44" y="34" width="252" height="172" rx="14" fill="#ffffff" stroke="#23242b" stroke-opacity="0.16"/>
+
+    <circle cx="66" cy="54" r="8" fill="url(#avatarBlue)"/>
+    <circle cx="77" cy="54" r="8" fill="url(#avatarGreen)" stroke="#ffffff" stroke-width="1.6"/>
+    <circle cx="88" cy="54" r="8" fill="url(#avatarYellow)" stroke="#ffffff" stroke-width="1.6"/>
+    <rect x="104" y="51" width="76" height="5.5" rx="2.75" fill="#23242b" opacity="0.58"/>
+    <circle cx="268" cy="54" r="3" fill="#2f9e6b"/>
+    <circle cx="277" cy="54" r="3" fill="#2f9e6b" opacity="0.5"/>
+
+    <rect x="58" y="72" width="186" height="32" rx="9" fill="#f7f6f2" stroke="#23242b" stroke-opacity="0.09"/>
+    <rect x="66" y="79" width="2.5" height="18" rx="1.25" fill="#d99616"/>
+    <rect x="75" y="80" width="62" height="4" rx="2" fill="#23242b" opacity="0.28"/>
+    <rect x="75" y="89" width="118" height="5" rx="2.5" fill="#23242b" opacity="0.52"/>
+
+    <rect x="58" y="111" width="224" height="44" rx="10" fill="#fffaf0" stroke="#e0a92b" stroke-opacity="0.44"/>
+    <circle cx="72" cy="124" r="3.2" fill="#2f9e6b"/>
+    <rect x="81" y="121.8" width="54" height="4.4" rx="2.2" fill="#23242b" opacity="0.52"/>
+    <circle cx="72" cy="138" r="3.2" fill="#e0a92b"/>
+    <rect x="81" y="135.8" width="72" height="4.4" rx="2.2" fill="#23242b" opacity="0.38"/>
+    <rect x="226" y="122" width="46" height="20" rx="7" fill="#23242b"/>
+    <rect x="237" y="130" width="24" height="4" rx="2" fill="#f4c430"/>
+
+    <rect x="58" y="164" width="224" height="28" rx="9" fill="#f7f7f9" stroke="#23242b" stroke-opacity="0.14"/>
+    <rect x="67" y="171" width="26" height="14" rx="7" fill="#f4c430" opacity="0.34"/>
+    <circle cx="80" cy="178" r="3" fill="#a87008"/>
+    <rect x="100" y="175.5" width="96" height="5" rx="2.5" fill="#23242b" opacity="0.26"/>
+    <circle cx="268" cy="178" r="8.5" fill="#23242b"/>
+    <path d="M265 178 H271 M268.5 175 L271.5 178 L268.5 181" fill="none" stroke="#f4c430" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <g>
+    <rect x="312" y="54" width="220" height="74" rx="13" fill="#ffffff" stroke="#23242b" stroke-opacity="0.16"/>
+
+    <circle cx="337" cy="75" r="12.5" fill="none" stroke="#d99616" stroke-width="1.9"/>
+    <circle cx="337" cy="75" r="9.5" fill="url(#avatarYellow)"/>
+    <circle cx="337" cy="72.8" r="3" fill="#23242b" opacity="0.82"/>
+    <path d="M332.4 79.8 C333.7 77.4 340.3 77.4 341.6 79.8" fill="none" stroke="#23242b" stroke-opacity="0.82" stroke-width="1.5" stroke-linecap="round"/>
+
+    <circle cx="371" cy="75" r="9.5" fill="url(#avatarBlue)"/>
+    <circle cx="371" cy="72.8" r="3" fill="#ffffff" opacity="0.92"/>
+    <path d="M366.4 79.8 C367.7 77.4 374.3 77.4 375.6 79.8" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round"/>
+    <circle cx="378.5" cy="82" r="3" fill="#2f9e6b" stroke="#ffffff" stroke-width="1.2"/>
+
+    <circle cx="403" cy="75" r="9.5" fill="url(#avatarGreen)"/>
+    <circle cx="403" cy="72.8" r="3" fill="#ffffff" opacity="0.92"/>
+    <path d="M398.4 79.8 C399.7 77.4 406.3 77.4 407.6 79.8" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round"/>
+
+    <rect x="424" y="65.5" width="22" height="19" rx="7" fill="#f3f4f7" stroke="#23242b" stroke-opacity="0.12"/>
+    <circle cx="431.5" cy="75" r="4.5" fill="url(#avatarBlue)"/>
+    <circle cx="438.5" cy="75" r="4.5" fill="url(#avatarYellow)" stroke="#f3f4f7" stroke-width="1.1"/>
+
+    <rect x="458" y="66" width="60" height="18" rx="9" fill="#fdf3d7" stroke="#d99616" stroke-opacity="0.4"/>
+    <rect x="467" y="73" width="28" height="4" rx="2" fill="#8f6008" opacity="0.72"/>
+    <path d="M503 72.5 L508 77.5 M508 72.5 L503 77.5" fill="none" stroke="#8f6008" stroke-width="1.4" stroke-linecap="round"/>
+
+    <line x1="326" y1="95" x2="518" y2="95" stroke="#23242b" stroke-opacity="0.08" stroke-width="1"/>
+
+    <rect x="326" y="103" width="192" height="15" rx="5" fill="#f7f7f9"/>
+    <circle cx="336" cy="110.5" r="3" fill="#d99616"/>
+    <rect x="345" y="108.2" width="96" height="4.5" rx="2.25" fill="#23242b" opacity="0.46"/>
+    <rect x="488" y="108.5" width="20" height="4" rx="2" fill="#23242b" opacity="0.2"/>
+  </g>
+
+  <g>
+    <rect x="312" y="140" width="220" height="66" rx="13" fill="#ffffff" stroke="#23242b" stroke-opacity="0.16"/>
+
+    <rect x="326" y="155" width="70" height="36" rx="9" fill="#23242b"/>
+    <circle cx="344" cy="173" r="8" fill="#f4c430"/>
+    <circle cx="344" cy="173" r="11" fill="none" stroke="#f4c430" stroke-opacity="0.45" stroke-width="1.4"/>
+    <rect x="361" y="167.5" width="24" height="4.5" rx="2.25" fill="#f4f2ec" opacity="0.88"/>
+    <rect x="361" y="175.5" width="16" height="3.5" rx="1.75" fill="#f4c430" opacity="0.72"/>
+
+    <rect x="408" y="155" width="110" height="36" rx="9" fill="#f7f7f9" stroke="#23242b" stroke-opacity="0.1"/>
+    <rect x="420" y="165" width="54" height="5" rx="2.5" fill="#23242b" opacity="0.48"/>
+    <rect x="420" y="175" width="38" height="4" rx="2" fill="#23242b" opacity="0.22"/>
+    <circle cx="498" cy="173" r="9.5" fill="#2f9e6b" opacity="0.16"/>
+    <path d="M493.8 173 L496.8 176 L502.5 170" fill="none" stroke="#2f9e6b" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
