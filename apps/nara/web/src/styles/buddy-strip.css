@@ -21,6 +21,9 @@
   padding: 0 6px;
   overscroll-behavior-x: contain;
 }
+.nara-buddy-strip::-webkit-scrollbar {
+  display: none;
+}
 .nara-buddy-strip.left {
   --fade-left: 22px;
 }
