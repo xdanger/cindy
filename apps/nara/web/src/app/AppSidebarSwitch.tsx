@@ -460,13 +460,6 @@ export function AppSidebarSwitch({
       })) ?? [],
     [scopedTasks],
   );
-  const selectBuddy = (buddy: BuddyProfile, keepOpen = false) => {
-    setDismissed(null);
-    onSetSearchQuery('');
-    onSetSearchOpen(false);
-    onSelectBuddy(buddy);
-    if (!keepOpen) closeSearchAndDrawerOnMobile();
-  };
 
   if (workspaceNavSection === 'projects') {
     return (
@@ -529,13 +522,17 @@ export function AppSidebarSwitch({
           botGroupDetails={botGroupDetails}
           botGroupReads={botGroupReads}
           activeBuddyId={scoped?.id ?? null}
-          onClearBuddy={clearBuddy}
           activeGroupId={activeGroupId}
           isMobile={isMobile}
           drawerOpen={prefs.mobileDrawerOpen}
           query={searchOpen ? searchQuery : ''}
-          onSelectBuddy={selectBuddy}
-          onShowTasks={(buddy) => selectBuddy(buddy, true)}
+          onSelectBuddy={(buddy, action) => {
+            setDismissed(action === 'avatar' && scoped?.id === buddy.id ? buddy.id : null);
+            onSetSearchQuery('');
+            onSetSearchOpen(false);
+            onSelectBuddy(buddy);
+            if (isMobile && action !== 'showTasks') onSetMobileDrawerOpen(false);
+          }}
           onSelectGroup={(group) => {
             onSetSearchQuery('');
             onSetSearchOpen(false);
