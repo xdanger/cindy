@@ -14,4 +14,4 @@ RunCindy Web now lets you create buddies and buddy group chats directly in the b
   - The group name is pre-filled from the selected members (editable before creating), and creating opens the new group chat immediately.
 - **Reply-ordered avatar strip and quick filter toggle**:
   - Pinned buddies stay first in the strip while other buddies and group chats sort by latest incoming reply time—ordinary task updates and your own outgoing messages won't reshuffle the row. Reordering pauses while hovering, navigating by keyboard, scrolling, or interacting with a menu or mobile drawer.
-  - Select the currently active buddy in the strip a second time to clear the thread filter and show all threads again without leaving your current conversation or URL.
+  - Select the same avatar again to show all threads and return to that buddy’s main chat. To show all threads and stay in your current conversation, select **×** next to the buddy’s name.
