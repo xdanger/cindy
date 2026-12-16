@@ -593,8 +593,8 @@ describe('team planner device layout', () => {
       id: 'draft',
       values: { ...createWorkerDraft(false), selectedRole: 'developer', executionDeviceId: remote.deviceId },
     }];
-    const planner = (team: string, ready: boolean, name: string) => <Planner onSubmit={vi.fn()} limits={limitsWithRoom}
-      draftMemoryScope={workerTeamAppendDraftScope(owner, team)} devicesReady={ready} devices={ready ? [remote] : []}
+    const planner = (team: string, ready: boolean, name: string, online = true) => <Planner onSubmit={vi.fn()} limits={limitsWithRoom}
+      draftMemoryScope={workerTeamAppendDraftScope(owner, team)} devicesReady={ready} devices={ready ? [{ ...remote, online }] : []}
       initialMembers={initialMembers} existingMembers={[{ id: 'member', name, executionDeviceId: remote.deviceId }]}
       onArchiveExistingMember={onArchiveExistingMember} />;
     const view = render(planner('first', false, 'Reviewer'));
@@ -610,16 +610,27 @@ describe('team planner device layout', () => {
     const device = within(dialog.getByRole('region', { name: remote.name }));
     const selectMember = device.getByRole('button', { name: selectionName });
     const archiveMember = device.getByRole('button', { name: archiveName });
+    const submit = () => dialog.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 1' });
+    expect(selectMember.getAttribute('aria-describedby')).toBeNull();
+    expect(submit().disabled).toBe(false);
 
     view.rerender(planner('first', false, 'Reviewer'));
     expect(dialog.queryByText('bots.cloud.loadingDevices')).toBeNull();
     expect(device.getByText('Reviewer')).toBeTruthy();
     expect(device.getByRole('button', { name: selectionName })).toBe(selectMember);
     expect(device.getByRole('button', { name: archiveName })).toBe(archiveMember);
+    expect(selectMember.getAttribute('aria-describedby')).toBeNull();
+    expect(submit().disabled).toBe(true);
     fireEvent.click(selectMember);
     expect(selectMember.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(archiveMember);
     expect(onArchiveExistingMember).toHaveBeenCalledWith('member');
+
+    view.rerender(planner('first', true, 'Reviewer', false));
+    const offlineMember = dialog.getByRole('button', { name: selectionName });
+    expect(offlineMember.getAttribute('aria-describedby')).toBe('draft-error');
+    expect(dialog.getAllByText('orca.teamView.invalidMember').length).toBeGreaterThan(0);
+    expect(submit().disabled).toBe(true);
 
     view.rerender(planner('second', true, 'Other reviewer'));
     const nextDeviceCard = dialog.getByRole('region', { name: remote.name });
@@ -638,6 +649,29 @@ describe('team planner device layout', () => {
     expect(dialog.queryByRole('region', { name: remote.name })).toBeNull();
     expect(dialog.queryByText('Unloaded reviewer')).toBeNull();
     expect(dialog.queryByRole('button', { name: archiveName })).toBeNull();
+  });
+
+  it('keeps real warnings and never reuses a valid card for a different draft during refresh', () => {
+    const remote = { deviceId: 'remote', name: 'Mini', platform: 'darwin', supported: true, online: true } as const;
+    const valid = { id: 'dev', values: { ...createWorkerDraft(false), selectedRole: 'developer', executionDeviceId: remote.deviceId } };
+    const invalid = { id: 'qa', values: { ...valid.values, selectedRole: 'tester', model: 'missing' } };
+    const planner = (ready: boolean, developer = valid) => (
+      <Tooltip.Provider>
+        <WorkerTeamView open onClose={vi.fn()} lead={{ name: 'Lead' }}
+          draft={{ members: [developer, invalid], pinnedDevices: [], customRoles: [] }} onDraftChange={vi.fn()}
+          devicesReady={ready} devices={ready ? [remote] : []} roles={['developer', 'tester']} companions={[]}
+          limits={limitsWithRoom} Editor={Editor} restoreMember={() => createWorkerDraft(false)} changeRole={(values) => values}
+          validateMember={values => ready && values.model !== 'missing'} modelLabel={() => 'Model'} onSubmit={vi.fn()} />
+      </Tooltip.Provider>
+    );
+    const view = render(planner(true));
+    expect(document.getElementById('dev-error')).toBeNull();
+    expect(document.getElementById('qa-error')?.textContent).toBe('orca.teamView.invalidMember');
+    view.rerender(planner(false));
+    expect(document.getElementById('dev-error')).toBeNull();
+    expect(document.getElementById('qa-error')?.textContent).toBe('orca.teamView.invalidMember');
+    view.rerender(planner(false, { ...valid, values: { ...valid.values, model: 'missing' } }));
+    expect(document.getElementById('dev-error')?.textContent).toBe('orca.teamView.invalidMember');
   });
 
   it('reuses a single-computer layout on remount only for the same team', () => {
