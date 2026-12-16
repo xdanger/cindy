@@ -321,6 +321,7 @@ import {
 import {
   buildMessageEditAttachments,
   commitMessageEditRewind,
+  MESSAGE_EDIT_STOP_OPTIONS,
   messageEditErrorText,
   mergeMessageEditDraft,
   messageEditRollbackHint,
@@ -479,7 +480,7 @@ import {
   ContextSheetRow,
 } from '@/session/ContextSheet';
 import { ComposerPluginPalette, ContextSheetPlugins } from '@/session/ContextSheetPlugins';
-import { appendComposerPluginTrigger, detectComposerPluginTrigger, placeComposerPlugin } from '@/session/composerPlugins';
+import { appendComposerPluginTrigger, placeComposerPlugin } from '@/session/composerPlugins';
 import type { ComposerPlugin } from '@/session/remoteComposerPlugins';
 import {
   OrcaTeamPanelView,
@@ -9367,7 +9368,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const editing = messageEditingRef.current;
     if (!editing || messageEditSubmittingRef.current || sendInFlightRef.current) return;
     if (!deviceId || !canUseComposer) return;
-    const requestStop = captureRemoteInputStop(maker.input, deviceId, sessionId);
+    const requestStop = captureRemoteInputStop(maker.input, deviceId, sessionId, MESSAGE_EDIT_STOP_OPTIONS);
     const seq = messageEditSeqRef.current;
     const stillCurrent = () => messageEditSeqRef.current === seq && outboxSessionAliveRef.current === sessionId;
     let document = documentOverride ?? composerDocumentRef.current;
@@ -9385,12 +9386,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!composerDocumentHasContent(document) && attachmentsRef.current.length === 0 && getPendingUploadCount() === 0) {
       return;
     }
-    if (
-      remoteSessionStore.getInputProjection(sessionId).pendingQueue.some(
-        (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),
-      )
-      || outboxRef.current.length > 0
-    ) {
+    const hasPendingInput = () => remoteSessionStore.getInputProjection(sessionId).pendingQueue.some(
+      (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),
+    ) || getCurrentMobileOutboxRecords().some(
+      (record) => record.deviceId === deviceId && record.item.sessionId === sessionId,
+    );
+    if (hasPendingInput()) {
       setError(t('session.messageEdit.queueNotEmpty'));
       return;
     }
@@ -9402,11 +9403,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     composerInputRef.current?.blur();
     Keyboard.dismiss();
     try {
-      let updated: Awaited<ReturnType<typeof maker.rewindCommit>>;
+      let updated: Awaited<ReturnType<typeof maker.rewindCommit>> | null;
       try {
         updated = await commitMessageEditRewind({
           rewindCommit: (opts) => maker.rewindCommit(sessionId, editing.clientId, opts),
-          requestStop: () => { void requestStop().catch(() => undefined); },
+          requestStop,
+          hasPendingInput,
           ...(messageEditingRef.current?.rollbackHint?.kind === 'conversation-only'
             ? { allowFileRestore: false as const }
             : {}),
@@ -9416,10 +9418,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (stillCurrent()) setError(messageEditErrorText(err) ?? humanizeRemoteError(err));
         return;
       }
-      remoteSessionStore.applySessionPatch(deviceId, sessionId, updated);
+      if (updated) remoteSessionStore.applySessionPatch(deviceId, sessionId, updated);
       if (!stillCurrent()) {
         persistMessageEditDraft(sessionId, { stash: editing.stashedDocument, replacement: resendDocument });
-        remoteSessionStore.invalidateSessionMessageWindow(sessionId, deviceId);
+        if (updated) remoteSessionStore.invalidateSessionMessageWindow(sessionId, deviceId);
         return;
       }
       const editVoiceDictationScope = voiceDictationScope();
@@ -9428,12 +9430,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       messageEditSeqRef.current += 1;
       messageEditingRef.current = null;
       setMessageEditing(null);
-      if (resendDocument !== document) {
+      if (!updated || resendDocument !== document) {
         composerInputRef.current?.applyDocumentAndSetSelection(
           resendDocument,
           composerDocumentProjectedText(resendDocument).length,
         );
         applyComposerDocument(resendDocument, { persist: false });
+      }
+      if (!updated) {
+        restoreMessageEditStash(editing, 'merge');
+        setError(t('session.messageEdit.queueNotEmpty'));
+        return;
       }
       const accepted = await send({
         documentOverride: resendDocument,
@@ -14651,7 +14658,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             openLink={openLink}
             shareSelectionActive={shareSelectionActive}
             nativeShellLayout={nativeShellLayout}
-            contextSheetOpen={contextSheetOpen}
             composerHorizontalInset={composerTouchLayout.composerPaddingHorizontal}
             selectSlashCommand={selectSlashCommand}
             selectComposerPlugin={selectComposerPlugin}
@@ -15776,7 +15782,6 @@ interface SessionComposerPaletteProps {
   openLink: ReturnType<typeof useDeviceLinkActions>['openLink'];
   shareSelectionActive: boolean;
   nativeShellLayout: ReturnType<typeof buildSessionNativeShellLayout>;
-  contextSheetOpen: boolean;
   composerHorizontalInset: number;
   selectSlashCommand: (command: MobileSlashCommand) => void;
   selectComposerPlugin: (plugin: ComposerPlugin, roster: ComposerPlugin[]) => void;
@@ -15786,7 +15791,7 @@ interface SessionComposerPaletteProps {
 function SessionComposerPalette({
   source, commandsRef, pendingSkillSelectionRef, canUseComposer, canUseRemoteSessionControls, canUseSideChats,
   currentSession, deviceId, maker, openLink, shareSelectionActive, nativeShellLayout,
-  contextSheetOpen, composerHorizontalInset, selectSlashCommand, selectComposerPlugin, selectAtResource,
+  composerHorizontalInset, selectSlashCommand, selectComposerPlugin, selectAtResource,
 }: SessionComposerPaletteProps) {
   const { draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const { t } = useTranslation();
@@ -15810,7 +15815,6 @@ function SessionComposerPalette({
     atLoadSeqRef.current += 1;
   }, []);
   const composerTrigger = useMemo(() => detectComposerTrigger(draft), [draft]);
-  const pluginPaletteVisible = useMemo(() => detectComposerPluginTrigger(draft) !== null, [draft]);
   const visibleSlashCommands = useMemo(
     () => canUseComposer && composerTrigger.kind === 'slash'
       ? filterSlashCommands(mergeMobileLocalSlashCommands(mergeMobileGoalCommand(
@@ -15972,8 +15976,6 @@ function SessionComposerPalette({
               deviceId={deviceId}
               workingDir={currentSession?.workingDir ?? undefined}
               draft={draft}
-              enabled={contextSheetOpen || pluginPaletteVisible}
-              visible={pluginPaletteVisible}
               horizontalInset={composerHorizontalInset}
               maxHeight={nativeShellLayout.paletteMaxHeight}
               onSelect={selectComposerPlugin}
