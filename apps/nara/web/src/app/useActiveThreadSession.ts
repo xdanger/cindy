@@ -1283,7 +1283,14 @@ export function useActiveThreadSession({
   );
 
   const selectBuddy = useCallback(
-    (buddy: BuddyProfile, availableThreads?: UnifiedThread[], replaceHistory = false) => {
+    (
+      buddy: BuddyProfile,
+      { availableThreads, replaceHistory = false, openChat = false }: {
+        availableThreads?: UnifiedThread[];
+        replaceHistory?: boolean;
+        openChat?: boolean;
+      } = {},
+    ) => {
       shared.setActiveBuddyId(buddy.id);
       shared.setDeepLinkUnavailableId(null);
       try {
@@ -1292,12 +1299,16 @@ export function useActiveThreadSession({
         undefined;
       }
       const pool = availableThreads ?? shared.threadsRef.current;
-      const primary = pickPrimaryThreadForBuddy(pool, buddy) ?? buildBuddyCanonicalStub(buddy);
+      let primary = pickPrimaryThreadForBuddy(pool, buddy);
+      if (!primary || (openChat && primary.id !== buddy.canonicalThreadId)) {
+        primary = buildBuddyCanonicalStub(buddy) ?? primary;
+      }
       if (primary) {
         const rememberedTabId = resolveActiveThreadTabId(
           getThreadTabsState(threadTabsRef.current, primary.id),
         );
-        const targetTabId = rememberedTabId !== THREAD_CHAT_TAB_ID ? rememberedTabId : undefined;
+        const targetTabId =
+          !openChat && rememberedTabId !== THREAD_CHAT_TAB_ID ? rememberedTabId : undefined;
         navigate(
           {
             kind: 'buddy',

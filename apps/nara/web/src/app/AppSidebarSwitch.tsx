@@ -530,7 +530,7 @@ export function AppSidebarSwitch({
             setDismissed(action === 'avatar' && scoped?.id === buddy.id ? buddy.id : null);
             onSetSearchQuery('');
             onSetSearchOpen(false);
-            onSelectBuddy(buddy);
+            onSelectBuddy(buddy, { openChat: action === 'avatar' });
             if (isMobile && action !== 'showTasks') onSetMobileDrawerOpen(false);
           }}
           onSelectGroup={(group) => {

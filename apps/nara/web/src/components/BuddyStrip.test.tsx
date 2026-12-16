@@ -338,7 +338,7 @@ describe('BuddyStrip', () => {
       const exit = () => container.querySelector<HTMLButtonElement>('[data-buddy-exit]');
       const openTask = () => {
         act(() => avatar().click());
-        expect(selectBuddy).toHaveBeenCalledWith(buddy);
+        expect(selectBuddy).toHaveBeenCalledWith(buddy, { openChat: true });
         render(buddy.canonicalThreadId);
         expect(avatar().getAttribute('aria-current')).toBe('page');
         expect(exit()).not.toBeNull();
@@ -357,7 +357,7 @@ describe('BuddyStrip', () => {
       render(null);
       openTask();
       act(() => avatar().click());
-      expect(selectBuddy).toHaveBeenCalledExactlyOnceWith(buddy);
+      expect(selectBuddy).toHaveBeenCalledExactlyOnceWith(buddy, { openChat: true });
       expect(setMobileDrawerOpen).toHaveBeenCalledTimes(isMobile ? 1 : 0);
       if (isMobile) expect(setMobileDrawerOpen).toHaveBeenCalledWith(false);
       render(buddy.canonicalThreadId);
