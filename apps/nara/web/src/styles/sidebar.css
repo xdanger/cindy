@@ -127,59 +127,11 @@
   overflow-y: hidden;
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
-  /* Chromium ignores ::-webkit-scrollbar while scrollbar-width/color are set. */
-  scrollbar-width: auto;
-  scrollbar-color: auto;
+  scrollbar-width: none;
 }
 
 .nara-status-pills::-webkit-scrollbar {
-  height: 4px;
-}
-
-.nara-status-pills::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.nara-status-pills::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent);
-  border-radius: 999px;
-}
-
-@media (hover: hover) {
-  .nara-status-pills::-webkit-scrollbar-thumb {
-    background: transparent;
-  }
-
-  .nara-status-pills:hover::-webkit-scrollbar-thumb,
-  .nara-status-pills:focus-visible::-webkit-scrollbar-thumb,
-  .nara-status-pills:has(:focus-visible)::-webkit-scrollbar-thumb {
-    background: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent);
-  }
-}
-
-.nara-status-pills::-webkit-scrollbar-thumb:hover,
-.nara-status-pills::-webkit-scrollbar-thumb:active {
-  background: var(--nara-fg-secondary);
-}
-
-@supports not selector(::-webkit-scrollbar) {
-  .nara-status-pills {
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent) transparent;
-  }
-
-  @media (hover: hover) {
-    .nara-status-pills {
-      scrollbar-color: transparent transparent;
-    }
-
-    .nara-status-pills:hover,
-    .nara-status-pills:active,
-    .nara-status-pills:focus-visible,
-    .nara-status-pills:has(:focus-visible) {
-      scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent) transparent;
-    }
-  }
+  display: none;
 }
 
 .nara-status-pills.can-scroll-left:not(.can-scroll-right) {
