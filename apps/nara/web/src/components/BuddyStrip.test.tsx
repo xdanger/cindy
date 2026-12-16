@@ -379,23 +379,23 @@ describe('BuddyStrip', () => {
     },
   );
 
-  it('renders buddy tasks as standard rows, preserving owner URLs, selection and the all-threads exit', () => {
-    const buddy = makeBuddy();
-    const threads = [1, 2, 3, 4].map((index) =>
-      makeDispatchedTask({ id: 'exec-1::task-' + index, title: 'Task ' + index }),
-    );
-    const clear = vi.fn();
+  function renderBuddyTasks(
+    threads: UnifiedThread[],
+    filter: ComponentProps<typeof ThreadSidebar>['filter'] = 'all',
+    selectedThreadId: string | null = null,
+    clear = vi.fn(),
+  ) {
     act(() =>
       root.render(
         <I18nProvider>
           <ThreadSidebar
             threads={threads}
-            selectedThreadId={threads[3]!.id}
-            scopedBuddy={buddy}
+            selectedThreadId={selectedThreadId}
+            scopedBuddy={makeBuddy()}
             onClearBuddy={clear}
             filters={DEFAULT_THREAD_FILTERS}
             statusMode="active"
-            filter="all"
+            filter={filter}
             searchQuery=""
             searchOpen={false}
             shortcuts={{ newThread: 'N', searchThreads: 'S', toggleSidebar: 'B' }}
@@ -416,6 +416,49 @@ describe('BuddyStrip', () => {
         </I18nProvider>,
       ),
     );
+  }
+
+  it('splits visible buddy tasks on pin changes and keeps status counts across collapsed sections', () => {
+    const waiting = makeDispatchedTask({ id: 'waiting', title: 'Waiting', needsYou: true });
+    const running = makeDispatchedTask({ id: 'running', title: 'Working', running: true });
+    const idle = makeDispatchedTask({ id: 'idle', title: 'Idle' });
+    const tasks = [waiting, running, idle];
+    const pinned = [waiting, { ...running, pinned: true }, idle];
+    const sections = () =>
+      Array.from(container.querySelectorAll('.nara-project-group'), (group) => [
+        group.querySelector('.nara-group-label')?.textContent,
+        group.querySelector('.nara-group-count')?.textContent,
+        ...Array.from(group.querySelectorAll('a.nara-thread-row'), (row) => row.textContent),
+      ]);
+    const counts = () =>
+      Array.from(container.querySelectorAll('.nara-status-count, [data-buddy-exit]'), (el) => el.textContent);
+
+    renderBuddyTasks(tasks);
+    expect(sections()).toEqual([['Threads', '3', 'Waiting', 'Working', 'Idle']]);
+    renderBuddyTasks(pinned);
+    expect(sections()).toEqual([['Pinned', '1', 'Working'], ['Threads', '2', 'Waiting', 'Idle']]);
+    const header = container.querySelector<HTMLButtonElement>('[data-scroll-key="g:section:pinned"]')!;
+    act(() => header.click());
+    expect(sections()).toEqual([['Pinned', '1'], ['Threads', '2', 'Waiting', 'Idle']]);
+    expect(counts()).toEqual(['1', '1', '3']);
+    act(() => header.click());
+    renderBuddyTasks(pinned, 'running');
+    expect(sections()).toEqual([['Pinned', '1', 'Working']]);
+    expect(counts()).toEqual(['1', '1', '1']);
+    renderBuddyTasks(pinned, 'needs_you');
+    expect(sections()).toEqual([['Threads', '1', 'Waiting']]);
+    expect(counts()).toEqual(['1', '1', '1']);
+    renderBuddyTasks(pinned);
+    renderBuddyTasks(tasks);
+    expect(sections()).toEqual([['Threads', '3', 'Waiting', 'Working', 'Idle']]);
+  });
+
+  it('renders buddy tasks as standard rows, preserving owner URLs, selection and the all-threads exit', () => {
+    const threads = [1, 2, 3, 4].map((index) =>
+      makeDispatchedTask({ id: 'exec-1::task-' + index, title: 'Task ' + index }),
+    );
+    const clear = vi.fn();
+    renderBuddyTasks(threads, 'all', threads[3]!.id, clear);
     expect(container.querySelectorAll('a.nara-thread-row')).toHaveLength(4);
     expect(container.querySelector('a.nara-thread-row.active')?.getAttribute('href')).toContain(
       '/buddies/exec-1/bot-1/threads/exec-1/task-4',

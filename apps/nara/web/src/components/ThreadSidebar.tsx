@@ -658,8 +658,8 @@ export function ThreadSidebar({
   }, [menuOpen, openSubmenu, threads, filter, filters, effectiveSearchQuery, filterNow, resolveThreadTitle, resolveWorkerName]);
 
   const pinnedThreads = useMemo(
-    () => (!scopedBuddy && statusMode === 'active' ? visibleThreads.filter((th) => th.pinned) : []),
-    [scopedBuddy,statusMode, visibleThreads],
+    () => (statusMode === 'active' ? visibleThreads.filter((th) => th.pinned) : []),
+    [statusMode, visibleThreads],
   );
 
   const unpinnedThreads = useMemo(
