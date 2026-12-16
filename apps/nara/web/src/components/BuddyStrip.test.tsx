@@ -204,7 +204,7 @@ describe('BuddyStrip', () => {
     expect(buttons[1]?.getAttribute('aria-current')).toBe('page');
     expect(container.querySelectorAll('button[tabindex="0"]')).toHaveLength(1);
     act(() => buttons[1]!.click());
-    expect(select).toHaveBeenCalledWith(other);
+    expect(select).toHaveBeenCalledWith(other, 'avatar');
     act(() => {
       buttons[0]!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
     });
@@ -219,8 +219,7 @@ describe('BuddyStrip', () => {
   it('keeps focus on the keyboard target and separates showing tasks from opening chat', () => {
     const first = makeBuddy({ pinnedAt: 1 });
     const second = makeBuddy({ id: 'dev::clara', name: 'Clara' });
-    const show = vi.fn(),
-      select = vi.fn();
+    const select = vi.fn();
     act(() =>
       root.render(
         <I18nProvider>
@@ -232,7 +231,6 @@ describe('BuddyStrip', () => {
             query=""
             isMobile
             onSelectBuddy={select}
-            onShowTasks={show}
           />
         </I18nProvider>,
       ),
@@ -274,15 +272,21 @@ describe('BuddyStrip', () => {
     });
     press('ArrowDown');
     act(() => (document.activeElement as HTMLButtonElement).click());
-    expect(show).toHaveBeenCalledWith(second);
-    expect(select).not.toHaveBeenCalled();
+    expect(select).toHaveBeenCalledExactlyOnceWith(second, 'showTasks');
   });
 
   it.each([false, true])(
-    'toggles the selected buddy like the exit chip without navigating (mobile=%s)',
+    'returns from a task to main chat on avatar reselect but keeps the task on chip exit (mobile=%s)',
     (isMobile) => {
       const buddy = makeBuddy();
       const ordinary = makeDispatchedTask({ id: 'studio::outside', title: 'Ordinary thread' });
+      const task = makeDispatchedTask({
+        id: 'exec-1::task',
+        sessionId: 'task',
+        title: 'Assigned task',
+        createdBySession: { sessionId: 'sess-1', botId: buddy.botId },
+      });
+      const openThread = vi.fn();
       const navigate = vi.fn();
       const selectBuddy = vi.fn();
       const setMobileDrawerOpen = vi.fn();
@@ -296,9 +300,9 @@ describe('BuddyStrip', () => {
           displayShortcuts: {},
         },
         lifecycle: { versionUpdate: {} },
-        orca: { sidebarThreads: [ordinary] },
+        orca: { sidebarThreads: [ordinary, task] },
         pendingState: { pendingCreationsById: {} },
-        session: { selectBuddy },
+        session: { selectBuddy, openThread },
         sync: {},
         actions: {},
         syncDiag: {},
@@ -306,9 +310,9 @@ describe('BuddyStrip', () => {
         workspaceNavSection: 'buddy',
         activeBuddy: buddy,
         buddies: [buddy],
-        buddySidebarThreads: [],
-        threads: [ordinary],
-        nonBuddyThreads: [ordinary],
+        buddySidebarThreads: [task],
+        threads: [ordinary, task],
+        nonBuddyThreads: [ordinary, task],
         runners: [],
         onlineRunnerIds: new Set(),
         statusMode: 'active',
@@ -318,31 +322,60 @@ describe('BuddyStrip', () => {
         mobileAccountTriggerRef: { current: null },
         initials: 'A',
       } as unknown as ComponentProps<typeof AppSidebarSwitch>;
-      act(() =>
-        root.render(
-          <I18nProvider>
-            <AppSidebarSwitch {...props} />
-          </I18nProvider>,
-        ),
-      );
-      const avatar = container.querySelector<HTMLButtonElement>('.nara-strip-item[aria-current]')!;
-      expect(container.querySelector('[data-buddy-exit]')).not.toBeNull();
-      expect(container.textContent).not.toContain(ordinary.title);
-      act(() => avatar.click());
-      expect(container.querySelector('[data-buddy-exit]')).toBeNull();
-      expect(avatar.hasAttribute('aria-current')).toBe(false);
+      const render = (activeThreadId: string | null) =>
+        act(() =>
+          root.render(
+            <I18nProvider>
+              <AppSidebarSwitch
+                {...props}
+                workspaceNavSection={activeThreadId ? 'buddy' : 'threads'}
+                activeThreadId={activeThreadId}
+              />
+            </I18nProvider>,
+          ),
+        );
+      const avatar = () => container.querySelector<HTMLButtonElement>('.nara-strip-item')!;
+      const exit = () => container.querySelector<HTMLButtonElement>('[data-buddy-exit]');
+      const openTask = () => {
+        act(() => avatar().click());
+        expect(selectBuddy).toHaveBeenCalledWith(buddy, { openChat: true });
+        render(buddy.canonicalThreadId);
+        expect(avatar().getAttribute('aria-current')).toBe('page');
+        expect(exit()).not.toBeNull();
+        expect(container.textContent).not.toContain(ordinary.title);
+        act(() => container.querySelector<HTMLAnchorElement>('a.nara-thread-row')!.click());
+        expect(openThread).toHaveBeenCalledWith(expect.objectContaining({ id: task.id }), 'buddy', {
+          buddyId: buddy.id,
+        });
+        render(task.id);
+        expect(container.querySelector('a.nara-thread-row.active')?.textContent).toContain(task.title);
+        selectBuddy.mockClear();
+        openThread.mockClear();
+        setMobileDrawerOpen.mockClear();
+      };
+
+      render(null);
+      openTask();
+      act(() => avatar().click());
+      expect(selectBuddy).toHaveBeenCalledExactlyOnceWith(buddy, { openChat: true });
+      expect(setMobileDrawerOpen).toHaveBeenCalledTimes(isMobile ? 1 : 0);
+      if (isMobile) expect(setMobileDrawerOpen).toHaveBeenCalledWith(false);
+      render(buddy.canonicalThreadId);
+      expect(exit()).toBeNull();
+      expect(avatar().hasAttribute('aria-current')).toBe(false);
+      expect(container.textContent).toContain(ordinary.title);
+      expect(container.querySelector('a.nara-thread-row.active')).toBeNull();
+
+      selectBuddy.mockClear();
+      openTask();
+      act(() => exit()!.click());
+      expect(exit()).toBeNull();
+      expect(avatar().hasAttribute('aria-current')).toBe(false);
       expect(container.textContent).toContain(ordinary.title);
       expect(navigate).not.toHaveBeenCalled();
       expect(selectBuddy).not.toHaveBeenCalled();
+      expect(openThread).not.toHaveBeenCalled();
       expect(setMobileDrawerOpen).not.toHaveBeenCalled();
-      act(() => avatar.click());
-      expect(selectBuddy).toHaveBeenCalledWith(buddy);
-      expect(container.querySelector('[data-buddy-exit]')).not.toBeNull();
-      expect(avatar.getAttribute('aria-current')).toBe('page');
-      expect(setMobileDrawerOpen).toHaveBeenCalledTimes(isMobile ? 1 : 0);
-      act(() => container.querySelector<HTMLButtonElement>('[data-buddy-exit]')!.click());
-      expect(avatar.hasAttribute('aria-current')).toBe(false);
-      expect(container.textContent).toContain(ordinary.title);
     },
   );
 

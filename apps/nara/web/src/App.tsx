@@ -1442,14 +1442,13 @@ export function App() {
       buddiesRef.current = remaining;
       setBuddies(remaining);
       sync.scheduleThreadsSync('buddy-deleted', true);
-      const survivingSameBuddy = remaining.find((entry) => entry.id === deletedBuddyId);
-      if (survivingSameBuddy) {
-        session.selectBuddy(survivingSameBuddy, remainingThreads, true);
-        return;
-      }
-      const nextBuddy = pickDefaultBuddy(remaining);
+      const nextBuddy =
+        remaining.find((entry) => entry.id === deletedBuddyId) ?? pickDefaultBuddy(remaining);
       if (nextBuddy) {
-        session.selectBuddy(nextBuddy, remainingThreads, true);
+        session.selectBuddy(nextBuddy, {
+          availableThreads: remainingThreads,
+          replaceHistory: true,
+        });
       } else {
         setActiveBuddyId(null);
         routing.navigate({ kind: 'threads', statusMode: statusModeRef.current }, true);

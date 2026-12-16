@@ -52,8 +52,9 @@ import type { ThreadControllerPort } from './net/threadAggregator/types';
 import { getThreadMessagesForCaller } from './net/runtime/threadHistory';
 import type { BrowserRuntimeContext } from './net/runtime/context';
 import type { NaraRuntimeEvent } from './net/runtimeContract';
-import type { ReadReceiptGate } from './readReceipt';
+import { ReadReceiptGate } from './readReceipt';
 import {
+  formatNaraUrl,
   readOverlayHistoryMeta,
   resolveBackgroundWorkspaceRoute,
   type NaraRoute,
@@ -1533,6 +1534,83 @@ describe('useThreadActions handleNavigateInternalLink', () => {
     await flushMicrotasks();
     expect(harness.navigate).not.toHaveBeenCalled();
   });
+});
+
+describe('buddy navigation', () => {
+  it.each([
+    { openChat: true, mainLoaded: true },
+    { openChat: true, mainLoaded: false },
+    { openChat: false, mainLoaded: true },
+  ])(
+    'opens the main thread with the requested tab (openChat=$openChat, mainLoaded=$mainLoaded)',
+    async ({ openChat, mainLoaded }) => {
+      const { shared } = makeRoutingSharedState();
+      const main = { ...makeThread('dev-1::main'), isBuddyThread: true, companionId: 'bot-1' };
+      const other = { ...main, id: 'dev-1::other', sessionId: 'other' };
+      shared.threadsRef.current = mainLoaded ? [other, main] : [other];
+      shared.controllerStatusRef = { current: 'offline' };
+      const store = new ThreadSessionStore();
+      store.setThreadId('dev-1::task');
+      const route: NaraRoute = { kind: 'buddy', buddyId: 'dev-1::bot-1', threadId: 'dev-1::task' };
+      const tabs = {
+        [main.id]: {
+          activeTabId: 'files',
+          tabs: [{ id: 'files', kind: 'files' as const }],
+          updatedAt: 1,
+        },
+      };
+      const navigate = vi.fn();
+      let session!: ReturnType<typeof useActiveThreadSession>;
+      function Harness() {
+        session = useActiveThreadSession({
+          shared,
+          store,
+          route,
+          navigate,
+          threads: shared.threadsRef.current,
+          deepLinkThread: null,
+          routeRef: { current: route },
+          threadTabsByThread: tabs,
+          threadTabsRef: { current: tabs },
+          getViewedThreadId: () => store.getTargetThreadId(),
+          setThreadActiveAttention: vi.fn(),
+          tRef: { current: (key: string) => key },
+          readReceiptGateRef: { current: new ReadReceiptGate() },
+          pendingCreationsRef: { current: {} },
+          updatePendingCreations: vi.fn(),
+        });
+        return null;
+      }
+      act(() => root!.render(<Harness />));
+      await act(async () => {
+        session.selectBuddy(
+          {
+            id: route.buddyId,
+            botId: 'bot-1',
+            executorId: 'dev-1',
+            executorName: 'Studio Mac',
+            executorOnline: true,
+            name: 'Cindy',
+            description: null,
+            avatar: null,
+            avatarColor: null,
+            status: 'active',
+            canonicalThreadId: main.id,
+            canonicalSessionId: 'main',
+            sessionIds: ['main', 'other'],
+            running: false,
+            needsYou: false,
+            lastActivityAt: 1,
+          },
+          { openChat },
+        );
+      });
+      expect(store.getTargetThreadId()).toBe(main.id);
+      expect(formatNaraUrl(navigate.mock.calls[0]![0])).toBe(
+        '/buddies/dev-1/bot-1/threads/dev-1/main' + (openChat ? '' : '?tab=files'),
+      );
+    },
+  );
 });
 
 describe('useActiveThreadSession stale cache invalidation', () => {

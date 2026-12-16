@@ -109,8 +109,6 @@ export function BuddyStrip({
   drawerOpen,
   query,
   onSelectBuddy,
-  onClearBuddy,
-  onShowTasks,
   onSelectGroup,
   onOpenBuddySettings,
   onThreadContextMenu,
@@ -128,9 +126,7 @@ export function BuddyStrip({
   isMobile: boolean;
   drawerOpen?: boolean;
   query: string;
-  onClearBuddy?: () => void;
-  onShowTasks?: (buddy: BuddyProfile) => void;
-  onSelectBuddy: (buddy: BuddyProfile) => void;
+  onSelectBuddy: (buddy: BuddyProfile, action: 'avatar' | 'mainChat' | 'showTasks') => void;
   onSelectGroup?: (group: UnifiedBotGroup) => void;
   onOpenBuddySettings?: (buddy: BuddyProfile, deviceId?: string) => void;
   onThreadContextMenu?: (
@@ -458,8 +454,7 @@ export function BuddyStrip({
                 .join(' ')}
               onClick={(e) => {
                 e.currentTarget.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
-                if (buddy && selected === key && onClearBuddy) onClearBuddy();
-                else if (buddy) onSelectBuddy(buddy);
+                if (buddy) onSelectBuddy(buddy, 'avatar');
                 else if (group) onSelectGroup?.(group);
               }}
               onContextMenu={(e) => {
@@ -501,14 +496,14 @@ export function BuddyStrip({
             onKeyDown={handleMenuKeyDown}
             onClick={closeMenu}
           >
-            <button className="nara-ctx-item" role="menuitem" onClick={() => onSelectBuddy(buddy)}>
+            <button className="nara-ctx-item" role="menuitem" onClick={() => onSelectBuddy(buddy, 'mainChat')}>
               {t('buddy.mainChat', { name: buddy.name })}
             </button>
             <button
               className="nara-ctx-item"
               role="menuitem"
               onClick={() => {
-                (onShowTasks ?? onSelectBuddy)(buddy);
+                onSelectBuddy(buddy, 'showTasks');
                 requestAnimationFrame(() =>
                   document
                     .querySelector<HTMLElement>('.nara-thread-list .nara-thread-row')
