@@ -1838,6 +1838,7 @@ export function App() {
       runners={runners}
       nonBuddyThreads={nonBuddyThreads}
       activeThreadId={activeThreadId}
+      activeThreadTabId={activeThreadTabId}
       projectOrders={projectOrders}
       projectsPage={projectsPage}
       selectedProjectId={selectedProjectId}

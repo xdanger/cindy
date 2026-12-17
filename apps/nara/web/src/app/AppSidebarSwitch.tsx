@@ -5,6 +5,8 @@ import { api } from '../api';
 import { AccountAvatarButton, type ServerConnectionState } from '../components/AccountAvatarButton';
 import type { BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
 import { BuddyStrip, useBuddyTasks } from '../components/BuddyStrip';
+import { isBuddyMainThread, pickPrimaryThreadForBuddy } from '../net/buddies';
+import { resolveBuddyFromRoute, resolveBuddyRouteThreadId } from '../router';
 import type { BotGroupLocalReadState, UnifiedBotGroup } from '../net/botGroups';
 import type { MobileDrawerChromeProps } from '../components/MobileDrawerChrome';
 import { ThreadSidebar, type SidebarFilter } from '../components/ThreadSidebar';
@@ -215,6 +217,7 @@ export interface AppSidebarSwitchProps {
   runners: RunnerDevice[];
   nonBuddyThreads: UnifiedThread[];
   activeThreadId: string | null;
+  activeThreadTabId: string;
   projectOrders: ReturnType<typeof useProjectOrders>;
   projectsPage: ReturnType<typeof useProjects>;
   selectedProjectId: string | null;
@@ -281,6 +284,7 @@ export function AppSidebarSwitch({
   runners,
   nonBuddyThreads,
   activeThreadId,
+  activeThreadTabId,
   projectOrders,
   projectsPage,
   selectedProjectId,
@@ -324,7 +328,7 @@ export function AppSidebarSwitch({
     setSearchQuery: onSetSearchQuery,
     setStatusMode: onSetStatusMode,
   } = shared;
-  const { navSection, threadTabsByThread, navigate: onNavigate } = routing;
+  const { route, navSection, threadTabsByThread, navigate: onNavigate } = routing;
   const {
     filters,
     displayShortcuts,
@@ -450,6 +454,21 @@ export function AppSidebarSwitch({
   const tasks = useBuddyTasks(buddies, buddySidebarThreads);
   const scoped = owner && dismissed !== owner.id && !searchQuery.trim() ? owner : null;
   const clearBuddy = () => setDismissed(owner?.id ?? null);
+  const isViewingMainChat = (buddy: BuddyProfile) => {
+    if (route.kind !== 'buddy' || route.workerId || orcaWorkerViewThread) return false;
+    if (activeThreadTabId !== THREAD_CHAT_TAB_ID) return false;
+    if (route.tabId && route.tabId !== THREAD_CHAT_TAB_ID) return false;
+    if (!activeThreadId) return false;
+    const isMain =
+      isBuddyMainThread(buddy, activeThreadId) ||
+      (!buddy.canonicalThreadId && pickPrimaryThreadForBuddy(threads, buddy)?.id === activeThreadId);
+    if (!isMain) return false;
+    if (resolveBuddyFromRoute(route.buddyId, buddies)?.id !== buddy.id) return false;
+    return (
+      !route.threadId ||
+      resolveBuddyRouteThreadId(route.buddyId, route.threadId, buddy) === activeThreadId
+    );
+  };
   const scopedTasks = scoped ? tasks.get(scoped.id) : undefined;
   const taskThreads = useMemo(
     () =>
@@ -527,7 +546,11 @@ export function AppSidebarSwitch({
           drawerOpen={prefs.mobileDrawerOpen}
           query={searchOpen ? searchQuery : ''}
           onSelectBuddy={(buddy, action) => {
-            setDismissed(action === 'avatar' && scoped?.id === buddy.id ? buddy.id : null);
+            if (action === 'avatar' && scoped?.id === buddy.id && isViewingMainChat(buddy)) {
+              clearBuddy();
+              return;
+            }
+            setDismissed(null);
             onSetSearchQuery('');
             onSetSearchOpen(false);
             onSelectBuddy(buddy, { openChat: action === 'avatar' });
