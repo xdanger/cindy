@@ -1,6 +1,6 @@
 ---
 title: Create Buddies & Group Chats from the Web, Reply-Ordered Avatar Strip
-summary: Create new buddies and buddy group chats right from the avatar strip or command palette in RunCindy Web; avatars now order by latest incoming replies, and selecting the active buddy again restores all threads.
+summary: Create buddies and group chats from the avatar strip or command palette. Avatars sort by latest reply. Select a buddy’s avatar in their main chat to clear the filter.
 ---
 
 RunCindy Web now lets you create buddies and buddy group chats directly in the browser, alongside smarter avatar-strip ordering and filter toggling:
@@ -14,4 +14,4 @@ RunCindy Web now lets you create buddies and buddy group chats directly in the b
   - The group name is pre-filled from the selected members (editable before creating), and creating opens the new group chat immediately.
 - **Reply-ordered avatar strip and quick filter toggle**:
   - Pinned buddies stay first in the strip while other buddies and group chats sort by latest incoming reply time—ordinary task updates and your own outgoing messages won't reshuffle the row. Reordering pauses while hovering, navigating by keyboard, scrolling, or interacting with a menu or mobile drawer.
-  - Select the same avatar again to show all threads and return to that buddy’s main chat. To show all threads and stay in your current conversation, select **×** next to the buddy’s name.
+  - Select the active buddy’s avatar to return to their main chat while keeping their threads filtered. In the main chat, select the avatar again to show all threads. To show all threads without leaving your current conversation, select **×** next to the buddy’s name.

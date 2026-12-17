@@ -20,6 +20,7 @@ vi.hoisted(() => {
 });
 
 import { I18nProvider } from '../i18n';
+import type { NaraRoute } from '../router';
 import type { BuddyProfile, UnifiedThread } from '../types';
 import { ThreadSidebar } from './ThreadSidebar';
 import { DEFAULT_THREAD_FILTERS } from '../threadFilters';
@@ -275,70 +276,96 @@ describe('BuddyStrip', () => {
     expect(select).toHaveBeenCalledExactlyOnceWith(second, 'showTasks');
   });
 
+  function setupSidebar(isMobile: boolean, buddy = makeBuddy(), extraThreads: UnifiedThread[] = []) {
+    const ordinary = makeDispatchedTask({ id: 'studio::outside', title: 'Ordinary thread' });
+    const task = makeDispatchedTask({
+      id: 'exec-1::task',
+      sessionId: 'task',
+      title: 'Assigned task',
+      createdBySession: { sessionId: 'sess-1', botId: buddy.botId },
+    });
+    const openThread = vi.fn();
+    const navigate = vi.fn();
+    const selectBuddy = vi.fn();
+    const setMobileDrawerOpen = vi.fn();
+    const props = {
+      shared: { setSearchOpen: vi.fn(), setSearchQuery: vi.fn() },
+      routing: { navigate, navSection: 'buddy', threadTabsByThread: {} },
+      prefs: {
+        isMobile,
+        setMobileDrawerOpen,
+        filters: DEFAULT_THREAD_FILTERS,
+        displayShortcuts: {},
+      },
+      lifecycle: { versionUpdate: {} },
+      orca: { sidebarThreads: [ordinary, task] },
+      pendingState: { pendingCreationsById: {} },
+      session: { selectBuddy, openThread },
+      sync: {},
+      actions: {},
+      syncDiag: {},
+      creation: { actions: { buddy: true, group: true, open: vi.fn() }, stages: {} },
+      workspaceNavSection: 'buddy',
+      activeBuddy: buddy,
+      buddies: [buddy],
+      buddySidebarThreads: [task],
+      threads: [ordinary, task, ...extraThreads],
+      nonBuddyThreads: [ordinary, task],
+      runners: [],
+      onlineRunnerIds: new Set(),
+      statusMode: 'active',
+      filter: 'all',
+      searchQuery: '',
+      searchOpen: false,
+      mobileAccountTriggerRef: { current: null },
+      initials: 'A',
+    } as unknown as ComponentProps<typeof AppSidebarSwitch>;
+    const render = (
+      activeThreadId: string | null,
+      route: NaraRoute = { kind: 'buddy', buddyId: buddy.id, threadId: activeThreadId ?? undefined },
+      activeThreadTabId = 'chat',
+    ) =>
+      act(() =>
+        root.render(
+          <I18nProvider>
+            <AppSidebarSwitch
+              {...props}
+              workspaceNavSection={activeThreadId ? 'buddy' : 'threads'}
+              routing={{ ...props.routing, route }}
+              activeThreadTabId={activeThreadTabId}
+              activeThreadId={activeThreadId}
+            />
+          </I18nProvider>,
+        ),
+      );
+    const avatar = () => container.querySelector<HTMLButtonElement>('.nara-strip-item')!;
+    const exit = () => container.querySelector<HTMLButtonElement>('[data-buddy-exit]');
+    return { buddy, ordinary, task, openThread, navigate, selectBuddy, setMobileDrawerOpen, render, avatar, exit };
+  }
+
+  it('clears the filter from the fallback conversation when the canonical thread is gone', () => {
+    const buddy = makeBuddy({ canonicalThreadId: null, canonicalSessionId: null });
+    const fallback = makeThread({ companionRole: null });
+    const { render, avatar, exit, selectBuddy, setMobileDrawerOpen } = setupSidebar(true, buddy, [fallback]);
+    render(fallback.id);
+    expect(exit()).not.toBeNull();
+    act(() => avatar().click());
+    expect(exit()).toBeNull();
+    expect(selectBuddy).not.toHaveBeenCalled();
+    expect(setMobileDrawerOpen).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
-    'returns from a task to main chat on avatar reselect but keeps the task on chip exit (mobile=%s)',
+    'keeps the filter until a second avatar click in main chat, while chip exit keeps the task (mobile=%s)',
     (isMobile) => {
-      const buddy = makeBuddy();
-      const ordinary = makeDispatchedTask({ id: 'studio::outside', title: 'Ordinary thread' });
-      const task = makeDispatchedTask({
-        id: 'exec-1::task',
-        sessionId: 'task',
-        title: 'Assigned task',
-        createdBySession: { sessionId: 'sess-1', botId: buddy.botId },
-      });
-      const openThread = vi.fn();
-      const navigate = vi.fn();
-      const selectBuddy = vi.fn();
-      const setMobileDrawerOpen = vi.fn();
-      const props = {
-        shared: { setSearchOpen: vi.fn(), setSearchQuery: vi.fn() },
-        routing: { navigate, navSection: 'buddy', threadTabsByThread: {} },
-        prefs: {
-          isMobile,
-          setMobileDrawerOpen,
-          filters: DEFAULT_THREAD_FILTERS,
-          displayShortcuts: {},
-        },
-        lifecycle: { versionUpdate: {} },
-        orca: { sidebarThreads: [ordinary, task] },
-        pendingState: { pendingCreationsById: {} },
-        session: { selectBuddy, openThread },
-        sync: {},
-        actions: {},
-        syncDiag: {},
-        creation: { actions: { buddy: true, group: true, open: vi.fn() }, stages: {} },
-        workspaceNavSection: 'buddy',
-        activeBuddy: buddy,
-        buddies: [buddy],
-        buddySidebarThreads: [task],
-        threads: [ordinary, task],
-        nonBuddyThreads: [ordinary, task],
-        runners: [],
-        onlineRunnerIds: new Set(),
-        statusMode: 'active',
-        filter: 'all',
-        searchQuery: '',
-        searchOpen: false,
-        mobileAccountTriggerRef: { current: null },
-        initials: 'A',
-      } as unknown as ComponentProps<typeof AppSidebarSwitch>;
-      const render = (activeThreadId: string | null) =>
-        act(() =>
-          root.render(
-            <I18nProvider>
-              <AppSidebarSwitch
-                {...props}
-                workspaceNavSection={activeThreadId ? 'buddy' : 'threads'}
-                activeThreadId={activeThreadId}
-              />
-            </I18nProvider>,
-          ),
-        );
-      const avatar = () => container.querySelector<HTMLButtonElement>('.nara-strip-item')!;
-      const exit = () => container.querySelector<HTMLButtonElement>('[data-buddy-exit]');
+      const {
+        buddy, ordinary, task, openThread, navigate, selectBuddy, setMobileDrawerOpen, render, avatar, exit,
+      } = setupSidebar(isMobile);
       const openTask = () => {
         act(() => avatar().click());
-        expect(selectBuddy).toHaveBeenCalledWith(buddy, { openChat: true });
+        expect(selectBuddy).toHaveBeenCalledExactlyOnceWith(buddy, { openChat: true });
+        expect(setMobileDrawerOpen).toHaveBeenCalledTimes(isMobile ? 1 : 0);
+        if (isMobile) expect(setMobileDrawerOpen).toHaveBeenCalledWith(false);
         render(buddy.canonicalThreadId);
         expect(avatar().getAttribute('aria-current')).toBe('page');
         expect(exit()).not.toBeNull();
@@ -361,12 +388,21 @@ describe('BuddyStrip', () => {
       expect(setMobileDrawerOpen).toHaveBeenCalledTimes(isMobile ? 1 : 0);
       if (isMobile) expect(setMobileDrawerOpen).toHaveBeenCalledWith(false);
       render(buddy.canonicalThreadId);
+      expect(exit()).not.toBeNull();
+      expect(avatar().getAttribute('aria-current')).toBe('page');
+      expect(container.textContent).not.toContain(ordinary.title);
+      selectBuddy.mockClear();
+      setMobileDrawerOpen.mockClear();
+      act(() => avatar().click());
+      expect(selectBuddy).not.toHaveBeenCalled();
+      expect(openThread).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+      expect(setMobileDrawerOpen).not.toHaveBeenCalled();
       expect(exit()).toBeNull();
       expect(avatar().hasAttribute('aria-current')).toBe(false);
       expect(container.textContent).toContain(ordinary.title);
       expect(container.querySelector('a.nara-thread-row.active')).toBeNull();
 
-      selectBuddy.mockClear();
       openTask();
       act(() => exit()!.click());
       expect(exit()).toBeNull();
@@ -375,6 +411,39 @@ describe('BuddyStrip', () => {
       expect(navigate).not.toHaveBeenCalled();
       expect(selectBuddy).not.toHaveBeenCalled();
       expect(openThread).not.toHaveBeenCalled();
+      expect(setMobileDrawerOpen).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
+    'checks the visible tab, route and runner before clearing the filter (mobile=%s)',
+    (isMobile) => {
+      const { buddy, task, selectBuddy, setMobileDrawerOpen, render, avatar, exit } = setupSidebar(isMobile);
+      const main = { kind: 'buddy', buddyId: buddy.id, threadId: buddy.canonicalThreadId! } as const;
+      const returnToChat = (route: NaraRoute, threadId = main.threadId, tab = 'chat') => {
+        render(threadId, route, tab);
+        expect(exit()).not.toBeNull();
+        act(() => avatar().click());
+        expect(selectBuddy).toHaveBeenCalledExactlyOnceWith(buddy, { openChat: true });
+        expect(setMobileDrawerOpen).toHaveBeenCalledTimes(isMobile ? 1 : 0);
+        if (isMobile) expect(setMobileDrawerOpen).toHaveBeenCalledWith(false);
+        selectBuddy.mockClear();
+        setMobileDrawerOpen.mockClear();
+      };
+
+      render(main.threadId);
+      returnToChat({ ...main, tabId: 'files' }, main.threadId, 'files');
+      returnToChat({ ...main, tabId: 'files' });
+      returnToChat({ kind: 'buddy', buddyId: buddy.id }, main.threadId, 'files');
+      returnToChat({ ...main, buddyId: 'exec-1::another' });
+      returnToChat({ kind: 'settings', section: 'shortcuts' });
+      returnToChat({ ...main, workerId: 'worker' });
+      returnToChat({ ...main, threadId: task.id });
+      returnToChat({ ...main, threadId: 'other::sess-1' }, 'other::sess-1');
+      render(main.threadId, { ...main, buddyId: 'old::bot-1', threadId: 'old::sess-1' });
+      act(() => avatar().click());
+      expect(exit()).toBeNull();
+      expect(selectBuddy).not.toHaveBeenCalled();
       expect(setMobileDrawerOpen).not.toHaveBeenCalled();
     },
   );
