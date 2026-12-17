@@ -1,3 +1,4 @@
+import { createPrivacyDispatch } from './privacyConsentCore.js';
 import { stripWindowMetadata, type HostWindowRoles } from './hostWindowRoleCore.js';
 import {
   createHostMarketShareProxyGuard,
@@ -7,6 +8,7 @@ import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, takeClientDirectorySel
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { request as requestHttp } from 'undici';
 import { invokeProviderOAuth } from './provider-import/providerOAuthWindowCore.js';
+import { invokeSetupWindow } from './setup-migration/setupWindowCore.js';
 import { invokeProviderImport } from './provider-import/providerImportWindowCore.js';
 import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
@@ -1083,6 +1085,7 @@ export function registerHostIpcProxies(input: {
     const { id, abort } = currentDocument(sender);
     return { id, signal: abort.signal };
   });
+  const privacyDispatch = createPrivacyDispatch();
   const registered: string[] = [];
   for (const entry of entries) {
     const admit = input.admit[entry.sender];
@@ -1142,6 +1145,9 @@ export function registerHostIpcProxies(input: {
         if (command?.action === 'claim') current.outboxOwner = command.owner;
       }
       const document = { id: current.id, signal: current.abort.signal };
+      if (entry.channel === 'setup-migration:first-run-guide' || entry.channel === 'setup-migration:preview') {
+        return invokeSetupWindow(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));
+      }
       if (entry.channel.startsWith('maker:provider:oauth:')) {
         return invokeProviderOAuth(event, document, entry.channel, args, (key, body) =>
           input.proxy.invoke(findHostIpcEntry(key, entries)!, [body], document));
@@ -1170,7 +1176,7 @@ export function registerHostIpcProxies(input: {
           dispatch,
         });
       }
-      return dispatch();
+      return privacyDispatch(entry.channel, args, dispatch);
     });
     registered.push(entry.channel);
   }
