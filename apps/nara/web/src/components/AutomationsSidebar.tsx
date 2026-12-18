@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Clock,
   PanelLeftClose,
   Search,
   X,
@@ -21,7 +20,8 @@ import {
 } from './MobileDrawerChrome';
 import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListNavigation';
 import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
-import { Spinner } from './Spinner';
+import { ScheduleClock } from './ScheduleClock';
+import { ThreadCrystal } from './ThreadCrystal';
 
 export type AutomationsStatusFilter = 'all' | 'active' | 'paused' | 'failed';
 
@@ -307,8 +307,6 @@ export function AutomationsSidebar({
               const iconClass = [
                 'nara-thread-icon-wrap',
                 schedule.running ? 'running' : '',
-                !schedule.running && schedule.status === 'active' ? 'scheduled-active' : '',
-                !schedule.running && schedule.status !== 'active' ? 'scheduled-paused' : '',
                 !schedule.executorOnline ? 'offline' : '',
               ]
                 .filter(Boolean)
@@ -328,11 +326,7 @@ export function AutomationsSidebar({
                   }
                 >
                   <div className={iconClass}>
-                    {schedule.running ? (
-                      <Spinner size={13} />
-                    ) : (
-                      <Clock size={13} strokeWidth={1.85} />
-                    )}
+                    <ThreadCrystal running={schedule.running} />
                     {hasFailed ? (
                       <span className="nara-thread-badge-dot failed" />
                     ) : schedule.unreadCount > 0 ? (
@@ -340,7 +334,10 @@ export function AutomationsSidebar({
                     ) : null}
                   </div>
                   <div className="nara-thread-body">
-                    <div className="nara-thread-title">{formatAutomationDisplayName(schedule.name, t)}</div>
+                    <div className="nara-thread-title-row">
+                      <div className="nara-thread-title">{formatAutomationDisplayName(schedule.name, t)}</div>
+                      <ScheduleClock paused={schedule.status !== 'active'} />
+                    </div>
                     <div className="nara-auto-row-sub">
                       <span className="nara-auto-row-cadence">{subtitle}</span>
                     </div>

@@ -43,6 +43,7 @@ import { createBuddyOwnerResolver } from '../net/buddyTasks';
 import { BuddyAvatar } from './BuddyAvatar';
 import { InlineThreadRename, ThreadTagDots, threadTitleTagColor } from './ThreadContextMenu';
 import { ProjectIcon } from './ProjectIcon';
+import { ScheduleClock } from './ScheduleClock';
 import { ThreadCrystal } from './ThreadCrystal';
 import { resolveContextMenuAnchor, resolveThreadMenuCapabilities } from '../threadContextMenuModel';
 import {
@@ -915,16 +916,12 @@ export function ThreadSidebar({
         userSendAt: thread.userSendAt,
       }) > filterNow;
     const associatedSchedules = scheduleIndex ? getSchedulesForThread(thread, scheduleIndex) : [];
-    const boundSchedules = scheduleIndex?.byTargetThreadId.get(thread.id) ?? [];
-    const primarySchedule = boundSchedules[0] ?? associatedSchedules[0] ?? null;
-    const hasActiveSchedule =
-      boundSchedules.some((s) => s.status === 'active') ||
-      (effectiveWaitingOn === 'schedule' && boundSchedules.length === 0);
+    const primarySchedule = associatedSchedules[0] ?? null;
     const hasPausedOnlySchedule =
-      boundSchedules.length > 0 && boundSchedules.every((s) => s.status !== 'active');
+      associatedSchedules.length > 0 && associatedSchedules.every((s) => s.status !== 'active');
     const hasScheduleFailed = associatedSchedules.some((s) => s.unreadFailedCount > 0);
     const isScheduledRow =
-      boundSchedules.length > 0 || Boolean(thread.isAutomationThread) || effectiveWaitingOn === 'schedule';
+      associatedSchedules.length > 0 || Boolean(thread.isAutomationThread) || effectiveWaitingOn === 'schedule';
     const creatorBuddy = buddyOwnerResolver.resolveCreatorBuddy(thread);
     const createdByLabel = creatorBuddy
       ? t('threads.createdByBuddy', { name: creatorBuddy.name })
@@ -941,8 +938,6 @@ export function ThreadSidebar({
       creatorBuddy ? 'has-buddy-avatar' : '',
       rowRunning ? 'running' : '',
       rowNeedsYou ? 'needs-you' : '',
-      !creatorBuddy && !rowRunning && hasActiveSchedule ? 'scheduled-active' : '',
-      !creatorBuddy && !rowRunning && hasPausedOnlySchedule ? 'scheduled-paused' : '',
       rowOffline ? 'offline' : '',
     ]
       .filter(Boolean)
@@ -960,8 +955,6 @@ export function ThreadSidebar({
               <span className={`nara-thread-avatar-dot ${buddyDotState}`} aria-hidden="true" />
             )}
           </>
-        ) : isScheduledRow && !rowRunning ? (
-          <Clock size={13} strokeWidth={1.85} />
         ) : (
           <ThreadCrystal running={rowRunning} />
         )}
@@ -1095,14 +1088,7 @@ export function ThreadSidebar({
                 <Users size={11} strokeWidth={1.9} />
               </span>
             )}
-            {creatorBuddy && isScheduledRow && !isSnoozed && (
-              <span
-                className={`nara-thread-meta-icon${hasPausedOnlySchedule ? ' is-paused' : ''}`}
-                aria-hidden="true"
-              >
-                <Clock size={11} strokeWidth={1.85} />
-              </span>
-            )}
+            {isScheduledRow && !isSnoozed && <ScheduleClock paused={hasPausedOnlySchedule} />}
             {isSnoozed && (
               <span className="nara-thread-meta-icon" title={t('threadMenu.snooze.title')}>
                 <Clock size={11} strokeWidth={1.85} />

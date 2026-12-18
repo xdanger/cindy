@@ -241,15 +241,10 @@
   right: 36px;
 }
 
-.nara-thread-row-wrap.has-tree.has-action:hover .nara-thread-title-row {
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 74px), transparent calc(100% - 54px));
-  mask-image: linear-gradient(to right, #000 calc(100% - 74px), transparent calc(100% - 54px));
-}
-
-@media (hover: none), (pointer: coarse) {
-  .nara-thread-row-wrap.has-tree.has-action:hover .nara-thread-title-row {
-    -webkit-mask-image: none;
-    mask-image: none;
+@media (hover: hover) and (pointer: fine) {
+  .nara-thread-row-wrap.has-tree.has-action:hover .nara-thread-title-row:not(:has(> .nara-thread-meta-icon)) {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 74px), transparent calc(100% - 54px));
+    mask-image: linear-gradient(to right, #000 calc(100% - 74px), transparent calc(100% - 54px));
   }
 }
 

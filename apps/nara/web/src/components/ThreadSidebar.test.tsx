@@ -1453,6 +1453,17 @@ describe('Thread list keyboard navigation', () => {
     }
   });
 
+  it.each([false, true])('keeps the crystal and shows the schedule clock after the title (running=%s)', (running) => {
+    const thread = makeThread({ id: 'scheduled', title: 'Nightly', isAutomationThread: true, running });
+    renderThreadSidebar({ threads: [thread] });
+
+    const icon = container.querySelector('.nara-thread-icon-wrap')!;
+    expect(icon.querySelector('.nara-thread-crystal')).not.toBeNull();
+    expect(icon.classList.contains('running')).toBe(running);
+    expect(icon.querySelector('.lucide-clock')).toBeNull();
+    expect(container.querySelector('.nara-thread-title-row .scheduled-active .lucide-clock')).not.toBeNull();
+  });
+
   it('clears an expired snooze badge and schedule filter row when the snooze deadline fires', () => {
     vi.useFakeTimers();
     try {
@@ -1469,14 +1480,15 @@ describe('Thread list keyboard navigation', () => {
         threads: [snoozed],
         filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
       });
-      expect(container.querySelector('.nara-thread-meta-icon')).not.toBeNull();
-      expect(container.querySelector('.nara-thread-icon-wrap.scheduled-active')).not.toBeNull();
+      expect(container.querySelectorAll('.nara-thread-row .lucide-clock')).toHaveLength(1);
+      expect(container.querySelector('.nara-thread-title-row .nara-thread-meta-icon[title] .lucide-clock')).not.toBeNull();
+      expect(container.querySelector('.nara-thread-icon-wrap .nara-thread-crystal')).not.toBeNull();
 
       act(() => {
         vi.advanceTimersByTime(5_000);
       });
       expect(container.querySelector('.nara-thread-meta-icon')).toBeNull();
-      expect(container.querySelector('.nara-thread-icon-wrap.scheduled-active')).toBeNull();
+      expect(container.querySelector('.nara-thread-icon-wrap .nara-thread-crystal')).not.toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -1984,12 +1996,16 @@ describe('Thread list keyboard navigation', () => {
     });
 
     renderThreadSidebar({
-      threads: [lead, scheduledBuddyTask],
+      threads: [
+        lead,
+        scheduledBuddyTask,
+        makeThread({ id: 't-generated', title: 'Nightly run', isAutomationThread: true }),
+      ],
       buddies: [cindy],
       scheduleIndex: {
         byTargetThreadId: new Map([['t-buddy-sched', [pausedSchedule]]]),
         byScheduleKey: new Map([[pausedSchedule.id, pausedSchedule]]),
-        byRunThreadId: new Map(),
+        byRunThreadId: new Map([['t-generated', pausedSchedule]]),
       },
       renamingThreadId: 't-buddy-lead',
       onSelectWorker: vi.fn(),
@@ -2005,13 +2021,18 @@ describe('Thread list keyboard navigation', () => {
     expect(workerIcon.querySelector('.nara-buddy-avatar')).toBeNull();
     expect(workerIcon.querySelector('.nara-thread-crystal')).not.toBeNull();
 
+    const generated = container.querySelector('[data-scroll-key="t:t-generated"]')!;
+    expect(generated.querySelector('.nara-thread-icon-wrap .nara-thread-crystal')).not.toBeNull();
+    expect(generated.querySelector('.nara-thread-title-row .is-paused .lucide-clock')).not.toBeNull();
+    expect(generated.querySelector('.nara-thread-badge-dot.failed')).not.toBeNull();
+
     const schedWrap = container.querySelector('[data-scroll-key="t:t-buddy-sched"]')!;
     const schedIcon = schedWrap.querySelector('.nara-thread-icon-wrap')!;
     expect(schedIcon.classList.contains('has-buddy-avatar')).toBe(true);
-    expect(schedIcon.classList.contains('scheduled-paused')).toBe(false);
+    expect(schedIcon.querySelector('.lucide-clock')).toBeNull();
     expect(schedIcon.querySelector('.nara-buddy-avatar')).not.toBeNull();
     expect(schedIcon.querySelector('.nara-thread-avatar-dot.running')).not.toBeNull();
     expect(schedIcon.querySelector('.nara-thread-badge-dot.failed')).not.toBeNull();
-    expect(schedWrap.querySelector('.nara-thread-meta-icon.is-paused')).not.toBeNull();
+    expect(schedWrap.querySelector('.nara-thread-title-row .nara-thread-meta-icon.is-paused .lucide-clock')).not.toBeNull();
   });
 });
