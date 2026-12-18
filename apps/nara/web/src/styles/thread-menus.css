@@ -52,6 +52,10 @@
   flex-shrink: 0;
 }
 
+.nara-thread-meta-icon.scheduled-active {
+  color: var(--nara-fg-secondary);
+}
+
 .nara-thread-meta-icon.is-paused {
   opacity: 0.55;
 }
@@ -111,20 +115,21 @@
   cursor: not-allowed;
 }
 
-.nara-thread-row-wrap.has-action:hover .nara-thread-title-row,
-.nara-thread-row-wrap.has-action:has(:focus-visible) .nara-thread-title-row {
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent calc(100% - 24px));
-  mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent calc(100% - 24px));
+@media (hover: hover) and (pointer: fine) {
+  .nara-thread-row-wrap.has-action .nara-thread-title-row:has(> .nara-thread-meta-icon) {
+    margin-right: 26px;
+  }
+
+  .nara-thread-row-wrap.has-action:hover .nara-thread-title-row:not(:has(> .nara-thread-meta-icon)),
+  .nara-thread-row-wrap.has-action:has(:focus-visible) .nara-thread-title-row:not(:has(> .nara-thread-meta-icon)) {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent calc(100% - 24px));
+    mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent calc(100% - 24px));
+  }
 }
 
 @media (hover: none), (pointer: coarse) {
   .nara-thread-row-action {
     display: none;
-  }
-  .nara-thread-row-wrap.has-action:hover .nara-thread-title-row,
-  .nara-thread-row-wrap.has-action:has(:focus-visible) .nara-thread-title-row {
-    -webkit-mask-image: none;
-    mask-image: none;
   }
 }
 

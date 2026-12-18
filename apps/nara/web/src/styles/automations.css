@@ -23,15 +23,6 @@
   animation: nara-sched-pulse 1.8s ease-in-out infinite;
 }
 
-.nara-thread-icon-wrap.scheduled-active {
-  color: var(--nara-fg-secondary);
-}
-
-.nara-thread-icon-wrap.scheduled-paused {
-  color: var(--nara-fg-muted);
-  opacity: 0.62;
-}
-
 .nara-thread-badge-dot.failed {
   background: var(--nara-red);
 }

@@ -106,6 +106,19 @@ describe('AutomationsSidebar', () => {
     });
   }
 
+  it('keeps schedule clocks beside titles and failure badges on the crystal', async () => {
+    await renderSidebar([
+      makeSchedule({ scheduleId: 'running', name: 'Running', running: true }),
+      makeSchedule({ scheduleId: 'paused', name: 'Paused', status: 'paused', unreadFailedCount: 1 }),
+    ]);
+
+    expect(container.querySelectorAll('.nara-auto-row .nara-thread-icon-wrap .nara-thread-crystal')).toHaveLength(2);
+    expect(container.querySelector('.nara-thread-icon-wrap .lucide-clock')).toBeNull();
+    expect(container.querySelector('.nara-thread-icon-wrap.running + .nara-thread-body .scheduled-active .lucide-clock')).not.toBeNull();
+    expect(container.querySelector('.nara-thread-title-row .is-paused .lucide-clock')).not.toBeNull();
+    expect(container.querySelector('.nara-thread-icon-wrap .nara-thread-badge-dot.failed')).not.toBeNull();
+  });
+
   it('excludes schedules with only transient quiet failures from the Failed filter while keeping active failures', async () => {
     const quietSchedule = makeSchedule({
       scheduleId: 'sch-quiet',

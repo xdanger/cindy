@@ -903,8 +903,6 @@ a.nara-thread-row {
   }
 }
 
-/* The icon's color is its only state cue, in this order: working, waiting on you, then the
-   schedule tints further down. The bold title already says a working thread needs you. */
 .nara-thread-icon-wrap.running {
   color: var(--nara-green);
 }
