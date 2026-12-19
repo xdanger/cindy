@@ -8720,6 +8720,7 @@
           "reasonExpired": "雲主機期滿，續費後方可更新。",
           "reasonReleaseUnavailable": "暫未能取新版，請稍後再試。",
           "reasonUnsupported": "此雲主機暫不可於此更新。",
+          "reasonHostOutdated": "此雲主機之 Cindy 背景服務版本過舊，不可線上更新。於網頁控制台重裝系統一次，即可線上更新；重裝將清系統碟之環境與文檔。",
           "outcomeUpdated": "已升至 {{version}}。",
           "outcomeAlreadyCurrent": "已臻最新，無須更新。",
           "outcomeBusy": "有差事方行，故未更新。",
@@ -25330,6 +25331,7 @@
       "doneOrca": "已併納協同 Worker {{count}} 個",
       "conflictTitle": "此差事已存",
       "conflictBody": "此機已有同一標識之差事（曾納之，或原差事即在此機）。重納則覆既有之差事，代以此分享包之內容。",
+      "conflictBodyReplaceUnavailable": "此機已有同一標識之差事。今此機暫不能覆之，既有之差事如故。",
       "conflictOverwrite": "覆而納之",
       "conflictCancel": "罷",
       "failed": "納之未成"
