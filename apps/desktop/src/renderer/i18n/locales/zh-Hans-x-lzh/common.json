@@ -8720,6 +8720,7 @@
           "reasonExpired": "云主机期满，续费后方可更新。",
           "reasonReleaseUnavailable": "暂未能取新版，请稍后再试。",
           "reasonUnsupported": "此云主机暂不可于此更新。",
+          "reasonHostOutdated": "此云主机之 Cindy 后台服务版本过旧，不可在线更新。于网页控制台重装系统一次，即可在线更新；重装将清系统盘之环境与文档。",
           "outcomeUpdated": "已升至 {{version}}。",
           "outcomeAlreadyCurrent": "已臻最新，无须更新。",
           "outcomeBusy": "有差事方行，故未更新。",
@@ -25330,6 +25331,7 @@
       "doneOrca": "已并纳协同 Worker {{count}} 个",
       "conflictTitle": "此差事已存",
       "conflictBody": "此机已有同一标识之差事（曾纳之，或原差事即在此机）。重纳则覆既有之差事，代以此分享包之内容。",
+      "conflictBodyReplaceUnavailable": "此机已有同一标识之差事。今此机暂不能覆之，既有之差事如故。",
       "conflictOverwrite": "覆而纳之",
       "conflictCancel": "罢",
       "failed": "纳之未成"
