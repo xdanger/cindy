@@ -103,9 +103,9 @@ export interface SharedWiringServices extends LivePorts {
   captureDocument(context: HostIpcHandlerContext): RequestDocumentScope | null;
   readonly targetedConfirmations: Pick<
     ReturnType<typeof createHostConfirmations>,
-    'confirmDocument' | 'installDocument' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument' | 'sendToDocument'
+    'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
-  > | null;
+  > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed'>> | null;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
   readonly account: { authenticated: boolean; realm: string | null };
@@ -386,8 +386,17 @@ export function createLiveRuntimePorts(source: {
         c.check(); assertRevision(); authorize(confirmed);
       };
       const receipt = authorize.receipt;
+      type Origin = NonNullable<typeof receipt>['taskOrigin'];
+      let origin: Origin;
+      let originResolved = false;
       const scoped = Object.assign(check, { receipt: receipt && {
-        taskOrigin: receipt.taskOrigin && { ...receipt.taskOrigin, check },
+        get taskOrigin(): Origin {
+          if (originResolved) return origin;
+          originResolved = true;
+          const value = receipt.taskOrigin;
+          origin = value && { ...value, check };
+          return origin;
+        },
         get committed() { return receipt.committed; },
         set committed(value: boolean) { receipt.committed = value; },
         assertTarget: (instance: string, revision: string) => { check(); receipt.assertTarget(instance, revision); },
@@ -532,6 +541,11 @@ export function batchOneSources(s: BatchSource, source: {
   type Queue = NonNullable<ReturnType<NonNullable<BatchOnePorts['sessions']>['queue']>>;
   const queue: Queue = { sessionControls: writer =>
     originalQueue.sessionControls(writer) };
+  const publish = (channel: string, payload: unknown) => {
+    if (!source.current()) missing();
+    s.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: s.taskWriteAdmission.readOwnerStamp() });
+  };
+  const builtinGhostsDir = (s.layout as { builtinGhostsDir?: string } | undefined)?.builtinGhostsDir;
   const market: NonNullable<BatchOnePorts['market']> = {
     profileDir: s.profileDir, admission: s.admission, sessionControlAdmission: s.sessionControlAdmission,
     layout: s.layout, hostWriteRefusal: s.hostWriteRefusal, serverApi: s.serverApi,
@@ -539,13 +553,22 @@ export function batchOneSources(s: BatchSource, source: {
     get accountUser() { return s.accountUser; }, get currentSessionToken() { return s.currentSessionToken; },
     inputQueue: { profileHoldGeneration: () => originalQueue.profileHoldGeneration(),
       profileHoldReason: () => originalQueue.profileHoldReason() },
+    publish,
+    idleUpgrade: {
+      readSyncGlobalBusy: () =>
+        isAppSessionBoundaryPending()
+        || s.taskWriteAdmission.isOwnerBoundaryPending()
+        || Boolean(s.hostWriteRefusal() || originalQueue.profileHoldReason())
+        || originalQueue.hasRunningTurns()
+        || Boolean(s.agentGraph?.maker.listActiveSessions().some(session => session.isTurnRunning())),
+    },
+    ...(typeof builtinGhostsDir === 'string' ? { builtinGhostsDir } : {}),
+    hostLog: s.hostLog,
+    readTargetedConfirmations: () => s.targetedConfirmations,
+    accountEmail: () => s.accountUser?.email ?? null,
   };
   const graph = s.agentGraph;
   const token = () => s.currentSessionToken;
-  const publish = (channel: string, payload: unknown) => {
-    if (!source.current()) missing();
-    s.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: s.taskWriteAdmission.readOwnerStamp() });
-  };
   const ssh = wireRemoteSsh(s);
   const database = getCurrentDbClientSnapshot();
   const discovery = (kind: keyof BatchModels['discovery']): BatchModels['discovery']['anthropic'] =>
