@@ -17652,6 +17652,7 @@
       "retryRemoteModels": "重新读取模型",
       "remoteEmpty": "这台设备没有可用模型",
       "effortLabel": "推理强度",
+      "viewAvailableEngines": "查看此模型可用的执行引擎…",
       "effortStatus": {
         "unknown": "此连接未提供档位信息",
         "fixed": "固定",
@@ -20853,6 +20854,7 @@
         "barShown": "显示",
         "barHidden": "隐藏"
       },
+      "locateCurrentSession": "定位当前任务",
       "foldAll": {
         "collapseGroups": "收起所有分组",
         "collapseProjects": "收起项目分组",
