@@ -17739,6 +17739,7 @@
       "retryRemoteModels": "Reload models",
       "remoteEmpty": "This device has no available models",
       "effortLabel": "Reasoning Effort",
+      "viewAvailableEngines": "View available engines for this model…",
       "effortStatus": {
         "unknown": "This connection didn’t provide effort levels.",
         "fixed": "Fixed",
@@ -20965,6 +20966,7 @@
         "barShown": "Show",
         "barHidden": "Hide"
       },
+      "locateCurrentSession": "Locate current session",
       "foldAll": {
         "collapseGroups": "Collapse all groups",
         "collapseProjects": "Collapse project groups",
