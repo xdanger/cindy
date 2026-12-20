@@ -214,16 +214,18 @@ export function useMessageDeepLink({
         };
         const revealToggle = node.matches('[data-message-origin="scheduler"], [data-message-origin="auto-resume"]')
           ? node.querySelector<HTMLButtonElement>('.nara-msg-automation-toggle[aria-expanded="false"]')
-          : node.matches('[data-message-origin="agent"]')
-            ? node.querySelector<HTMLButtonElement>(':scope > .nara-msg-agent-head > .nara-msg-agent-who[aria-expanded="false"]')
-            : null;
+          : null;
+        const closedAgentBox = node.matches('[data-message-origin="agent"]')
+          ? node.querySelector<HTMLElement>(':scope > .nara-msg-agent-box[hidden]')
+          : null;
         if (revealToggle) {
           revealToggle.click();
         }
+        closedAgentBox?.dispatchEvent(new Event('beforematch'));
         if (hashOpenedFoldRef.current === anchorKey) {
           hashOpenedFoldRef.current = null;
           window.setTimeout(reveal, 340);
-        } else if (revealToggle) {
+        } else if (revealToggle || closedAgentBox) {
           window.requestAnimationFrame(reveal);
         } else {
           reveal();

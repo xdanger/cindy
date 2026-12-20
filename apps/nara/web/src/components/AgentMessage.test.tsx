@@ -280,6 +280,21 @@ describe('Messages another agent sent into a thread', () => {
     expect(box.getAttribute('hidden')).toBe('until-found');
   });
 
+  it('brings the box into view when opened by hand, and leaves the page alone when found by search', () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    renderRow(orcaRow('worker', 'needle in the report', { senderLabel: 'developer' }));
+    const box = container.querySelector<HTMLElement>('.nara-msg-agent-box')!;
+
+    act(() => void box.dispatchEvent(new Event('beforematch')));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    openMessage();
+    openMessage();
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+  });
+
   it('opens when the browser finds text inside the closed message', () => {
     renderRow(orcaRow('worker', 'needle in the report', { senderLabel: 'developer' }));
 

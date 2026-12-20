@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowUpRight, Bot, ChevronRight, Crown, Forward, TriangleAlert, Zap } from 'lucide-react';
 import { useI18n, type MessageKey } from '../i18n';
 import { messageSenderDisplay, type MessageSender } from '@cindy/maker-shared/message-sender';
@@ -57,7 +57,7 @@ export function AgentMessage({
   const bodyId = useId();
   const toggleId = useId();
   const boxRef = useRef<HTMLDivElement>(null);
-  const boxHeightRef = useRef(0);
+  const openedByHandRef = useRef(false);
   const transcriptResized = useContext(MarkdownResizedContext);
   const hasBody = Boolean(followUpSummary.trim() || markdownBody.trim());
   const bodyMediaContext = useMemo(
@@ -73,17 +73,24 @@ export function AgentMessage({
     } else {
       box.setAttribute('hidden', 'until-found');
     }
-    boxHeightRef.current = box.offsetHeight;
+    if (expanded && openedByHandRef.current) box.scrollIntoView?.({ block: 'nearest' });
+    openedByHandRef.current = false;
   }, [expanded, hasBody]);
 
-  const onBodyResized = useCallback(() => {
+  useEffect(() => {
     const box = boxRef.current;
-    if (!box || !transcriptResized) return;
-    const height = box.offsetHeight;
-    const grewBy = height - boxHeightRef.current;
-    boxHeightRef.current = height;
-    transcriptResized(box, grewBy);
-  }, [transcriptResized]);
+    if (!expanded || !box || !transcriptResized || typeof ResizeObserver === 'undefined') return;
+    let height = box.offsetHeight;
+    const observer = new ResizeObserver(() => {
+      const next = box.offsetHeight;
+      if (next === height) return;
+      const grewBy = next - height;
+      height = next;
+      transcriptResized(box, grewBy);
+    });
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [expanded, hasBody, transcriptResized]);
 
   useEffect(() => {
     const box = boxRef.current;
@@ -93,7 +100,10 @@ export function AgentMessage({
     return () => box.removeEventListener('beforematch', onBeforeMatch);
   }, [hasBody]);
 
-  const toggle = () => setExpanded((value) => !value);
+  const toggle = () => {
+    openedByHandRef.current = !expanded;
+    setExpanded(!expanded);
+  };
   const name = senderName(sender, t);
   const Glyph = sender.kind === 'lead' ? Crown : sender.kind === 'task' ? Forward : Bot;
   const autoLabel =
@@ -174,7 +184,7 @@ export function AgentMessage({
           <div className="nara-msg-agent-content">
             {followUpSummary && <p className="nara-msg-agent-followup-summary">{followUpSummary}</p>}
             {markdownBody && (
-              <MarkdownResizedContext.Provider value={transcriptResized ? onBodyResized : null}>
+              <MarkdownResizedContext.Provider value={null}>
                 <MarkdownProse
                   text={assistantPlainText(markdownBody)}
                   mediaContext={bodyMediaContext}
