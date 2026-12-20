@@ -1,9 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowUpRight, Bot, ChevronRight, Crown, Forward, TriangleAlert, Zap } from 'lucide-react';
 import { useI18n, type MessageKey } from '../i18n';
 import { messageSenderDisplay, type MessageSender } from '@cindy/maker-shared/message-sender';
 import { assistantPlainText } from './AssistantBody';
-import { MarkdownProse, type MarkdownMediaContext } from './MarkdownProse';
+import { MarkdownProse, MarkdownResizedContext, type MarkdownMediaContext } from './MarkdownProse';
 
 type TranslateFn = (key: MessageKey, params?: Record<string, string | number>) => string;
 
@@ -57,6 +57,8 @@ export function AgentMessage({
   const bodyId = useId();
   const toggleId = useId();
   const boxRef = useRef<HTMLDivElement>(null);
+  const boxHeightRef = useRef(0);
+  const transcriptResized = useContext(MarkdownResizedContext);
   const hasBody = Boolean(followUpSummary.trim() || markdownBody.trim());
   const bodyMediaContext = useMemo(
     () => (mediaContext ? { ...mediaContext, visible: expanded && (mediaContext.visible ?? true) } : undefined),
@@ -71,7 +73,17 @@ export function AgentMessage({
     } else {
       box.setAttribute('hidden', 'until-found');
     }
+    boxHeightRef.current = box.offsetHeight;
   }, [expanded, hasBody]);
+
+  const onBodyResized = useCallback(() => {
+    const box = boxRef.current;
+    if (!box || !transcriptResized) return;
+    const height = box.offsetHeight;
+    const grewBy = height - boxHeightRef.current;
+    boxHeightRef.current = height;
+    transcriptResized(box, grewBy);
+  }, [transcriptResized]);
 
   useEffect(() => {
     const box = boxRef.current;
@@ -162,11 +174,13 @@ export function AgentMessage({
           <div className="nara-msg-agent-content">
             {followUpSummary && <p className="nara-msg-agent-followup-summary">{followUpSummary}</p>}
             {markdownBody && (
-              <MarkdownProse
-                text={assistantPlainText(markdownBody)}
-                mediaContext={bodyMediaContext}
-                allowPrivilegedLinks={!followUpEvent}
-              />
+              <MarkdownResizedContext.Provider value={transcriptResized ? onBodyResized : null}>
+                <MarkdownProse
+                  text={assistantPlainText(markdownBody)}
+                  mediaContext={bodyMediaContext}
+                  allowPrivilegedLinks={!followUpEvent}
+                />
+              </MarkdownResizedContext.Provider>
             )}
           </div>
         </div>
