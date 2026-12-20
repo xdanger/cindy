@@ -156,7 +156,7 @@ export function AgentMessage({
           className="nara-msg-agent-box"
           role="group"
           aria-labelledby={toggleId}
-          tabIndex={0}
+          tabIndex={expanded ? 0 : undefined}
           hidden={!expanded}
         >
           <div className="nara-msg-agent-content">
