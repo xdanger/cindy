@@ -1154,6 +1154,11 @@
   color: var(--nara-fg);
 }
 
+.nara-msg-agent-box:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--nara-blue) 60%, transparent);
+  outline-offset: 2px;
+}
+
 .nara-msg-agent-who:focus-visible,
 .nara-msg-agent-open:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--nara-blue) 60%, transparent);

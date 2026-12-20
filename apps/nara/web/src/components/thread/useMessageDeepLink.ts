@@ -214,7 +214,9 @@ export function useMessageDeepLink({
         };
         const revealToggle = node.matches('[data-message-origin="scheduler"], [data-message-origin="auto-resume"]')
           ? node.querySelector<HTMLButtonElement>('.nara-msg-automation-toggle[aria-expanded="false"]')
-          : null;
+          : node.matches('[data-message-origin="agent"]')
+            ? node.querySelector<HTMLButtonElement>(':scope > .nara-msg-agent-head > .nara-msg-agent-who[aria-expanded="false"]')
+            : null;
         if (revealToggle) {
           revealToggle.click();
         }

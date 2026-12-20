@@ -55,9 +55,9 @@ export function AgentMessage({
     : display.text;
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
+  const toggleId = useId();
   const boxRef = useRef<HTMLDivElement>(null);
   const hasBody = Boolean(followUpSummary.trim() || markdownBody.trim());
-  // Closed, the text can still be found with the browser's find-in-page, which opens it.
   const bodyMediaContext = useMemo(
     () => (mediaContext ? { ...mediaContext, visible: expanded && (mediaContext.visible ?? true) } : undefined),
     [mediaContext, expanded],
@@ -104,11 +104,13 @@ export function AgentMessage({
       className={`nara-msg-agent ${display.autoReport === 'failed' ? 'is-failed' : ''}`}
       data-transcript-key={itemKey}
       data-message-client-id={clientId}
+      data-message-origin="agent"
     >
       <div className="nara-msg-agent-head">
         {hasBody ? (
           <button
             type="button"
+            id={toggleId}
             className="nara-msg-agent-who is-foldable"
             aria-expanded={expanded}
             aria-controls={bodyId}
@@ -148,7 +150,15 @@ export function AgentMessage({
         )}
       </div>
       {hasBody && (
-        <div ref={boxRef} id={bodyId} className="nara-msg-agent-box" hidden={!expanded}>
+        <div
+          ref={boxRef}
+          id={bodyId}
+          className="nara-msg-agent-box"
+          role="group"
+          aria-labelledby={toggleId}
+          tabIndex={0}
+          hidden={!expanded}
+        >
           <div className="nara-msg-agent-content">
             {followUpSummary && <p className="nara-msg-agent-followup-summary">{followUpSummary}</p>}
             {markdownBody && (
