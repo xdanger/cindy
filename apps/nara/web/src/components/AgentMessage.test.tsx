@@ -97,12 +97,13 @@ describe('Messages another agent sent into a thread', () => {
     row: RawMessage,
     onOpenSender?: (sender: MessageSender) => void,
     senderHome?: MessageSenderHome,
+    extra?: Partial<Extract<TranscriptItem, { kind: 'user' }>>,
   ): void {
     act(() => {
       root.render(
         <I18nProvider initialLocale="en">
           <TranscriptItemRow
-            item={userItem(row)}
+            item={{ ...userItem(row), ...extra }}
             executorId="dev-1"
             executorOnline
             workingDir="/work"
@@ -114,6 +115,10 @@ describe('Messages another agent sent into a thread', () => {
         </I18nProvider>,
       );
     });
+  }
+
+  function openMessage(): void {
+    act(() => container.querySelector<HTMLButtonElement>('button.nara-msg-agent-who')!.click());
   }
 
   const cases: Array<[string, RawMessage, MessageSender | undefined]> = [
@@ -215,12 +220,27 @@ describe('Messages another agent sent into a thread', () => {
 
     // Until the sender's thread is known, its device counts as unreachable: nothing is fetched.
     renderRow(report, undefined, homeOf());
+    openMessage();
     await settle();
     expect(fetched).not.toHaveBeenCalled();
 
     renderRow(report, undefined, homeOf(SENDER_THREAD));
     await settle();
     expect(fetched.mock.calls.map(([executorId]) => executorId)).toEqual(['dev-2']);
+  });
+
+  it('fetches a picture in the text only once the message is opened', async () => {
+    const fetched = vi
+      .spyOn(api, 'fetchRemoteMedia')
+      .mockResolvedValue({ url: 'data:image/webp;base64,AA==', mimeType: 'image/webp', size: 2 });
+
+    renderRow(orcaRow('worker', '![shot](/work/shots/bridge.png)', { senderLabel: 'art' }));
+    await settle();
+    expect(fetched).not.toHaveBeenCalled();
+
+    openMessage();
+    await settle();
+    expect(fetched).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -240,29 +260,57 @@ describe('Messages another agent sent into a thread', () => {
     expect(container.querySelector('.nara-msg-agent-auto')).toBeNull();
   });
 
-  it('folds a long message to its opening lines until its header is clicked', () => {
-    const fits = { content: 80 };
-    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
-      return this.classList.contains('nara-msg-agent-content') ? fits.content : 0;
+  it('shows one line until its header is clicked, then the whole message in a box, and closes again', () => {
+    renderRow(orcaRow('worker', 'long report', { senderLabel: 'developer', senderSessionId: 's-w1' }), () => {});
+
+    const header = container.querySelector<HTMLButtonElement>('button.nara-msg-agent-who')!;
+    const box = container.querySelector<HTMLElement>('.nara-msg-agent-box')!;
+    expect(header.getAttribute('aria-expanded')).toBe('false');
+    expect(header.getAttribute('aria-controls')).toBe(box.id);
+    expect(box.getAttribute('hidden')).toBe('until-found');
+    expect(container.querySelector('.nara-msg-agent-open')).not.toBeNull();
+
+    act(() => header.click());
+    expect(header.getAttribute('aria-expanded')).toBe('true');
+    expect(box.hasAttribute('hidden')).toBe(false);
+    expect(box.textContent).toBe('long report');
+
+    act(() => header.click());
+    expect(header.getAttribute('aria-expanded')).toBe('false');
+    expect(box.getAttribute('hidden')).toBe('until-found');
+  });
+
+  it('brings the box into view when opened by hand, and leaves the page alone when found by search', () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    renderRow(orcaRow('worker', 'needle in the report', { senderLabel: 'developer' }));
+    const box = container.querySelector<HTMLElement>('.nara-msg-agent-box')!;
+
+    act(() => void box.dispatchEvent(new Event('beforematch')));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    openMessage();
+    openMessage();
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+  });
+
+  it('opens when the browser finds text inside the closed message', () => {
+    renderRow(orcaRow('worker', 'needle in the report', { senderLabel: 'developer' }));
+
+    const box = container.querySelector<HTMLElement>('.nara-msg-agent-box')!;
+    act(() => void box.dispatchEvent(new Event('beforematch')));
+    expect(box.hasAttribute('hidden')).toBe(false);
+    expect(container.querySelector('button.nara-msg-agent-who')?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('keeps what the sender attached in view while the text is closed', () => {
+    renderRow(orcaRow('worker', 'see the shot', { senderLabel: 'art' }), undefined, undefined, {
+      files: [{ name: 'shot.psd', path: '/work/shots/shot.psd' }],
     });
-    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
-      return this.classList.contains('nara-msg-agent-body') ? 136 : 0;
-    });
 
-    renderRow(orcaRow('worker', 'short', { senderLabel: 'developer' }));
-    expect(container.querySelector('button.nara-msg-agent-who')).toBeNull();
-
-    fits.content = 900;
-    act(() => root.unmount());
-    root = createRoot(container);
-    renderRow(orcaRow('worker', 'long report', { senderLabel: 'developer' }));
-    const header = container.querySelector<HTMLButtonElement>('button.nara-msg-agent-who');
-    expect(header?.getAttribute('aria-expanded')).toBe('false');
-    expect(container.querySelector('.nara-msg-agent-body.is-cut')).not.toBeNull();
-
-    act(() => header!.click());
-    expect(header?.getAttribute('aria-expanded')).toBe('true');
-    expect(container.querySelector('.nara-msg-agent-body.is-folded')).toBeNull();
+    expect(container.querySelector('.nara-msg-agent-box')?.getAttribute('hidden')).toBe('until-found');
+    expect(container.querySelector('.nara-msg-agent-extras')).not.toBeNull();
   });
 
   it('opens the sender’s thread from the link beside its name', () => {

@@ -234,6 +234,18 @@ describe('ThreadView older history recovery and lazy work-details expansion', ()
       await Promise.resolve();
     });
     expect(calls).toBe(17);
+
+    const innerBox = document.createElement('div');
+    Object.defineProperty(innerBox, 'scrollTop', { value: 40, configurable: true });
+    const innerText = document.createElement('p');
+    innerBox.appendChild(innerText);
+    scrollEl.appendChild(innerBox);
+    await act(async () => {
+      innerText.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }));
+      await Promise.resolve();
+    });
+    innerBox.remove();
+    expect(calls).toBe(17);
   });
 
   // Basis: Deferred work groups from `local-db:messages:view` load their full steps on demand when expanded.

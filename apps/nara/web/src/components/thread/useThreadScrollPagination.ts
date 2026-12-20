@@ -60,6 +60,15 @@ export interface UseThreadScrollPaginationParams {
   onRegisterScrollAnchorCapture?: (capture: (() => void) | null) => void;
 }
 
+function scrolledInnerBox(target: EventTarget | null, transcript: HTMLElement): boolean {
+  let node = target instanceof Element ? target : null;
+  while (node && node !== transcript) {
+    if (node.scrollTop > 0) return true;
+    node = node.parentElement;
+  }
+  return false;
+}
+
 export function useThreadScrollPagination({
   mountedRef,
   activeThreadIdRef,
@@ -399,7 +408,7 @@ export function useThreadScrollPagination({
     (e: ReactWheelEvent<HTMLDivElement>) => {
       if (e.deltaY >= 0) return;
       const el = scrollRef.current;
-      if (!el || el.scrollTop > 1) return;
+      if (!el || el.scrollTop > 1 || scrolledInnerBox(e.target, el)) return;
       if (!hasMoreOlderRef.current || olderLoadInFlightRef.current || loadingMessagesRef.current) {
         return;
       }
@@ -410,7 +419,7 @@ export function useThreadScrollPagination({
 
   const handleTranscriptTouchStart = useCallback((e: ReactTouchEvent<HTMLDivElement>) => {
     const el = scrollRef.current;
-    if (!el || el.scrollTop > 1 || e.touches.length !== 1) {
+    if (!el || el.scrollTop > 1 || e.touches.length !== 1 || scrolledInnerBox(e.target, el)) {
       touchPullStartYRef.current = null;
       return;
     }

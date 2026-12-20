@@ -1114,7 +1114,6 @@
 
 .nara-msg-agent {
   --agent-glyph: 20px;
-  --agent-fold: 8.5rem;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -1155,6 +1154,11 @@
   color: var(--nara-fg);
 }
 
+.nara-msg-agent-box:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--nara-blue) 60%, transparent);
+  outline-offset: 2px;
+}
+
 .nara-msg-agent-who:focus-visible,
 .nara-msg-agent-open:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--nara-blue) 60%, transparent);
@@ -1189,7 +1193,7 @@
 }
 
 .nara-msg-agent-chevron.is-open {
-  transform: rotate(180deg);
+  transform: rotate(90deg);
 }
 
 .nara-msg-agent-auto {
@@ -1225,32 +1229,34 @@
   color: var(--nara-fg);
 }
 
-.nara-msg-agent-rail {
-  position: relative;
+.nara-msg-agent-box {
   min-width: 0;
-  margin-top: 4px;
-  margin-left: calc(var(--agent-glyph) / 2 - 0.5px);
-  padding-left: calc(var(--agent-glyph) / 2 + 7px);
-  border-left: 1px solid var(--nara-border);
+  max-height: min(22rem, 55dvh);
+  margin-top: 6px;
+  padding: 10px 12px;
+  overflow-y: auto;
+  border: 1px solid var(--nara-border);
+  border-radius: 10px;
+  background: var(--nara-subtle);
+  scrollbar-width: thin;
+  animation: nara-msg-agent-box-in 0.18s ease-out;
 }
 
-.nara-msg-agent.is-failed .nara-msg-agent-rail {
-  border-left-color: color-mix(in srgb, var(--nara-red) 45%, var(--nara-border));
+.nara-msg-agent-box[hidden] {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  animation: none;
 }
 
-.nara-msg-agent-body {
-  min-width: 0;
+.nara-msg-agent.is-failed .nara-msg-agent-box {
+  border-color: color-mix(in srgb, var(--nara-red) 45%, var(--nara-border));
 }
 
-.nara-msg-agent-body.is-folded {
-  max-height: var(--agent-fold);
-  overflow: hidden;
-}
-
-.nara-msg-agent-body.is-cut {
-  --agent-fade: linear-gradient(to bottom, #000 calc(100% - 4rem), transparent calc(100% - 1rem));
-  -webkit-mask-image: var(--agent-fade);
-  mask-image: var(--agent-fade);
+@keyframes nara-msg-agent-box-in {
+  from {
+    opacity: 0;
+  }
 }
 
 .nara-msg-agent-content {
@@ -1270,29 +1276,12 @@
   overflow-wrap: anywhere;
 }
 
-.nara-msg-agent-more {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
+.nara-msg-agent-extras {
   display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  height: 2.5rem;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--nara-fg-muted);
-  cursor: pointer;
-  transition: color 0.12s ease;
-}
-
-.nara-msg-agent-more:hover {
-  color: var(--nara-fg);
-}
-
-.nara-msg-agent > .nara-msg-action-bar {
-  margin-left: calc(var(--agent-glyph) + 7px);
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 6px;
 }
 
 .nara-started-tasks {
@@ -1389,6 +1378,10 @@ a.nara-started-task-link:focus-visible {
   .nara-msg-agent-chevron,
   .nara-msg-automation-chevron {
     transition: none;
+  }
+
+  .nara-msg-agent-box {
+    animation: none;
   }
 }
 

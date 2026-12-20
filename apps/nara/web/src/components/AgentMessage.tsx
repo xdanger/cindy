@@ -1,9 +1,9 @@
-import { useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from 'react';
-import { ArrowUpRight, Bot, ChevronDown, Crown, Forward, TriangleAlert, Zap } from 'lucide-react';
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ArrowUpRight, Bot, ChevronRight, Crown, Forward, TriangleAlert, Zap } from 'lucide-react';
 import { useI18n, type MessageKey } from '../i18n';
 import { messageSenderDisplay, type MessageSender } from '@cindy/maker-shared/message-sender';
 import { assistantPlainText } from './AssistantBody';
-import { MarkdownProse, type MarkdownMediaContext } from './MarkdownProse';
+import { MarkdownProse, MarkdownResizedContext, type MarkdownMediaContext } from './MarkdownProse';
 
 type TranslateFn = (key: MessageKey, params?: Record<string, string | number>) => string;
 
@@ -16,8 +16,8 @@ export function senderName(sender: MessageSender, t: TranslateFn): string {
 
 /**
  * A message another agent sent into this thread. Only what the person wrote sits on the right
- * in a bubble; this sits on the reply side, under the sender's name. A long one shows its
- * opening lines until expanded.
+ * in a bubble; this sits on the reply side as one line naming the sender. Opened, the message
+ * reads in a box that scrolls once it is taller than the box may grow.
  */
 export function AgentMessage({
   itemKey,
@@ -54,30 +54,56 @@ export function AgentMessage({
       : display.text.slice(splitAt + 2)
     : display.text;
   const [expanded, setExpanded] = useState(false);
-  const [overflowing, setOverflowing] = useState(false);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
+  const bodyId = useId();
+  const toggleId = useId();
+  const boxRef = useRef<HTMLDivElement>(null);
+  const openedByHandRef = useRef(false);
+  const transcriptResized = useContext(MarkdownResizedContext);
+  const hasBody = Boolean(followUpSummary.trim() || markdownBody.trim());
+  const bodyMediaContext = useMemo(
+    () => (mediaContext ? { ...mediaContext, visible: expanded && (mediaContext.visible ?? true) } : undefined),
+    [mediaContext, expanded],
+  );
 
-  // Whether the folded body hides anything depends on the column width and on what the text
-  // draws, so it is measured rather than guessed from the text's length.
   useLayoutEffect(() => {
-    const body = bodyRef.current;
-    const content = contentRef.current;
-    if (expanded || !body || !content) return;
-    const measure = () => setOverflowing(content.offsetHeight > body.clientHeight + 1);
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(content);
-    return () => observer.disconnect();
-  }, [expanded]);
+    const box = boxRef.current;
+    if (!box) return;
+    if (expanded) {
+      box.removeAttribute('hidden');
+    } else {
+      box.setAttribute('hidden', 'until-found');
+    }
+    if (expanded && openedByHandRef.current) box.scrollIntoView?.({ block: 'nearest' });
+    openedByHandRef.current = false;
+  }, [expanded, hasBody]);
 
-  const foldable = expanded || overflowing;
-  // A link or button under the fold must not take keyboard focus unseen.
-  const revealOnFocus = (event: FocusEvent<HTMLDivElement>) => {
-    if (!expanded && overflowing && event.target.matches(':focus-visible')) setExpanded(true);
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!expanded || !box || !transcriptResized || typeof ResizeObserver === 'undefined') return;
+    let height = box.offsetHeight;
+    const observer = new ResizeObserver(() => {
+      const next = box.offsetHeight;
+      if (next === height) return;
+      const grewBy = next - height;
+      height = next;
+      transcriptResized(box, grewBy);
+    });
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [expanded, hasBody, transcriptResized]);
+
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    const onBeforeMatch = () => setExpanded(true);
+    box.addEventListener('beforematch', onBeforeMatch);
+    return () => box.removeEventListener('beforematch', onBeforeMatch);
+  }, [hasBody]);
+
+  const toggle = () => {
+    openedByHandRef.current = !expanded;
+    setExpanded(!expanded);
   };
-  const toggle = () => setExpanded((value) => !value);
   const name = senderName(sender, t);
   const Glyph = sender.kind === 'lead' ? Crown : sender.kind === 'task' ? Forward : Bot;
   const autoLabel =
@@ -100,18 +126,21 @@ export function AgentMessage({
       className={`nara-msg-agent ${display.autoReport === 'failed' ? 'is-failed' : ''}`}
       data-transcript-key={itemKey}
       data-message-client-id={clientId}
+      data-message-origin="agent"
     >
       <div className="nara-msg-agent-head">
-        {foldable ? (
+        {hasBody ? (
           <button
             type="button"
+            id={toggleId}
             className="nara-msg-agent-who is-foldable"
             aria-expanded={expanded}
+            aria-controls={bodyId}
             title={t(expanded ? 'thread.interaction.collapse' : 'thread.interaction.expand')}
             onClick={toggle}
           >
             {head}
-            <ChevronDown
+            <ChevronRight
               size={13}
               strokeWidth={1.9}
               className={`nara-msg-agent-chevron ${expanded ? 'is-open' : ''}`}
@@ -142,40 +171,32 @@ export function AgentMessage({
           </button>
         )}
       </div>
-      <div className="nara-msg-agent-rail">
+      {hasBody && (
         <div
-          ref={bodyRef}
-          className={`nara-msg-agent-body ${expanded ? '' : 'is-folded'} ${!expanded && overflowing ? 'is-cut' : ''}`}
-          onFocus={revealOnFocus}
+          ref={boxRef}
+          id={bodyId}
+          className="nara-msg-agent-box"
+          role="group"
+          aria-labelledby={toggleId}
+          tabIndex={expanded ? 0 : undefined}
+          hidden={!expanded}
         >
-          <div ref={contentRef} className="nara-msg-agent-content">
-            {attachments}
-            {followUpSummary && (
-              <p className="nara-msg-agent-followup-summary">{followUpSummary}</p>
-            )}
+          <div className="nara-msg-agent-content">
+            {followUpSummary && <p className="nara-msg-agent-followup-summary">{followUpSummary}</p>}
             {markdownBody && (
-              <MarkdownProse
-                text={assistantPlainText(markdownBody)}
-                mediaContext={mediaContext}
-                allowPrivilegedLinks={!followUpEvent}
-              />
+              <MarkdownResizedContext.Provider value={null}>
+                <MarkdownProse
+                  text={assistantPlainText(markdownBody)}
+                  mediaContext={bodyMediaContext}
+                  allowPrivilegedLinks={!followUpEvent}
+                />
+              </MarkdownResizedContext.Provider>
             )}
           </div>
         </div>
-        {!expanded && overflowing && (
-          // The header button already does this for the keyboard and for screen readers.
-          <button
-            type="button"
-            className="nara-msg-agent-more"
-            tabIndex={-1}
-            aria-hidden="true"
-            onClick={toggle}
-          >
-            <ChevronDown size={14} strokeWidth={1.9} />
-          </button>
-        )}
-      </div>
-      {children}
+      )}
+      {attachments && <div className="nara-msg-agent-extras">{attachments}</div>}
+      {(expanded || !hasBody) && children}
     </div>
   );
 }

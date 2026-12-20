@@ -351,6 +351,49 @@ describe('Scheduled automation trigger row', () => {
     expect(firstRow.classList.contains('is-hash-target')).toBe(false);
   });
 
+  it('opens only the targeted message from another task when following a #msg deep link', () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    window.history.replaceState(null, '', '/threads/dev-1/sess-1#msg=c-task-2');
+
+    const items: UserTranscriptItem[] = [
+      {
+        kind: 'user',
+        key: 'k-1',
+        clientId: 'c-task-1',
+        text: 'Earlier report.',
+        sender: { kind: 'task', sessionId: 's-8', title: 'Docs' },
+      },
+      {
+        kind: 'user',
+        key: 'k-2',
+        clientId: 'c-task-2',
+        text: 'Targeted report.',
+        sender: { kind: 'task', sessionId: 's-9', title: 'Release notes' },
+      },
+    ];
+    act(() => {
+      root.render(<DeepLinkHarness items={items} />);
+    });
+
+    const firstRow = container.querySelector<HTMLElement>('[data-message-client-id="c-task-1"]')!;
+    const secondRow = container.querySelector<HTMLElement>('[data-message-client-id="c-task-2"]')!;
+    expect(firstRow.querySelector('.nara-msg-agent-box')?.getAttribute('hidden')).toBe('until-found');
+    expect(secondRow.querySelector('.nara-msg-agent-who')?.getAttribute('aria-expanded')).toBe('true');
+    expect(secondRow.querySelector('.nara-msg-agent-box')?.hasAttribute('hidden')).toBe(false);
+
+    act(() => {
+      for (const frame of frames) frame(16);
+    });
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(secondRow.classList.contains('is-hash-target')).toBe(true);
+  });
+
   it('invokes onOpenAutomationById from the explicit link button without toggling expansion', () => {
     const onOpenAutomationById = vi.fn();
     const item: UserTranscriptItem = {
