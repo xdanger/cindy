@@ -20,6 +20,7 @@ export const SHELL_RUNTIME_MODULE_EXPORTS = {
     'resolveSessionPatchModelSwitchIntent',
     'shouldAcceptInputProjection',
   ],
+  'net/avatarCache': ['MANAGED_BLOB_AVATAR_RE', 'buddyAvatarCache'],
   'net/browserMedia': [
     'MAX_BROWSER_IN_MEMORY_MEDIA_BYTES',
     'MEDIA_EXCEEDS_MAX_BYTES_CODE',

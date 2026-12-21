@@ -1000,6 +1000,26 @@ export class RemoteMediaCache {
     return oversized;
   }
 
+  peek(key: string): CachedRemoteMediaEntry | null {
+    const slot = this.entries.get(key);
+    if (slot) {
+      if (slot.entry.expiresAt !== undefined && Date.now() >= slot.entry.expiresAt) {
+        return null;
+      }
+      return slot.entry;
+    }
+    const oversized = this.oversizedLeased.get(key);
+    if (!oversized) return null;
+    if (
+      oversized.revoked ||
+      oversized.pins <= 0 ||
+      (oversized.entry.expiresAt !== undefined && Date.now() >= oversized.entry.expiresAt)
+    ) {
+      return null;
+    }
+    return oversized.entry;
+  }
+
   get(key: string): CachedRemoteMediaEntry | null {
     return this.getSlot(key)?.entry ?? null;
   }

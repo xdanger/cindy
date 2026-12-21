@@ -7,6 +7,14 @@ import {
 import type { BrowserRuntimeContext } from './context';
 import { createRuntimeError } from './helpers';
 import {
+  buddyAvatarCache,
+  decodeDataUrlToImageBytes,
+  extractAvatarImageBytes,
+  isManagedBlobAvatarUrl,
+  type CachedAvatarMedia,
+} from '../avatarCache';
+import { MAX_SINGLE_AVATAR_BYTES } from '../localCache';
+import {
   buildRemoteThumbCacheKey,
   createMediaExceedsMaxBytesError,
   createMediaPreflightUnsupportedError,
@@ -14,6 +22,187 @@ import {
   type AcquiredRemoteMediaEntry,
 } from '../browserMedia';
 import type { NaraSerializedAttachment } from '../../attachments';
+
+function resolveActiveAvatarScope(runtime: BrowserRuntimeContext): string | null {
+  return runtime.activeScope ?? (typeof runtime.getCurrentScope === 'function' ? runtime.getCurrentScope() : null);
+}
+
+function isDeviceDeletedSince(
+  runtime: BrowserRuntimeContext,
+  deviceId: string,
+  startDeleteEpoch: number,
+): boolean {
+  return Boolean(deviceId && (runtime.recentDeletes?.get(deviceId) ?? 0) > startDeleteEpoch);
+}
+
+function isAvatarScopeStillCurrent(
+  runtime: BrowserRuntimeContext,
+  scope: string,
+  scopeGen: number,
+  mediaGen: number,
+  deviceId?: string,
+  startDeleteEpoch?: number,
+): boolean {
+  return (
+    !runtime.disposed &&
+    runtime.scopeGeneration === scopeGen &&
+    runtime.mediaScopeGeneration === mediaGen &&
+    resolveActiveAvatarScope(runtime) === scope &&
+    !(
+      deviceId &&
+      startDeleteEpoch !== undefined &&
+      isDeviceDeletedSince(runtime, deviceId, startDeleteEpoch)
+    )
+  );
+}
+
+function persistAvatarBytes(
+  runtime: BrowserRuntimeContext,
+  scope: string,
+  scopeGen: number,
+  mediaGen: number,
+  deleteEpoch: number,
+  deviceId: string,
+  url: string,
+  extracted: { bytes: ArrayBuffer; mimeType: string },
+): void {
+  if (!isAvatarScopeStillCurrent(runtime, scope, scopeGen, mediaGen, deviceId, deleteEpoch)) return;
+  buddyAvatarCache.setScope(scope);
+  buddyAvatarCache.storeBytes(scope, deviceId, url, extracted.bytes, extracted.mimeType);
+  if (typeof runtime.localCache?.putAvatarBlob === 'function') {
+    void runtime.localCache.putAvatarBlob(scope, deviceId, url, extracted);
+  }
+}
+
+function captureFetchedAvatarResult(
+  runtime: BrowserRuntimeContext,
+  scope: string | null,
+  scopeGen: number,
+  mediaGen: number,
+  deleteEpoch: number,
+  deviceId: string,
+  url: string,
+  res: { url: string; mimeType: string; size: number; revoke?: () => void; expiresAt?: number },
+): { url: string; mimeType: string; size: number; revoke?: () => void; expiresAt?: number } {
+  if (!scope || !isAvatarScopeStillCurrent(runtime, scope, scopeGen, mediaGen, deviceId, deleteEpoch)) {
+    return res;
+  }
+  if (buddyAvatarCache.peek(deviceId, url)) {
+    return res;
+  }
+  if (res.url.startsWith('data:')) {
+    const decoded = decodeDataUrlToImageBytes(res.url);
+    if (decoded) {
+      persistAvatarBytes(runtime, scope, scopeGen, mediaGen, deleteEpoch, deviceId, url, decoded);
+    }
+    return res;
+  }
+  const persistKey = `${scope}::${deviceId}::${url}`;
+  if (runtime.inFlightAvatarPersists?.has(persistKey)) {
+    return res;
+  }
+  runtime.inFlightAvatarPersists?.add(persistKey);
+  let callerReleased = false;
+  let captureDone = false;
+  const origRevoke = res.revoke;
+  const maybeRevoke = () => {
+    if (callerReleased && captureDone) {
+      origRevoke?.();
+    }
+  };
+  void extractAvatarImageBytes(res)
+    .then((extracted) => {
+      if (extracted) {
+        persistAvatarBytes(runtime, scope, scopeGen, mediaGen, deleteEpoch, deviceId, url, extracted);
+      }
+    })
+    .finally(() => {
+      runtime.inFlightAvatarPersists?.delete(persistKey);
+      captureDone = true;
+      maybeRevoke();
+    });
+  if (!origRevoke) return res;
+  return {
+    ...res,
+    revoke: () => {
+      if (callerReleased) return;
+      callerReleased = true;
+      maybeRevoke();
+    },
+  };
+}
+
+export async function loadCachedAvatar(
+  runtime: BrowserRuntimeContext,
+  deviceId: string,
+  url: string,
+): Promise<CachedAvatarMedia | null> {
+  if (!deviceId || !isManagedBlobAvatarUrl(url)) return null;
+  const memHit = buddyAvatarCache.peek(deviceId, url);
+  if (memHit) return memHit;
+  const scope = resolveActiveAvatarScope(runtime);
+  if (!scope || typeof runtime.localCache?.getAvatarBlob !== 'function') return null;
+  const flightKey = `${scope}::${deviceId}::${url}`;
+  const existing = runtime.inFlightAvatarCacheLoads?.get(flightKey);
+  if (existing) return existing;
+  const startScopeGen = runtime.scopeGeneration;
+  const startMediaGen = runtime.mediaScopeGeneration;
+  const startDeleteEpoch = runtime.deleteEpoch ?? 0;
+  const promise = runtime.localCache
+    .getAvatarBlob(scope, deviceId, url)
+    .then((entry) => {
+      if (
+        !entry ||
+        !isAvatarScopeStillCurrent(runtime, scope, startScopeGen, startMediaGen, deviceId, startDeleteEpoch)
+      ) {
+        return null;
+      }
+      buddyAvatarCache.setScope(scope);
+      return buddyAvatarCache.storeBytes(
+        scope,
+        entry.deviceId,
+        entry.url,
+        entry.bytes,
+        entry.mimeType,
+        entry.lastAccessedAt,
+      );
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (runtime.inFlightAvatarCacheLoads?.get(flightKey) === promise) {
+        runtime.inFlightAvatarCacheLoads.delete(flightKey);
+      }
+    });
+  runtime.inFlightAvatarCacheLoads?.set(flightKey, promise);
+  return promise;
+}
+
+export async function invalidateCachedAvatar(
+  runtime: BrowserRuntimeContext,
+  deviceId: string,
+  url: string,
+): Promise<void> {
+  if (!deviceId || !url) return;
+  buddyAvatarCache.delete(deviceId, url);
+  remoteMediaCache.delete(buildRemoteThumbCacheKey(deviceId, url));
+  const scope = resolveActiveAvatarScope(runtime);
+  if (scope && typeof runtime.localCache?.deleteAvatarBlob === 'function') {
+    await runtime.localCache.deleteAvatarBlob(scope, deviceId, url).catch(() => false);
+  }
+}
+
+export async function touchCachedAvatar(
+  runtime: BrowserRuntimeContext,
+  deviceId: string,
+  url: string,
+): Promise<void> {
+  if (!deviceId || !isManagedBlobAvatarUrl(url)) return;
+  const scope = resolveActiveAvatarScope(runtime);
+  if (!scope || typeof runtime.localCache?.touchAvatarAccess !== 'function') return;
+  const startDeleteEpoch = runtime.deleteEpoch ?? 0;
+  if (isDeviceDeletedSince(runtime, deviceId, startDeleteEpoch)) return;
+  await runtime.localCache.touchAvatarAccess(scope, deviceId, url).catch(() => false);
+}
 
 export function uploadAttachment(
   runtime: BrowserRuntimeContext,
@@ -44,18 +233,86 @@ export async function fetchRemoteMedia(
         maxBytes?: number;
         requireBoundedPreflight?: boolean;
         videoCompat?: FilePeerVideoCompat;
+        persistAvatar?: boolean;
         signal?: AbortSignal;
       },
 ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void; expiresAt?: number }> {
   opts?.signal?.throwIfAborted();
-  if (!runtime.isFollowerProxy()) {
-    return runtime.runTrackedLeaderOp(() => runtime.controller.fetchRemoteMedia(deviceId, url, opts));
-  }
   const useThumbnail = opts?.thumbnail !== false;
   const explicitMaxBytes =
     typeof opts?.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0
       ? opts.maxBytes
       : null;
+  const shouldPersistAvatar =
+    opts?.persistAvatar === true &&
+    useThumbnail &&
+    explicitMaxBytes === null &&
+    !opts?.requireBoundedPreflight &&
+    isManagedBlobAvatarUrl(url);
+  const avatarScope = shouldPersistAvatar ? resolveActiveAvatarScope(runtime) : null;
+  const avatarScopeGen = runtime.scopeGeneration;
+  const avatarMediaGen = runtime.mediaScopeGeneration;
+  const avatarDeleteEpoch = runtime.deleteEpoch ?? 0;
+
+  if (shouldPersistAvatar) {
+    let leasedAvatar =
+      typeof buddyAvatarCache.acquire === 'function'
+        ? buddyAvatarCache.acquire(deviceId, url)
+        : null;
+    if (!leasedAvatar) {
+      const loaded = await loadCachedAvatar(runtime, deviceId, url);
+      opts?.signal?.throwIfAborted();
+      if (
+        avatarScope !== null &&
+        !isAvatarScopeStillCurrent(
+          runtime,
+          avatarScope,
+          avatarScopeGen,
+          avatarMediaGen,
+          deviceId,
+          avatarDeleteEpoch,
+        )
+      ) {
+        throw createRuntimeError('Session changed', { code: 'SESSION_CHANGED' });
+      }
+      if (loaded) {
+        leasedAvatar =
+          typeof buddyAvatarCache.acquire === 'function'
+            ? buddyAvatarCache.acquire(deviceId, url)
+            : null;
+        if (!leasedAvatar) {
+          return loaded;
+        }
+      }
+    }
+    if (leasedAvatar) {
+      return {
+        url: leasedAvatar.url,
+        mimeType: leasedAvatar.mimeType,
+        size: leasedAvatar.size,
+        revoke: leasedAvatar.release,
+      };
+    }
+  }
+
+  if (!runtime.isFollowerProxy()) {
+    const res = await runtime.runTrackedLeaderOp(() =>
+      runtime.controller.fetchRemoteMedia(deviceId, url, opts),
+    );
+    if (shouldPersistAvatar) {
+      return captureFetchedAvatarResult(
+        runtime,
+        avatarScope,
+        avatarScopeGen,
+        avatarMediaGen,
+        avatarDeleteEpoch,
+        deviceId,
+        url,
+        res,
+      );
+    }
+    return res;
+  }
   const effectiveVideoCompat = resolvePeerVideoCompat(deviceId, opts?.videoCompat);
   const baseThumbCacheKey = useThumbnail
     ? buildRemoteThumbCacheKey(deviceId, url, opts?.cacheVersion, opts?.sha256, effectiveVideoCompat)
@@ -68,19 +325,43 @@ export async function fetchRemoteMedia(
         throw createMediaExceedsMaxBytesError(cached.entry.size, explicitMaxBytes);
       }
       if (cached.entry.revoke) {
-        return {
+        const leasedResult = {
           url: cached.entry.url,
           mimeType: cached.entry.mimeType,
           size: cached.entry.size,
           revoke: cached.release,
         };
+        return shouldPersistAvatar
+          ? captureFetchedAvatarResult(
+              runtime,
+              avatarScope,
+              avatarScopeGen,
+              avatarMediaGen,
+              avatarDeleteEpoch,
+              deviceId,
+              url,
+              leasedResult,
+            )
+          : leasedResult;
       }
       cached.release();
-      return {
+      const staticResult = {
         url: cached.entry.url,
         mimeType: cached.entry.mimeType,
         size: cached.entry.size,
       };
+      return shouldPersistAvatar
+        ? captureFetchedAvatarResult(
+            runtime,
+            avatarScope,
+            avatarScopeGen,
+            avatarMediaGen,
+            avatarDeleteEpoch,
+            deviceId,
+            url,
+            staticResult,
+          )
+        : staticResult;
     }
   }
   const cacheKey =
@@ -156,6 +437,37 @@ export async function fetchRemoteMedia(
     const effectiveSize = Math.max(transferred.size, transferred.blob.size);
     if (explicitMaxBytes !== null && effectiveSize > explicitMaxBytes) {
       throw createMediaExceedsMaxBytesError(effectiveSize, explicitMaxBytes);
+    }
+    if (
+      shouldPersistAvatar &&
+      avatarScope &&
+      transferred.blob.size > 0 &&
+      transferred.blob.size <= MAX_SINGLE_AVATAR_BYTES
+    ) {
+      const persistKey = `${avatarScope}::${deviceId}::${url}`;
+      if (!runtime.inFlightAvatarPersists?.has(persistKey)) {
+        runtime.inFlightAvatarPersists?.add(persistKey);
+        void transferred.blob
+          .arrayBuffer()
+          .then((bytes) => {
+            if (bytes.byteLength > 0) {
+              persistAvatarBytes(
+                runtime,
+                avatarScope,
+                avatarScopeGen,
+                mediaScopeGen,
+                avatarDeleteEpoch,
+                deviceId,
+                url,
+                { bytes, mimeType: transferred.mimeType || transferred.blob.type || 'image/webp' },
+              );
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            runtime.inFlightAvatarPersists?.delete(persistKey);
+          });
+      }
     }
     const objectUrl = URL.createObjectURL(transferred.blob);
     return {
@@ -275,19 +587,43 @@ export async function fetchRemoteMedia(
     }
 
     if (acquired.entry.revoke) {
-      return {
+      const leasedResult = {
         url: acquired.entry.url,
         mimeType: acquired.entry.mimeType,
         size: acquired.entry.size,
         revoke: acquired.release,
       };
+      return shouldPersistAvatar
+        ? captureFetchedAvatarResult(
+            runtime,
+            avatarScope,
+            avatarScopeGen,
+            avatarMediaGen,
+            avatarDeleteEpoch,
+            deviceId,
+            url,
+            leasedResult,
+          )
+        : leasedResult;
     }
     acquired.release();
-    return {
+    const staticResult = {
       url: acquired.entry.url,
       mimeType: acquired.entry.mimeType,
       size: acquired.entry.size,
     };
+    return shouldPersistAvatar
+      ? captureFetchedAvatarResult(
+          runtime,
+          avatarScope,
+          avatarScopeGen,
+          avatarMediaGen,
+          avatarDeleteEpoch,
+          deviceId,
+          url,
+          staticResult,
+        )
+      : staticResult;
   }
 
   return proxyBlobFetch(opts?.signal);

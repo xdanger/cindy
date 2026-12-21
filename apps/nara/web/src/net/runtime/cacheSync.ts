@@ -16,6 +16,7 @@ import {
   type LocalTranscriptRead,
   type OlderAnchorRevalidationEntry,
 } from './helpers';
+import { buddyAvatarCache } from '../avatarCache';
 import { remoteMediaCache, remoteVideoCache, sentMediaPreviewCache } from '../browserMedia';
 import {
   readModelNameInvalidationGenerations,
@@ -69,6 +70,9 @@ export function clearMediaCaches(runtime: BrowserRuntimeContext): void {
     }
   }
   runtime.followerThumbInFlight.clear();
+  runtime.inFlightAvatarCacheLoads.clear();
+  runtime.inFlightAvatarPersists.clear();
+  buddyAvatarCache.clear();
   remoteMediaCache.clear();
   remoteVideoCache.clear();
   sentMediaPreviewCache.clear();
@@ -337,6 +341,7 @@ export function activateScope(runtime: BrowserRuntimeContext, scope: string | nu
     runtime.activeMediaScope = scope;
     runtime.clearMediaCaches();
   }
+  buddyAvatarCache.setScope(scope);
   const prevScope = runtime.activeScope;
   const alreadyActiveWithHydration =
     scope === prevScope && (scope === null || runtime.hydrationPromise !== null);
@@ -407,13 +412,33 @@ export async function hydrateFromLocalCache(
   startDeleteEpoch = runtime.deleteEpoch,
 ): Promise<void> {
   try {
-    const [activeSnap, archivedSnap, allRunnerMeta, allUserPrefs] = await Promise.all([
+    const [activeSnap, archivedSnap, allRunnerMeta, allUserPrefs, cachedAvatars] = await Promise.all([
       runtime.localCache.getThreadsSnapshot(scope, 'active'),
       runtime.localCache.getThreadsSnapshot(scope, 'archived'),
       runtime.localCache.getAllRunnerMeta(scope),
       runtime.localCache.getAllUserPrefs(scope),
+      typeof runtime.localCache.getAllAvatarBlobs === 'function'
+        ? runtime.localCache.getAllAvatarBlobs(scope)
+        : Promise.resolve([]),
     ]);
     if (runtime.scopeGeneration !== gen || runtime.activeScope !== scope) return;
+
+    const isRecentlyDeletedDevice = (deviceId: string | null | undefined): boolean =>
+      Boolean(deviceId && (runtime.recentDeletes.get(deviceId) ?? 0) > startDeleteEpoch);
+
+    buddyAvatarCache.setScope(scope);
+    for (const avatar of cachedAvatars) {
+      if (isRecentlyDeletedDevice(avatar.deviceId)) continue;
+      buddyAvatarCache.storeBytes(
+        scope,
+        avatar.deviceId,
+        avatar.url,
+        avatar.bytes,
+        avatar.mimeType,
+        avatar.lastAccessedAt,
+      );
+    }
+    buddyAvatarCache.markScopeHydrated(scope);
 
     let hydratedAny = false;
 
@@ -446,9 +471,6 @@ export async function hydrateFromLocalCache(
         computeThreadsSnapshotFingerprint(archivedSnap.data),
       );
     }
-
-    const isRecentlyDeletedDevice = (deviceId: string | null | undefined): boolean =>
-      Boolean(deviceId && (runtime.recentDeletes.get(deviceId) ?? 0) > startDeleteEpoch);
 
     for (const entry of allRunnerMeta) {
       if (isRecentlyDeletedDevice(entry.deviceId)) continue;

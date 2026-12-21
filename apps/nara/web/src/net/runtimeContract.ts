@@ -228,6 +228,7 @@ export interface RemoteMediaRpcOptions {
 }
 
 export interface RemoteMediaFetchOptions extends RemoteMediaRpcOptions {
+  persistAvatar?: boolean;
   signal?: AbortSignal;
 }
 
@@ -398,6 +399,12 @@ export interface NaraRuntime extends Omit<EndpointClient<HostEndpointMap>, 'remo
     url: string,
     opts?: RemoteMediaFetchOptions,
   ): Promise<RemoteMediaResult>;
+  loadCachedAvatar(
+    deviceId: string,
+    url: string,
+  ): Promise<{ url: string; mimeType: string; size: number } | null>;
+  invalidateCachedAvatar(deviceId: string, url: string): Promise<void>;
+  touchCachedAvatar(deviceId: string, url: string): Promise<void>;
   abortThread(threadId: string): Promise<ThreadInputProjection | null>;
   compactThread(threadId: string, channel: CompactThreadChannel): Promise<CompactThreadResult>;
   moveQueuedInput(

@@ -9,6 +9,7 @@ import type {
   SHELL_RUNTIME_MODULE_EXPORTS,
   ShellRuntimeModuleKey,
 } from '../shellRuntimeExports';
+import type * as AvatarCacheModule from './net/avatarCache';
 import type * as BrowserMediaModule from './net/browserMedia';
 import type * as BrowserRuntimeModule from './net/browserRuntime';
 import type * as DiagnosticsReporterModule from './diagnosticsReporter';
@@ -46,6 +47,7 @@ import {
   serializeStashedDrafts,
   threadDraftSync,
 } from './draftSync';
+import { MANAGED_BLOB_AVATAR_RE, buddyAvatarCache } from './net/avatarCache';
 import {
   MAX_BROWSER_IN_MEMORY_MEDIA_BYTES,
   MEDIA_EXCEEDS_MAX_BYTES_CODE,
@@ -120,8 +122,10 @@ shell.host.singletons.diagnosticsReporter = diagnosticsReporter;
 shell.host.singletons.sentMediaPreviewCache = sentMediaPreviewCache;
 shell.host.singletons.remoteMediaCache = remoteMediaCache;
 shell.host.singletons.remoteVideoCache = remoteVideoCache;
+shell.host.singletons.buddyAvatarCache = buddyAvatarCache;
 interface ShellRuntimeModuleMap {
   'net/browserRuntime': typeof BrowserRuntimeModule;
+  'net/avatarCache': typeof AvatarCacheModule;
   'net/browserMedia': typeof BrowserMediaModule;
   draftCloudSocket: typeof DraftCloudSocketModule;
   newThreadDraftStore: typeof NewThreadDraftStoreModule;
@@ -150,6 +154,10 @@ const runtimeModules: ShellRuntimeModuleContract = {
     normalizeThreadModelSwitchIntent,
     resolveSessionPatchModelSwitchIntent,
     shouldAcceptInputProjection,
+  },
+  'net/avatarCache': {
+    MANAGED_BLOB_AVATAR_RE,
+    buddyAvatarCache,
   },
   'net/browserMedia': {
     MAX_BROWSER_IN_MEMORY_MEDIA_BYTES,

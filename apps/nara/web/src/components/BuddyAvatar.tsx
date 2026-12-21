@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import cindyPresetAvatar from '../assets/bot-presets/cindy.webp';
 import dashPresetAvatar from '../assets/bot-presets/dash.webp';
 import liziPresetAvatar from '../assets/bot-presets/lizi.webp';
 import { api } from '../api';
 import { useExecutorPresence } from '../executorPresence';
+import { buddyAvatarCache, MANAGED_BLOB_AVATAR_RE } from '../net/avatarCache';
 import {
   buildRemoteThumbCacheKey,
   isTransientAgentNetMediaError,
@@ -35,7 +36,6 @@ export const BOT_AVATAR_HUES = [
 
 export type BotAvatarHue = (typeof BOT_AVATAR_HUES)[number];
 
-const MANAGED_BLOB_AVATAR_RE = /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.(?:png|jpe?g|webp)$/;
 const DIRECT_IMAGE_AVATAR_RE = /^(?:https?:\/\/|data:image\/|\/)/i;
 const HEX_COLOR_RE = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const TRANSIENT_RETRY_DELAY_MS = 3_000;
@@ -90,8 +90,43 @@ function useManagedBuddyAvatar(
   executorOnline: boolean,
 ): { url: string | null; pending: boolean; invalidate: () => void } {
   const cacheKey = managedUrl && executorId ? buildRemoteThumbCacheKey(executorId, managedUrl) : null;
+  const subscribePersistent = useCallback(
+    (listener: () => void) =>
+      managedUrl && executorId
+        ? typeof buddyAvatarCache.subscribeKey === 'function'
+          ? buddyAvatarCache.subscribeKey(executorId, managedUrl, listener)
+          : buddyAvatarCache.subscribe(listener)
+        : () => {},
+    [executorId, managedUrl],
+  );
+  const getPersistentUrlSnapshot = useCallback(
+    () => (managedUrl && executorId ? (buddyAvatarCache.peek(executorId, managedUrl)?.url ?? null) : null),
+    [executorId, managedUrl],
+  );
+  const persistentUrl = useSyncExternalStore(
+    subscribePersistent,
+    getPersistentUrlSnapshot,
+    getPersistentUrlSnapshot,
+  );
+  const memThumbUrl =
+    !persistentUrl && cacheKey
+      ? ((typeof remoteMediaCache.peek === 'function'
+          ? remoteMediaCache.peek(cacheKey)
+          : remoteMediaCache.get(cacheKey))?.url ?? null)
+      : null;
+
   const leaseRef = useRef<{ key: string; url: string; release?: () => void } | null>(null);
+  const persistentLeaseRef = useRef<{
+    key: string;
+    url: string;
+    isActive: () => boolean;
+    release: () => void;
+  } | null>(null);
+  const mountedRef = useRef(true);
   const retriedKeyRef = useRef<string | null>(null);
+  const corruptCacheRetriedKeyRef = useRef<string | null>(null);
+  const terminalFailureKeyRef = useRef<string | null>(null);
+  const invalidatingKeyRef = useRef<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const [state, setState] = useState<{ key: string; url: string | null; pending: boolean } | null>(
     null,
@@ -104,22 +139,73 @@ function useManagedBuddyAvatar(
     active.release?.();
   }, []);
 
+  const releasePersistentLease = useCallback(() => {
+    const active = persistentLeaseRef.current;
+    if (!active) return;
+    persistentLeaseRef.current = null;
+    active.release();
+  }, []);
+
   const invalidate = useCallback(() => {
     const active = leaseRef.current;
+    const activePersistent = persistentLeaseRef.current;
+    const hadPersistent = Boolean(
+      activePersistent ||
+        (managedUrl && executorId && buddyAvatarCache.peek(executorId, managedUrl)),
+    );
     releaseLease();
+    releasePersistentLease();
     if (active && remoteMediaCache.get(active.key)?.url === active.url) {
       remoteMediaCache.delete(active.key);
+    }
+    if (managedUrl && executorId && hadPersistent) {
+      const alreadyRetried = Boolean(cacheKey && corruptCacheRetriedKeyRef.current === cacheKey);
+      const shouldRecoverNow = Boolean(cacheKey) && executorOnline && !alreadyRetried;
+      if (alreadyRetried && cacheKey) {
+        terminalFailureKeyRef.current = cacheKey;
+      } else if (cacheKey) {
+        corruptCacheRetriedKeyRef.current = cacheKey;
+        invalidatingKeyRef.current = cacheKey;
+      }
+      buddyAvatarCache.delete(executorId, managedUrl);
+      if (cacheKey) {
+        setState({ key: cacheKey, url: null, pending: shouldRecoverNow });
+      }
+      const clearPersisted =
+        typeof api.invalidateCachedAvatar === 'function'
+          ? api.invalidateCachedAvatar(executorId, managedUrl).catch(() => undefined)
+          : Promise.resolve();
+      void clearPersisted.finally(() => {
+        if (invalidatingKeyRef.current === cacheKey) {
+          invalidatingKeyRef.current = null;
+        }
+        if (!alreadyRetried && mountedRef.current) {
+          setRetryNonce((count) => count + 1);
+        }
+      });
+      return;
     }
     if (cacheKey) {
       setState({ key: cacheKey, url: null, pending: false });
     }
-  }, [cacheKey, releaseLease]);
+  }, [cacheKey, executorId, executorOnline, managedUrl, releaseLease, releasePersistentLease]);
 
-  useEffect(() => releaseLease, [releaseLease]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      releaseLease();
+      releasePersistentLease();
+    };
+  }, [releaseLease, releasePersistentLease]);
 
   useEffect(() => {
     if (!cacheKey || !managedUrl) {
       releaseLease();
+      releasePersistentLease();
+      return undefined;
+    }
+    if (invalidatingKeyRef.current === cacheKey || terminalFailureKeyRef.current === cacheKey) {
       return undefined;
     }
     if (leaseRef.current?.key === cacheKey) {
@@ -130,7 +216,49 @@ function useManagedBuddyAvatar(
       );
       return undefined;
     }
+    if (persistentLeaseRef.current?.key === cacheKey) {
+      if (persistentLeaseRef.current.isActive()) {
+        setState((prev) =>
+          prev?.key === cacheKey && prev.url === persistentLeaseRef.current!.url && !prev.pending
+            ? prev
+            : { key: cacheKey, url: persistentLeaseRef.current!.url, pending: false },
+        );
+        return undefined;
+      }
+      releasePersistentLease();
+    }
+    if (persistentUrl) {
+      releaseLease();
+      releasePersistentLease();
+      const acquired =
+        typeof buddyAvatarCache.acquire === 'function'
+          ? buddyAvatarCache.acquire(executorId, managedUrl)
+          : null;
+      if (acquired) {
+        persistentLeaseRef.current = {
+          key: cacheKey,
+          url: acquired.url,
+          isActive: acquired.isActive,
+          release: acquired.release,
+        };
+      }
+      if (
+        buddyAvatarCache.markAccessIfDue(executorId, managedUrl) &&
+        typeof api.touchCachedAvatar === 'function'
+      ) {
+        void api.touchCachedAvatar(executorId, managedUrl).catch(() => undefined);
+      }
+      setState((prev) =>
+        prev?.key === cacheKey &&
+        prev.url === (acquired?.url ?? null) &&
+        !prev.pending
+          ? prev
+          : { key: cacheKey, url: acquired?.url ?? null, pending: false },
+      );
+      return undefined;
+    }
     releaseLease();
+    releasePersistentLease();
     const cached = remoteMediaCache.acquire(cacheKey);
     if (cached) {
       leaseRef.current = { key: cacheKey, url: cached.entry.url, release: cached.release };
@@ -139,7 +267,17 @@ function useManagedBuddyAvatar(
     }
     if (!executorOnline) {
       setState({ key: cacheKey, url: null, pending: false });
-      return undefined;
+      if (typeof api.loadCachedAvatar !== 'function') {
+        return undefined;
+      }
+      let active = true;
+      void api.loadCachedAvatar(executorId, managedUrl).then((loaded) => {
+        if (!active || !loaded) return;
+        setState({ key: cacheKey, url: null, pending: false });
+      });
+      return () => {
+        active = false;
+      };
     }
 
     let active = true;
@@ -148,7 +286,11 @@ function useManagedBuddyAvatar(
     setState({ key: cacheKey, url: null, pending: true });
 
     void api
-      .fetchRemoteMedia(executorId, managedUrl, { thumbnail: true, signal: controller.signal })
+      .fetchRemoteMedia(executorId, managedUrl, {
+        thumbnail: true,
+        persistAvatar: true,
+        signal: controller.signal,
+      })
       .then((res) => {
         if (!active) {
           res.revoke?.();
@@ -174,12 +316,38 @@ function useManagedBuddyAvatar(
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
       controller.abort();
     };
-  }, [cacheKey, executorId, managedUrl, executorOnline, retryNonce, releaseLease]);
+  }, [
+    cacheKey,
+    executorId,
+    managedUrl,
+    executorOnline,
+    persistentUrl,
+    retryNonce,
+    releaseLease,
+    releasePersistentLease,
+  ]);
 
   const matching = cacheKey && state?.key === cacheKey ? state : null;
+  const leasedUrl = cacheKey && leaseRef.current?.key === cacheKey ? leaseRef.current.url : null;
+  const persistentLeasedUrl =
+    cacheKey &&
+    persistentLeaseRef.current?.key === cacheKey &&
+    persistentLeaseRef.current.isActive()
+      ? persistentLeaseRef.current.url
+      : null;
+  const terminallyFailed = Boolean(cacheKey && terminalFailureKeyRef.current === cacheKey);
+  const resolvedUrl = terminallyFailed
+    ? null
+    : (leasedUrl ?? persistentLeasedUrl ?? matching?.url ?? persistentUrl ?? memThumbUrl ?? null);
   return {
-    url: matching?.url ?? null,
-    pending: Boolean(cacheKey && executorOnline && (matching ? matching.pending : true)),
+    url: resolvedUrl,
+    pending: Boolean(
+      cacheKey &&
+        !terminallyFailed &&
+        !resolvedUrl &&
+        executorOnline &&
+        (matching ? matching.pending : true),
+    ),
     invalidate,
   };
 }

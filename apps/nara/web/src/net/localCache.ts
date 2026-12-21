@@ -24,16 +24,21 @@ import type {
 } from '../types';
 
 export const NARA_CACHE_DB_NAME = 'nara_local_cache_v1';
-export const NARA_CACHE_DB_VERSION = 6;
+export const NARA_CACHE_DB_VERSION = 7;
 export const DEFAULT_MAX_THREAD_MESSAGES = 40;
 export const DEFAULT_MAX_MESSAGES_PER_THREAD = 120;
 export const DEFAULT_MAX_HISTORY_PAGES_PER_THREAD = 200;
+export const DEFAULT_MAX_AVATAR_BLOBS = 128;
+export const DEFAULT_MAX_AVATAR_BYTES = 16 * 1024 * 1024;
+export const MAX_SINGLE_AVATAR_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_WRITE_DEBOUNCE_MS = 500;
 export const MAX_SAVED_DIR_MODELS = 200;
 
 const DEFAULT_SYNC_CHANNEL_NAME = 'nara_local_cache_sync_v1';
 const MAX_SEEN_EVENT_IDS = 64;
 const MAX_HISTORY_CHAIN_HOPS = 100;
+const AVATAR_ACCESS_TOUCH_INTERVAL_MS = 60_000;
+const IMAGE_MIME_TYPE_RE = /^image\/[a-z0-9.+-]+$/i;
 
 const STORE = {
   threadsSnapshot: 'threadsSnapshot',
@@ -42,11 +47,14 @@ const STORE = {
   threadAccess: 'threadAccess',
   threadHistory: 'threadHistoryPages',
   userPrefs: 'userPrefs',
+  avatarBlobs: 'avatarBlobs',
 } as const;
 
 const INDEX = {
   byScope: 'by_scope',
   byScopeAccess: 'by_scope_access',
+  byScopeAccessSize: 'by_scope_access_size',
+  byScopeDevice: 'by_scope_device',
   byScopeThread: 'by_scope_thread',
   byScopedMsg: 'by_scoped_msg',
   byThreadNewest: 'by_thread_newest',
@@ -67,6 +75,13 @@ const STORE_SCHEMAS: ReadonlyArray<readonly [name: string, indexes?: readonly In
     ],
   ],
   [STORE.userPrefs],
+  [
+    STORE.avatarBlobs,
+    [
+      [INDEX.byScopeAccessSize, ['scope', 'lastAccessedAt', 'size']],
+      [INDEX.byScopeDevice, ['scope', 'deviceId']],
+    ],
+  ],
 ];
 const ALL_STORES = STORE_SCHEMAS.map(([name]) => name);
 const THREAD_STORES = [STORE.threadMessages, STORE.threadAccess, STORE.threadHistory] as const;
@@ -175,11 +190,25 @@ export interface ExecutorComposerPrefsPatch {
   lastPermissionModeForDir?: { workingDir: string; permissionMode: string };
   lastWorkingDir?: string;
 }
+export interface CachedAvatarBlobEntry {
+  key: string;
+  scope: string;
+  deviceId: string;
+  url: string;
+  bytes: ArrayBuffer;
+  mimeType: string;
+  size: number;
+  savedAt: number;
+  lastAccessedAt: number;
+}
 export interface NaraLocalCacheOptions {
   dbName?: string;
   maxThreadMessages?: number;
   maxMessagesPerThread?: number;
   maxHistoryPagesPerThread?: number;
+  maxAvatarBlobs?: number;
+  maxAvatarBytes?: number;
+  maxSingleAvatarBytes?: number;
   writeDebounceMs?: number;
   nowFn?: () => number;
   indexedDBFactory?: IDBFactory | null;
@@ -541,6 +570,57 @@ function prefixRange(prefix: string): IDBKeyRange | undefined {
     : undefined;
 }
 
+function prefixRange3(prefix: string): IDBKeyRange | undefined {
+  return typeof IDBKeyRange !== 'undefined' && typeof IDBKeyRange.bound === 'function'
+    ? IDBKeyRange.bound([prefix, -Infinity, -Infinity], [prefix, Infinity, Infinity])
+    : undefined;
+}
+
+function toStandaloneArrayBuffer(input: unknown): ArrayBuffer | null {
+  if (input instanceof ArrayBuffer) {
+    return input.byteLength > 0 ? input.slice(0) : null;
+  }
+  if (ArrayBuffer.isView(input)) {
+    if (input.byteLength <= 0) return null;
+    const copy = new Uint8Array(input.byteLength);
+    copy.set(new Uint8Array(input.buffer, input.byteOffset, input.byteLength));
+    return copy.buffer;
+  }
+  return null;
+}
+
+function normalizeAvatarMimeType(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const base = value.split(';')[0]?.trim().toLowerCase() ?? '';
+  return IMAGE_MIME_TYPE_RE.test(base) ? base : null;
+}
+
+function normalizeStoredAvatarEntry(
+  raw: CachedAvatarBlobEntry | undefined,
+  scope: string,
+): CachedAvatarBlobEntry | null {
+  if (!raw || raw.scope !== scope) return null;
+  const deviceId = trimNonEmpty(raw.deviceId);
+  const url = trimNonEmpty(raw.url);
+  const mimeType = normalizeAvatarMimeType(raw.mimeType);
+  const bytes = toStandaloneArrayBuffer(raw.bytes);
+  if (!deviceId || !url || !mimeType || !bytes) return null;
+  return {
+    key: raw.key,
+    scope: raw.scope,
+    deviceId,
+    url,
+    bytes,
+    mimeType,
+    size: bytes.byteLength,
+    savedAt: typeof raw.savedAt === 'number' && Number.isFinite(raw.savedAt) ? raw.savedAt : 0,
+    lastAccessedAt:
+      typeof raw.lastAccessedAt === 'number' && Number.isFinite(raw.lastAccessedAt)
+        ? raw.lastAccessedAt
+        : 0,
+  };
+}
+
 function deleteByIndex(store: IDBObjectStore, indexName: string, key: IDBValidKey, guard?: () => boolean): void {
   onRequest(store.index(indexName).getAllKeys(key), (keys) => {
     if (guard && !guard()) return;
@@ -669,6 +749,9 @@ export class NaraLocalCache {
   private readonly maxThreadMessages: number;
   private readonly maxMessagesPerThread: number;
   private readonly maxHistoryPagesPerThread: number;
+  private readonly maxAvatarBlobs: number;
+  private readonly maxAvatarBytes: number;
+  private readonly maxSingleAvatarBytes: number;
   private readonly writeDebounceMs: number;
   private readonly nowFn: () => number;
   private readonly explicitFactory: IDBFactory | null | undefined;
@@ -697,6 +780,9 @@ export class NaraLocalCache {
     this.maxThreadMessages = Math.max(1, opts.maxThreadMessages ?? DEFAULT_MAX_THREAD_MESSAGES);
     this.maxMessagesPerThread = Math.max(1, opts.maxMessagesPerThread ?? DEFAULT_MAX_MESSAGES_PER_THREAD);
     this.maxHistoryPagesPerThread = Math.max(1, opts.maxHistoryPagesPerThread ?? DEFAULT_MAX_HISTORY_PAGES_PER_THREAD);
+    this.maxAvatarBlobs = Math.max(1, opts.maxAvatarBlobs ?? DEFAULT_MAX_AVATAR_BLOBS);
+    this.maxAvatarBytes = Math.max(1, opts.maxAvatarBytes ?? DEFAULT_MAX_AVATAR_BYTES);
+    this.maxSingleAvatarBytes = Math.max(1, opts.maxSingleAvatarBytes ?? MAX_SINGLE_AVATAR_BYTES);
     this.writeDebounceMs = Math.max(0, opts.writeDebounceMs ?? DEFAULT_WRITE_DEBOUNCE_MS);
     this.nowFn = opts.nowFn ?? (() => Date.now());
     this.explicitFactory = opts.indexedDBFactory;
@@ -1062,6 +1148,167 @@ export class NaraLocalCache {
       const prev = existing?.kind === 'executor' ? existing.executorPrefs : undefined;
       return { key, scope, kind: 'executor', deviceId: trimmedDeviceId, executorPrefs: mergeExecutorComposerPrefs(prev, patch, now), savedAt: now };
     });
+  }
+
+  async getAvatarBlob(
+    scope: string,
+    deviceId: string,
+    url: string,
+  ): Promise<CachedAvatarBlobEntry | null> {
+    const trimmedDeviceId = trimNonEmpty(deviceId);
+    const trimmedUrl = trimNonEmpty(url);
+    if (!scope || !trimmedDeviceId || !trimmedUrl) return null;
+    const key = scopedKey(scope, trimmedDeviceId, trimmedUrl);
+    const token = this.captureEpoch(scope);
+    const raw = await this.readOne<CachedAvatarBlobEntry>(STORE.avatarBlobs, scope, key, token);
+    const entry = normalizeStoredAvatarEntry(raw ?? undefined, scope);
+    if (!entry || entry.deviceId !== trimmedDeviceId || entry.url !== trimmedUrl) return null;
+    return entry;
+  }
+
+  async getAllAvatarBlobs(scope: string): Promise<CachedAvatarBlobEntry[]> {
+    if (!scope) return [];
+    const rows = await this.readAll<CachedAvatarBlobEntry>(STORE.avatarBlobs, scope);
+    const valid: CachedAvatarBlobEntry[] = [];
+    for (const row of rows) {
+      const normalized = normalizeStoredAvatarEntry(row, scope);
+      if (normalized) valid.push(normalized);
+    }
+    return valid;
+  }
+
+  putAvatarBlob(
+    scope: string,
+    deviceId: string,
+    url: string,
+    payload: { bytes: ArrayBuffer | Uint8Array; mimeType: string },
+  ): Promise<boolean> {
+    const trimmedDeviceId = trimNonEmpty(deviceId);
+    const trimmedUrl = trimNonEmpty(url);
+    const mimeType = normalizeAvatarMimeType(payload.mimeType);
+    const buffer = toStandaloneArrayBuffer(payload.bytes);
+    if (
+      !scope ||
+      !trimmedDeviceId ||
+      !trimmedUrl ||
+      !mimeType ||
+      !buffer ||
+      buffer.byteLength > this.maxSingleAvatarBytes ||
+      buffer.byteLength > this.maxAvatarBytes
+    ) {
+      return Promise.resolve(false);
+    }
+    const key = scopedKey(scope, trimmedDeviceId, trimmedUrl);
+    const now = this.nowFn();
+    const guard = this.epochGuard(scope);
+    return this.runWrite(
+      STORE.avatarBlobs,
+      guard,
+      (tx) => {
+        const store = tx.objectStore(STORE.avatarBlobs);
+        store.put({
+          key,
+          scope,
+          deviceId: trimmedDeviceId,
+          url: trimmedUrl,
+          bytes: buffer,
+          mimeType,
+          size: buffer.byteLength,
+          savedAt: now,
+          lastAccessedAt: now,
+        } satisfies CachedAvatarBlobEntry);
+        if (!store.indexNames.contains(INDEX.byScopeAccessSize)) return;
+        const range = prefixRange3(scope);
+        const candidates: Array<{ primaryKey: IDBValidKey; size: number }> = [];
+        let totalCount = 0;
+        let totalBytes = 0;
+        onRequest(
+          store.index(INDEX.byScopeAccessSize).openKeyCursor(range, 'next'),
+          (cursor) => {
+            if (!cursor) {
+              for (const item of candidates) {
+                if (totalCount <= this.maxAvatarBlobs && totalBytes <= this.maxAvatarBytes) break;
+                if (item.primaryKey === key) continue;
+                store.delete(item.primaryKey);
+                totalCount -= 1;
+                totalBytes = Math.max(0, totalBytes - item.size);
+              }
+              return;
+            }
+            const tuple = cursor.key;
+            if (!Array.isArray(tuple) || tuple[0] !== scope) {
+              if (!range) cursor.continue();
+              return;
+            }
+            const entrySize =
+              typeof tuple[2] === 'number' && Number.isFinite(tuple[2]) && tuple[2] > 0
+                ? tuple[2]
+                : 0;
+            totalCount += 1;
+            totalBytes += entrySize;
+            candidates.push({ primaryKey: cursor.primaryKey, size: entrySize });
+            cursor.continue();
+          },
+        );
+      },
+      true,
+    );
+  }
+
+  deleteAvatarBlob(scope: string, deviceId: string, url: string): Promise<boolean> {
+    const trimmedDeviceId = trimNonEmpty(deviceId);
+    const trimmedUrl = trimNonEmpty(url);
+    if (!scope || !trimmedDeviceId || !trimmedUrl) return Promise.resolve(false);
+    const key = scopedKey(scope, trimmedDeviceId, trimmedUrl);
+    return this.runWrite(
+      STORE.avatarBlobs,
+      this.epochGuard(scope),
+      (tx) => {
+        tx.objectStore(STORE.avatarBlobs).delete(key);
+      },
+      true,
+    );
+  }
+
+  deleteAvatarBlobsForDevice(scope: string, deviceId: string): Promise<boolean> {
+    const trimmedDeviceId = trimNonEmpty(deviceId);
+    if (!scope || !trimmedDeviceId) return Promise.resolve(false);
+    const guard = this.epochGuard(scope);
+    return this.runWrite(
+      STORE.avatarBlobs,
+      guard,
+      (tx) => {
+        const store = tx.objectStore(STORE.avatarBlobs);
+        if (!store.indexNames.contains(INDEX.byScopeDevice)) return;
+        deleteByIndex(store, INDEX.byScopeDevice, [scope, trimmedDeviceId], guard);
+      },
+      true,
+    );
+  }
+
+  touchAvatarAccess(scope: string, deviceId: string, url: string): Promise<boolean> {
+    const trimmedDeviceId = trimNonEmpty(deviceId);
+    const trimmedUrl = trimNonEmpty(url);
+    if (!scope || !trimmedDeviceId || !trimmedUrl) return Promise.resolve(false);
+    const key = scopedKey(scope, trimmedDeviceId, trimmedUrl);
+    const now = this.nowFn();
+    const guard = this.epochGuard(scope);
+    return this.runWrite(
+      STORE.avatarBlobs,
+      guard,
+      (tx) => {
+        let touched = false;
+        const store = tx.objectStore(STORE.avatarBlobs);
+        onRequest(store.get(key) as IDBRequest<CachedAvatarBlobEntry | undefined>, (latest) => {
+          if (!latest || latest.scope !== scope || !guard()) return;
+          if (now - (latest.lastAccessedAt ?? 0) < AVATAR_ACCESS_TOUCH_INTERVAL_MS) return;
+          store.put({ ...latest, lastAccessedAt: Math.max(latest.lastAccessedAt ?? 0, now) });
+          touched = true;
+        });
+        return () => touched;
+      },
+      true,
+    );
   }
 
   purgeScopeFromStorage(scope: string, shouldDelete?: () => boolean): Promise<void> {
