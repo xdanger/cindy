@@ -204,7 +204,7 @@ describe('createBrowserAgentNetRtcRuntime', () => {
     let calls = 0;
     const fetchMock = vi.fn(async () => {
       calls += 1;
-      if (calls <= 2) {
+      if (calls <= 5) {
         return new Response(
           JSON.stringify({
             iceServers: [{ urls: ['stun:stun.cloudflare.com:3478'] }],
@@ -248,22 +248,29 @@ describe('createBrowserAgentNetRtcRuntime', () => {
         }),
       );
 
-      clock += 20_000;
-      expect(await runtime!.loadIceServers!()).toEqual(DEFAULT_CLOUDFLARE_STUN_SERVERS);
-      expect(calls).toBe(1);
+      for (const [expectedCall, delayMs] of [
+        [2, 30_000],
+        [3, 60_000],
+        [4, 120_000],
+        [5, 240_000],
+      ] as const) {
+        clock += delayMs - 1_000;
+        expect(await runtime!.loadIceServers!()).toEqual(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+        expect(calls).toBe(expectedCall - 1);
 
-      clock += 11_000;
-      expect(await runtime!.loadIceServers!()).toEqual(DEFAULT_CLOUDFLARE_STUN_SERVERS);
-      expect(calls).toBe(2);
+        clock += 1_000;
+        expect(await runtime!.loadIceServers!()).toEqual(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+        expect(calls).toBe(expectedCall);
+      }
 
-      clock += 45_000;
+      clock += 299_000;
       expect(await runtime!.loadIceServers!()).toEqual(DEFAULT_CLOUDFLARE_STUN_SERVERS);
-      expect(calls).toBe(2);
+      expect(calls).toBe(5);
 
-      clock += 16_000;
+      clock += 1_000;
       const recovered = await runtime!.loadIceServers!();
       expect(recovered).toHaveLength(2);
-      expect(calls).toBe(3);
+      expect(calls).toBe(6);
     } finally {
       recordSpy.mockRestore();
     }

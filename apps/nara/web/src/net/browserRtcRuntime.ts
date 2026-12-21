@@ -245,7 +245,7 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
                 ? data.ttlSeconds
                 : 30;
           const baseMs = Math.min(300_000, Math.max(15_000, Math.floor(hintSec * 1000)));
-          cacheMs = Math.min(300_000, baseMs * 2 ** Math.min(consecutiveDegraded - 1, 3));
+          cacheMs = Math.min(300_000, baseMs * 2 ** Math.min(consecutiveDegraded - 1, 5));
         } else {
           degradedStreakScope = null;
           consecutiveDegraded = 0;
