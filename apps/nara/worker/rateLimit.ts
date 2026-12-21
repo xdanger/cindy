@@ -29,6 +29,7 @@ export interface TurnCredentialLimiter extends AccountAuthGate {
   checkRequest(tokenKey: string): WindowBudgetResult;
   getCached(accountKey: string): { iceServers: unknown[]; ttlSeconds: number } | null;
   tryConsumeMint(accountKey: string): WindowBudgetResult;
+  refundMint(accountKey: string): void;
   storeCached(accountKey: string, iceServers: unknown[], ttlSeconds: number): void;
   coalesceMint<T>(accountKey: string, work: () => Promise<T>): Promise<T>;
 }
@@ -206,6 +207,14 @@ export function createTurnCredentialLimiter(options: TurnCredentialLimiterOption
     },
     tryConsumeMint(accountKey) {
       return consumeSlidingWindow(mintBuckets, accountKey, maxMintsPerWindow, mintWindowMs, now(), maxEntries);
+    },
+    refundMint(accountKey) {
+      const timestamps = mintBuckets.get(accountKey);
+      if (!timestamps || timestamps.length === 0) return;
+      timestamps.pop();
+      if (timestamps.length === 0) {
+        mintBuckets.delete(accountKey);
+      }
     },
     storeCached(accountKey, iceServers, ttlSeconds) {
       setBoundedMap(cachedCredentials, accountKey, { iceServers, expiresAtMs: now() + ttlSeconds * 1000 }, maxEntries);

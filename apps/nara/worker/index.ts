@@ -114,10 +114,12 @@ async function routeRequest(
   return handleUpstreamProxyRequest(request, url, upstreamFetch);
 }
 
+const defaultUpstreamFetch: typeof fetch = (input, init) => fetch(input, init);
+
 export async function handleProxyRequest(
   request: Request,
   env: WorkerEnv,
-  upstreamFetch: typeof fetch = fetch,
+  upstreamFetch: typeof fetch = defaultUpstreamFetch,
   turnLimiter: TurnCredentialLimiter = defaultTurnLimiter,
   diagnosticsLimiter: DiagnosticsIngestLimiter = defaultDiagnosticsLimiter,
   draftsLimiter: DiagnosticsIngestLimiter = defaultDraftsLimiter,
@@ -167,7 +169,7 @@ export default {
     return handleProxyRequest(
       request,
       env,
-      fetch,
+      defaultUpstreamFetch,
       defaultTurnLimiter,
       defaultDiagnosticsLimiter,
       defaultDraftsLimiter,

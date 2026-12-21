@@ -344,8 +344,17 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
       createTurnCredentialLimiter(),
     );
     expect(res.status).toBe(200);
-    const data = (await res.json()) as { iceServers: Array<{ urls: string[] }>; degraded?: boolean };
+    const data = (await res.json()) as {
+      iceServers: Array<{ urls: string[] }>;
+      ttlSeconds?: number;
+      retryAfterSeconds?: number;
+      degraded?: boolean;
+      degradedReason?: string;
+    };
     expect(data.degraded).toBe(true);
+    expect(data.ttlSeconds).toBe(300);
+    expect(data.retryAfterSeconds).toBe(60);
+    expect(data.degradedReason).toBe('cf-turn-unavailable');
     expect(data.iceServers).toEqual([{ urls: ['stun:stun.cloudflare.com:3478'] }]);
   });
 
@@ -511,7 +520,19 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
       createTurnCredentialLimiter(),
     );
     expect(degraded.status).toBe(200);
-    expect((await degraded.json()) as { degraded?: boolean }).toMatchObject({ degraded: true });
+    expect(
+      (await degraded.json()) as {
+        degraded?: boolean;
+        degradedReason?: string;
+        ttlSeconds?: number;
+        retryAfterSeconds?: number;
+      },
+    ).toMatchObject({
+      degraded: true,
+      degradedReason: 'auth-missing-identity',
+      ttlSeconds: 300,
+      retryAfterSeconds: 60,
+    });
     expect(missingIdUpstream).toHaveBeenCalledTimes(1);
   });
 
@@ -2904,5 +2925,240 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     } finally {
       g.FixedLengthStream = origFixed;
     }
+  });
+
+  it('invokes upstreamFetch without an object receiver across turn, diagnostics, and drafts routes', async () => {
+    const strictWorkerdFetch = async function (
+      this: unknown,
+      input: RequestInfo | URL,
+    ): Promise<Response> {
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError('Illegal invocation: function called with incorrect `this` reference.');
+      }
+      const url = String(input);
+      if (url.endsWith('/api/me')) {
+        return new Response(
+          JSON.stringify({ passportId: 'pp-strict', membership: { id: 'm-strict' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/generate-ice-servers')) {
+        return new Response(
+          JSON.stringify({
+            iceServers: [
+              { urls: ['stun:stun.cloudflare.com:3478'] },
+              { urls: ['turns:turn.cloudflare.com:443?transport=tcp'], username: 'u', credential: 'c' },
+            ],
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      throw new Error(`unexpected url ${url}`);
+    };
+
+    const turnRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/turn-credentials', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+          authorization: 'Bearer strict-tok',
+        },
+        body: JSON.stringify({ region: 'cn' }),
+      }),
+      { CF_TURN_TOKEN_ID: 'key-strict', CF_TURN_API_TOKEN: 'secret-strict' },
+      strictWorkerdFetch as typeof fetch,
+      createTurnCredentialLimiter(),
+    );
+    expect(turnRes.status).toBe(200);
+    expect(await turnRes.json()).toMatchObject({
+      turnConfigured: true,
+      ttlSeconds: 3600,
+    });
+
+    const diagBucket = { put: vi.fn(async () => {}) };
+    const diagRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/diagnostics', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+          authorization: 'Bearer strict-tok',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          region: 'cn',
+          events: [{ level: 'info', category: 'manual-snapshot', message: 'strict receiver ok' }],
+        }),
+      }),
+      { DIAGNOSTICS_BUCKET: diagBucket },
+      strictWorkerdFetch as typeof fetch,
+      undefined,
+      createDiagnosticsIngestLimiter(),
+    );
+    expect(diagRes.status).toBe(202);
+    expect(diagBucket.put).toHaveBeenCalledTimes(1);
+
+    const hubFetch = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const draftRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/drafts/snapshot?region=cn', {
+        method: 'GET',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          authorization: 'Bearer strict-tok',
+        },
+      }),
+      {
+        DRAFT_SYNC_HUB: {
+          idFromName: (name: string) => name,
+          get: () => ({ fetch: hubFetch }),
+        },
+      },
+      strictWorkerdFetch as typeof fetch,
+      undefined,
+      undefined,
+      createDiagnosticsIngestLimiter(),
+    );
+    expect(draftRes.status).toBe(200);
+    expect(hubFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('distinguishes auth vs cf-turn degradation reasons and refunds failed TURN mint quota', async () => {
+    const authDownFetch = vi.fn(async () => new Response('service unavailable', { status: 503 }));
+    const authDegradedTurn = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/turn-credentials', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+          authorization: 'Bearer down-tok',
+        },
+        body: JSON.stringify({ region: 'cn' }),
+      }),
+      { CF_TURN_TOKEN_ID: 'key-down', CF_TURN_API_TOKEN: 'secret-down' },
+      authDownFetch as typeof fetch,
+      createTurnCredentialLimiter(),
+    );
+    expect(authDegradedTurn.status).toBe(200);
+    expect(await authDegradedTurn.json()).toMatchObject({
+      degraded: true,
+      degradedReason: 'auth-upstream-unavailable',
+      ttlSeconds: 300,
+      retryAfterSeconds: 30,
+    });
+    expect(authDownFetch).toHaveBeenCalledTimes(1);
+
+    let turnAttempts = 0;
+    const flakyTurnFetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/api/me')) {
+        return new Response(JSON.stringify({ passportId: 'pp-refund' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      turnAttempts += 1;
+      if (turnAttempts === 1) {
+        return new Response('cf turn down', { status: 502 });
+      }
+      return new Response(
+        JSON.stringify({
+          iceServers: [
+            { urls: ['stun:stun.cloudflare.com:3478'] },
+            { urls: ['turns:turn.cloudflare.com:443?transport=tcp'], username: 'u', credential: 'c' },
+          ],
+        }),
+        { status: 201, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    const singleMintLimiter = createTurnCredentialLimiter({ maxMintsPerWindow: 1 });
+    const failedMintRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/turn-credentials', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+          authorization: 'Bearer refund-tok',
+        },
+        body: JSON.stringify({ region: 'cn' }),
+      }),
+      { CF_TURN_TOKEN_ID: 'key-refund', CF_TURN_API_TOKEN: 'secret-refund' },
+      flakyTurnFetch as typeof fetch,
+      singleMintLimiter,
+    );
+    expect(failedMintRes.status).toBe(200);
+    expect(await failedMintRes.json()).toMatchObject({
+      degraded: true,
+      degradedReason: 'cf-turn-unavailable',
+      ttlSeconds: 300,
+      retryAfterSeconds: 60,
+    });
+    const recoveredMintRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/turn-credentials', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+          authorization: 'Bearer refund-tok',
+        },
+        body: JSON.stringify({ region: 'cn' }),
+      }),
+      { CF_TURN_TOKEN_ID: 'key-refund', CF_TURN_API_TOKEN: 'secret-refund' },
+      flakyTurnFetch as typeof fetch,
+      singleMintLimiter,
+    );
+    expect(recoveredMintRes.status).toBe(200);
+    expect(await recoveredMintRes.json()).toMatchObject({ turnConfigured: true, ttlSeconds: 3600 });
+
+    const authDownDiag = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/diagnostics', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+          authorization: 'Bearer down-tok',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          region: 'cn',
+          events: [{ level: 'warn', category: 'transport-issue', message: 'auth outage check' }],
+        }),
+      }),
+      { DIAGNOSTICS_BUCKET: { put: vi.fn(async () => {}) } },
+      authDownFetch as typeof fetch,
+      undefined,
+      createDiagnosticsIngestLimiter(),
+    );
+    expect(authDownDiag.status).toBe(503);
+    expect(await authDownDiag.json()).toMatchObject({ code: 'AUTH_UPSTREAM_UNAVAILABLE' });
+
+    const authDownDraft = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/drafts/snapshot?region=cn', {
+        method: 'GET',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          authorization: 'Bearer down-tok',
+        },
+      }),
+      {
+        DRAFT_SYNC_HUB: {
+          idFromName: (name: string) => name,
+          get: () => ({ fetch: vi.fn() }),
+        },
+      },
+      authDownFetch as typeof fetch,
+      undefined,
+      undefined,
+      createDiagnosticsIngestLimiter(),
+    );
+    expect(authDownDraft.status).toBe(503);
+    expect(await authDownDraft.json()).toMatchObject({ code: 'AUTH_UPSTREAM_UNAVAILABLE' });
   });
 });

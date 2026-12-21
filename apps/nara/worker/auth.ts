@@ -217,9 +217,10 @@ export async function verifyBearerAccount(params: {
   if (!isolateAdmission.allowed) {
     return { ok: false, reason: 'rate-limited', retryAfterSec: isolateAdmission.retryAfterSec ?? 60 };
   }
+  const { upstreamFetch } = params;
   let accountId: string | null;
   try {
-    const verifyRes = await params.upstreamFetch(`${UPSTREAM_ORIGINS[params.region].auth}/api/me`, {
+    const verifyRes = await upstreamFetch(`${UPSTREAM_ORIGINS[params.region].auth}/api/me`, {
       method: 'GET',
       headers: { authorization: params.authHeader, accept: 'application/json' },
       redirect: 'manual',

@@ -24,6 +24,11 @@ export interface BrowserRtcRuntimeOptions {
 const DEFAULT_ICE_FETCH_TIMEOUT_MS = 3_500;
 const MIN_RETRY_AFTER_MS = 5_000;
 const MAX_RETRY_AFTER_MS = 60 * 60 * 1000;
+const KNOWN_TURN_DEGRADED_REASONS = new Set([
+  'auth-upstream-unavailable',
+  'auth-missing-identity',
+  'cf-turn-unavailable',
+]);
 
 function parseRetryAfterMs(header: string | null, nowMs: number): number {
   return (
@@ -58,6 +63,8 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
   const now = options.now ?? (() => Date.now());
   const iceFetchTimeoutMs = options.iceFetchTimeoutMs ?? DEFAULT_ICE_FETCH_TIMEOUT_MS;
   let cached: CachedIceServers | null = null;
+  let degradedStreakScope: string | null = null;
+  let consecutiveDegraded = 0;
   const inFlight = new SingleFlight<string, readonly AgentNetIceServer[]>();
 
   const loadIceServers = async (): Promise<readonly AgentNetIceServer[]> => {
@@ -77,7 +84,13 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
           status: number;
           ok: boolean;
           retryAfter: string | null;
-          data: { iceServers?: unknown; ttlSeconds?: unknown; degraded?: unknown } | null;
+          data: {
+            iceServers?: unknown;
+            ttlSeconds?: unknown;
+            retryAfterSeconds?: unknown;
+            degraded?: unknown;
+            degradedReason?: unknown;
+          } | null;
         }
       | { kind: 'timeout' }
       | { kind: 'network-error' }
@@ -106,14 +119,18 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
           let data: {
             iceServers?: unknown;
             ttlSeconds?: unknown;
+            retryAfterSeconds?: unknown;
             degraded?: unknown;
+            degradedReason?: unknown;
           } | null = null;
           if (res.ok) {
             try {
               data = (await res.json()) as {
                 iceServers?: unknown;
                 ttlSeconds?: unknown;
+                retryAfterSeconds?: unknown;
                 degraded?: unknown;
+                degradedReason?: unknown;
               } | null;
             } catch (jsonError) {
               if (!(jsonError instanceof SyntaxError)) {
@@ -193,22 +210,51 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
           return DEFAULT_CLOUDFLARE_STUN_SERVERS;
         }
         const data = res.data;
-        if (data?.degraded === true) {
+        const isDegraded = data?.degraded === true;
+        const degradedReason =
+          typeof data?.degradedReason === 'string' && KNOWN_TURN_DEGRADED_REASONS.has(data.degradedReason)
+            ? data.degradedReason
+            : undefined;
+        if (isDegraded) {
           diagnosticsReporter.record({
             level: 'warn',
             category: 'transport-issue',
             code: 'TURN_CREDENTIALS_DEGRADED',
             message: 'TURN credentials returned degraded STUN-only fallback',
-            meta: { region },
+            meta: { region, ...(degradedReason ? { degradedReason } : {}) },
           });
         }
         const valid = validateAgentNetIceServers(data?.iceServers);
         const servers = valid.length > 0 ? valid : DEFAULT_CLOUDFLARE_STUN_SERVERS;
-        const ttlSec = typeof data?.ttlSeconds === 'number' && Number.isFinite(data.ttlSeconds) && data.ttlSeconds > 60
-          ? data.ttlSeconds
-          : 600;
-        // Refresh 5 minutes before credential expiry (min 60 s cache).
-        const cacheMs = Math.max(60_000, (ttlSec - 300) * 1000);
+        let cacheMs: number;
+        if (isDegraded) {
+          if (degradedStreakScope !== activeScope) {
+            degradedStreakScope = activeScope;
+            consecutiveDegraded = 0;
+          }
+          consecutiveDegraded += 1;
+          const hintSec =
+            typeof data?.retryAfterSeconds === 'number' &&
+            Number.isFinite(data.retryAfterSeconds) &&
+            data.retryAfterSeconds > 0
+              ? data.retryAfterSeconds
+              : typeof data?.ttlSeconds === 'number' &&
+                  Number.isFinite(data.ttlSeconds) &&
+                  data.ttlSeconds > 0 &&
+                  data.ttlSeconds <= 60
+                ? data.ttlSeconds
+                : 30;
+          const baseMs = Math.min(300_000, Math.max(15_000, Math.floor(hintSec * 1000)));
+          cacheMs = Math.min(300_000, baseMs * 2 ** Math.min(consecutiveDegraded - 1, 5));
+        } else {
+          degradedStreakScope = null;
+          consecutiveDegraded = 0;
+          const ttlSec =
+            typeof data?.ttlSeconds === 'number' && Number.isFinite(data.ttlSeconds) && data.ttlSeconds > 60
+              ? data.ttlSeconds
+              : 600;
+          cacheMs = Math.max(60_000, (ttlSec - 300) * 1000);
+        }
         cached = { scope: activeScope, servers, expiresAt: now() + cacheMs };
         return servers;
       } catch {
