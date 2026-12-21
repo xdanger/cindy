@@ -1503,4 +1503,119 @@ describe('NaraLocalCache (IndexedDB SWR cache)', () => {
     expect('hasRunningTools' in legacySummary).toBe(false);
     cache.dispose();
   });
+
+  it('persists avatar blobs per scope with count and byte LRU eviction, device deletion, and logout purge', async () => {
+    let now = 1_000;
+    const factory = createFakeIdbFactory();
+    const cache = new NaraLocalCache({
+      indexedDBFactory: factory,
+      nowFn: () => now,
+      maxAvatarBlobs: 3,
+      maxAvatarBytes: 10,
+      maxSingleAvatarBytes: 8,
+    });
+    const urlA = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const urlB = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const urlC = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const urlD = `cindy-media://blobs/${'d'.repeat(64)}.webp`;
+
+    expect(
+      await cache.putAvatarBlob('cn:u1', 'dev-1', urlA, {
+        bytes: new Uint8Array([1, 2, 3, 4]),
+        mimeType: 'image/png',
+      }),
+    ).toBe(true);
+    now = 2_000;
+    expect(
+      await cache.putAvatarBlob('cn:u1', 'dev-1', urlB, {
+        bytes: new Uint8Array([5, 6, 7, 8]),
+        mimeType: 'image/png',
+      }),
+    ).toBe(true);
+    expect(
+      await cache.putAvatarBlob('global:u2', 'dev-1', urlA, {
+        bytes: new Uint8Array([9, 9]),
+        mimeType: 'image/webp',
+      }),
+    ).toBe(true);
+
+    expect(
+      await cache.putAvatarBlob('cn:u1', 'dev-1', urlC, {
+        bytes: new Uint8Array(9),
+        mimeType: 'image/png',
+      }),
+    ).toBe(false);
+    expect(
+      await cache.putAvatarBlob('cn:u1', 'dev-1', urlC, {
+        bytes: new Uint8Array([1, 2]),
+        mimeType: 'text/html',
+      }),
+    ).toBe(false);
+
+    now = 100_000;
+    const touchedA = await cache.getAvatarBlob('cn:u1', 'dev-1', urlA);
+    expect(touchedA?.size).toBe(4);
+    expect(touchedA?.mimeType).toBe('image/png');
+    expect(await cache.touchAvatarAccess('cn:u1', 'dev-1', urlA)).toBe(false);
+    now = 200_000;
+    expect(await cache.touchAvatarAccess('cn:u1', 'dev-1', urlA)).toBe(true);
+    expect(await cache.touchAvatarAccess('cn:u1', 'dev-1', urlA)).toBe(false);
+
+    now = 201_000;
+    expect(
+      await cache.putAvatarBlob('cn:u1', 'dev-2', urlC, {
+        bytes: new Uint8Array([10, 11, 12, 13]),
+        mimeType: 'image/webp',
+      }),
+    ).toBe(true);
+
+    expect(await cache.getAvatarBlob('cn:u1', 'dev-1', urlB)).toBeNull();
+    expect((await cache.getAvatarBlob('cn:u1', 'dev-1', urlA))?.size).toBe(4);
+    expect((await cache.getAvatarBlob('cn:u1', 'dev-2', urlC))?.size).toBe(4);
+
+    now = 102_000;
+    expect(
+      await cache.putAvatarBlob('cn:u1', 'dev-2', urlD, {
+        bytes: new Uint8Array([14, 15]),
+        mimeType: 'image/webp',
+      }),
+    ).toBe(true);
+    expect((await cache.getAllAvatarBlobs('cn:u1')).map((e) => e.url).sort()).toEqual(
+      [urlA, urlC, urlD].sort(),
+    );
+
+    expect(await cache.deleteAvatarBlobsForDevice('cn:u1', 'dev-2')).toBe(true);
+    expect((await cache.getAllAvatarBlobs('cn:u1')).map((e) => e.url)).toEqual([urlA]);
+
+    await cache.clearScope('cn:u1');
+    expect(await cache.getAllAvatarBlobs('cn:u1')).toEqual([]);
+    expect((await cache.getAllAvatarBlobs('global:u2')).map((e) => e.url)).toEqual([urlA]);
+
+    cache.dispose();
+  });
+
+  it('degrades gracefully for avatar blobs when IndexedDB is unavailable or quota fails', async () => {
+    const urlA = `cindy-media://blobs/${'e'.repeat(64)}.png`;
+    const noIdb = new NaraLocalCache({ indexedDBFactory: null });
+    expect(
+      await noIdb.putAvatarBlob('cn:u1', 'dev-1', urlA, {
+        bytes: new Uint8Array([1, 2, 3]),
+        mimeType: 'image/png',
+      }),
+    ).toBe(false);
+    expect(await noIdb.getAvatarBlob('cn:u1', 'dev-1', urlA)).toBeNull();
+    expect(await noIdb.getAllAvatarBlobs('cn:u1')).toEqual([]);
+    noIdb.dispose();
+
+    const quotaFactory = createFakeIdbFactory({ failPutErrorName: 'QuotaExceededError' });
+    const quotaCache = new NaraLocalCache({ indexedDBFactory: quotaFactory });
+    expect(
+      await quotaCache.putAvatarBlob('cn:u1', 'dev-1', urlA, {
+        bytes: new Uint8Array([1, 2, 3]),
+        mimeType: 'image/png',
+      }),
+    ).toBe(false);
+    expect(await quotaCache.getAvatarBlob('cn:u1', 'dev-1', urlA)).toBeNull();
+    quotaCache.dispose();
+  });
 });

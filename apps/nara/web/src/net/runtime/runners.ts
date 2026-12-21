@@ -18,6 +18,7 @@ import {
   DELETE_RUNNER_RPC_TIMEOUT_MS,
   REJOIN_DEVICE_RPC_TIMEOUT_MS,
 } from './constants';
+import { buddyAvatarCache } from '../avatarCache';
 import { createRuntimeError, computeThreadsSnapshotFingerprint } from './helpers';
 import { extractErrorCode, isDeviceMissingChannelError } from '../channelErrors';
 import { translateRuntime } from '../../i18n/runtimeBridge';
@@ -467,6 +468,10 @@ export async function deleteRunner(
       runtime.lastPersistedRunnerMetaFp.delete(`${startScope}::${id}::${suffix}`);
     }
     void runtime.localCache.deleteRunnerMeta(startScope, id);
+    buddyAvatarCache.deleteForDevice(id);
+    if (typeof runtime.localCache.deleteAvatarBlobsForDevice === 'function') {
+      void runtime.localCache.deleteAvatarBlobsForDevice(startScope, id);
+    }
     for (const status of ['active', 'archived'] as const) {
       const snap = runtime.buildCachedThreadsSnapshot(status);
       if (!snap) continue;

@@ -76,8 +76,10 @@ import {
   type QueuedMessagePayload,
 } from '../net/browserRuntime';
 import {
+  NaraLocalCache,
   cloneExecutorComposerPrefs,
   mergeExecutorComposerPrefs,
+  type CachedAvatarBlobEntry,
   type CachedRunnerMetaEntry,
   type CachedThreadMessagesEntry,
   type CachedThreadsSnapshotEntry,
@@ -436,11 +438,21 @@ function createDemoAuth(scenario: DemoScenario): BrowserAuthPort {
 function createDemoLocalCache(
   initialSnapshots: readonly CachedThreadsSnapshotEntry[],
   initialMessages: readonly CachedThreadMessagesEntry[],
+  scenario: DemoScenario,
 ): BrowserLocalCachePort {
   const snapshots = new Map(initialSnapshots.map((entry) => [entry.key, entry]));
   const runnerMeta = new Map<string, CachedRunnerMetaEntry>();
   const messages = new Map(initialMessages.map((entry) => [entry.key, entry]));
   const prefs = new Map<string, CachedUserPrefEntry>();
+  const avatarBlobs = new Map<string, CachedAvatarBlobEntry>();
+  const persistentAvatarCache =
+    typeof indexedDB !== 'undefined' && typeof indexedDB.open === 'function'
+      ? new NaraLocalCache({
+          dbName: `nara_demo_avatar_cache_${scenario}_v1`,
+          syncChannelName: `nara_demo_avatar_sync_${scenario}_v1`,
+          invalidationStorageKey: `nara_demo_avatar_inv_${scenario}_v1`,
+        })
+      : null;
 
   const deleteByScope = (map: Map<string, { scope: string }>, scope: string) => {
     for (const [key, entry] of map) {
@@ -520,26 +532,100 @@ function createDemoLocalCache(
       prefs.set(key, { key, scope, kind: 'executor', deviceId, executorPrefs: next, savedAt: next.updatedAt });
       return true;
     },
+    getAvatarBlob: async (scope, deviceId, url, opts) => {
+      if (persistentAvatarCache) {
+        return persistentAvatarCache.getAvatarBlob(scope, deviceId, url, opts);
+      }
+      const entry = avatarBlobs.get(`${scope}::${deviceId}::${url}`);
+      return entry && entry.scope === scope ? entry : null;
+    },
+    getAllAvatarBlobs: async (scope) => {
+      if (persistentAvatarCache) {
+        return persistentAvatarCache.getAllAvatarBlobs(scope);
+      }
+      return [...avatarBlobs.values()].filter((entry) => entry.scope === scope);
+    },
+    putAvatarBlob: async (scope, deviceId, url, payload) => {
+      if (persistentAvatarCache) {
+        return persistentAvatarCache.putAvatarBlob(scope, deviceId, url, payload);
+      }
+      const buffer =
+        payload.bytes instanceof ArrayBuffer
+          ? payload.bytes.slice(0)
+          : new Uint8Array(payload.bytes).buffer;
+      if (buffer.byteLength <= 0) return false;
+      const now = Date.now();
+      const key = `${scope}::${deviceId}::${url}`;
+      avatarBlobs.set(key, {
+        key,
+        scope,
+        deviceId,
+        url,
+        bytes: buffer,
+        mimeType: payload.mimeType,
+        size: buffer.byteLength,
+        savedAt: now,
+        lastAccessedAt: now,
+      });
+      return true;
+    },
+    deleteAvatarBlob: async (scope, deviceId, url) => {
+      if (persistentAvatarCache) {
+        return persistentAvatarCache.deleteAvatarBlob(scope, deviceId, url);
+      }
+      return avatarBlobs.delete(`${scope}::${deviceId}::${url}`);
+    },
+    deleteAvatarBlobsForDevice: async (scope, deviceId) => {
+      if (persistentAvatarCache) {
+        return persistentAvatarCache.deleteAvatarBlobsForDevice(scope, deviceId);
+      }
+      let deleted = false;
+      for (const [key, entry] of avatarBlobs) {
+        if (entry.scope === scope && entry.deviceId === deviceId) {
+          avatarBlobs.delete(key);
+          deleted = true;
+        }
+      }
+      return deleted;
+    },
+    touchAvatarAccess: async (scope, deviceId, url) => {
+      if (persistentAvatarCache) {
+        return persistentAvatarCache.touchAvatarAccess(scope, deviceId, url);
+      }
+      const key = `${scope}::${deviceId}::${url}`;
+      const existing = avatarBlobs.get(key);
+      if (!existing || existing.scope !== scope) return false;
+      avatarBlobs.set(key, { ...existing, lastAccessedAt: Date.now() });
+      return true;
+    },
     clearScope: async (scope) => {
       deleteByScope(snapshots, scope);
       deleteByScope(runnerMeta, scope);
       deleteByScope(messages, scope);
       deleteByScope(prefs, scope);
+      deleteByScope(avatarBlobs, scope);
+      if (persistentAvatarCache) await persistentAvatarCache.clearScope(scope);
     },
-    purgeScopeFromStorage: async (scope) => {
+    purgeScopeFromStorage: async (scope, shouldDelete) => {
       deleteByScope(snapshots, scope);
       deleteByScope(runnerMeta, scope);
       deleteByScope(messages, scope);
       deleteByScope(prefs, scope);
+      deleteByScope(avatarBlobs, scope);
+      if (persistentAvatarCache) await persistentAvatarCache.purgeScopeFromStorage(scope, shouldDelete);
     },
-    purgeAllFromStorage: async () => {
+    purgeAllFromStorage: async (shouldDelete) => {
       snapshots.clear();
       runnerMeta.clear();
       messages.clear();
       prefs.clear();
+      avatarBlobs.clear();
+      if (persistentAvatarCache) await persistentAvatarCache.purgeAllFromStorage(shouldDelete);
     },
     flushPendingWrites: async () => undefined,
-    dispose: () => undefined,
+    dispose: () => {
+      persistentAvatarCache?.dispose();
+    },
   };
 }
 
@@ -3159,7 +3245,7 @@ function buildSeededCache(
   now: number,
 ): BrowserLocalCachePort {
   if (scenario === 'login' || scenario === 'empty') {
-    return createDemoLocalCache([], []);
+    return createDemoLocalCache([], [], scenario);
   }
   const buddies = buddiesForSnapshot(now);
   const snapshots: CachedThreadsSnapshotEntry[] = (['active', 'archived'] as const).map((status) => {
@@ -3211,7 +3297,7 @@ function buildSeededCache(
       lastAccessedAt: now,
     };
   });
-  return createDemoLocalCache(snapshots, messages);
+  return createDemoLocalCache(snapshots, messages, scenario);
 }
 
 export function createDemoRuntime(scenario: DemoScenario): DemoNaraRuntime {

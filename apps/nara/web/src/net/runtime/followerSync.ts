@@ -1,4 +1,5 @@
 import { PR_REFS_CHANGED_CHANNEL, PR_STATUS_CHANGED_CHANNEL } from '@cindy/device-link';
+import { buddyAvatarCache } from '../avatarCache';
 import type { BrowserRuntimeContext } from './context';
 import { sanitizePendingCreationsForBroadcast } from './helpers';
 import { invalidateAccountStores } from '../../scopedStorage';
@@ -1000,6 +1001,7 @@ export function handleRemoteHubEvent(
     runtime.mirroredDeviceConfigs.delete(ev.data.deviceId);
     runtime.runnerMetaMemCache.delete(ev.data.deviceId);
     runtime.deviceConfigs.forgetDevice(ev.data.deviceId);
+    buddyAvatarCache.deleteForDevice(ev.data.deviceId);
     runtime.purgeRunnerThreadCaches(ev.data.deviceId);
     runtime.aggregator.removeRunner(ev.data.deviceId);
   } else if (ev.type === 'user-prefs') {

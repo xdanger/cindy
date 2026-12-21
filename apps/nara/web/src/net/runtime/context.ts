@@ -20,6 +20,7 @@ import type {
   UnifiedThread,
 } from '../../types';
 import type { DeviceConfigSnapshot, DeviceConfigSyncStore } from '../deviceConfigStore';
+import type { CachedAvatarMedia } from '../avatarCache';
 import type {
   CacheInvalidationSnapshot,
   CachedExecutorComposerPrefs,
@@ -156,6 +157,8 @@ export function createRuntimeState(deps: RuntimeStateDeps) {
     mediaScopeGeneration: 0,
     activeMediaScope: null as string | null,
     followerThumbInFlight: new Map<string, FollowerThumbFlight>(),
+    inFlightAvatarCacheLoads: new Map<string, Promise<CachedAvatarMedia | null>>(),
+    inFlightAvatarPersists: new Set<string>(),
     hydrationPromise: null as Promise<void> | null,
     hydratedStatuses: new Set<ThreadsSnapshotStatus>(),
     schedulesCacheByDevice: new Map<string, UnifiedSchedule[]>(),

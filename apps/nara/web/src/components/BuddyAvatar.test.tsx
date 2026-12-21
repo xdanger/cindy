@@ -20,8 +20,10 @@ vi.hoisted(() => {
 
 import { api } from '../api';
 import { ExecutorPresenceContext } from '../executorPresence';
+import { buddyAvatarCache } from '../net/avatarCache';
 import { buildRemoteThumbCacheKey, remoteMediaCache } from '../net/browserMedia';
 import type { BuddyProfile } from '../types';
+import { BotGroupAvatar } from './botGroups/BotGroupAvatar';
 import { BuddyAvatar } from './BuddyAvatar';
 
 const BLOB_URL = `cindy-media://blobs/${'a'.repeat(64)}.png`;
@@ -54,6 +56,7 @@ describe('BuddyAvatar', () => {
 
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    buddyAvatarCache.clear();
     remoteMediaCache.clear();
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -65,6 +68,7 @@ describe('BuddyAvatar', () => {
       root.unmount();
     });
     container.remove();
+    buddyAvatarCache.clear();
     remoteMediaCache.clear();
     vi.restoreAllMocks();
   });
@@ -275,5 +279,209 @@ describe('BuddyAvatar', () => {
     expect(avatars[2]?.dataset.hue).toBeUndefined();
     expect(avatars[2]?.style.background).toBe('rgb(99, 102, 241)');
     expect(avatars[2]?.textContent).toBe('H');
+  });
+
+  it('renders pre-hydrated persistent avatars synchronously without flash or remote fetch, even offline', () => {
+    const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia');
+    buddyAvatarCache.setScope('global:u1');
+    const stored = buddyAvatarCache.storeBytes(
+      'global:u1',
+      'exec-1',
+      BLOB_URL,
+      new Uint8Array([137, 80, 78, 71]).buffer,
+      'image/png',
+    );
+    expect(stored?.url).toBeTruthy();
+
+    act(() => {
+      root.render(
+        <ExecutorPresenceContext.Provider value={() => 'offline'}>
+          <BuddyAvatar buddy={makeBuddy({ avatar: BLOB_URL, executorOnline: false })} />
+          <BotGroupAvatar
+            members={[
+              {
+                botId: 'bot-lise',
+                name: 'Lise',
+                avatar: BLOB_URL,
+                avatarColor: 'violet',
+                homeDeviceId: 'exec-1',
+                status: 'ready',
+              },
+            ]}
+            executorId="exec-1"
+            executorOnline={false}
+          />
+        </ExecutorPresenceContext.Provider>,
+      );
+    });
+
+    const imgs = [...container.querySelectorAll('img.nara-buddy-avatar-img')];
+    expect(imgs).toHaveLength(2);
+    expect(imgs[0]?.getAttribute('src')).toBe(stored!.url);
+    expect(imgs[1]?.getAttribute('src')).toBe(stored!.url);
+    expect(container.querySelector('.nara-buddy-avatar.is-loading')).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('loads persistent cache offline via loadCachedAvatar and switches immediately when avatar hash changes', async () => {
+    const nextBlob = `cindy-media://blobs/${'f'.repeat(64)}.webp`;
+    buddyAvatarCache.setScope('global:u1');
+    const loadSpy = vi.spyOn(api, 'loadCachedAvatar').mockImplementation(async (deviceId, url) => {
+      if (url !== BLOB_URL) return null;
+      return buddyAvatarCache.storeBytes(
+        'global:u1',
+        deviceId,
+        url,
+        new Uint8Array([1, 2, 3, 4]).buffer,
+        'image/png',
+      );
+    });
+    const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockResolvedValue({
+      url: 'blob:fresh-next-avatar',
+      mimeType: 'image/webp',
+      size: 64,
+    });
+
+    await act(async () => {
+      root.render(
+        <ExecutorPresenceContext.Provider value={() => 'offline'}>
+          <BuddyAvatar buddy={makeBuddy({ avatar: BLOB_URL, executorOnline: false })} />
+        </ExecutorPresenceContext.Provider>,
+      );
+    });
+
+    expect(loadSpy).toHaveBeenCalledWith('exec-1', BLOB_URL);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(container.querySelector('img.nara-buddy-avatar-img')?.getAttribute('src')).toBeTruthy();
+
+    await act(async () => {
+      root.render(
+        <ExecutorPresenceContext.Provider value={() => 'online'}>
+          <BuddyAvatar buddy={makeBuddy({ avatar: nextBlob, executorOnline: true })} />
+        </ExecutorPresenceContext.Provider>,
+      );
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0]?.[1]).toBe(nextBlob);
+    expect(fetchSpy.mock.calls[0]?.[2]).toMatchObject({ thumbnail: true, persistAvatar: true });
+    expect(container.querySelector('img.nara-buddy-avatar-img')?.getAttribute('src')).toBe(
+      'blob:fresh-next-avatar',
+    );
+  });
+
+  it('invalidates a corrupt persistent avatar and self-heals once from remote without looping even when remote repopulates cache', async () => {
+    buddyAvatarCache.setScope('global:u1');
+    buddyAvatarCache.storeBytes(
+      'global:u1',
+      'exec-1',
+      BLOB_URL,
+      new Uint8Array([9, 9, 9]).buffer,
+      'image/png',
+    );
+    const invalidateSpy = vi.spyOn(api, 'invalidateCachedAvatar').mockResolvedValue(undefined);
+    const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (deviceId, url) => {
+      const stored = buddyAvatarCache.storeBytes(
+        'global:u1',
+        deviceId,
+        url,
+        new Uint8Array([8, 8, 8]).buffer,
+        'image/webp',
+      );
+      return {
+        url: stored?.url ?? 'blob:healed-lise',
+        mimeType: 'image/webp',
+        size: 96,
+      };
+    });
+
+    act(() => {
+      root.render(<BuddyAvatar buddy={makeBuddy({ avatar: BLOB_URL, executorOnline: true })} />);
+    });
+    const initialImg = container.querySelector('img.nara-buddy-avatar-img')!;
+    expect(initialImg).toBeTruthy();
+
+    await act(async () => {
+      initialImg.dispatchEvent(new Event('error'));
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith('exec-1', BLOB_URL);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const healedImg = container.querySelector('img.nara-buddy-avatar-img')!;
+    expect(healedImg).toBeTruthy();
+
+    await act(async () => {
+      healedImg.dispatchEvent(new Event('error'));
+    });
+
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('.nara-buddy-avatar')?.textContent).toBe('L');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(invalidateSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('touches persistent LRU recency when displaying a hydrated avatar past the throttle window', () => {
+    buddyAvatarCache.setScope('global:u1');
+    buddyAvatarCache.storeBytes(
+      'global:u1',
+      'exec-1',
+      BLOB_URL,
+      new Uint8Array([1, 2, 3]).buffer,
+      'image/png',
+      0,
+    );
+    const touchSpy = vi.spyOn(api, 'touchCachedAvatar').mockResolvedValue(undefined);
+
+    act(() => {
+      root.render(<BuddyAvatar buddy={makeBuddy({ avatar: BLOB_URL, executorOnline: false })} />);
+    });
+
+    expect(touchSpy).toHaveBeenCalledTimes(1);
+    expect(touchSpy).toHaveBeenCalledWith('exec-1', BLOB_URL);
+  });
+
+  it('recovers a corrupt persisted avatar once the executor reconnects after failing offline', async () => {
+    buddyAvatarCache.setScope('global:u1');
+    buddyAvatarCache.storeBytes(
+      'global:u1',
+      'exec-1',
+      BLOB_URL,
+      new Uint8Array([7, 7, 7]).buffer,
+      'image/png',
+    );
+    const invalidateSpy = vi.spyOn(api, 'invalidateCachedAvatar').mockResolvedValue(undefined);
+    const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockResolvedValue({
+      url: 'blob:reconnected-lise',
+      mimeType: 'image/webp',
+      size: 64,
+    });
+
+    act(() => {
+      root.render(
+        <ExecutorPresenceContext.Provider value={() => 'offline'}>
+          <BuddyAvatar buddy={makeBuddy({ avatar: BLOB_URL, executorOnline: false })} />
+        </ExecutorPresenceContext.Provider>,
+      );
+    });
+
+    const img = container.querySelector('img.nara-buddy-avatar-img')!;
+    await act(async () => {
+      img.dispatchEvent(new Event('error'));
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith('exec-1', BLOB_URL);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      root.render(
+        <ExecutorPresenceContext.Provider value={() => 'online'}>
+          <BuddyAvatar buddy={makeBuddy({ avatar: BLOB_URL, executorOnline: true })} />
+        </ExecutorPresenceContext.Provider>,
+      );
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('img.nara-buddy-avatar-img')?.getAttribute('src')).toBe(
+      'blob:reconnected-lise',
+    );
   });
 });

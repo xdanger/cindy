@@ -87,6 +87,7 @@ export interface SentMediaPreviewCacheSingleton {
 }
 
 export interface RemoteMediaCacheSingleton {
+  peek?(key: string): { url: string; mimeType: string; size: number; revoke?: () => void; expiresAt?: number } | null;
   get(key: string): { url: string; mimeType: string; size: number; revoke?: () => void; expiresAt?: number } | null;
   acquire(key: string): {
     entry: { url: string; mimeType: string; size: number; revoke?: () => void; expiresAt?: number };
@@ -127,6 +128,7 @@ export interface NaraShellSingletons {
   sentMediaPreviewCache?: SentMediaPreviewCacheSingleton;
   remoteMediaCache?: RemoteMediaCacheSingleton;
   remoteVideoCache?: RemoteMediaCacheSingleton;
+  buddyAvatarCache?: object;
   richAnswerStore?: RichAnswerStoreSingleton;
   slashCommandCache?: SlashCommandCacheSingleton;
   threadUsageCache?: object;
