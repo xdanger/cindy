@@ -440,7 +440,12 @@ export function matchNumberShortcut(
   if (foreignMod || mod === event.altKey) return null;
   const index = Number(digit[1]) - 1;
   if (mod) return options.standalone ? { target: 'task', index } : null;
-  if (options.inInput && event.key !== digit[1] && event.key !== US_OPTION_DIGIT_CHARS[index]) {
+  if (
+    isMac &&
+    options.inInput &&
+    event.key !== digit[1] &&
+    event.key !== US_OPTION_DIGIT_CHARS[index]
+  ) {
     return null;
   }
   return { target: 'buddy', index };
@@ -482,7 +487,7 @@ export function matchGlobalShortcutAction(
   if (!actual) return null;
 
   const inInput = Boolean(options.inInput);
-  if (inInput && typesLayoutCharacterWithAlt(event, actual)) return null;
+  if (isMac && inInput && typesLayoutCharacterWithAlt(event, actual)) return null;
   let claimedByPrimary = false;
 
   for (const def of SHORTCUT_DEFINITIONS) {
@@ -561,6 +566,17 @@ export function formatDefinitionShortcut(
 ): string {
   const label = formatShortcutForDisplay(combo, isMac);
   return def.numberRange && label ? `${label}–${NUMBER_SHORTCUT_SLOTS}` : label;
+}
+
+export function listDefinitionShortcutLabels(
+  def: Pick<ShortcutDefinition, 'numberRange'>,
+  combo: string,
+  isMac: boolean,
+): string[] {
+  const label = formatShortcutForDisplay(combo, isMac);
+  if (!def.numberRange || !label) return [label];
+  const stem = label.slice(0, -1);
+  return Array.from({ length: NUMBER_SHORTCUT_SLOTS }, (_, i) => `${stem}${i + 1}`);
 }
 
 export function formatShortcutForAria(combo: string, isMac: boolean): string {

@@ -65,6 +65,7 @@ import {
   eventToCombo,
   findShortcutConflict,
   formatDefinitionShortcut,
+  listDefinitionShortcutLabels,
   formatShortcutForDisplay,
   getActivePwaAliasCombos,
   type ComposerSendMode,
@@ -270,7 +271,10 @@ export function SettingsView({
         const combo = (
           def.id === 'sendMessage'
             ? sendMessageDisplay
-            : formatDefinitionShortcut(def, bindings[def.id], isMac)
+            : [
+                formatDefinitionShortcut(def, bindings[def.id], isMac),
+                ...listDefinitionShortcutLabels(def, bindings[def.id], isMac),
+              ].join(' ')
         ).toLowerCase();
         const aliasMatch = getActivePwaAliasCombos(def.id, bindings, true).some((alias) =>
           formatShortcutForDisplay(alias, isMac).toLowerCase().includes(query),

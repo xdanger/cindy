@@ -13,6 +13,7 @@ import {
   matchesShortcut,
   SHORTCUT_DEFINITIONS,
   formatDefinitionShortcut,
+  listDefinitionShortcutLabels,
   loadShortcutOverrides,
   matchNumberShortcut,
   normalizeCombo,
@@ -268,6 +269,10 @@ describe('Nara keyboard shortcuts registry', () => {
     const firefoxMacOption = { ...optionOne, getModifierState: (name: string) => name === 'AltGraph' };
     expect(matchNumberShortcut(firefoxMacOption, true, { inInput: true })).toEqual({ target: 'buddy', index: 0 });
 
+    const azertyAltOne = key('Digit1', '&', { altKey: true });
+    expect(matchNumberShortcut(azertyAltOne, false, { inInput: true })).toEqual({ target: 'buddy', index: 0 });
+    expect(matchNumberShortcut(azertyAltOne, true, { inInput: true })).toBeNull();
+
     const germanBracket = key('Digit5', '[', { altKey: true });
     const frenchQuote = key('Digit7', '«', { altKey: true });
     expect(matchNumberShortcut(germanBracket, true, { inInput: true })).toBeNull();
@@ -283,6 +288,7 @@ describe('Nara keyboard shortcuts registry', () => {
     expect(matchGlobalShortcutAction(frenchOptionK, bindings, true, { inInput: true })).toBeNull();
     expect(matchGlobalShortcutAction(deadOptionK, bindings, true, { inInput: true })).toBeNull();
     expect(matchGlobalShortcutAction(frenchOptionK, bindings, true, { inInput: false })).toBe('searchThreads');
+    expect(matchGlobalShortcutAction(frenchOptionK, bindings, false, { inInput: true })).toBe('searchThreads');
   });
 
   it('ships a default table free of internal, browser, system and editing collisions', () => {
@@ -348,6 +354,8 @@ describe('Nara keyboard shortcuts registry', () => {
     expect(formatDefinitionShortcut(switchBuddy, defaults.switchBuddy, true)).toBe('⌥1–9');
     expect(formatDefinitionShortcut(switchBuddy, defaults.switchBuddy, false)).toBe('Alt+1–9');
     expect(formatDefinitionShortcut(switchTask, defaults.switchTask, true)).toBe('⌘1–9');
+    expect(listDefinitionShortcutLabels(switchBuddy, defaults.switchBuddy, false)).toContain('Alt+3');
+    expect(listDefinitionShortcutLabels(switchTask, defaults.switchTask, true)).toContain('⌘7');
     expect(switchTask.scope).toBe('standalone');
     expect(switchBuddy.scope).toBeUndefined();
   });

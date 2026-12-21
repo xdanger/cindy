@@ -401,11 +401,12 @@ export function useAppLifecycle({
           ctx.setNewThreadWorkingDir(null);
           return;
         }
-        const workspace = isOverlayRoute(routeRef.current)
-          ? backgroundRouteRef.current
-          : routeRef.current;
+        const covered = isOverlayRoute(routeRef.current);
+        const workspace = covered ? backgroundRouteRef.current : routeRef.current;
         if (!['buddy', 'bot-group', 'threads'].includes(workspace.kind)) {
           ctx.navigate({ kind: 'threads', statusMode: statusModeRef.current });
+        } else if (covered) {
+          ctx.closeOverlayPanel();
         }
         ctx.setSidebarOpen(true);
         if (isMobile) ctx.setMobileDrawerOpen(true);
