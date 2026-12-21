@@ -2509,6 +2509,9 @@ it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the r
 
     await vi.advanceTimersByTimeAsync(50);
     expect(uplinkConnects).toBeGreaterThanOrEqual(2);
+
+    socket.resetSessionsAfterSuspend({ resetWebRtcBackoff: true });
+    expect(networkChanged).toHaveBeenLastCalledWith({ resetWebRtcBackoff: true });
   } finally {
     socket.close();
     vi.useRealTimers();

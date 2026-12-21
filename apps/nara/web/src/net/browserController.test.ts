@@ -5045,6 +5045,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       vi.setSystemTime(Date.now() + 25_000);
       env.setVisibility('visible');
       expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(1);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenLastCalledWith(undefined);
       expect(restartPrimarySpy).not.toHaveBeenCalled();
       expect(fakeAnSocket.close).not.toHaveBeenCalled();
       expect(fakeLegacy.restartConnection).not.toHaveBeenCalled();
@@ -5056,9 +5057,23 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await vi.advanceTimersByTimeAsync(1_000);
       env.dispatchOnline();
       expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(2);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenLastCalledWith({ resetWebRtcBackoff: true });
       expect(restartPrimarySpy).not.toHaveBeenCalled();
       expect(fakeAnSocket.close).not.toHaveBeenCalled();
       expect(fakeLegacy.restartConnection).toHaveBeenCalledWith('network-online');
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      env.setVisibility('hidden');
+      vi.setSystemTime(Date.now() + 25_000);
+      env.setVisibility('visible');
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(3);
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenLastCalledWith(undefined);
+      const networkChangedBeforeOverlap = fakeAnSocket.networkChanged.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(200);
+      env.dispatchOffline();
+      env.dispatchOnline();
+      expect(fakeAnSocket.resetSessionsAfterSuspend).toHaveBeenCalledTimes(3);
+      expect(fakeAnSocket.networkChanged).toHaveBeenCalledTimes(networkChangedBeforeOverlap + 1);
 
       legacySpy.mockRestore();
     } finally {
