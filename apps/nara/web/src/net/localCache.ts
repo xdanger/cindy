@@ -1154,7 +1154,6 @@ export class NaraLocalCache {
     scope: string,
     deviceId: string,
     url: string,
-    opts: { touchAccess?: boolean } = {},
   ): Promise<CachedAvatarBlobEntry | null> {
     const trimmedDeviceId = trimNonEmpty(deviceId);
     const trimmedUrl = trimNonEmpty(url);
@@ -1164,27 +1163,6 @@ export class NaraLocalCache {
     const raw = await this.readOne<CachedAvatarBlobEntry>(STORE.avatarBlobs, scope, key, token);
     const entry = normalizeStoredAvatarEntry(raw ?? undefined, scope);
     if (!entry || entry.deviceId !== trimmedDeviceId || entry.url !== trimmedUrl) return null;
-    const now = this.nowFn();
-    if (
-      opts.touchAccess !== false &&
-      now - entry.lastAccessedAt >= AVATAR_ACCESS_TOUCH_INTERVAL_MS &&
-      this.isEpochCurrent(scope, token)
-    ) {
-      const touched: CachedAvatarBlobEntry = { ...entry, lastAccessedAt: now };
-      void this.runWrite(
-        STORE.avatarBlobs,
-        this.epochGuard(scope, token),
-        (tx) => {
-          const store = tx.objectStore(STORE.avatarBlobs);
-          onRequest(store.get(key) as IDBRequest<CachedAvatarBlobEntry | undefined>, (latest) => {
-            if (!latest || latest.scope !== scope || !this.isEpochCurrent(scope, token)) return;
-            store.put({ ...latest, lastAccessedAt: Math.max(latest.lastAccessedAt ?? 0, now) });
-          });
-        },
-        true,
-      );
-      return touched;
-    }
     return entry;
   }
 

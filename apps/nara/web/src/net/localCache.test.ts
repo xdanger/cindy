@@ -1553,15 +1553,14 @@ describe('NaraLocalCache (IndexedDB SWR cache)', () => {
     ).toBe(false);
 
     now = 100_000;
-    const touchedA = await cache.getAvatarBlob('cn:u1', 'dev-1', urlA);
-    expect(touchedA?.size).toBe(4);
-    expect(touchedA?.mimeType).toBe('image/png');
-    expect(await cache.touchAvatarAccess('cn:u1', 'dev-1', urlA)).toBe(false);
-    now = 200_000;
+    const readA = await cache.getAvatarBlob('cn:u1', 'dev-1', urlA);
+    expect(readA?.size).toBe(4);
+    expect(readA?.mimeType).toBe('image/png');
+    expect(readA?.lastAccessedAt).toBe(1_000);
     expect(await cache.touchAvatarAccess('cn:u1', 'dev-1', urlA)).toBe(true);
     expect(await cache.touchAvatarAccess('cn:u1', 'dev-1', urlA)).toBe(false);
 
-    now = 201_000;
+    now = 101_000;
     expect(
       await cache.putAvatarBlob('cn:u1', 'dev-2', urlC, {
         bytes: new Uint8Array([10, 11, 12, 13]),

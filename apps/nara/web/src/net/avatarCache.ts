@@ -7,6 +7,52 @@ export const MANAGED_BLOB_AVATAR_RE = /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.(?:
 const IMAGE_MIME_RE = /^image\/[a-z0-9.+-]+$/i;
 const MAX_MEMORY_AVATARS = 256;
 const MEMORY_TOUCH_THROTTLE_MS = 60_000;
+const CAPTURE_WARN_THROTTLE_MS = 60_000;
+const MAX_WARN_KEYS = 32;
+const captureWarnTimestamps = new Map<string, number>();
+
+function isAbortLikeError(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (!error || typeof error !== 'object') return false;
+  const name = (error as { name?: unknown }).name;
+  return name === 'AbortError';
+}
+
+function classifyCaptureErrorCode(error: unknown): string {
+  if (error instanceof TypeError) return 'NETWORK_OR_CORS';
+  if (error instanceof DOMException && error.name) {
+    return error.name.replace(/[^A-Za-z0-9_]/g, '_').toUpperCase().slice(0, 32) || 'DOM_ERROR';
+  }
+  if (error instanceof Error && error.name) {
+    return error.name.replace(/[^A-Za-z0-9_]/g, '_').toUpperCase().slice(0, 32) || 'ERROR';
+  }
+  return 'UNKNOWN_ERROR';
+}
+
+function warnAvatarCaptureFallback(
+  stage: 'http' | 'mime' | 'read' | 'fetch',
+  code: string,
+  now = Date.now(),
+): void {
+  const key = `${stage}:${code}`;
+  const last = captureWarnTimestamps.get(key);
+  if (last !== undefined && now - last < CAPTURE_WARN_THROTTLE_MS) return;
+  captureWarnTimestamps.delete(key);
+  captureWarnTimestamps.set(key, now);
+  if (captureWarnTimestamps.size > MAX_WARN_KEYS) {
+    const oldest = captureWarnTimestamps.keys().next().value;
+    if (oldest !== undefined) captureWarnTimestamps.delete(oldest);
+  }
+  console.warn('[nara-avatar-cache] avatar_cache_capture fallback', {
+    op: 'avatar_cache_capture',
+    stage,
+    code,
+  });
+}
+
+export function resetAvatarCaptureWarningThrottleForTest(): void {
+  captureWarnTimestamps.clear();
+}
 
 export interface CachedAvatarMedia {
   url: string;
@@ -146,18 +192,28 @@ export async function extractAvatarImageBytes(
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      warnAvatarCaptureFallback('http', `HTTP_${response.status}`);
+      return null;
+    }
     const mimeType =
       normalizeImageMime(response.headers.get('content-type')) ??
       normalizeImageMime(res.mimeType);
     if (!mimeType) {
       await response.body?.cancel().catch(() => undefined);
+      warnAvatarCaptureFallback('mime', 'UNSUPPORTED_MIME');
       return null;
     }
     const buffer = await readBoundedResponseBytes(response, MAX_SINGLE_AVATAR_BYTES);
-    if (!buffer) return null;
+    if (!buffer) {
+      warnAvatarCaptureFallback('read', 'OVERSIZED_OR_EMPTY');
+      return null;
+    }
     return { bytes: buffer, mimeType };
-  } catch {
+  } catch (error) {
+    if (!isAbortLikeError(error, opts?.signal)) {
+      warnAvatarCaptureFallback('fetch', classifyCaptureErrorCode(error));
+    }
     return null;
   }
 }

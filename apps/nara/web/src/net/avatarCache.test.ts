@@ -6,6 +6,7 @@ import {
   buddyAvatarCache,
   decodeDataUrlToImageBytes,
   extractAvatarImageBytes,
+  resetAvatarCaptureWarningThrottleForTest,
 } from './avatarCache';
 import { remoteMediaCache } from './browserMedia';
 import {
@@ -284,6 +285,7 @@ describe('persistent buddy avatar caching across reloads and account boundaries'
     }
     buddyAvatarCache.clear();
     remoteMediaCache.clear();
+    resetAvatarCaptureWarningThrottleForTest();
     vi.restoreAllMocks();
   });
 
@@ -547,5 +549,34 @@ describe('persistent buddy avatar caching across reloads and account boundaries'
     expect(lease?.isActive()).toBe(false);
     expect(revokeSpy).toHaveBeenCalledWith(lease!.url);
     cache.clear();
+  });
+
+  it('logs throttled safe fallback warnings without URLs on capture errors and stays silent on abort', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const signedUrl = 'https://oss.example.com/avatar.png?X-Amz-Signature=secret123';
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
+
+    expect(await extractAvatarImageBytes({ url: signedUrl, mimeType: 'image/png' })).toBeNull();
+    expect(await extractAvatarImageBytes({ url: signedUrl, mimeType: 'image/png' })).toBeNull();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warnSpy.mock.calls[0])).not.toContain('secret123');
+    expect(warnSpy.mock.calls[0]?.[1]).toEqual({
+      op: 'avatar_cache_capture',
+      stage: 'http',
+      code: 'HTTP_403',
+    });
+
+    const controller = new AbortController();
+    controller.abort();
+    expect(
+      await extractAvatarImageBytes(
+        { url: signedUrl, mimeType: 'image/png' },
+        { signal: controller.signal },
+      ),
+    ).toBeNull();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -532,9 +532,9 @@ function createDemoLocalCache(
       prefs.set(key, { key, scope, kind: 'executor', deviceId, executorPrefs: next, savedAt: next.updatedAt });
       return true;
     },
-    getAvatarBlob: async (scope, deviceId, url, opts) => {
+    getAvatarBlob: async (scope, deviceId, url) => {
       if (persistentAvatarCache) {
-        return persistentAvatarCache.getAvatarBlob(scope, deviceId, url, opts);
+        return persistentAvatarCache.getAvatarBlob(scope, deviceId, url);
       }
       const entry = avatarBlobs.get(`${scope}::${deviceId}::${url}`);
       return entry && entry.scope === scope ? entry : null;
