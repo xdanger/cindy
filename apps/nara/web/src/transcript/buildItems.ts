@@ -1461,13 +1461,16 @@ function resolveSingleTailLiveAssistant(
     typeof streaming.textStartedAtMs === 'number' && Number.isFinite(streaming.textStartedAtMs)
       ? streaming.textStartedAtMs
       : undefined;
+  const persistId = streaming.persistId ?? undefined;
   return {
     ok: true,
+    persistId,
     item: {
       kind: 'assistant',
       key: 'live-text',
       text: streaming.text,
       isLive: true,
+      ...(persistId ? { stateKey: persistId } : {}),
       ...(atMs !== undefined ? { createdAtMs: atMs } : {}),
     },
   };

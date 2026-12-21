@@ -535,6 +535,7 @@ export function TurnFold({
   renderChild,
   renderRunningChild,
   renderMedia,
+  childKeyOf,
 }: {
   row: WorkFoldRow;
   expanded: boolean;
@@ -544,6 +545,7 @@ export function TurnFold({
   renderChild: (child: WorkFoldChild, liveTail: boolean, reveal?: WorkReveal) => ReactNode;
   renderRunningChild?: (child: WorkFoldChild) => ReactNode;
   renderMedia: (media: readonly TranscriptToolMedia[], cacheScope: string) => ReactNode;
+  childKeyOf?: (child: WorkFoldChild) => string;
 }) {
   const { t, locale } = useI18n();
   const { children, running, durationMs, progressMs } = row;
@@ -711,7 +713,7 @@ export function TurnFold({
       {children.map((child, index) => {
         const tail = index >= foldedCount;
         return (
-          <FoldSection key={child.item.key} open={expanded || tail} tail={tail}>
+          <FoldSection key={childKeyOf ? childKeyOf(child) : child.item.key} open={expanded || tail} tail={tail}>
             {renderChild(
               child,
               tail && running && !expanded,

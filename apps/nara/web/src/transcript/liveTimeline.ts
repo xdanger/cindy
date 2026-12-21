@@ -331,11 +331,21 @@ function appendLegacyStreaming(
 
   const pushLiveText = () => {
     if (!hasLiveText) return;
+    const matchedAssistant = streaming.persistId
+      ? index.assistantById.get(streaming.persistId)
+      : undefined;
+    if (matchedAssistant) {
+      if (matchedAssistant.text !== streaming.text) {
+        matchedAssistant.text = streaming.text;
+      }
+      return;
+    }
     flat.push({
       kind: 'assistant',
       key: 'live-text',
       text: streaming.text,
       isLive: true,
+      ...(streaming.persistId ? { stateKey: streaming.persistId } : {}),
       ...(liveTextTs !== undefined ? { timestampMs: liveTextTs, clock: 'local' as const } : {}),
     });
   };

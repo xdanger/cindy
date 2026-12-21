@@ -193,6 +193,40 @@ export function useActiveThreadSession({
   }, []);
 
   useEffect(() => {
+    const activeThreadId = snapshot.threadId;
+    if (!activeThreadId || !snapshot.streaming.settling) return;
+    const fallbackTimer = window.setTimeout(() => {
+      if (
+        store.getTargetThreadId() === activeThreadId &&
+        store.getSnapshot().streaming.settling
+      ) {
+        if ((store.historyLoadsInFlight.get(activeThreadId) ?? 0) > 0) {
+          pendingHistoryRefreshRef.current = {
+            threadId: activeThreadId,
+            reason: 'maker:settle-fallback',
+          };
+        } else {
+          void loadMessagesForThreadRef.current?.(activeThreadId, 'maker:settle-fallback', {
+            silent: true,
+          });
+        }
+      }
+    }, 1200);
+    const hardClearTimer = window.setTimeout(() => {
+      if (
+        store.getTargetThreadId() === activeThreadId &&
+        store.getSnapshot().streaming.settling
+      ) {
+        store.updateStreaming((prev) => (prev.settling ? EMPTY_STREAMING : prev));
+      }
+    }, 3500);
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      window.clearTimeout(hardClearTimer);
+    };
+  }, [snapshot.threadId, snapshot.streaming.settling, store]);
+
+  useEffect(() => {
     if (
       pendingHistoryRefreshRef.current &&
       pendingHistoryRefreshRef.current.threadId !== snapshot.threadId
@@ -581,6 +615,8 @@ export function useActiveThreadSession({
             pendingInteractionsKnown: data.pendingInteractionsKnown !== false,
             sessionUsage: nextSessionUsage,
           });
+          const preserveUnpersistedSettling =
+            reason === 'maker:done' || reason === 'maker:status-idle';
           if (store.liveRevision === startRev) {
             store.patch({ inTurn: nextInTurn });
             if (nextInTurn) {
@@ -597,10 +633,20 @@ export function useActiveThreadSession({
               }
             }
             store.updateStreaming((prev) =>
-              reconcileStreamingWithMessages(prev, nextMessages, nextInTurn),
+              reconcileStreamingWithMessages(prev, nextMessages, nextInTurn, {
+                preserveUnpersistedSettling,
+              }),
             );
           } else {
-            store.updateStreaming((prev) => reconcileStreamingWithMessages(prev, nextMessages, true));
+            store.updateStreaming((prev) => {
+              const latestInTurn = store.getSnapshot().inTurn;
+              if (prev.settling && !latestInTurn) {
+                return reconcileStreamingWithMessages(prev, nextMessages, false, {
+                  preserveUnpersistedSettling,
+                });
+              }
+              return reconcileStreamingWithMessages(prev, nextMessages, true);
+            });
           }
         });
         shared.setSyncDiag((prev) =>
@@ -672,6 +718,12 @@ export function useActiveThreadSession({
             getViewedThreadId() === threadId
           ) {
             pendingHistoryRefreshRef.current = null;
+            if (
+              pending.reason === 'maker:settle-fallback' &&
+              !store.getSnapshot().streaming.settling
+            ) {
+              return;
+            }
             void loadMessagesForThreadRef.current?.(threadId, pending.reason, { silent: true });
           }
         }

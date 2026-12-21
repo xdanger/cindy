@@ -34,6 +34,10 @@ import { Spinner } from '../Spinner';
 import { StartedTaskLinks } from '../StartedTaskLinks';
 import { TurnChangesCard } from '../TurnChangesCard';
 import { TurnFold, type WorkReveal } from '../TurnFold';
+import {
+  createAssistantKeyTracker,
+  resolveStableAssistantKeys,
+} from './stableAssistantKeys';
 import { TranscriptItemRow } from './TranscriptItemRow';
 import type { useQueuedItemEditor } from './useQueuedItemEditor';
 import type { useThreadModelSwitchQueue } from './useThreadModelSwitchQueue';
@@ -147,6 +151,7 @@ function FilteredTurnFold({
   renderChild,
   renderRunningChild,
   renderMedia,
+  childKeyOf,
 }: {
   row: WorkFoldRow;
   expanded: boolean;
@@ -156,6 +161,7 @@ function FilteredTurnFold({
   renderChild: (child: WorkFoldChild, liveTail: boolean, reveal?: WorkReveal) => ReactNode;
   renderRunningChild?: (child: WorkFoldChild) => ReactNode;
   renderMedia: (media: readonly TranscriptToolMedia[], cacheScope: string) => ReactNode;
+  childKeyOf?: (child: WorkFoldChild) => string;
 }) {
   const cardIds = collectWorkFoldGhostCardIds(row);
   const records = useGhostCardDisplayRecords(cardIds);
@@ -182,6 +188,7 @@ function FilteredTurnFold({
       renderChild={renderChild}
       renderRunningChild={renderRunningChild}
       renderMedia={renderMedia}
+      childKeyOf={childKeyOf}
     />
   );
 }
@@ -271,6 +278,14 @@ export function ThreadTranscriptPane({
     handleTranscriptTouchEnd: onTouchEnd,
   } = scroll;
   const { t } = useI18n();
+  const assistantKeyTrackerRef = useRef(createAssistantKeyTracker(activeThread.id));
+  const stableAssistantKeys = resolveStableAssistantKeys(
+    assistantKeyTrackerRef.current,
+    activeThread.id,
+    displayRows,
+  );
+  const stableRowKeyForItem = (item: TranscriptItem): string =>
+    item.kind === 'assistant' ? (stableAssistantKeys.get(item.key) ?? item.key) : item.key;
   const previousTail = useRef<readonly PendingSend[]>([]);
   useLayoutEffect(() => {
     const previous = previousTail.current;
@@ -309,9 +324,11 @@ export function ThreadTranscriptPane({
       clientId && messageOrigin
         ? buildMessageShareUrl(activeThread, clientId, messageOrigin, buddyId)
         : undefined;
+    const stableKey = stableRowKeyForItem(item);
     return (
       <TranscriptItemRow
-        key={item.key}
+        key={stableKey}
+        cacheScope={stableKey}
         item={item}
         executorId={activeThread.executorId}
         executorOnline={activeThread.executorOnline}
@@ -488,6 +505,8 @@ export function ThreadTranscriptPane({
     />
   );
 
+  const workChildKey = (child: WorkFoldChild) => stableRowKeyForItem(child.item);
+
   const renderTimelineRow = (row: TimelineRow) =>
     row.kind === 'unsent' ? (
       renderUnsentRow(row)
@@ -502,11 +521,12 @@ export function ThreadTranscriptPane({
           renderChild={renderWorkChild}
           renderRunningChild={renderRunningWorkChild}
           renderMedia={renderWorkMedia}
+          childKeyOf={workChildKey}
         />
         {renderTrailingTurnCards(row.key, true)}
       </Fragment>
     ) : row.item.kind === 'assistant' ? (
-      <Fragment key={row.item.key}>
+      <Fragment key={stableRowKeyForItem(row.item)}>
         {renderTranscriptItem(row.item, row.index, false)}
         {renderTrailingTurnCards(row.item.key, false)}
       </Fragment>

@@ -726,7 +726,7 @@ export function ThreadView({
   );
   const isStreaming = isConfirmedStreamingState({
     inTurn,
-    streamingHasContent: hasStreaming,
+    streamingHasContent: hasStreaming && !streaming.settling,
     awaitingTurnStart,
     inputProjection,
   });
@@ -1280,6 +1280,7 @@ export function ThreadView({
     scroll,
     messagesRef,
     isChatTabActive,
+    inTurn,
     newestTailPendingSendId,
     trailingTurnRow: autoResumePending ? 'retrying' : trailingTurnRow,
   });

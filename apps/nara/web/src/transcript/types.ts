@@ -204,6 +204,7 @@ export interface LiveStreamingInput {
   thinking: string;
   tools: LiveStreamingTool[];
   timeline?: readonly LiveStreamingEntry[];
+  persistId?: string | null;
   startedAtMs?: number | null;
   textStartedAtMs?: number | null;
   thinkingAtTail?: boolean;

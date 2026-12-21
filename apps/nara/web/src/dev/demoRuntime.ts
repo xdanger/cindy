@@ -3260,6 +3260,32 @@ export function createDemoRuntime(scenario: DemoScenario): DemoNaraRuntime {
 
   demo.emit = (event: NaraRuntimeEvent) => {
     if (!controller.isEmitting(event) && CONTROLLER_EVENT_TYPES.has(event.type)) {
+      if (event.type === 'remote-push' && event.data && typeof event.data === 'object') {
+        const pushData = event.data as {
+          deviceId?: string;
+          channel?: string;
+          payload?: { sessionId?: string; message?: RawMessage } | null;
+        };
+        if (pushData.channel === 'local-db:messages:created' && typeof pushData.deviceId === 'string') {
+          const sessionId = typeof pushData.payload?.sessionId === 'string' ? pushData.payload.sessionId : '';
+          const message = pushData.payload?.message;
+          if (sessionId && message && typeof message === 'object') {
+            const rec = seed.records.get(makeThreadKey(pushData.deviceId, sessionId));
+            if (rec) {
+              const exists = rec.messages.some(
+                (m) =>
+                  (typeof message.id === 'string' && message.id !== '' && m.id === message.id) ||
+                  (typeof message.clientId === 'string' &&
+                    message.clientId !== '' &&
+                    m.clientId === message.clientId),
+              );
+              if (!exists) {
+                rec.messages.push(message);
+              }
+            }
+          }
+        }
+      }
       controller.emit(event as BrowserControllerEvent);
       return;
     }

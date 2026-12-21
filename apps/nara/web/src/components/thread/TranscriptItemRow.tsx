@@ -96,6 +96,7 @@ function sameSenderHome(
 
 export interface TranscriptItemRowProps {
   item: TranscriptItem;
+  cacheScope?: string;
   executorId: string;
   executorOnline: boolean;
   accountScope?: string;
@@ -147,6 +148,7 @@ function areTranscriptItemRowPropsEqual(
   next: TranscriptItemRowProps,
 ): boolean {
   if (
+    prev.cacheScope !== next.cacheScope ||
     prev.executorId !== next.executorId ||
     prev.executorOnline !== next.executorOnline ||
     prev.accountScope !== next.accountScope ||
@@ -656,6 +658,7 @@ function AutoResumeRow({
 
 export const TranscriptItemRow = memo(function TranscriptItemRow({
   item,
+  cacheScope,
   executorId,
   executorOnline,
   accountScope,
@@ -1140,7 +1143,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
           sessionId,
           remoteHostId,
           visible,
-          cacheScope: item.key,
+          cacheScope: cacheScope ?? item.key,
           onPreviewImage,
           onPreviewFile: onOpenFile,
           onOpenSettingsLink,
@@ -1187,7 +1190,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
           sessionId,
           remoteHostId,
           visible,
-          cacheScope: item.key,
+          cacheScope: cacheScope ?? item.key,
           onPreviewImage,
           onPreviewFile: onOpenFile,
           onOpenSettingsLink,
@@ -1222,7 +1225,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
           sessionId,
           remoteHostId,
           visible,
-          cacheScope: item.key,
+          cacheScope: cacheScope ?? item.key,
           onPreviewImage,
           onPreviewFile: onOpenFile,
           onOpenSettingsLink,
