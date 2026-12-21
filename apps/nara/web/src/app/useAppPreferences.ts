@@ -597,8 +597,22 @@ export function useAppPreferences({
     return () => window.removeEventListener('storage', onStorage);
   }, [authScopeKeyRef]);
 
+  const [allowPwaAliases, setAllowPwaAliases] = useState(() =>
+    supportsStandaloneWindowShortcuts(detectPwaEnvironment()),
+  );
+  useEffect(() => {
+    const refresh = () =>
+      setAllowPwaAliases(supportsStandaloneWindowShortcuts(detectPwaEnvironment()));
+    const displayMode = window.matchMedia?.('(display-mode: standalone)');
+    displayMode?.addEventListener?.('change', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      displayMode?.removeEventListener?.('change', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, []);
+
   const displayShortcuts = useMemo<DisplayShortcuts>(() => {
-    const allowPwaAliases = supportsStandaloneWindowShortcuts(detectPwaEnvironment());
     const show = (id: keyof DisplayShortcuts) =>
       formatShortcutForDisplay(
         shortcutBindings[id] || getActivePwaAliasCombos(id, shortcutBindings, allowPwaAliases)[0] || '',
@@ -620,7 +634,7 @@ export function useAppPreferences({
       cycleTheme: show('cycleTheme'),
       sendMessage: show('sendMessage'),
     };
-  }, [shortcutBindings, isMac]);
+  }, [shortcutBindings, isMac, allowPwaAliases]);
 
   return {
     isMobile,

@@ -325,6 +325,9 @@ export function useAppLifecycle({
   const allowPwaShortcutAliases = supportsStandaloneWindowShortcuts(pwaEnv);
   const standaloneWindow = pwaEnv.isStandalone;
 
+  const mobileDrawerOpenRef = useRef(prefs.mobileDrawerOpen);
+  mobileDrawerOpenRef.current = prefs.mobileDrawerOpen;
+
   const shortcutsCtxRef = useRef({
     activeBuddy,
     activeBuddyId,
@@ -380,7 +383,14 @@ export function useAppLifecycle({
         standalone: standaloneWindow,
       });
       if (numberMatch) {
-        const press = pressNumberTarget(numberMatch.target, numberMatch.index);
+        if (e.repeat) {
+          e.preventDefault();
+          return;
+        }
+        const press =
+          isMobile && !mobileDrawerOpenRef.current
+            ? 'hidden'
+            : pressNumberTarget(numberMatch.target, numberMatch.index);
         if (press === 'empty') return;
         e.preventDefault();
         ctx.setAccountOpen(false);
@@ -398,6 +408,7 @@ export function useAppLifecycle({
           ctx.navigate({ kind: 'threads', statusMode: statusModeRef.current });
         }
         ctx.setSidebarOpen(true);
+        if (isMobile) ctx.setMobileDrawerOpen(true);
         return;
       }
       const actionId = matchGlobalShortcutAction(e, shortcutBindings, isMac, {
