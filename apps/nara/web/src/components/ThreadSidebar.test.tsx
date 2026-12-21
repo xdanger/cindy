@@ -29,7 +29,12 @@ import { BuddyStrip } from './BuddyStrip';
 import type { MobileDrawerChromeProps } from './MobileDrawerChrome';
 import { ThreadSidebar } from './ThreadSidebar';
 import { workerRowKey } from '../threadRemovalNavigation';
-import { listNumberTargets, resetNumberTargets, resolveNumberTarget } from '../numberShortcutTargets';
+import {
+  hasNumberTarget,
+  listNumberTargets,
+  pressNumberTarget,
+  resetNumberTargets,
+} from '../numberShortcutTargets';
 
 function makeThread(
   overrides: Partial<UnifiedThread> & { id: string; title: string },
@@ -361,10 +366,10 @@ describe('Thread list keyboard navigation', () => {
     const { onSelectThread } = renderThreadSidebar({ threads, onSelectWorker: () => undefined });
     expect(ids()).toEqual(['t-pin', 't-b1', 't-lead']);
     expect(threadRows().map((row) => row.textContent)).toEqual(['Pinned', 'Beta 1', 'Lead', 'dev']);
-    const third = resolveNumberTarget('task', 2);
-    act(() => (third as { run: () => void }).run());
+    act(() => void expect(pressNumberTarget('task', 2)).toBe('activated'));
     expect(onSelectThread).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 't-lead' }));
-    expect(resolveNumberTarget('task', 3).state).toBe('empty');
+    expect(hasNumberTarget('task', 3)).toBe(false);
+    expect(pressNumberTarget('task', 3)).toBe('empty');
 
     renderThreadSidebar({
       threads,
@@ -375,10 +380,7 @@ describe('Thread list keyboard navigation', () => {
 
     localStorage.setItem('nara_collapsed_groups', JSON.stringify(['section:pinned']));
     act(() => root.render(<></>));
-    expect(resolveNumberTarget('task', 0)).toEqual({
-      state: 'remembered',
-      item: { threadId: 't-pin', buddyId: null },
-    });
+    expect(ids()).toEqual([]);
     renderThreadSidebar({
       threads,
       filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },

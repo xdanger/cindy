@@ -14,7 +14,7 @@ import {
   type NaraAnnouncement,
 } from '../announcements';
 import type { SupportedLocale } from '../i18n';
-import { resolveNumberTarget, splitNumberTargetKey } from '../numberShortcutTargets';
+import { hasNumberTarget, pressNumberTarget } from '../numberShortcutTargets';
 import { supportsStandaloneWindowShortcuts, type PwaEnvironment } from '../pwa';
 import { isOverlayRoute } from '../router';
 import {
@@ -135,7 +135,7 @@ export function useAppLifecycle({
   } = prefs;
   const { routeRef, threadTabsRef, navigate, closeOverlayPanel } = routing;
   const { handleCloseFeatureTab } = routeActions;
-  const { olderPagesLoadedRef, selectBuddy, openThread } = session;
+  const { olderPagesLoadedRef, selectBuddy } = session;
   const {
     newThreadOpenRef,
     pendingCreationsRef,
@@ -331,7 +331,6 @@ export function useAppLifecycle({
     buddies,
     threadById,
     selectBuddy,
-    openThread,
     navigate,
     closeOverlayPanel,
     handleCloseFeatureTab,
@@ -353,7 +352,6 @@ export function useAppLifecycle({
     buddies,
     threadById,
     selectBuddy,
-    openThread,
     navigate,
     closeOverlayPanel,
     handleCloseFeatureTab,
@@ -382,42 +380,18 @@ export function useAppLifecycle({
         standalone: standaloneWindow,
       });
       if (numberMatch) {
+        if (!hasNumberTarget(numberMatch.target, numberMatch.index)) return;
         e.preventDefault();
-        const scopedBuddyId =
-          routeRef.current.kind === 'buddy' ? (ctx.activeBuddy?.id ?? null) : null;
-        const target =
-          numberMatch.target === 'buddy'
-            ? resolveNumberTarget('buddy', numberMatch.index)
-            : resolveNumberTarget(
-                'task',
-                numberMatch.index,
-                (item) => item.buddyId === scopedBuddyId,
-              );
-        if (target.state === 'empty') return;
         ctx.setAccountOpen(false);
         ctx.setCommandPaletteOpen(false);
         ctx.setNewThreadOpen(false);
         ctx.setNewThreadExecutorId(null);
         ctx.setNewThreadWorkingDir(null);
-        if (target.state === 'live') {
-          target.run();
-        } else if (target.state === 'unknown') {
+        if (pressNumberTarget(numberMatch.target, numberMatch.index) === 'awaiting-sidebar') {
           if (!['buddy', 'bot-group', 'threads'].includes(routeRef.current.kind)) {
             ctx.navigate({ kind: 'threads', statusMode: statusModeRef.current });
           }
           ctx.setSidebarOpen(true);
-          if (isMobile) ctx.setMobileDrawerOpen(true);
-        } else if ('key' in target.item) {
-          const [kind, id] = splitNumberTargetKey(target.item.key);
-          const buddy = kind === 'buddy' ? ctx.buddies.find((item) => item.id === id) : null;
-          if (buddy) ctx.selectBuddy(buddy, { openChat: true });
-          else if (kind === 'group') ctx.navigate({ kind: 'bot-group', groupId: id });
-        } else {
-          const { threadId, buddyId } = target.item;
-          const thread = ctx.threadById.get(threadId);
-          if (thread) {
-            void ctx.openThread(thread, buddyId ? 'buddy' : 'threads', buddyId ? { buddyId } : undefined);
-          }
         }
         return;
       }

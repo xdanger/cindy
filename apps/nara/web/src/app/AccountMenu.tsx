@@ -121,7 +121,7 @@ export function AccountMenu({
                 aria-label={label}
                 className={`nara-theme-option ${selected ? 'active' : ''}`}
                 onClick={() => onThemeChange(mode)}
-                title={`${label} (${displayShortcuts.cycleTheme})`}
+                title={displayShortcuts.cycleTheme ? `${label} (${displayShortcuts.cycleTheme})` : label}
               >
                 <Icon size={15} />
               </button>

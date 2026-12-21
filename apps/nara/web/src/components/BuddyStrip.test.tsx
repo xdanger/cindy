@@ -25,7 +25,12 @@ import type { BuddyProfile, UnifiedThread } from '../types';
 import { ThreadSidebar } from './ThreadSidebar';
 import { DEFAULT_THREAD_FILTERS } from '../threadFilters';
 import { BuddyStrip } from './BuddyStrip';
-import { listNumberTargets, resetNumberTargets, resolveNumberTarget } from '../numberShortcutTargets';
+import {
+  hasNumberTarget,
+  listNumberTargets,
+  pressNumberTarget,
+  resetNumberTargets,
+} from '../numberShortcutTargets';
 
 function makeBuddy(overrides: Partial<BuddyProfile> = {}): BuddyProfile {
   return {
@@ -417,16 +422,14 @@ describe('BuddyStrip', () => {
     },
   );
 
-  it('runs a number shortcut exactly like an avatar click: open chat, return from a task, then clear the filter', () => {
+  it('runs a number shortcut exactly like an avatar click, and waits for a hidden sidebar to open', async () => {
     const { buddy, ordinary, task, selectBuddy, openThread, render, avatar, exit } = setupSidebar(false);
-    const press = () => {
-      const target = resolveNumberTarget('buddy', 0);
-      expect(target.state).toBe('live');
-      act(() => (target as { run: () => void }).run());
-    };
+    const press = () => act(() => void expect(pressNumberTarget('buddy', 0)).toBe('activated'));
     render(null);
     expect(listNumberTargets('buddy')).toEqual([{ key: 'buddy:' + buddy.id }]);
-    expect(resolveNumberTarget('buddy', 1).state).toBe('empty');
+    expect(hasNumberTarget('buddy', 1)).toBe(false);
+    expect(pressNumberTarget('buddy', 1)).toBe('empty');
+    expect(selectBuddy).not.toHaveBeenCalled();
 
     press();
     expect(selectBuddy).toHaveBeenCalledExactlyOnceWith(buddy, { openChat: true });
@@ -455,13 +458,23 @@ describe('BuddyStrip', () => {
     ).toEqual([expect.stringContaining(task.title), expect.stringContaining(ordinary.title)]);
 
     act(() => root.render(<></>));
-    expect(resolveNumberTarget('buddy', 0)).toEqual({
-      state: 'remembered',
-      item: { key: 'buddy:' + buddy.id },
-    });
-    expect(resolveNumberTarget('buddy', 1).state).toBe('empty');
-    expect(resolveNumberTarget('task', 0, (item) => item.buddyId === null).state).toBe('remembered');
-    expect(resolveNumberTarget('task', 0, (item) => item.buddyId === buddy.id).state).toBe('unknown');
+    expect(listNumberTargets('buddy')).toEqual([]);
+    expect(hasNumberTarget('buddy', 4)).toBe(true);
+    expect(pressNumberTarget('buddy', 0)).toBe('awaiting-sidebar');
+    expect(selectBuddy).not.toHaveBeenCalled();
+    render(null);
+    await act(async () => undefined);
+    expect(selectBuddy).toHaveBeenCalledExactlyOnceWith(buddy, { openChat: true });
+    selectBuddy.mockClear();
+
+    act(() => root.render(<></>));
+    const now = vi.spyOn(Date, 'now');
+    now.mockReturnValue(1_000);
+    expect(pressNumberTarget('buddy', 0)).toBe('awaiting-sidebar');
+    now.mockReturnValue(9_000);
+    render(null);
+    await act(async () => undefined);
+    expect(selectBuddy).not.toHaveBeenCalled();
   });
 
   it('numbers buddies and groups left to right as shown, following pins, replies and search', () => {
@@ -491,8 +504,7 @@ describe('BuddyStrip', () => {
       'buddy:x::later',
       'buddy:' + early.id,
     ]);
-    const second = resolveNumberTarget('buddy', 1);
-    act(() => (second as { run: () => void }).run());
+    act(() => void pressNumberTarget('buddy', 1));
     expect(select).toHaveBeenCalledExactlyOnceWith(later, 'avatar');
     show('early');
     expect(listNumberTargets('buddy').map((item) => item.key)).toEqual(['buddy:' + early.id]);

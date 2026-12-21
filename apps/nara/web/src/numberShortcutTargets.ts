@@ -17,11 +17,14 @@ export type NumberTargetKind = keyof NumberTargetMap;
 interface Slot<T> {
   items: readonly T[];
   activate: ((item: T) => void) | null;
+  pending: { index: number; expiresAt: number } | null;
 }
 
+const PENDING_PRESS_MS = 2000;
+
 const slots: { [K in NumberTargetKind]: Slot<NumberTargetMap[K]> } = {
-  buddy: { items: [], activate: null },
-  task: { items: [], activate: null },
+  buddy: { items: [], activate: null, pending: null },
+  task: { items: [], activate: null, pending: null },
 };
 
 export function publishNumberTargets<K extends NumberTargetKind>(
@@ -32,28 +35,38 @@ export function publishNumberTargets<K extends NumberTargetKind>(
   const slot = slots[kind] as Slot<NumberTargetMap[K]>;
   slot.items = items;
   slot.activate = activate;
+  const pending = slot.pending;
+  if (pending && items.length > 0) {
+    slot.pending = null;
+    const item = items[pending.index];
+    if (item && Date.now() <= pending.expiresAt) queueMicrotask(() => activate(item));
+  }
   return () => {
-    if (slot.activate === activate) slot.activate = null;
+    if (slot.activate !== activate) return;
+    slot.activate = null;
+    slot.items = [];
   };
 }
 
-export type NumberTargetResolution<T> =
-  | { state: 'live'; run: () => void }
-  | { state: 'remembered'; item: T }
-  | { state: 'empty' }
-  | { state: 'unknown' };
+export type NumberTargetPress = 'activated' | 'empty' | 'awaiting-sidebar';
 
-export function resolveNumberTarget<K extends NumberTargetKind>(
-  kind: K,
-  index: number,
-  stillShown: (item: NumberTargetMap[K]) => boolean = () => true,
-): NumberTargetResolution<NumberTargetMap[K]> {
-  const slot = slots[kind] as Slot<NumberTargetMap[K]>;
-  const item = slot.items[index];
+export function pressNumberTarget(kind: NumberTargetKind, index: number): NumberTargetPress {
+  const slot = slots[kind] as Slot<NumberTargetMap[NumberTargetKind]>;
   const activate = slot.activate;
-  if (activate) return item ? { state: 'live', run: () => activate(item) } : { state: 'empty' };
-  if (slot.items.length === 0 || !slot.items.every(stillShown)) return { state: 'unknown' };
-  return item ? { state: 'remembered', item } : { state: 'empty' };
+  if (!activate) {
+    slot.pending = { index, expiresAt: Date.now() + PENDING_PRESS_MS };
+    return 'awaiting-sidebar';
+  }
+  slot.pending = null;
+  const item = slot.items[index];
+  if (!item) return 'empty';
+  activate(item);
+  return 'activated';
+}
+
+export function hasNumberTarget(kind: NumberTargetKind, index: number): boolean {
+  const slot = slots[kind];
+  return !slot.activate || index < slot.items.length;
 }
 
 export function listNumberTargets<K extends NumberTargetKind>(
@@ -63,8 +76,8 @@ export function listNumberTargets<K extends NumberTargetKind>(
 }
 
 export function resetNumberTargets(): void {
-  slots.buddy = { items: [], activate: null };
-  slots.task = { items: [], activate: null };
+  slots.buddy = { items: [], activate: null, pending: null };
+  slots.task = { items: [], activate: null, pending: null };
 }
 
 export function listDisplayedTopLevelThreads<T>({
@@ -92,9 +105,4 @@ export function listDisplayedTopLevelThreads<T>({
     out.push(...unpinnedThreads);
   }
   return out;
-}
-
-export function splitNumberTargetKey(key: string): [kind: string, id: string] {
-  const separator = key.indexOf(':');
-  return [key.slice(0, separator), key.slice(separator + 1)];
 }
