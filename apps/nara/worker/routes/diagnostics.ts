@@ -217,7 +217,10 @@ export async function handleDiagnosticsRequest(
         { 'retry-after': String(verification.retryAfterSec ?? 60) },
       );
     }
-    return jsonResponse(503, { error: 'Account verification temporarily unavailable' });
+    return jsonResponse(503, {
+      code: 'AUTH_UPSTREAM_UNAVAILABLE',
+      error: 'Account verification temporarily unavailable',
+    });
   }
 
   const accountKey = `${batch.region}:${verification.accountId}`;

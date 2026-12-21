@@ -12,17 +12,30 @@ import type { ProxyRegion, WorkerEnv } from '../types';
 const DEFAULT_STUN_ICE_SERVERS = [{ urls: ['stun:stun.cloudflare.com:3478'] }];
 const TURN_CREDENTIAL_TTL_SECONDS = 3600;
 const TURN_DEGRADED_TTL_SECONDS = 300;
+const TURN_DEGRADED_RETRY_AFTER_AUTH_SECONDS = 30;
+const TURN_DEGRADED_RETRY_AFTER_UPSTREAM_SECONDS = 60;
 const TURN_MAX_BODY_BYTES = 4 * 1024;
 const TURN_MAX_UPSTREAM_RESPONSE_BYTES = 64 * 1024;
 const TURN_UPSTREAM_TIMEOUT_MS = 5_000;
 const CF_TURN_API_ORIGIN = 'https://rtc.live.cloudflare.com';
 
-function degradedTurnPayload() {
+export type TurnDegradedReason =
+  | 'auth-upstream-unavailable'
+  | 'auth-missing-identity'
+  | 'cf-turn-unavailable';
+
+function degradedTurnPayload(degradedReason: TurnDegradedReason) {
+  const retryAfterSeconds =
+    degradedReason === 'auth-upstream-unavailable'
+      ? TURN_DEGRADED_RETRY_AFTER_AUTH_SECONDS
+      : TURN_DEGRADED_RETRY_AFTER_UPSTREAM_SECONDS;
   return {
     iceServers: DEFAULT_STUN_ICE_SERVERS,
     ttlSeconds: TURN_DEGRADED_TTL_SECONDS,
+    retryAfterSeconds,
     turnConfigured: true,
     degraded: true,
+    degradedReason,
   };
 }
 
@@ -112,7 +125,12 @@ export async function handleTurnCredentialsRequest(
         { 'retry-after': String(verification.retryAfterSec ?? 60) },
       );
     }
-    return jsonResponse(200, degradedTurnPayload());
+    return jsonResponse(
+      200,
+      degradedTurnPayload(
+        verification.reason === 'missing-identity' ? 'auth-missing-identity' : 'auth-upstream-unavailable',
+      ),
+    );
   }
 
   const accountKey = `${region}:${turnTokenId}:${verification.accountId}`;
@@ -164,14 +182,15 @@ export async function handleTurnCredentialsRequest(
       );
       if (!cfRes.ok) {
         await cancelBody(cfRes.body);
-        return { status: 200 as const, body: degradedTurnPayload() };
+        turnLimiter.refundMint(accountKey);
+        return { status: 200 as const, body: degradedTurnPayload('cf-turn-unavailable') };
       }
       const dataRead = await readJsonWithByteLimit(cfRes, TURN_MAX_UPSTREAM_RESPONSE_BYTES);
       const data = dataRead.ok && dataRead.value && typeof dataRead.value === 'object'
         ? (dataRead.value as { iceServers?: unknown })
         : null;
       if (!Array.isArray(data?.iceServers) || data.iceServers.length === 0) {
-        return { status: 200 as const, body: degradedTurnPayload() };
+        return { status: 200 as const, body: degradedTurnPayload('cf-turn-unavailable') };
       }
       turnLimiter.storeCached(accountKey, data.iceServers, TURN_CREDENTIAL_TTL_SECONDS);
       return {
@@ -179,7 +198,7 @@ export async function handleTurnCredentialsRequest(
         body: { iceServers: data.iceServers, ttlSeconds: TURN_CREDENTIAL_TTL_SECONDS, turnConfigured: true },
       };
     } catch {
-      return { status: 200 as const, body: degradedTurnPayload() };
+      return { status: 200 as const, body: degradedTurnPayload('cf-turn-unavailable') };
     }
   });
   return jsonResponse(outcome.status, outcome.body, outcome.headers);

@@ -5,6 +5,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CLOUDFLARE_STUN_SERVERS } from '@cindy/agent-net/portable';
+import { diagnosticsReporter } from '../diagnosticsReporter';
 import { createBrowserAgentNetRtcRuntime } from './browserRtcRuntime';
 
 const originalRtc = globalThis.RTCPeerConnection;
@@ -193,6 +194,78 @@ describe('createBrowserAgentNetRtcRuntime', () => {
       expect(await pending).toEqual(DEFAULT_CLOUDFLARE_STUN_SERVERS);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('caches degraded TURN responses using retryAfterSeconds with backoff and resets on recovery', async () => {
+    (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection = function FakeRtc() {};
+    const recordSpy = vi.spyOn(diagnosticsReporter, 'record');
+    let clock = 100_000;
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      if (calls <= 2) {
+        return new Response(
+          JSON.stringify({
+            iceServers: [{ urls: ['stun:stun.cloudflare.com:3478'] }],
+            ttlSeconds: 300,
+            retryAfterSeconds: 30,
+            turnConfigured: true,
+            degraded: true,
+            degradedReason: 'auth-upstream-unavailable',
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          iceServers: [
+            { urls: ['stun:stun.cloudflare.com:3478'] },
+            { urls: ['turns:turn.cloudflare.com:443?transport=tcp'], username: 'u', credential: 'c' },
+          ],
+          ttlSeconds: 3600,
+          turnConfigured: true,
+        }),
+        { status: 200 },
+      );
+    });
+
+    try {
+      const runtime = createBrowserAgentNetRtcRuntime({
+        getAccessToken: async () => 'jwt-degraded-recovery',
+        getRegion: () => 'cn',
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        now: () => clock,
+      });
+
+      const first = await runtime!.loadIceServers!();
+      expect(first).toEqual(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+      expect(calls).toBe(1);
+      expect(recordSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: 'TURN_CREDENTIALS_DEGRADED',
+          meta: { region: 'cn', degradedReason: 'auth-upstream-unavailable' },
+        }),
+      );
+
+      clock += 20_000;
+      expect(await runtime!.loadIceServers!()).toEqual(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+      expect(calls).toBe(1);
+
+      clock += 11_000;
+      expect(await runtime!.loadIceServers!()).toEqual(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+      expect(calls).toBe(2);
+
+      clock += 45_000;
+      expect(await runtime!.loadIceServers!()).toEqual(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+      expect(calls).toBe(2);
+
+      clock += 16_000;
+      const recovered = await runtime!.loadIceServers!();
+      expect(recovered).toHaveLength(2);
+      expect(calls).toBe(3);
+    } finally {
+      recordSpy.mockRestore();
     }
   });
 });
