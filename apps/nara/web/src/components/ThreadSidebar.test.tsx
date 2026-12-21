@@ -30,7 +30,6 @@ import type { MobileDrawerChromeProps } from './MobileDrawerChrome';
 import { ThreadSidebar } from './ThreadSidebar';
 import { workerRowKey } from '../threadRemovalNavigation';
 import {
-  hasNumberTarget,
   listNumberTargets,
   pressNumberTarget,
   resetNumberTargets,
@@ -368,7 +367,6 @@ describe('Thread list keyboard navigation', () => {
     expect(threadRows().map((row) => row.textContent)).toEqual(['Pinned', 'Beta 1', 'Lead', 'dev']);
     act(() => void expect(pressNumberTarget('task', 2)).toBe('activated'));
     expect(onSelectThread).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 't-lead' }));
-    expect(hasNumberTarget('task', 3)).toBe(false);
     expect(pressNumberTarget('task', 3)).toBe('empty');
 
     renderThreadSidebar({

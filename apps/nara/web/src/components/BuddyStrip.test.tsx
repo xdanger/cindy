@@ -26,7 +26,6 @@ import { ThreadSidebar } from './ThreadSidebar';
 import { DEFAULT_THREAD_FILTERS } from '../threadFilters';
 import { BuddyStrip } from './BuddyStrip';
 import {
-  hasNumberTarget,
   listNumberTargets,
   pressNumberTarget,
   resetNumberTargets,
@@ -422,12 +421,11 @@ describe('BuddyStrip', () => {
     },
   );
 
-  it('runs a number shortcut exactly like an avatar click, and waits for a hidden sidebar to open', async () => {
+  it('runs a number shortcut exactly like an avatar click, and only while the strip is shown', () => {
     const { buddy, ordinary, task, selectBuddy, openThread, render, avatar, exit } = setupSidebar(false);
     const press = () => act(() => void expect(pressNumberTarget('buddy', 0)).toBe('activated'));
     render(null);
     expect(listNumberTargets('buddy')).toEqual([{ key: 'buddy:' + buddy.id }]);
-    expect(hasNumberTarget('buddy', 1)).toBe(false);
     expect(pressNumberTarget('buddy', 1)).toBe('empty');
     expect(selectBuddy).not.toHaveBeenCalled();
 
@@ -459,22 +457,11 @@ describe('BuddyStrip', () => {
 
     act(() => root.render(<></>));
     expect(listNumberTargets('buddy')).toEqual([]);
-    expect(hasNumberTarget('buddy', 4)).toBe(true);
-    expect(pressNumberTarget('buddy', 0)).toBe('awaiting-sidebar');
-    expect(selectBuddy).not.toHaveBeenCalled();
+    expect(pressNumberTarget('buddy', 0)).toBe('hidden');
+    expect(pressNumberTarget('task', 0)).toBe('hidden');
     render(null);
-    await act(async () => undefined);
-    expect(selectBuddy).toHaveBeenCalledExactlyOnceWith(buddy, { openChat: true });
-    selectBuddy.mockClear();
-
-    act(() => root.render(<></>));
-    const now = vi.spyOn(Date, 'now');
-    now.mockReturnValue(1_000);
-    expect(pressNumberTarget('buddy', 0)).toBe('awaiting-sidebar');
-    now.mockReturnValue(9_000);
-    render(null);
-    await act(async () => undefined);
     expect(selectBuddy).not.toHaveBeenCalled();
+    expect(openThread).not.toHaveBeenCalled();
   });
 
   it('numbers buddies and groups left to right as shown, following pins, replies and search', () => {

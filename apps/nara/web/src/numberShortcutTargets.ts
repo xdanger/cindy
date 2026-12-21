@@ -17,56 +17,41 @@ export type NumberTargetKind = keyof NumberTargetMap;
 interface Slot<T> {
   items: readonly T[];
   activate: ((item: T) => void) | null;
-  pending: { index: number; expiresAt: number } | null;
 }
 
-const PENDING_PRESS_MS = 2000;
+const NO_TARGETS: readonly never[] = [];
+const listeners = new Set<() => void>();
 
 const slots: { [K in NumberTargetKind]: Slot<NumberTargetMap[K]> } = {
-  buddy: { items: [], activate: null, pending: null },
-  task: { items: [], activate: null, pending: null },
+  buddy: { items: NO_TARGETS, activate: null },
+  task: { items: NO_TARGETS, activate: null },
 };
+
+function setSlot<K extends NumberTargetKind>(kind: K, next: Slot<NumberTargetMap[K]>): void {
+  (slots[kind] as Slot<NumberTargetMap[K]>) = next;
+  for (const listener of listeners) listener();
+}
 
 export function publishNumberTargets<K extends NumberTargetKind>(
   kind: K,
   items: readonly NumberTargetMap[K][],
   activate: (item: NumberTargetMap[K]) => void,
 ): () => void {
-  const slot = slots[kind] as Slot<NumberTargetMap[K]>;
-  slot.items = items;
-  slot.activate = activate;
-  const pending = slot.pending;
-  if (pending && items.length > 0) {
-    slot.pending = null;
-    const item = items[pending.index];
-    if (item && Date.now() <= pending.expiresAt) queueMicrotask(() => activate(item));
-  }
+  setSlot(kind, { items, activate });
   return () => {
-    if (slot.activate !== activate) return;
-    slot.activate = null;
-    slot.items = [];
+    if (slots[kind].activate === activate) setSlot(kind, { items: NO_TARGETS, activate: null });
   };
 }
 
-export type NumberTargetPress = 'activated' | 'empty' | 'awaiting-sidebar';
+export type NumberTargetPress = 'activated' | 'empty' | 'hidden';
 
 export function pressNumberTarget(kind: NumberTargetKind, index: number): NumberTargetPress {
   const slot = slots[kind] as Slot<NumberTargetMap[NumberTargetKind]>;
-  const activate = slot.activate;
-  if (!activate) {
-    slot.pending = { index, expiresAt: Date.now() + PENDING_PRESS_MS };
-    return 'awaiting-sidebar';
-  }
-  slot.pending = null;
+  if (!slot.activate) return 'hidden';
   const item = slot.items[index];
   if (!item) return 'empty';
-  activate(item);
+  slot.activate(item);
   return 'activated';
-}
-
-export function hasNumberTarget(kind: NumberTargetKind, index: number): boolean {
-  const slot = slots[kind];
-  return !slot.activate || index < slot.items.length;
 }
 
 export function listNumberTargets<K extends NumberTargetKind>(
@@ -75,9 +60,14 @@ export function listNumberTargets<K extends NumberTargetKind>(
   return slots[kind].items as readonly NumberTargetMap[K][];
 }
 
+export function subscribeNumberTargets(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
+
 export function resetNumberTargets(): void {
-  slots.buddy = { items: [], activate: null, pending: null };
-  slots.task = { items: [], activate: null, pending: null };
+  setSlot('buddy', { items: NO_TARGETS, activate: null });
+  setSlot('task', { items: NO_TARGETS, activate: null });
 }
 
 export function listDisplayedTopLevelThreads<T>({

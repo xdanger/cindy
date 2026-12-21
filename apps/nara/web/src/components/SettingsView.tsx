@@ -323,7 +323,12 @@ export function SettingsView({
     setLocalePref(next);
   };
 
-  const generalShortcut = formatShortcutForDisplay(bindings.openPreferences, isMac);
+  const generalShortcut = formatShortcutForDisplay(
+    bindings.openPreferences ||
+      getActivePwaAliasCombos('openPreferences', bindings, allowPwaAliases)[0] ||
+      '',
+    isMac,
+  );
   const shortcutsShortcut = formatShortcutForDisplay(bindings.openShortcuts, isMac);
   const previewPalette = getColorPalette(hoveredPalette ?? palette);
 
@@ -342,7 +347,9 @@ export function SettingsView({
       id: 'general',
       label: t('settings.tab.general'),
       icon: <SlidersHorizontal size={15} />,
-      title: `${t('settings.tab.general')} (${generalShortcut})`,
+      title: generalShortcut
+        ? `${t('settings.tab.general')} (${generalShortcut})`
+        : t('settings.tab.general'),
     },
     {
       id: 'appearance',
@@ -367,7 +374,9 @@ export function SettingsView({
       label: t('settings.tab.shortcuts'),
       icon: <Keyboard size={15} />,
       badge: SHORTCUT_DEFINITIONS.length,
-      title: `${t('settings.tab.shortcuts')} (${shortcutsShortcut})`,
+      title: shortcutsShortcut
+        ? `${t('settings.tab.shortcuts')} (${shortcutsShortcut})`
+        : t('settings.tab.shortcuts'),
     },
   ];
 

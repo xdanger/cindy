@@ -14,7 +14,7 @@ import {
   type NaraAnnouncement,
 } from '../announcements';
 import type { SupportedLocale } from '../i18n';
-import { hasNumberTarget, pressNumberTarget } from '../numberShortcutTargets';
+import { pressNumberTarget } from '../numberShortcutTargets';
 import { supportsStandaloneWindowShortcuts, type PwaEnvironment } from '../pwa';
 import { isOverlayRoute } from '../router';
 import {
@@ -133,7 +133,7 @@ export function useAppLifecycle({
     setMobileRightDrawerOpen,
     handleThemeChange,
   } = prefs;
-  const { routeRef, threadTabsRef, navigate, closeOverlayPanel } = routing;
+  const { routeRef, backgroundRouteRef, threadTabsRef, navigate, closeOverlayPanel } = routing;
   const { handleCloseFeatureTab } = routeActions;
   const { olderPagesLoadedRef, selectBuddy } = session;
   const {
@@ -380,19 +380,24 @@ export function useAppLifecycle({
         standalone: standaloneWindow,
       });
       if (numberMatch) {
-        if (!hasNumberTarget(numberMatch.target, numberMatch.index)) return;
+        const press = pressNumberTarget(numberMatch.target, numberMatch.index);
+        if (press === 'empty') return;
         e.preventDefault();
         ctx.setAccountOpen(false);
         ctx.setCommandPaletteOpen(false);
-        ctx.setNewThreadOpen(false);
-        ctx.setNewThreadExecutorId(null);
-        ctx.setNewThreadWorkingDir(null);
-        if (pressNumberTarget(numberMatch.target, numberMatch.index) === 'awaiting-sidebar') {
-          if (!['buddy', 'bot-group', 'threads'].includes(routeRef.current.kind)) {
-            ctx.navigate({ kind: 'threads', statusMode: statusModeRef.current });
-          }
-          ctx.setSidebarOpen(true);
+        if (press === 'activated') {
+          ctx.setNewThreadOpen(false);
+          ctx.setNewThreadExecutorId(null);
+          ctx.setNewThreadWorkingDir(null);
+          return;
         }
+        const workspace = isOverlayRoute(routeRef.current)
+          ? backgroundRouteRef.current
+          : routeRef.current;
+        if (!['buddy', 'bot-group', 'threads'].includes(workspace.kind)) {
+          ctx.navigate({ kind: 'threads', statusMode: statusModeRef.current });
+        }
+        ctx.setSidebarOpen(true);
         return;
       }
       const actionId = matchGlobalShortcutAction(e, shortcutBindings, isMac, {
@@ -573,6 +578,7 @@ export function useAppLifecycle({
     isRecordingShortcutRef,
     activeThreadRef,
     routeRef,
+    backgroundRouteRef,
     statusModeRef,
     store,
     themeRef,

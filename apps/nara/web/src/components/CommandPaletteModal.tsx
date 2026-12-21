@@ -5,6 +5,7 @@ import {
   useEffect,
   useId,
   useMemo,
+  useSyncExternalStore,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -40,7 +41,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { DisplayShortcuts } from '../app/types';
-import { listNumberTargets } from '../numberShortcutTargets';
+import { listNumberTargets, subscribeNumberTargets } from '../numberShortcutTargets';
 import { NUMBER_SHORTCUT_SLOTS, formatShortcutForDisplay } from '../shortcuts';
 import { buildHighlightSegments, findTermMatchIndices } from '../conversationSearch';
 import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
@@ -403,6 +404,7 @@ function CommandPaletteContent({
     });
   }, [allThreads, onOpenThread, projectScope, t]);
 
+  const buddySlots = useSyncExternalStore(subscribeNumberTargets, () => listNumberTargets('buddy'));
   const commandEntries = useMemo<PaletteEntry[]>(() => {
     const entries: PaletteEntry[] = [];
 
@@ -446,7 +448,6 @@ function CommandPaletteContent({
       const label=resolveBotGroupTitle(group,paletteLocale);
       entries.push({id:'group:'+group.id,section:'commands',label,keywords:label,icon:<span>#</span>,run:()=>onGroup?.(group)});
     }
-    const buddySlots = listNumberTargets('buddy');
     for (const buddy of buddies) {
       const slot = buddySlots.findIndex((item) => item.key === 'buddy:' + buddy.id);
       entries.push({
@@ -694,7 +695,7 @@ function CommandPaletteContent({
 
     return entries;
   }, [
-    paletteLocale,activeBuddyId,
+    paletteLocale,activeBuddyId,buddySlots,isMac,
     activeThread,
     buddies,
     canCloseFeatureTab,
