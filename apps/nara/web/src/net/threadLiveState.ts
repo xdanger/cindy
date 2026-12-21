@@ -22,6 +22,7 @@ import {
   applyStreamingText,
   applyStreamingThinking,
   applyStreamingToolUse,
+  reconcileStreamingOnAssistantMessage,
   reconcileStreamingWithMessages,
   sameStreamingState,
   type StreamingState,
@@ -92,6 +93,7 @@ export interface ThreadLiveSnapshot {
   generation?: LiveGeneration | null;
   sessionUsage?: ThreadSessionUsageSnapshot;
   turnSettled?: boolean;
+  backgroundStreamCleared?: boolean;
   hostTurn?: ThreadHostTurnState;
   updatedAt: number;
 }
@@ -216,6 +218,7 @@ function freezeStreaming(s: StreamingState): StreamingState {
     ...(s.startedAtMs !== undefined ? { startedAtMs: s.startedAtMs } : {}),
     ...(s.textStartedAtMs !== undefined ? { textStartedAtMs: s.textStartedAtMs } : {}),
     ...(s.thinkingAtTail !== undefined ? { thinkingAtTail: s.thinkingAtTail } : {}),
+    ...(s.settling ? { settling: true } : {}),
   });
   ADOPTED_IMMUTABLE_OBJECTS.add(frozen);
   return frozen;
@@ -1420,6 +1423,7 @@ export class ThreadLiveStateStore {
         const entry = this.getOrCreate(threadId, { deferPrune: true });
         const hostTurnReset = newHostTurn ? this.resetForNewHostTurn(entry, hostTurn) : false;
         const streamingBefore = entry.streaming;
+        let backgroundStreamCleared = false;
         const retryRecovered =
           Boolean(entry.modelRetry) &&
           isModelRetryRecoveryOutput(ev) &&
@@ -1559,7 +1563,9 @@ export class ThreadLiveStateStore {
               this.bumpTurnVersion(threadId);
             } else if (settlesMakerTurn(ev)) {
               this.markSettled(entry);
-            } else if (!this.clearIdleBackgroundStream(entry, ev) && !hostTurnReset) {
+            } else if (this.clearIdleBackgroundStream(entry, ev)) {
+              backgroundStreamCleared = true;
+            } else if (!hostTurnReset) {
               if (!usageUpdated) return null;
               entry.updatedAt = Date.now();
               return cloneSnapshot(entry);
@@ -1602,6 +1608,7 @@ export class ThreadLiveStateStore {
         } else if (endsMakerTurn(ev)) {
           this.markSettled(entry);
         } else if (ev.type === 'done' && this.clearIdleBackgroundStream(entry, ev)) {
+          backgroundStreamCleared = true;
           entry.updatedAt = Date.now();
         } else if (!retryRecovered && !hostTurnReset) {
           return null;
@@ -1616,7 +1623,8 @@ export class ThreadLiveStateStore {
         }
         entry.updatedAt = Date.now();
         this.bumpEventSeq(threadId);
-        return cloneSnapshot(entry);
+        const out = cloneSnapshot(entry);
+        return backgroundStreamCleared ? { ...out, backgroundStreamCleared: true } : out;
       }
       case 'session-sync': {
         const entry = this.getOrCreate(push.threadId);
@@ -1693,13 +1701,9 @@ export class ThreadLiveStateStore {
         const msg = push.message;
         const entry = this.entries.get(push.threadId);
         if (entry && msg.role === 'assistant') {
-          const matchesPersist =
-            !entry.streaming.persistId ||
-            !(msg.clientId || msg.id) ||
-            msg.clientId === entry.streaming.persistId ||
-            msg.id === entry.streaming.persistId;
-          if (matchesPersist && (entry.streaming.text || entry.streaming.thinking || entry.streaming.tools.length > 0)) {
-            entry.streaming = EMPTY_STREAMING;
+          const nextStreaming = reconcileStreamingOnAssistantMessage(entry.streaming, msg);
+          if (!sameStreamingState(entry.streaming, nextStreaming)) {
+            entry.streaming = adoptStreaming(entry.streaming, nextStreaming);
             entry.updatedAt = Date.now();
             return cloneSnapshot(entry);
           }

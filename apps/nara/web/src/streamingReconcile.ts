@@ -1,3 +1,5 @@
+import { asRecord } from './record';
+import { parseContent, readString } from './transcript/contentParsing';
 import type { LiveStreamingEntry, LiveStreamingTool } from './transcriptModel';
 import type { RawMessage } from './types';
 
@@ -11,6 +13,7 @@ export interface StreamingState {
   startedAtMs?: number | null;
   textStartedAtMs?: number | null;
   thinkingAtTail?: boolean;
+  settling?: boolean;
 }
 
 export const EMPTY_STREAMING: StreamingState = Object.freeze({
@@ -116,7 +119,8 @@ export function sameStreamingState(a: StreamingState, b: StreamingState): boolea
     (a.nextTimelineSeq ?? 0) !== (b.nextTimelineSeq ?? 0) ||
     (a.startedAtMs ?? null) !== (b.startedAtMs ?? null) ||
     (a.textStartedAtMs ?? null) !== (b.textStartedAtMs ?? null) ||
-    Boolean(a.thinkingAtTail) !== Boolean(b.thinkingAtTail)
+    Boolean(a.thinkingAtTail) !== Boolean(b.thinkingAtTail) ||
+    Boolean(a.settling) !== Boolean(b.settling)
   ) {
     return false;
   }
@@ -146,6 +150,12 @@ function hasStreamingPayload(streaming: StreamingState): boolean {
       streaming.tools.length > 0 ||
       (streaming.timeline?.length ?? 0) > 0,
   );
+}
+
+export function markStreamingSettling(prev: StreamingState): StreamingState {
+  if (!hasStreamingPayload(prev)) return EMPTY_STREAMING;
+  if (prev.settling) return prev;
+  return { ...prev, settling: true };
 }
 
 function nextSeq(prev: StreamingState): number {
@@ -223,8 +233,9 @@ export function applyStreamingText(
     }
   }
 
+  const { settling: _settling, ...restPrev } = prev;
   return {
-    ...prev,
+    ...restPrev,
     text: hasNewerTextEntry ? prev.text : nextText,
     timeline,
     nextTimelineSeq: seq,
@@ -280,8 +291,9 @@ export function applyStreamingThinking(
     }
   }
 
+  const { settling: _settling, ...restPrev } = prev;
   return {
-    ...prev,
+    ...restPrev,
     thinking: opts.full ? opts.chunk : prev.thinking + opts.chunk,
     timeline,
     nextTimelineSeq: seq,
@@ -326,8 +338,9 @@ export function applyStreamingToolUse(
       ? prev.tools.map((t) => (t.toolUseId === opts.tool.toolUseId ? opts.tool : t))
       : [...prev.tools, opts.tool];
 
+  const { settling: _settling, ...restPrev } = prev;
   return {
-    ...prev,
+    ...restPrev,
     tools: nextTools,
     timeline,
     nextTimelineSeq: seq,
@@ -394,28 +407,93 @@ export function reconcileStreamingOnAssistantMessage(
       startedAtMs: firstTrailingAtMs,
       textStartedAtMs: null,
       thinkingAtTail: trailing[trailing.length - 1]?.kind === 'thinking',
+      ...(prev.settling ? { settling: true } : {}),
     };
+  }
+
+  if (matchedTextIdx < 0 && !prev.text) {
+    return prev;
   }
 
   return EMPTY_STREAMING;
 }
 
-/**
- * Reconciles live in-flight streaming state against refreshed persisted message
- * history (e.g. after `maker:session-sync` with `resyncRequired: true`).
- *
- * - Removes the live text block once its persisted counterpart (`persistId`) is present.
- * - Clears all stale streaming output when the host reports the turn is no longer active.
- * - Preserves genuinely in-flight streaming output while `inTurn` is true and not yet persisted.
- */
+export interface ReconcileStreamingWithMessagesOptions {
+  preserveUnpersistedSettling?: boolean;
+}
+
+function extractAssistantComparableTexts(msg: RawMessage): string[] {
+  const parsed = parseContent(msg.content);
+  if (typeof parsed === 'string') {
+    const trimmed = parsed.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  if (Array.isArray(parsed)) {
+    const parts: string[] = [];
+    for (const item of parsed) {
+      if (typeof item === 'string') {
+        const trimmed = item.trim();
+        if (trimmed) parts.push(trimmed);
+        continue;
+      }
+      const obj = asRecord(item);
+      if (obj?.type === 'text' && typeof obj.text === 'string') {
+        const trimmed = obj.text.trim();
+        if (trimmed) parts.push(trimmed);
+      }
+    }
+    if (parts.length > 1) {
+      parts.push(parts.join('\n\n'));
+    }
+    return parts;
+  }
+  const obj = asRecord(parsed);
+  if (!obj || obj.toolName || (obj.name && obj.input !== undefined)) return [];
+  const textCandidate = readString(obj.text) ?? readString(obj.message) ?? readString(obj.content);
+  const trimmed = textCandidate?.trim() ?? '';
+  return trimmed ? [trimmed] : [];
+}
+
+function extractTailAssistantTexts(messages: readonly RawMessage[]): string[] {
+  let startIdx = 0;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === 'user') {
+      startIdx = i + 1;
+      break;
+    }
+  }
+  const texts: string[] = [];
+  for (let i = startIdx; i < messages.length; i += 1) {
+    const m = messages[i];
+    if (!m || m.role !== 'assistant') continue;
+    texts.push(...extractAssistantComparableTexts(m));
+  }
+  return texts;
+}
+
+function matchesTailAssistantText(text: string, tailAssistantTexts: readonly string[]): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return tailAssistantTexts.some((candidate) => {
+    if (candidate === trimmed) return true;
+    if (trimmed.length >= 16 && candidate.startsWith(trimmed)) return true;
+    return (
+      candidate.length >= Math.max(24, Math.floor(trimmed.length * 0.8)) &&
+      trimmed.startsWith(candidate)
+    );
+  });
+}
+
 export function reconcileStreamingWithMessages(
   streaming: StreamingState,
   messages: readonly RawMessage[],
   inTurn: boolean,
+  options?: ReconcileStreamingWithMessagesOptions,
 ): StreamingState {
   if (!hasStreamingPayload(streaming)) return streaming;
 
-  if (!inTurn) {
+  const preserveSettling = Boolean(!inTurn && streaming.settling && options?.preserveUnpersistedSettling);
+  if (!inTurn && !preserveSettling) {
     return EMPTY_STREAMING;
   }
 
@@ -428,7 +506,15 @@ export function reconcileStreamingWithMessages(
   }
 
   const timeline = streaming.timeline ?? [];
-  const activePersisted = Boolean(streaming.persistId && persistedIds.has(streaming.persistId));
+  const tailAssistantTexts =
+    preserveSettling || streaming.settling ? extractTailAssistantTexts(messages) : [];
+
+  const activePersisted = Boolean(
+    (streaming.persistId && persistedIds.has(streaming.persistId)) ||
+      (!streaming.persistId &&
+        tailAssistantTexts.length > 0 &&
+        matchesTailAssistantText(streaming.text, tailAssistantTexts)),
+  );
   let timelineChanged = false;
   let sawEarlierUnreconciledEntry = false;
   const remainingTimeline: LiveStreamingEntry[] = [];
@@ -437,7 +523,6 @@ export function reconcileStreamingWithMessages(
     if (entry.kind === 'tool_use') {
       sawEarlierUnreconciledEntry = true;
       if (entry.updatedLive && entry.tool.toolUseId && persistedToolUseIds.has(entry.tool.toolUseId)) {
-        // Fresh history snapshot supersedes any pre-refresh live snapshot for this toolUseId.
         remainingTimeline.push({ ...entry, updatedLive: false });
         timelineChanged = true;
       } else {
@@ -450,13 +535,12 @@ export function reconcileStreamingWithMessages(
       remainingTimeline.push(entry);
       continue;
     }
-    // Text entry
-    const entryPersisted =
-      (entry.persistId && persistedIds.has(entry.persistId)) || (activePersisted && !entry.persistId);
+    const entryPersisted = entry.persistId
+      ? persistedIds.has(entry.persistId)
+      : activePersisted ||
+        (tailAssistantTexts.length > 0 && matchesTailAssistantText(entry.text, tailAssistantTexts));
     if (entryPersisted) {
       if (sawEarlierUnreconciledEntry && entry.persistId) {
-        // Preserve a lightweight positional anchor so earlier unpersisted thinking/tools stay
-        // ahead of this persisted assistant row without overwriting its authoritative text.
         if (!entry.reconciled || entry.text !== '') {
           timelineChanged = true;
         }
@@ -476,19 +560,39 @@ export function reconcileStreamingWithMessages(
     remainingTimeline.push(entry);
   }
 
+  if (preserveSettling) {
+    const hasUnpersistedTimelineText = remainingTimeline.some(
+      (entry) => entry.kind === 'text' && !entry.reconciled && entry.text.trim().length > 0,
+    );
+    const hasAnyTimelineText = timeline.some((entry) => entry.kind === 'text');
+    const hasUnpersistedLegacyText =
+      !hasAnyTimelineText && !activePersisted && streaming.text.trim().length > 0;
+    if (!hasUnpersistedTimelineText && !hasUnpersistedLegacyText) {
+      return EMPTY_STREAMING;
+    }
+  }
+
   if (activePersisted || timelineChanged) {
     const preservedSeq = nextSeq(streaming);
     const hasLiveEntries = remainingTimeline.some((e) => !(e.kind === 'text' && e.reconciled));
     if (activePersisted && !streaming.thinking && streaming.tools.length === 0 && !hasLiveEntries) {
       return EMPTY_STREAMING;
     }
+    const lastUnreconciledText = [...remainingTimeline]
+      .reverse()
+      .find(
+        (entry): entry is Extract<LiveStreamingEntry, { kind: 'text' }> =>
+          entry.kind === 'text' && !entry.reconciled,
+      );
     return {
       ...streaming,
-      text: activePersisted ? '' : streaming.text,
+      text: activePersisted ? (lastUnreconciledText?.text ?? '') : streaming.text,
       timeline: hasLiveEntries ? remainingTimeline : [],
       nextTimelineSeq: preservedSeq,
-      persistId: activePersisted ? null : streaming.persistId,
-      textStartedAtMs: activePersisted ? null : streaming.textStartedAtMs,
+      persistId: activePersisted ? (lastUnreconciledText?.persistId ?? null) : streaming.persistId,
+      textStartedAtMs: activePersisted
+        ? (lastUnreconciledText?.atMs ?? null)
+        : streaming.textStartedAtMs,
     };
   }
 

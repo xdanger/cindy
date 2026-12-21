@@ -150,6 +150,14 @@ export function useThreadScrollPagination({
       const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
       const clamped = Math.max(0, Math.min(nextTop, maxTop));
       if (Math.abs(clamped - el.scrollTop) < 0.5) {
+        if (Math.abs(el.scrollTop - lastScrollTopRef.current) >= 0.5) {
+          ignoreProgrammaticScrollRef.current = true;
+          clearProgrammaticScrollRaf();
+          clearProgrammaticScrollRafRef.current = window.requestAnimationFrame(() => {
+            clearProgrammaticScrollRafRef.current = null;
+            ignoreProgrammaticScrollRef.current = false;
+          });
+        }
         lastScrollTopRef.current = el.scrollTop;
         return;
       }
@@ -765,21 +773,14 @@ export function useThreadScrollPagination({
     mountedRef,
   ]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isChatTabActiveRef.current || locatingHashTargetRef.current) return;
     const el = scrollRef.current;
     if (!el) return;
-    if (anchoredMessagesRef.current === messages) {
-      anchoredMessagesRef.current = null;
-      return;
-    }
+    if (anchoredMessagesRef.current === messages) return;
     if (nearBottomRef.current) {
       setScrollTopProgrammatically(el, el.scrollHeight);
       hasScrolledThreadRef.current = activeThread.id;
-      if (lastFollowTrimCheckedMessagesRef.current !== messages) {
-        lastFollowTrimCheckedMessagesRef.current = messages;
-        maybeTrimToRecentWindow(el, { nearBottom: true, scrolledUp: false });
-      }
     }
   }, [
     activeThread.id,
@@ -789,9 +790,22 @@ export function useThreadScrollPagination({
     streaming.thinking,
     streaming.tools.length,
     streaming.timeline?.length,
-    maybeTrimToRecentWindow,
     setScrollTopProgrammatically,
   ]);
+
+  useEffect(() => {
+    if (anchoredMessagesRef.current === messages) {
+      anchoredMessagesRef.current = null;
+      return;
+    }
+    if (!isChatTabActiveRef.current || locatingHashTargetRef.current) return;
+    const el = scrollRef.current;
+    if (!el || !nearBottomRef.current) return;
+    if (lastFollowTrimCheckedMessagesRef.current !== messages) {
+      lastFollowTrimCheckedMessagesRef.current = messages;
+      maybeTrimToRecentWindow(el, { nearBottom: true, scrolledUp: false });
+    }
+  }, [activeThread.id, isChatTabActiveRef, messages, maybeTrimToRecentWindow, unsentLayoutKey]);
 
   useEffect(() => {
     if (
@@ -847,12 +861,14 @@ export function useScrollFollowTail({
   scroll,
   messagesRef,
   isChatTabActive,
+  inTurn,
   newestTailPendingSendId,
   trailingTurnRow,
 }: {
   scroll: ReturnType<typeof useThreadScrollPagination>;
   messagesRef: MutableRefObject<RawMessage[]>;
   isChatTabActive: boolean;
+  inTurn?: boolean;
   newestTailPendingSendId: string | null;
   trailingTurnRow: 'retrying' | 'waiting' | 'pulse' | null;
 }) {
@@ -875,6 +891,7 @@ export function useScrollFollowTail({
     if (nearBottomRef.current) setScrollTopProgrammatically(el, el.scrollHeight);
   }, [
     anchoredMessagesRef,
+    inTurn,
     isChatTabActive,
     locatingHashTargetRef,
     messagesRef,

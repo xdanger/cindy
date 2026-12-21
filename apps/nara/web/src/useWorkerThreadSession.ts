@@ -41,7 +41,11 @@ import {
 } from './readReceipt';
 import { INPUT_RETAINED_UNSENT_ERROR_CODE } from './runtimeErrorCodes';
 import type { SlashCommandRange } from './slashCommands';
-import { EMPTY_STREAMING, type StreamingState } from './streamingReconcile';
+import {
+  EMPTY_STREAMING,
+  reconcileStreamingWithMessages,
+  type StreamingState,
+} from './streamingReconcile';
 import { nextActivityCompletionToken } from './threadMarkRead';
 import {
   createSharedThreadInputActions,
@@ -558,6 +562,38 @@ export function useWorkerThreadSession({
   const prevSubscribedIdRef = useRef<string | null>(null);
   const captureScrollAnchorRef = useRef<(() => void) | null>(null);
   const awaitingTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const activeThreadId = snapshot.threadId;
+    if (!activeThreadId || !snapshot.streaming.settling) return;
+    const fallbackTimer = window.setTimeout(() => {
+      if (
+        store.getTargetThreadId() === activeThreadId &&
+        store.getSnapshot().streaming.settling
+      ) {
+        if ((store.historyLoadsInFlight.get(activeThreadId) ?? 0) > 0) {
+          pendingHistoryRefreshRef.current = activeThreadId;
+        } else {
+          void loadMessagesRef.current?.(activeThreadId, {
+            silent: true,
+            reason: 'maker:settle-fallback',
+          });
+        }
+      }
+    }, 1200);
+    const hardClearTimer = window.setTimeout(() => {
+      if (
+        store.getTargetThreadId() === activeThreadId &&
+        store.getSnapshot().streaming.settling
+      ) {
+        store.updateStreaming((prev) => (prev.settling ? EMPTY_STREAMING : prev));
+      }
+    }, 3500);
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      window.clearTimeout(hardClearTimer);
+    };
+  }, [snapshot.threadId, snapshot.streaming.settling, store]);
   const localReadReceiptGateRef = useRef(new ReadReceiptGate());
   const readReceiptGateRef = externalReadReceiptGateRef ?? localReadReceiptGateRef;
   const onStaleReceiptRef = useRef(onStaleReceipt);
@@ -606,7 +642,7 @@ export function useWorkerThreadSession({
   }
   const pendingHistoryRefreshRef = useRef<string | null>(null);
   const loadMessagesRef = useRef<
-    ((targetId: string, opts?: { silent?: boolean; forceReplace?: boolean }) => Promise<void>) | null
+    ((targetId: string, opts?: { silent?: boolean; forceReplace?: boolean; reason?: string }) => Promise<void>) | null
   >(null);
 
   const clearAwaitingTurnStart = useCallback(() => {
@@ -618,9 +654,10 @@ export function useWorkerThreadSession({
   }, [store]);
 
   const loadMessages = useCallback(
-    async (targetId: string, opts?: { silent?: boolean; forceReplace?: boolean }) => {
+    async (targetId: string, opts?: { silent?: boolean; forceReplace?: boolean; reason?: string }) => {
       const seq = ++loadSeqRef.current;
       const revAtStart = store.liveRevision;
+      const startedSettling = Boolean(store.getSnapshot().streaming.settling);
       const startStateRevs: Record<WorkerModelStateField, number> = {
         model: getWorkerModelStateRev(targetId, 'model'),
         providerId: getWorkerModelStateRev(targetId, 'providerId'),
@@ -664,6 +701,7 @@ export function useWorkerThreadSession({
         store.clearedAt = freshClearedAt;
         const freshHasMore = Boolean(res.hasMoreOlder);
         const current = store.getSnapshot();
+        let nextMessages = fresh;
         store.batch(() => {
           if (opts?.forceReplace) {
             store.patch({ messages: fresh, hasMoreOlder: freshHasMore });
@@ -676,6 +714,7 @@ export function useWorkerThreadSession({
               freshHasMoreOlder: freshHasMore,
               freshClearedAt,
             });
+            nextMessages = merged.messages;
             store.patch({ messages: merged.messages, hasMoreOlder: merged.hasMoreOlder });
           }
           store.markFreshHistory(targetId);
@@ -721,6 +760,27 @@ export function useWorkerThreadSession({
               }
             }
           }
+          const preserveUnpersistedSettling =
+            opts?.reason === 'maker:done' || opts?.reason === 'maker:status-idle';
+          const isTerminalClearReason =
+            opts?.reason === 'maker:settle-fallback' ||
+            opts?.reason === 'maker:error' ||
+            opts?.reason === 'maker:aborted';
+          store.updateStreaming((prev) => {
+            const latestInTurn = store.getSnapshot().inTurn;
+            if (store.liveRevision === revAtStart) {
+              return reconcileStreamingWithMessages(prev, nextMessages, latestInTurn, {
+                preserveUnpersistedSettling,
+              });
+            }
+            if (prev.settling && !latestInTurn) {
+              return reconcileStreamingWithMessages(prev, nextMessages, false, {
+                preserveUnpersistedSettling:
+                  preserveUnpersistedSettling || (!startedSettling && !isTerminalClearReason),
+              });
+            }
+            return reconcileStreamingWithMessages(prev, nextMessages, true);
+          });
         });
         void api
           .getThreadInputProjection(targetId)
@@ -1266,8 +1326,8 @@ export function useWorkerThreadSession({
               setReadReceiptTick((n) => n + 1);
             }
           },
-          onReloadMessages: (targetId, _reason, opts) => {
-            void loadMessages(targetId, opts);
+          onReloadMessages: (targetId, reason, opts) => {
+            void loadMessages(targetId, { ...opts, reason });
           },
           onScheduleCoalescedRefresh: (targetId) => {
             scheduleCoalescedHistoryRefresh(targetId);

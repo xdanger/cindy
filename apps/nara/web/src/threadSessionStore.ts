@@ -42,7 +42,9 @@ import type { ReadReceiptGate } from './readReceipt';
 import {
   applyStreamingText,
   EMPTY_STREAMING,
+  markStreamingSettling,
   reconcileStreamingOnAssistantMessage,
+  reconcileStreamingWithMessages,
   sameStreamingState,
   sameStructuredValue,
   type StreamingState,
@@ -288,7 +290,7 @@ export function createEmptyThreadSessionSnapshot(
 }
 
 export function isLiveSnapshotActive(snap: ThreadLiveSnapshot): boolean {
-  return Boolean(snap.inTurn || hasStreamingContent(snap.streaming));
+  return Boolean(snap.inTurn || (hasStreamingContent(snap.streaming) && !snap.streaming.settling));
 }
 
 function hasStreamingContent(streaming: StreamingState): boolean {
@@ -682,7 +684,10 @@ export class ThreadSessionStore {
         if (!next) next = { ...current };
         next[key] = value;
         changed = true;
-        if (hasStreamingContent(current.streaming) !== hasStreamingContent(value as StreamingState)) {
+        if (
+          hasStreamingContent(current.streaming) !== hasStreamingContent(value as StreamingState) ||
+          Boolean(current.streaming.settling) !== Boolean((value as StreamingState).settling)
+        ) {
           needsImmediate = true;
         }
         continue;
@@ -821,9 +826,31 @@ export class ThreadSessionStore {
     this.batch(() => {
       const current = this.snapshot;
       const currentTelemetry = this.telemetrySnapshot;
-      const nextStreaming = sameStreamingState(current.streaming, snap.streaming)
+      let candidateStreaming = snap.streaming;
+      const canRetainUnpersistedStreaming =
+        !snap.backgroundStreamCleared &&
+        (snap.inTurn ||
+          current.inTurn ||
+          Boolean(current.streaming.settling) ||
+          snap.turnSettled === true);
+      if (
+        canRetainUnpersistedStreaming &&
+        hasStreamingContent(current.streaming) &&
+        !hasStreamingContent(snap.streaming) &&
+        !(current.streaming.settling && snap.inTurn)
+      ) {
+        const unpersisted = reconcileStreamingWithMessages(
+          current.streaming,
+          current.messages,
+          true,
+        );
+        if (hasStreamingContent(unpersisted)) {
+          candidateStreaming = snap.inTurn ? unpersisted : markStreamingSettling(unpersisted);
+        }
+      }
+      const nextStreaming = sameStreamingState(current.streaming, candidateStreaming)
         ? current.streaming
-        : snap.streaming;
+        : candidateStreaming;
       const nextModelRetry = sameModelRetry(current.modelRetry, snap.threadId, snap.modelRetry)
         ? current.modelRetry
         : snap.modelRetry
@@ -949,6 +976,7 @@ export class ThreadSessionStore {
             this.patch({
               hasMoreOlder: false,
               messages: filterMessagesAfterClear(this.snapshot.messages, push.clearedAt),
+              ...(this.snapshot.streaming.settling ? { streaming: EMPTY_STREAMING } : {}),
             });
             shouldReloadCleared = true;
           }
@@ -1042,6 +1070,9 @@ export class ThreadSessionStore {
             const filtered = removeDeletedMessages(this.snapshot.messages, push.deletedIds);
             if (filtered !== this.snapshot.messages) this.setMessages(filtered);
           }
+          if (this.snapshot.streaming.settling) {
+            this.setStreaming(EMPTY_STREAMING);
+          }
         });
         callbacks.onReloadMessages(activeId, 'messages:deleted', {
           silent: true,
@@ -1101,6 +1132,8 @@ export class ThreadSessionStore {
           });
           if (msg.role === 'assistant') {
             this.updateStreaming((prev) => reconcileStreamingOnAssistantMessage(prev, msg));
+          } else if (msg.role === 'user' && this.snapshot.streaming.settling) {
+            this.patch({ streaming: EMPTY_STREAMING });
           }
         });
         if (needsMediaRefresh) {
