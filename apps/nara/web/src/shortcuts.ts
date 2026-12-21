@@ -36,10 +36,9 @@ export type SelectionShortcutActionId =
   | 'copySelectionMarkdown'
   | 'copySelectionStyled';
 
-/** `Alt+1..9` / `Mod+1..9` ranges, matched by `matchNumberShortcut` instead of a single combo. */
 export type NumberShortcutActionId = 'switchBuddy' | 'switchTask';
 
-/** Shortcuts handled where they apply (the composer, a selection, a number range), never by the combo dispatcher. */
+/** Shortcuts handled where they apply (the composer, a selection), never by the global dispatcher. */
 export type LocalShortcutActionId = 'sendMessage' | SelectionShortcutActionId | NumberShortcutActionId;
 export type GlobalShortcutActionId = Exclude<ShortcutActionId, LocalShortcutActionId>;
 
@@ -61,11 +60,8 @@ export interface ShortcutDefinition {
   category: ShortcutCategory;
   labelKey: MessageKey;
   descKey: MessageKey;
-  /** Empty when the action ships unbound and is reached from the command palette until the user assigns a key. */
   defaultCombo: string;
-  /** The binding covers digits 1–9 starting at `defaultCombo`. */
   numberRange?: boolean;
-  /** `standalone`: the default binding only works in the installed app window, never in a browser tab. */
   scope?: 'standalone';
   /** Optional fallback combos enabled in standalone PWAs when no primary binding claims them. */
   pwaAliasCombos?: readonly string[];
@@ -89,7 +85,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     category: 'navigation',
     labelKey: 'shortcuts.action.toggleSidebar.label',
     descKey: 'shortcuts.action.toggleSidebar.desc',
-    defaultCombo: 'Mod+Shift+S',
+    defaultCombo: 'Alt+[',
     allowInInput: true,
     editable: true,
   },
@@ -98,7 +94,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     category: 'navigation',
     labelKey: 'shortcuts.action.toggleRightSidebar.label',
     descKey: 'shortcuts.action.toggleRightSidebar.desc',
-    defaultCombo: 'Mod+Shift+D',
+    defaultCombo: 'Alt+]',
     allowInInput: true,
     editable: true,
   },
@@ -412,28 +408,19 @@ export interface NumberShortcutMatch {
 }
 
 export interface NumberShortcutMatchOptions {
-  /** Whether the keydown target is inside an editable input/textarea/contenteditable. */
   inInput?: boolean;
-  /** Whether the app runs in its own standalone window, where `Mod+1..9` is free to use. */
   standalone?: boolean;
 }
 
 const US_OPTION_DIGIT_CHARS = '¡™£¢∞§¶•ª';
 const NUMBER_SHORTCUT_COMBO = /^(Alt|Mod)\+[1-9]$/;
 
-/** Which number-shortcut range a normalized combo belongs to, if any. */
 export function numberShortcutOwner(combo: string): 'switchBuddy' | 'switchTask' | null {
   const match = NUMBER_SHORTCUT_COMBO.exec(normalizeCombo(combo));
   if (!match) return null;
   return match[1] === 'Alt' ? 'switchBuddy' : 'switchTask';
 }
 
-/**
- * Matches `Alt+1..9` (buddies, everywhere) and `Mod+1..9` (tasks, standalone window only) by
- * physical digit key, so macOS Option+digit characters such as `¡` still resolve to their slot.
- * Stays out of the way of IME composition and AltGr, and while the user is typing in a field it
- * yields to layouts whose Option+digit types something they need (`[` `{` `|` on German, `«` on French).
- */
 export function matchNumberShortcut(
   event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'> & {
     code?: string;
@@ -447,7 +434,7 @@ export function matchNumberShortcut(
   const digit = /^Digit([1-9])$/.exec(typeof event.code === 'string' ? event.code : '');
   if (!digit || event.shiftKey) return null;
   if (event.isComposing || event.keyCode === 229) return null;
-  if (event.getModifierState?.('AltGraph')) return null;
+  if (!isMac && event.getModifierState?.('AltGraph')) return null;
   const mod = isMac ? event.metaKey : event.ctrlKey;
   const foreignMod = isMac ? event.ctrlKey : event.metaKey;
   if (foreignMod || mod === event.altKey) return null;
@@ -459,11 +446,7 @@ export function matchNumberShortcut(
   return { target: 'buddy', index };
 }
 
-/**
- * Whether an Alt-only combo is really the user typing in a field: a dead key, a letter, or an
- * ASCII symbol their layout puts behind Option/AltGr (`@` on German, `È` on French, `ñ` via `⌥N`).
- */
-function typesCharacterWithAlt(
+function typesLayoutCharacterWithAlt(
   event: Pick<KeyboardEvent, 'key' | 'altKey'>,
   combo: string,
 ): boolean {
@@ -499,7 +482,7 @@ export function matchGlobalShortcutAction(
   if (!actual) return null;
 
   const inInput = Boolean(options.inInput);
-  if (inInput && typesCharacterWithAlt(event, actual)) return null;
+  if (inInput && typesLayoutCharacterWithAlt(event, actual)) return null;
   let claimedByPrimary = false;
 
   for (const def of SHORTCUT_DEFINITIONS) {
@@ -571,7 +554,6 @@ export function formatShortcutForDisplay(combo: string, isMac: boolean): string 
     .join('+');
 }
 
-/** Display label for a definition's binding, e.g. `⌥1–9` for a number range. */
 export function formatDefinitionShortcut(
   def: Pick<ShortcutDefinition, 'numberRange'>,
   combo: string,
@@ -614,12 +596,6 @@ export function resolveShortcutBindings(overrides: ShortcutOverrides): ShortcutB
   return bindings;
 }
 
-/**
- * Keeps only overrides that still mean something: a known editable action, a combo outside the
- * reserved `Alt+1..9` / `Mod+1..9` ranges, and one that differs from the action's current default.
- * Overrides saved against an older default table therefore survive unless they are now redundant
- * or reserved; where one lands on another action's new default, the user's choice wins.
- */
 export function sanitizeShortcutOverrides(raw: Record<string, unknown>): ShortcutOverrides {
   const out: ShortcutOverrides = {};
   for (const def of SHORTCUT_DEFINITIONS) {

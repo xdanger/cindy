@@ -459,6 +459,9 @@ describe('BuddyStrip', () => {
       state: 'remembered',
       item: { key: 'buddy:' + buddy.id },
     });
+    expect(resolveNumberTarget('buddy', 1).state).toBe('empty');
+    expect(resolveNumberTarget('task', 0, (item) => item.buddyId === null).state).toBe('remembered');
+    expect(resolveNumberTarget('task', 0, (item) => item.buddyId === buddy.id).state).toBe('unknown');
   });
 
   it('numbers buddies and groups left to right as shown, following pins, replies and search', () => {

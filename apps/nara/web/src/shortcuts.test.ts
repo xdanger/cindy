@@ -198,12 +198,12 @@ describe('Nara keyboard shortcuts registry', () => {
   });
 
   it('gives persisted overrides precedence over newly added default bindings', () => {
-    const bindings = resolveShortcutBindings({ newThread: 'Mod+Shift+D' });
-    expect(bindings.newThread).toBe('Mod+Shift+D');
+    const bindings = resolveShortcutBindings({ newThread: 'Alt+]' });
+    expect(bindings.newThread).toBe('Alt+]');
     expect(bindings.toggleRightSidebar).toBe('');
     expect(
       matchGlobalShortcutAction(
-        { key: 'D', code: 'KeyD', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true },
+        { key: '‘', code: 'BracketRight', metaKey: false, ctrlKey: false, altKey: true, shiftKey: false },
         bindings,
         true,
       ),
@@ -265,6 +265,9 @@ describe('Nara keyboard shortcuts registry', () => {
       matchNumberShortcut({ ...key('Digit2', '@', { altKey: true }), getModifierState: (name) => name === 'AltGraph' }, false),
     ).toBeNull();
 
+    const firefoxMacOption = { ...optionOne, getModifierState: (name: string) => name === 'AltGraph' };
+    expect(matchNumberShortcut(firefoxMacOption, true, { inInput: true })).toEqual({ target: 'buddy', index: 0 });
+
     const germanBracket = key('Digit5', '[', { altKey: true });
     const frenchQuote = key('Digit7', '«', { altKey: true });
     expect(matchNumberShortcut(germanBracket, true, { inInput: true })).toBeNull();
@@ -301,6 +304,8 @@ describe('Nara keyboard shortcuts registry', () => {
       ...'123456789'.split('').map((k) => `Mod+${k}`),
       'Mod+Shift+L',
       'Mod+Shift+K',
+      'Mod+Shift+S',
+      'Mod+Shift+D',
       'Mod+Alt+B',
       'Mod+.',
       'Mod+\\',
@@ -314,8 +319,8 @@ describe('Nara keyboard shortcuts registry', () => {
     expect(defaults).toMatchObject({
       switchBuddy: 'Alt+1',
       switchTask: 'Mod+1',
-      toggleSidebar: 'Mod+Shift+S',
-      toggleRightSidebar: 'Mod+Shift+D',
+      toggleSidebar: 'Alt+[',
+      toggleRightSidebar: 'Alt+]',
       commandPalette: 'Mod+K',
       openShortcuts: 'Mod+/',
       newThread: 'Mod+Shift+O',
@@ -334,6 +339,9 @@ describe('Nara keyboard shortcuts registry', () => {
     expect(matchGlobalShortcutAction(macCmdComma, defaults, true, { allowPwaAliases: false })).toBeNull();
     expect(matchGlobalShortcutAction(macCmdComma, defaults, true, { allowPwaAliases: true })).toBe('openPreferences');
     expect(matchGlobalShortcutAction(key('KeyB', 'b', { metaKey: true }), defaults, true, { inInput: true })).toBeNull();
+    expect(matchGlobalShortcutAction(key('BracketLeft', '“', { altKey: true }), defaults, true, { inInput: true })).toBe('toggleSidebar');
+    expect(matchGlobalShortcutAction(key('BracketRight', ']', { altKey: true }), defaults, false, { inInput: true })).toBe('toggleRightSidebar');
+    expect(matchGlobalShortcutAction(key('BracketLeft', '[', { altKey: true, ctrlKey: true }), defaults, false)).toBeNull();
 
     const switchBuddy = SHORTCUT_DEFINITIONS.find((def) => def.id === 'switchBuddy')!;
     const switchTask = SHORTCUT_DEFINITIONS.find((def) => def.id === 'switchTask')!;
@@ -357,16 +365,16 @@ describe('Nara keyboard shortcuts registry', () => {
         goThreads: 'Mod+2',
         goStatus: 'Alt+9',
         goProjects: 'Mod+Shift+P',
-        toggleSidebar: 'Mod+Shift+S',
+        toggleSidebar: 'Alt+[',
         searchThreads: 'mod+shift+k',
-        cycleTheme: 'Mod+Shift+D',
+        cycleTheme: 'Alt+]',
         sendMessage: 'Alt+Enter',
         newThread: 42,
       }),
-    ).toEqual({ goProjects: 'Mod+Shift+P', searchThreads: 'Mod+Shift+K', cycleTheme: 'Mod+Shift+D' });
+    ).toEqual({ goProjects: 'Mod+Shift+P', searchThreads: 'Mod+Shift+K', cycleTheme: 'Alt+]' });
 
-    const kept = resolveShortcutBindings({ cycleTheme: 'Mod+Shift+D', goThreads: 'Mod+2' });
-    expect(kept.cycleTheme).toBe('Mod+Shift+D');
+    const kept = resolveShortcutBindings({ cycleTheme: 'Alt+]', goThreads: 'Mod+2' });
+    expect(kept.cycleTheme).toBe('Alt+]');
     expect(kept.toggleRightSidebar).toBe('');
     expect(kept.goThreads).toBe('');
 

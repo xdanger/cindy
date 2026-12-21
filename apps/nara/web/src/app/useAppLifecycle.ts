@@ -383,38 +383,40 @@ export function useAppLifecycle({
       });
       if (numberMatch) {
         e.preventDefault();
+        const scopedBuddyId =
+          routeRef.current.kind === 'buddy' ? (ctx.activeBuddy?.id ?? null) : null;
+        const target =
+          numberMatch.target === 'buddy'
+            ? resolveNumberTarget('buddy', numberMatch.index)
+            : resolveNumberTarget(
+                'task',
+                numberMatch.index,
+                (item) => item.buddyId === scopedBuddyId,
+              );
+        if (target.state === 'empty') return;
         ctx.setAccountOpen(false);
         ctx.setCommandPaletteOpen(false);
         ctx.setNewThreadOpen(false);
         ctx.setNewThreadExecutorId(null);
         ctx.setNewThreadWorkingDir(null);
-        const revealSidebar = () => {
+        if (target.state === 'live') {
+          target.run();
+        } else if (target.state === 'unknown') {
           if (!['buddy', 'bot-group', 'threads'].includes(routeRef.current.kind)) {
             ctx.navigate({ kind: 'threads', statusMode: statusModeRef.current });
           }
           ctx.setSidebarOpen(true);
           if (isMobile) ctx.setMobileDrawerOpen(true);
-        };
-        if (numberMatch.target === 'buddy') {
-          const target = resolveNumberTarget('buddy', numberMatch.index);
-          if (target.state === 'live') target.run();
-          else if (target.state === 'unknown') revealSidebar();
-          else if (target.state === 'remembered') {
-            const [kind, id] = splitNumberTargetKey(target.item.key);
-            const buddy = kind === 'buddy' ? ctx.buddies.find((item) => item.id === id) : null;
-            if (buddy) ctx.selectBuddy(buddy, { openChat: true });
-            else if (kind === 'group') ctx.navigate({ kind: 'bot-group', groupId: id });
-          }
+        } else if ('key' in target.item) {
+          const [kind, id] = splitNumberTargetKey(target.item.key);
+          const buddy = kind === 'buddy' ? ctx.buddies.find((item) => item.id === id) : null;
+          if (buddy) ctx.selectBuddy(buddy, { openChat: true });
+          else if (kind === 'group') ctx.navigate({ kind: 'bot-group', groupId: id });
         } else {
-          const target = resolveNumberTarget('task', numberMatch.index);
-          if (target.state === 'live') target.run();
-          else if (target.state === 'unknown') revealSidebar();
-          else if (target.state === 'remembered') {
-            const thread = ctx.threadById.get(target.item.threadId);
-            const buddyId = target.item.buddyId;
-            if (thread) {
-              void ctx.openThread(thread, buddyId ? 'buddy' : 'threads', buddyId ? { buddyId } : undefined);
-            }
+          const { threadId, buddyId } = target.item;
+          const thread = ctx.threadById.get(threadId);
+          if (thread) {
+            void ctx.openThread(thread, buddyId ? 'buddy' : 'threads', buddyId ? { buddyId } : undefined);
           }
         }
         return;

@@ -46,13 +46,14 @@ export type NumberTargetResolution<T> =
 export function resolveNumberTarget<K extends NumberTargetKind>(
   kind: K,
   index: number,
+  stillShown: (item: NumberTargetMap[K]) => boolean = () => true,
 ): NumberTargetResolution<NumberTargetMap[K]> {
   const slot = slots[kind] as Slot<NumberTargetMap[K]>;
   const item = slot.items[index];
   const activate = slot.activate;
   if (activate) return item ? { state: 'live', run: () => activate(item) } : { state: 'empty' };
-  if (item) return { state: 'remembered', item };
-  return slot.items.length > 0 ? { state: 'empty' } : { state: 'unknown' };
+  if (slot.items.length === 0 || !slot.items.every(stillShown)) return { state: 'unknown' };
+  return item ? { state: 'remembered', item } : { state: 'empty' };
 }
 
 export function listNumberTargets<K extends NumberTargetKind>(
