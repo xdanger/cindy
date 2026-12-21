@@ -395,12 +395,10 @@ export function useAppLifecycle({
         e.preventDefault();
         ctx.setAccountOpen(false);
         ctx.setCommandPaletteOpen(false);
-        if (press === 'activated') {
-          ctx.setNewThreadOpen(false);
-          ctx.setNewThreadExecutorId(null);
-          ctx.setNewThreadWorkingDir(null);
-          return;
-        }
+        ctx.setNewThreadOpen(false);
+        ctx.setNewThreadExecutorId(null);
+        ctx.setNewThreadWorkingDir(null);
+        if (press === 'activated') return;
         const covered = isOverlayRoute(routeRef.current);
         const workspace = covered ? backgroundRouteRef.current : routeRef.current;
         if (!['buddy', 'bot-group', 'threads'].includes(workspace.kind)) {

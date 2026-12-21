@@ -348,6 +348,9 @@ describe('Nara keyboard shortcuts registry', () => {
     expect(matchGlobalShortcutAction(key('BracketLeft', '“', { altKey: true }), defaults, true, { inInput: true })).toBe('toggleSidebar');
     expect(matchGlobalShortcutAction(key('BracketRight', ']', { altKey: true }), defaults, false, { inInput: true })).toBe('toggleRightSidebar');
     expect(matchGlobalShortcutAction(key('BracketLeft', '[', { altKey: true, ctrlKey: true }), defaults, false)).toBeNull();
+    expect(matchGlobalShortcutAction(key('BracketRight', '+', { altKey: true }), defaults, false, { inInput: true })).toBe('toggleRightSidebar');
+    expect(eventToCombo(key('NumpadAdd', '+', { altKey: true }), false)).toBe('Alt+Plus');
+    expect(eventToCombo(key('Equal', '+', { metaKey: true, shiftKey: true }), true)).toBe('Mod+Shift+Plus');
 
     const switchBuddy = SHORTCUT_DEFINITIONS.find((def) => def.id === 'switchBuddy')!;
     const switchTask = SHORTCUT_DEFINITIONS.find((def) => def.id === 'switchTask')!;

@@ -320,17 +320,15 @@ function resolveEventMainKey(
   event: Pick<KeyboardEvent, 'key' | 'altKey' | 'shiftKey'> & { code?: string },
 ): string | null {
   // Literal `+` (e.g. Shift+= or NumpadAdd) must be encoded as `Plus` so it does not collide with the `+` joiner.
-  if (event.key === '+' || event.code === 'NumpadAdd') return 'Plus';
-
   const code = typeof event.code === 'string' ? event.code : '';
+  if (event.altKey && code !== 'NumpadAdd' && CODE_TO_MAIN_KEY[code]) return CODE_TO_MAIN_KEY[code]!;
+  if (event.key === '+' || code === 'NumpadAdd') return 'Plus';
+
   if (code) {
     const letterMatch = /^Key([A-Z])$/.exec(code);
     if (letterMatch) return letterMatch[1]!;
     const digitMatch = /^Digit([0-9])$/.exec(code);
     if (digitMatch && (!event.shiftKey || event.altKey)) return digitMatch[1]!;
-    if (event.altKey && CODE_TO_MAIN_KEY[code]) {
-      return CODE_TO_MAIN_KEY[code]!;
-    }
   }
   return normalizeMainKey(event.key);
 }
