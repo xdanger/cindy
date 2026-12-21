@@ -657,6 +657,7 @@ export function useWorkerThreadSession({
     async (targetId: string, opts?: { silent?: boolean; forceReplace?: boolean; reason?: string }) => {
       const seq = ++loadSeqRef.current;
       const revAtStart = store.liveRevision;
+      const startedSettling = Boolean(store.getSnapshot().streaming.settling);
       const startStateRevs: Record<WorkerModelStateField, number> = {
         model: getWorkerModelStateRev(targetId, 'model'),
         providerId: getWorkerModelStateRev(targetId, 'providerId'),
@@ -761,6 +762,10 @@ export function useWorkerThreadSession({
           }
           const preserveUnpersistedSettling =
             opts?.reason === 'maker:done' || opts?.reason === 'maker:status-idle';
+          const isTerminalClearReason =
+            opts?.reason === 'maker:settle-fallback' ||
+            opts?.reason === 'maker:error' ||
+            opts?.reason === 'maker:aborted';
           store.updateStreaming((prev) => {
             const latestInTurn = store.getSnapshot().inTurn;
             if (store.liveRevision === revAtStart) {
@@ -770,7 +775,8 @@ export function useWorkerThreadSession({
             }
             if (prev.settling && !latestInTurn) {
               return reconcileStreamingWithMessages(prev, nextMessages, false, {
-                preserveUnpersistedSettling,
+                preserveUnpersistedSettling:
+                  preserveUnpersistedSettling || (!startedSettling && !isTerminalClearReason),
               });
             }
             return reconcileStreamingWithMessages(prev, nextMessages, true);

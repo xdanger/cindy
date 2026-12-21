@@ -367,6 +367,7 @@ export function useActiveThreadSession({
       const silent = opts?.silent ?? false;
       const forceReplace = opts?.forceReplace ?? false;
       const startRev = store.liveRevision;
+      const startedSettling = Boolean(store.getSnapshot().streaming.settling);
       const startAuthScope = shared.authScopeKeyRef.current;
       const startAuthSessionGen = shared.authSessionGenRef.current;
       const loadSeq = ++messageLoadSeqRef.current;
@@ -617,6 +618,10 @@ export function useActiveThreadSession({
           });
           const preserveUnpersistedSettling =
             reason === 'maker:done' || reason === 'maker:status-idle';
+          const isTerminalClearReason =
+            reason === 'maker:settle-fallback' ||
+            reason === 'maker:error' ||
+            reason === 'maker:aborted';
           if (store.liveRevision === startRev) {
             store.patch({ inTurn: nextInTurn });
             if (nextInTurn) {
@@ -642,7 +647,8 @@ export function useActiveThreadSession({
               const latestInTurn = store.getSnapshot().inTurn;
               if (prev.settling && !latestInTurn) {
                 return reconcileStreamingWithMessages(prev, nextMessages, false, {
-                  preserveUnpersistedSettling,
+                  preserveUnpersistedSettling:
+                    preserveUnpersistedSettling || (!startedSettling && !isTerminalClearReason),
                 });
               }
               return reconcileStreamingWithMessages(prev, nextMessages, true);
