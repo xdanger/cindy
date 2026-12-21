@@ -45,7 +45,12 @@ import {
   saveDefaultPermissionMode,
   type DefaultPermissionMode,
 } from '../permissionMode';
-import { syncThemeColorMeta, type ThemeMode } from '../pwa';
+import {
+  detectPwaEnvironment,
+  supportsStandaloneWindowShortcuts,
+  syncThemeColorMeta,
+  type ThemeMode,
+} from '../pwa';
 import {
   RIGHT_SIDEBAR_DEFAULT_WIDTH,
   RIGHT_SIDEBAR_WIDTH_STORAGE_KEY,
@@ -68,6 +73,7 @@ import { readCurrentRoute, type NaraRoute } from '../router';
 import {
   SEND_MODE_STORAGE_KEY,
   formatShortcutForDisplay,
+  getActivePwaAliasCombos,
   isComposerSendMode,
   loadComposerSendMode,
   loadShortcutOverrides,
@@ -591,26 +597,44 @@ export function useAppPreferences({
     return () => window.removeEventListener('storage', onStorage);
   }, [authScopeKeyRef]);
 
-  const displayShortcuts = useMemo<DisplayShortcuts>(
-    () => ({
-      commandPalette: formatShortcutForDisplay(shortcutBindings.commandPalette, isMac),
-      toggleSidebar: formatShortcutForDisplay(shortcutBindings.toggleSidebar, isMac),
-      toggleRightSidebar: formatShortcutForDisplay(shortcutBindings.toggleRightSidebar, isMac),
-      searchThreads: formatShortcutForDisplay(shortcutBindings.searchThreads, isMac),
-      newThread: formatShortcutForDisplay(shortcutBindings.newThread, isMac),
-      goBuddy: formatShortcutForDisplay(shortcutBindings.goBuddy, isMac),
-      goThreads: formatShortcutForDisplay(shortcutBindings.goThreads, isMac),
-      goAutomations: formatShortcutForDisplay(shortcutBindings.goAutomations, isMac),
-      goProjects: formatShortcutForDisplay(shortcutBindings.goProjects, isMac),
-      goStatus: formatShortcutForDisplay(shortcutBindings.goStatus, isMac),
-      openPreferences: formatShortcutForDisplay(shortcutBindings.openPreferences, isMac),
-      openShortcuts: formatShortcutForDisplay(shortcutBindings.openShortcuts, isMac),
-      closeTab: formatShortcutForDisplay(shortcutBindings.closeTab, isMac),
-      cycleTheme: formatShortcutForDisplay(shortcutBindings.cycleTheme, isMac),
-      sendMessage: formatShortcutForDisplay(shortcutBindings.sendMessage, isMac),
-    }),
-    [shortcutBindings, isMac],
+  const [allowPwaAliases, setAllowPwaAliases] = useState(() =>
+    supportsStandaloneWindowShortcuts(detectPwaEnvironment()),
   );
+  useEffect(() => {
+    const refresh = () =>
+      setAllowPwaAliases(supportsStandaloneWindowShortcuts(detectPwaEnvironment()));
+    const displayMode = window.matchMedia?.('(display-mode: standalone)');
+    displayMode?.addEventListener?.('change', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      displayMode?.removeEventListener?.('change', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, []);
+
+  const displayShortcuts = useMemo<DisplayShortcuts>(() => {
+    const show = (id: keyof DisplayShortcuts) =>
+      formatShortcutForDisplay(
+        shortcutBindings[id] || getActivePwaAliasCombos(id, shortcutBindings, allowPwaAliases)[0] || '',
+        isMac,
+      );
+    return {
+      commandPalette: show('commandPalette'),
+      toggleSidebar: show('toggleSidebar'),
+      toggleRightSidebar: show('toggleRightSidebar'),
+      searchThreads: show('searchThreads'),
+      newThread: show('newThread'),
+      goThreads: show('goThreads'),
+      goAutomations: show('goAutomations'),
+      goProjects: show('goProjects'),
+      goStatus: show('goStatus'),
+      openPreferences: show('openPreferences'),
+      openShortcuts: show('openShortcuts'),
+      closeTab: show('closeTab'),
+      cycleTheme: show('cycleTheme'),
+      sendMessage: show('sendMessage'),
+    };
+  }, [shortcutBindings, isMac, allowPwaAliases]);
 
   return {
     isMobile,

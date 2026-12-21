@@ -5,6 +5,7 @@ import {
   useEffect,
   useId,
   useMemo,
+  useSyncExternalStore,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -40,6 +41,8 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { DisplayShortcuts } from '../app/types';
+import { listNumberTargets, subscribeNumberTargets } from '../numberShortcutTargets';
+import { NUMBER_SHORTCUT_SLOTS, formatShortcutForDisplay } from '../shortcuts';
 import { buildHighlightSegments, findTermMatchIndices } from '../conversationSearch';
 import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from '../ime';
@@ -401,6 +404,7 @@ function CommandPaletteContent({
     });
   }, [allThreads, onOpenThread, projectScope, t]);
 
+  const buddySlots = useSyncExternalStore(subscribeNumberTargets, () => listNumberTargets('buddy'));
   const commandEntries = useMemo<PaletteEntry[]>(() => {
     const entries: PaletteEntry[] = [];
 
@@ -444,32 +448,21 @@ function CommandPaletteContent({
       const label=resolveBotGroupTitle(group,paletteLocale);
       entries.push({id:'group:'+group.id,section:'commands',label,keywords:label,icon:<span>#</span>,run:()=>onGroup?.(group)});
     }
-    const primaryBuddyId = activeBuddyId ?? buddies[0]?.id ?? null;
-    if (buddies.length === 1) {
-      const only = buddies[0]!;
+    for (const buddy of buddies) {
+      const slot = buddySlots.findIndex((item) => item.key === 'buddy:' + buddy.id);
       entries.push({
-        id: `cmd:buddy:${only.id}`,
+        id: `cmd:buddy:${buddy.id}`,
         section: 'commands',
-        label: only.name,
-        subtitle: t('shortcuts.action.goBuddy.desc'),
-        keywords: `buddy assistant ${only.name}`,
-        shortcut: displayShortcuts.goBuddy,
-        icon: <BuddyAvatar buddy={only} size={16} />,
-        run: () => onSelectBuddy(only),
+        label: buddy.name,
+        subtitle: t('nav.buddies'),
+        keywords: `buddy assistant ${buddy.name}`,
+        shortcut:
+          slot >= 0 && slot < NUMBER_SHORTCUT_SLOTS
+            ? formatShortcutForDisplay(`Alt+${slot + 1}`, isMac)
+            : undefined,
+        icon: <BuddyAvatar buddy={buddy} size={16} />,
+        run: () => onSelectBuddy(buddy),
       });
-    } else {
-      for (const buddy of buddies) {
-        entries.push({
-          id: `cmd:buddy:${buddy.id}`,
-          section: 'commands',
-          label: buddy.name,
-          subtitle: t('nav.buddies'),
-          keywords: `buddy assistant ${buddy.name}`,
-          shortcut: buddy.id === primaryBuddyId ? displayShortcuts.goBuddy : undefined,
-          icon: <BuddyAvatar buddy={buddy} size={16} />,
-          run: () => onSelectBuddy(buddy),
-        });
-      }
     }
 
     if(onBuddySettings)for(const buddy of buddies){
@@ -702,7 +695,7 @@ function CommandPaletteContent({
 
     return entries;
   }, [
-    paletteLocale,activeBuddyId,
+    paletteLocale,activeBuddyId,buddySlots,isMac,
     activeThread,
     buddies,
     canCloseFeatureTab,

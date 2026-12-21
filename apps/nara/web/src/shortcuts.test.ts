@@ -11,8 +11,15 @@ import {
   loadComposerSendMode,
   matchGlobalShortcutAction,
   matchesShortcut,
+  SHORTCUT_DEFINITIONS,
+  formatDefinitionShortcut,
+  listDefinitionShortcutLabels,
+  loadShortcutOverrides,
+  matchNumberShortcut,
   normalizeCombo,
+  numberShortcutOwner,
   resolveShortcutBindings,
+  sanitizeShortcutOverrides,
   saveComposerSendMode,
 } from './shortcuts';
 
@@ -50,9 +57,9 @@ describe('Nara keyboard shortcuts registry', () => {
     const defaults = resolveShortcutBindings({});
     expect(defaults.commandPalette).toBe('Mod+K');
     expect(defaults.newThread).toBe('Mod+Shift+O');
-    expect(defaults.searchThreads).toBe('Mod+Shift+K');
+    expect(defaults.searchThreads).toBe('Alt+K');
     expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+Shift+O')).toBe('newThread');
-    expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+Shift+K')).toBe('searchThreads');
+    expect(findShortcutConflict(defaults, 'toggleSidebar', 'Alt+K')).toBe('searchThreads');
     expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+K')).toBe('commandPalette');
     expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+Shift+B')).toBeNull();
 
@@ -192,15 +199,204 @@ describe('Nara keyboard shortcuts registry', () => {
   });
 
   it('gives persisted overrides precedence over newly added default bindings', () => {
-    const bindings = resolveShortcutBindings({ newThread: 'Mod+Alt+B' });
-    expect(bindings.newThread).toBe('Mod+Alt+B');
+    const bindings = resolveShortcutBindings({ newThread: 'Alt+]' });
+    expect(bindings.newThread).toBe('Alt+]');
     expect(bindings.toggleRightSidebar).toBe('');
     expect(
       matchGlobalShortcutAction(
-        { key: 'b', code: 'KeyB', metaKey: true, ctrlKey: false, altKey: true, shiftKey: false },
+        { key: '‘', code: 'BracketRight', metaKey: false, ctrlKey: false, altKey: true, shiftKey: false },
         bindings,
         true,
       ),
     ).toBe('newThread');
+  });
+  const key = (
+    code: string,
+    value: string,
+    mods: Partial<Record<'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey', boolean>> = {},
+  ) => ({ key: value, code, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...mods });
+
+  it('switches buddies with Alt+1..9 by physical digit key in tabs and app windows alike', () => {
+    for (const standalone of [false, true]) {
+      expect(matchNumberShortcut(key('Digit1', '¡', { altKey: true }), true, { standalone })).toEqual({
+        target: 'buddy',
+        index: 0,
+      });
+      expect(matchNumberShortcut(key('Digit9', 'ª', { altKey: true }), true, { standalone, inInput: true })).toEqual({
+        target: 'buddy',
+        index: 8,
+      });
+      expect(matchNumberShortcut(key('Digit3', '3', { altKey: true }), false, { standalone, inInput: true })).toEqual({
+        target: 'buddy',
+        index: 2,
+      });
+    }
+    expect(matchNumberShortcut(key('Digit0', 'º', { altKey: true }), true)).toBeNull();
+    expect(matchNumberShortcut(key('Numpad1', '1', { altKey: true }), false)).toBeNull();
+    expect(matchNumberShortcut(key('Digit1', '1'), true)).toBeNull();
+    expect(matchNumberShortcut(key('Digit1', '⁄', { altKey: true, shiftKey: true }), true)).toBeNull();
+    expect(matchNumberShortcut(key('Digit1', '1', { altKey: true, metaKey: true }), true, { standalone: true })).toBeNull();
+    expect(matchNumberShortcut(key('Digit1', '1', { altKey: true, metaKey: true }), false)).toBeNull();
+  });
+
+  it('leaves Mod+1..9 to the browser in a tab and switches tasks only in the app window', () => {
+    const macCmd2 = key('Digit2', '2', { metaKey: true });
+    const winCtrl2 = key('Digit2', '2', { ctrlKey: true });
+    expect(matchNumberShortcut(macCmd2, true, { standalone: false, inInput: true })).toBeNull();
+    expect(matchNumberShortcut(winCtrl2, false, { standalone: false })).toBeNull();
+    expect(matchNumberShortcut(macCmd2, true, { standalone: true, inInput: true })).toEqual({ target: 'task', index: 1 });
+    expect(matchNumberShortcut(winCtrl2, false, { standalone: true })).toEqual({ target: 'task', index: 1 });
+    expect(matchNumberShortcut(winCtrl2, true, { standalone: true })).toBeNull();
+    expect(matchNumberShortcut(key('Digit4', '$', { metaKey: true, shiftKey: true }), true, { standalone: true })).toBeNull();
+
+    const bindings = resolveShortcutBindings({});
+    for (const standalone of [false, true]) {
+      expect(matchGlobalShortcutAction(macCmd2, bindings, true, { allowPwaAliases: standalone })).toBeNull();
+      expect(matchGlobalShortcutAction(key('Digit2', '™', { altKey: true }), bindings, true)).toBeNull();
+    }
+  });
+
+  it('stays out of IME composition, AltGr and layouts that type through Option', () => {
+    const optionOne = key('Digit1', '¡', { altKey: true });
+    expect(matchNumberShortcut({ ...optionOne, isComposing: true }, true)).toBeNull();
+    expect(matchNumberShortcut({ ...optionOne, keyCode: 229 }, true)).toBeNull();
+    expect(matchNumberShortcut({ ...key('Digit2', '2', { metaKey: true }), isComposing: true }, true, { standalone: true })).toBeNull();
+    expect(matchNumberShortcut(key('Digit2', '²', { altKey: true, ctrlKey: true }), false)).toBeNull();
+    expect(
+      matchNumberShortcut({ ...key('Digit2', '@', { altKey: true }), getModifierState: (name) => name === 'AltGraph' }, false),
+    ).toBeNull();
+
+    const firefoxMacOption = { ...optionOne, getModifierState: (name: string) => name === 'AltGraph' };
+    expect(matchNumberShortcut(firefoxMacOption, true, { inInput: true })).toEqual({ target: 'buddy', index: 0 });
+
+    const azertyAltOne = key('Digit1', '&', { altKey: true });
+    expect(matchNumberShortcut(azertyAltOne, false, { inInput: true })).toEqual({ target: 'buddy', index: 0 });
+    expect(matchNumberShortcut(azertyAltOne, true, { inInput: true })).toBeNull();
+
+    const germanBracket = key('Digit5', '[', { altKey: true });
+    const frenchQuote = key('Digit7', '«', { altKey: true });
+    expect(matchNumberShortcut(germanBracket, true, { inInput: true })).toBeNull();
+    expect(matchNumberShortcut(frenchQuote, true, { inInput: true })).toBeNull();
+    expect(matchNumberShortcut(germanBracket, true, { inInput: false })).toEqual({ target: 'buddy', index: 4 });
+
+    const bindings = resolveShortcutBindings({});
+    const usOptionK = key('KeyK', '˚', { altKey: true });
+    const frenchOptionK = key('KeyK', 'È', { altKey: true });
+    const deadOptionK = key('KeyK', 'Dead', { altKey: true });
+    expect(matchGlobalShortcutAction(usOptionK, bindings, true, { inInput: true })).toBe('searchThreads');
+    expect(matchGlobalShortcutAction(key('KeyK', 'k', { altKey: true }), bindings, false, { inInput: true })).toBe('searchThreads');
+    expect(matchGlobalShortcutAction(frenchOptionK, bindings, true, { inInput: true })).toBeNull();
+    expect(matchGlobalShortcutAction(deadOptionK, bindings, true, { inInput: true })).toBeNull();
+    expect(matchGlobalShortcutAction(frenchOptionK, bindings, true, { inInput: false })).toBe('searchThreads');
+    expect(matchGlobalShortcutAction(frenchOptionK, bindings, false, { inInput: true })).toBe('searchThreads');
+  });
+
+  it('ships a default table free of internal, browser, system and editing collisions', () => {
+    const defaults = resolveShortcutBindings({});
+    const globalCombos = SHORTCUT_DEFINITIONS.filter(
+      (def) => !['composer', 'selection'].includes(def.category) && !def.numberRange,
+    ).flatMap((def) => [def.defaultCombo, ...(def.pwaAliasCombos ?? [])].filter(Boolean).map(normalizeCombo));
+    expect(new Set(globalCombos).size).toBe(globalCombos.length);
+    for (const combo of globalCombos) expect(numberShortcutOwner(combo)).toBeNull();
+
+    const tabCombos = SHORTCUT_DEFINITIONS.filter(
+      (def) => !['composer', 'selection'].includes(def.category) && !def.numberRange,
+    )
+      .map((def) => normalizeCombo(def.defaultCombo))
+      .filter(Boolean);
+    const reserved = [
+      ...'NTWQHMRLPFGSADZXCVYBIUEJO,'.split('').map((k) => `Mod+${k}`),
+      ...'NTWQ345RBCIJMAPXG[]'.split('').map((k) => `Mod+Shift+${k}`),
+      ...'123456789'.split('').map((k) => `Mod+${k}`),
+      'Mod+Shift+L',
+      'Mod+Shift+K',
+      'Mod+Shift+S',
+      'Mod+Shift+D',
+      'Mod+Alt+B',
+      'Mod+.',
+      'Mod+\\',
+      'Alt+D',
+      'Alt+F',
+      'Alt+E',
+    ].map(normalizeCombo);
+    for (const combo of tabCombos) expect(reserved).not.toContain(combo);
+    for (const combo of tabCombos) expect(combo).not.toMatch(/^Mod\+Alt\+|(^|\+)Ctrl\+/);
+
+    expect(defaults).toMatchObject({
+      switchBuddy: 'Alt+1',
+      switchTask: 'Mod+1',
+      toggleSidebar: 'Alt+[',
+      toggleRightSidebar: 'Alt+]',
+      commandPalette: 'Mod+K',
+      openShortcuts: 'Mod+/',
+      newThread: 'Mod+Shift+O',
+      searchThreads: 'Alt+K',
+      closeTab: 'Alt+W',
+      openPreferences: '',
+      goThreads: '',
+      goStatus: '',
+      goAutomations: '',
+      goProjects: '',
+      cycleTheme: '',
+    });
+    expect(getActivePwaAliasCombos('openPreferences', defaults, true)).toEqual(['Mod+,']);
+    expect(getActivePwaAliasCombos('openPreferences', defaults, false)).toEqual([]);
+    const macCmdComma = key('Comma', ',', { metaKey: true });
+    expect(matchGlobalShortcutAction(macCmdComma, defaults, true, { allowPwaAliases: false })).toBeNull();
+    expect(matchGlobalShortcutAction(macCmdComma, defaults, true, { allowPwaAliases: true })).toBe('openPreferences');
+    expect(matchGlobalShortcutAction(key('KeyB', 'b', { metaKey: true }), defaults, true, { inInput: true })).toBeNull();
+    expect(matchGlobalShortcutAction(key('BracketLeft', '“', { altKey: true }), defaults, true, { inInput: true })).toBe('toggleSidebar');
+    expect(matchGlobalShortcutAction(key('BracketRight', ']', { altKey: true }), defaults, false, { inInput: true })).toBe('toggleRightSidebar');
+    expect(matchGlobalShortcutAction(key('BracketLeft', '[', { altKey: true, ctrlKey: true }), defaults, false)).toBeNull();
+    expect(matchGlobalShortcutAction(key('BracketRight', '+', { altKey: true }), defaults, false, { inInput: true })).toBe('toggleRightSidebar');
+    expect(eventToCombo(key('NumpadAdd', '+', { altKey: true }), false)).toBe('Alt+Plus');
+    expect(eventToCombo(key('Equal', '+', { metaKey: true, shiftKey: true }), true)).toBe('Mod+Shift+Plus');
+
+    const switchBuddy = SHORTCUT_DEFINITIONS.find((def) => def.id === 'switchBuddy')!;
+    const switchTask = SHORTCUT_DEFINITIONS.find((def) => def.id === 'switchTask')!;
+    expect(formatDefinitionShortcut(switchBuddy, defaults.switchBuddy, true)).toBe('⌥1–9');
+    expect(formatDefinitionShortcut(switchBuddy, defaults.switchBuddy, false)).toBe('Alt+1–9');
+    expect(formatDefinitionShortcut(switchTask, defaults.switchTask, true)).toBe('⌘1–9');
+    expect(listDefinitionShortcutLabels(switchBuddy, defaults.switchBuddy, false)).toContain('Alt+3');
+    expect(listDefinitionShortcutLabels(switchTask, defaults.switchTask, true)).toContain('⌘7');
+    expect(switchTask.scope).toBe('standalone');
+    expect(switchBuddy.scope).toBeUndefined();
+  });
+
+  it('reserves both number ranges against rebinding and cleans up overrides saved under the old table', () => {
+    const defaults = resolveShortcutBindings({});
+    expect(findShortcutConflict(defaults, 'toggleSidebar', 'Alt+3')).toBe('switchBuddy');
+    expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+7')).toBe('switchTask');
+    expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+0')).toBeNull();
+    expect(findShortcutConflict(defaults, 'toggleSidebar', 'Mod+Shift+1')).toBeNull();
+
+    expect(
+      sanitizeShortcutOverrides({
+        goBuddy: 'Mod+J',
+        goThreads: 'Mod+2',
+        goStatus: 'Alt+9',
+        goProjects: 'Mod+Shift+P',
+        toggleSidebar: 'Alt+[',
+        searchThreads: 'mod+shift+k',
+        cycleTheme: 'Alt+]',
+        sendMessage: 'Alt+Enter',
+        newThread: 42,
+      }),
+    ).toEqual({ goProjects: 'Mod+Shift+P', searchThreads: 'Mod+Shift+K', cycleTheme: 'Alt+]' });
+
+    const kept = resolveShortcutBindings({ cycleTheme: 'Alt+]', goThreads: 'Mod+2' });
+    expect(kept.cycleTheme).toBe('Alt+]');
+    expect(kept.toggleRightSidebar).toBe('');
+    expect(kept.goThreads).toBe('');
+
+    const store = new Map<string, string>([
+      ['nara_shortcuts_v1', JSON.stringify({ goBuddy: 'Mod+1', goStatus: 'Mod+3', toggleSidebar: 'Mod+J' })],
+    ]);
+    vi.stubGlobal('localStorage', {
+      getItem: (name: string) => store.get(name) ?? null,
+      setItem: (name: string, value: string) => void store.set(name, value),
+      removeItem: (name: string) => void store.delete(name),
+    });
+    expect(loadShortcutOverrides()).toEqual({ toggleSidebar: 'Mod+J' });
   });
 });

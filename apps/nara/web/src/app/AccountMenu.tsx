@@ -101,7 +101,11 @@ export function AccountMenu({
       <div className="nara-account-section">
         <div
           className="nara-account-section-label"
-          title={t('account.appearanceWithShortcut', { shortcut: displayShortcuts.cycleTheme })}
+          title={
+            displayShortcuts.cycleTheme
+              ? t('account.appearanceWithShortcut', { shortcut: displayShortcuts.cycleTheme })
+              : t('account.appearance')
+          }
         >
           {t('account.appearance')}
         </div>
@@ -117,7 +121,7 @@ export function AccountMenu({
                 aria-label={label}
                 className={`nara-theme-option ${selected ? 'active' : ''}`}
                 onClick={() => onThemeChange(mode)}
-                title={`${label} (${displayShortcuts.cycleTheme})`}
+                title={displayShortcuts.cycleTheme ? `${label} (${displayShortcuts.cycleTheme})` : label}
               >
                 <Icon size={15} />
               </button>

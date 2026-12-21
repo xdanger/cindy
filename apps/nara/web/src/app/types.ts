@@ -87,7 +87,6 @@ export interface DisplayShortcuts {
   toggleRightSidebar: string;
   searchThreads: string;
   newThread: string;
-  goBuddy: string;
   goThreads: string;
   goAutomations: string;
   goProjects: string;

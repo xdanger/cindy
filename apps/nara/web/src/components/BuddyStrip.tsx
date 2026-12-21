@@ -27,6 +27,7 @@ import { BuddyAvatar } from './BuddyAvatar';
 import { BotGroupAvatar } from './botGroups/BotGroupAvatar';
 import { resolveBuddyPresence, useExecutorPresence } from '../executorPresence';
 import { resolveContextMenuAnchor, type Point } from '../threadContextMenuModel';
+import { publishNumberTargets } from '../numberShortcutTargets';
 
 function threadMatchesQuery(thread: UnifiedThread, query: string): boolean {
   return (
@@ -253,6 +254,23 @@ export function BuddyStrip({
         visible[0]?.key ??
         'add');
   const signature = visible.map((item) => item.key + Number(item.needs)).join('|');
+  const numberTargets = useRef({ visible, onSelectBuddy, onSelectGroup });
+  numberTargets.current = { visible, onSelectBuddy, onSelectGroup };
+  const numberKeys = visible.map((item) => item.key).join('|');
+  useLayoutEffect(
+    () =>
+      publishNumberTargets(
+        'buddy',
+        numberTargets.current.visible.map(({ key }) => ({ key })),
+        ({ key }) => {
+          const latest = numberTargets.current;
+          const entry = latest.visible.find((item) => item.key === key);
+          if (entry?.buddy) latest.onSelectBuddy(entry.buddy, 'avatar');
+          else if (entry?.group) latest.onSelectGroup?.(entry.group);
+        },
+      ),
+    [numberKeys],
+  );
   useLayoutEffect(() => {
     order.current = ordered.map((item) => item.key);
     const strip = ref.current;

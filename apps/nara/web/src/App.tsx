@@ -50,7 +50,7 @@ import {
   expirePresenceCheck,
   resolveExecutorPresence,
 } from './executorPresence';
-import { useI18n } from './i18n';
+import { useI18n, type MessageKey } from './i18n';
 import { isImeComposing } from './ime';
 import { clearAllInteractionDrafts } from './interactionQuestionModel';
 import { preloadLazyViews } from './lazyView';
@@ -1705,23 +1705,33 @@ export function App() {
     runnersFresh || liveOnlineDeviceIds.size > 0,
   );
   const installHintKind = resolveInstallHintKind(notifications.pwaEnv, notifications.hasInstallPrompt);
-  const threadsRailTitle = t('nav.threadsWithShortcut', {
-    shortcut: prefs.displayShortcuts.goThreads,
-  });
-  const automationsRailTitle = t('nav.automationsWithShortcut', {
-    shortcut: prefs.displayShortcuts.goAutomations,
-  });
-  const projectsRailTitle = t('nav.projectsWithShortcut', {
-    shortcut: prefs.displayShortcuts.goProjects,
-  });
-  const statusMenuTitle = `${t('nav.statusWithShortcut', { shortcut: prefs.displayShortcuts.goStatus })} · ${
+  const withShortcut = (plain: MessageKey, labelled: MessageKey, shortcut: string) =>
+    shortcut ? t(labelled, { shortcut }) : t(plain);
+  const threadsRailTitle = withShortcut(
+    'nav.threads',
+    'nav.threadsWithShortcut',
+    prefs.displayShortcuts.goThreads,
+  );
+  const automationsRailTitle = withShortcut(
+    'nav.automations',
+    'nav.automationsWithShortcut',
+    prefs.displayShortcuts.goAutomations,
+  );
+  const projectsRailTitle = withShortcut(
+    'nav.projects',
+    'nav.projectsWithShortcut',
+    prefs.displayShortcuts.goProjects,
+  );
+  const statusMenuTitle = `${withShortcut('nav.status', 'nav.statusWithShortcut', prefs.displayShortcuts.goStatus)} · ${
     activeSyncErrors > 0
       ? t('account.statusBadgeError', { count: activeSyncErrors })
       : t('account.statusBadgeOnline', { count: onlineRunnerCount })
   }`;
-  const preferencesMenuTitle = t('nav.preferencesWithShortcut', {
-    shortcut: prefs.displayShortcuts.openPreferences,
-  });
+  const preferencesMenuTitle = withShortcut(
+    'settings.title',
+    'nav.preferencesWithShortcut',
+    prefs.displayShortcuts.openPreferences,
+  );
   const routeTargetThreadId =
     effectiveBackgroundRoute.kind === 'threads' || effectiveBackgroundRoute.kind === 'buddy'
       ? (effectiveBackgroundRoute.threadId ?? null)

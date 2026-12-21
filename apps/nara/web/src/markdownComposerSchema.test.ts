@@ -275,12 +275,11 @@ describe('markdownComposerSchema codec', () => {
     expect(serializeDocToMarkdown(doc)).toBe(input);
   });
 
-  it('yields formatting shortcuts when claimed by active global input shortcuts', () => {
-    // Default bindings claim Mod+B for toggleSidebar, but not Mod+I.
-    expect(isClaimedByGlobalInputShortcut('Mod+B', {})).toBe(true);
-    expect(isClaimedByGlobalInputShortcut('Mod+I', {})).toBe(false);
+  it('keeps every formatting key by default and yields one only when a global shortcut is rebound onto it', () => {
+    for (const combo of ['Mod+B', 'Mod+Shift+B', 'Mod+I', 'Mod+E', 'Mod+Shift+X', 'Mod+Backspace', 'Mod+Delete']) {
+      expect(isClaimedByGlobalInputShortcut(combo, {})).toBe(false);
+    }
 
-    // Rebinding toggleSidebar to Mod+I makes Mod+I yield and frees Mod+B.
     expect(isClaimedByGlobalInputShortcut('Mod+I', { toggleSidebar: 'Mod+I' })).toBe(true);
     expect(isClaimedByGlobalInputShortcut('Mod+B', { toggleSidebar: 'Mod+I' })).toBe(false);
   });

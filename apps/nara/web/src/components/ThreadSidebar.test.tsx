@@ -29,6 +29,11 @@ import { BuddyStrip } from './BuddyStrip';
 import type { MobileDrawerChromeProps } from './MobileDrawerChrome';
 import { ThreadSidebar } from './ThreadSidebar';
 import { workerRowKey } from '../threadRemovalNavigation';
+import {
+  listNumberTargets,
+  pressNumberTarget,
+  resetNumberTargets,
+} from '../numberShortcutTargets';
 
 function makeThread(
   overrides: Partial<UnifiedThread> & { id: string; title: string },
@@ -80,6 +85,7 @@ describe('Thread list keyboard navigation', () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     localStorage.clear();
+    resetNumberTargets();
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -343,6 +349,41 @@ describe('Thread list keyboard navigation', () => {
 
     act(() => root.render(<></>));
     expect(displayedThreadIdsRef.current).toBeNull();
+  });
+
+  it('numbers top-level tasks top to bottom: Pinned first, then Threads, without Workers or folded groups', () => {
+    const worker = makeThread({ id: 'mac-1::w-1', sessionId: 'w-1', title: 'Worker · dev', orcaRole: 'worker' });
+    const threads = [
+      makeThread({ id: 't-b1', title: 'Beta 1', projectName: 'beta', projectDir: '/work/beta', updatedAt: 7_000 }),
+      makeThread({ id: 't-lead', title: 'Lead', orcaRole: 'lead', orcaWorkers: [worker], projectName: 'beta', projectDir: '/work/beta', updatedAt: 6_000 }),
+      makeThread({ id: 't-a1', title: 'Alpha 1', projectName: 'alpha', projectDir: '/work/alpha', updatedAt: 8_000 }),
+      makeThread({ id: 't-pin', title: 'Pinned', pinned: true, updatedAt: 1_000 }),
+    ];
+    localStorage.setItem('nara_collapsed_groups', JSON.stringify(['project:alpha']));
+    const ids = () => listNumberTargets('task').map((item) => item.threadId);
+
+    const { onSelectThread } = renderThreadSidebar({ threads, onSelectWorker: () => undefined });
+    expect(ids()).toEqual(['t-pin', 't-b1', 't-lead']);
+    expect(threadRows().map((row) => row.textContent)).toEqual(['Pinned', 'Beta 1', 'Lead', 'dev']);
+    act(() => void expect(pressNumberTarget('task', 2)).toBe('activated'));
+    expect(onSelectThread).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 't-lead' }));
+    expect(pressNumberTarget('task', 3)).toBe('empty');
+
+    renderThreadSidebar({
+      threads,
+      onSelectWorker: () => undefined,
+      filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+    });
+    expect(ids()).toEqual(['t-pin', 't-a1', 't-b1', 't-lead']);
+
+    localStorage.setItem('nara_collapsed_groups', JSON.stringify(['section:pinned']));
+    act(() => root.render(<></>));
+    expect(ids()).toEqual([]);
+    renderThreadSidebar({
+      threads,
+      filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+    });
+    expect(ids()).toEqual(['t-a1', 't-b1', 't-lead']);
   });
 
   it('publishes an unfolded Lead\'s Workers as rows after it, and drops them when folded', () => {

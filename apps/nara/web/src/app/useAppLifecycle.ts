@@ -14,13 +14,14 @@ import {
   type NaraAnnouncement,
 } from '../announcements';
 import type { SupportedLocale } from '../i18n';
-import { pickDefaultBuddy } from '../net/buddies';
+import { pressNumberTarget } from '../numberShortcutTargets';
 import { supportsStandaloneWindowShortcuts, type PwaEnvironment } from '../pwa';
 import { isOverlayRoute } from '../router';
 import {
   formatShortcutForDisplay,
   isEditableEventTarget,
   matchGlobalShortcutAction,
+  matchNumberShortcut,
   matchesShortcut,
 } from '../shortcuts';
 import type { ThreadSessionStore } from '../threadSessionStore';
@@ -132,7 +133,7 @@ export function useAppLifecycle({
     setMobileRightDrawerOpen,
     handleThemeChange,
   } = prefs;
-  const { routeRef, threadTabsRef, navigate, closeOverlayPanel } = routing;
+  const { routeRef, backgroundRouteRef, threadTabsRef, navigate, closeOverlayPanel } = routing;
   const { handleCloseFeatureTab } = routeActions;
   const { olderPagesLoadedRef, selectBuddy } = session;
   const {
@@ -322,6 +323,10 @@ export function useAppLifecycle({
   }, []);
 
   const allowPwaShortcutAliases = supportsStandaloneWindowShortcuts(pwaEnv);
+  const standaloneWindow = pwaEnv.isStandalone;
+
+  const mobileDrawerOpenRef = useRef(prefs.mobileDrawerOpen);
+  mobileDrawerOpenRef.current = prefs.mobileDrawerOpen;
 
   const shortcutsCtxRef = useRef({
     activeBuddy,
@@ -371,11 +376,44 @@ export function useAppLifecycle({
     const onKeyDown = (e: KeyboardEvent) => {
       if (isRecordingShortcutRef.current || activeAnnouncementRef.current !== null) return;
       if (e.target instanceof Element && e.target.closest('.nara-rd-content')) return;
+      const inInput = isEditableEventTarget(e.target);
+      const ctx = shortcutsCtxRef.current;
+      const numberMatch = matchNumberShortcut(e, isMac, {
+        inInput,
+        standalone: standaloneWindow,
+      });
+      if (numberMatch) {
+        if (e.repeat) {
+          e.preventDefault();
+          return;
+        }
+        const press =
+          isMobile && !mobileDrawerOpenRef.current
+            ? 'hidden'
+            : pressNumberTarget(numberMatch.target, numberMatch.index);
+        if (press === 'empty') return;
+        e.preventDefault();
+        ctx.setAccountOpen(false);
+        ctx.setCommandPaletteOpen(false);
+        ctx.setNewThreadOpen(false);
+        ctx.setNewThreadExecutorId(null);
+        ctx.setNewThreadWorkingDir(null);
+        if (press === 'activated') return;
+        const covered = isOverlayRoute(routeRef.current);
+        const workspace = covered ? backgroundRouteRef.current : routeRef.current;
+        if (!['buddy', 'bot-group', 'threads'].includes(workspace.kind)) {
+          ctx.navigate({ kind: 'threads', statusMode: statusModeRef.current });
+        } else if (covered) {
+          ctx.closeOverlayPanel();
+        }
+        ctx.setSidebarOpen(true);
+        if (isMobile) ctx.setMobileDrawerOpen(true);
+        return;
+      }
       const actionId = matchGlobalShortcutAction(e, shortcutBindings, isMac, {
-        inInput: isEditableEventTarget(e.target),
+        inInput,
         allowPwaAliases: allowPwaShortcutAliases,
       });
-      const ctx = shortcutsCtxRef.current;
       if (actionId) {
         if (actionId === 'toggleRightSidebar') {
           const curRoute = routeRef.current;
@@ -428,21 +466,6 @@ export function useAppLifecycle({
                 ?.focus();
             });
             break;
-          case 'goBuddy': {
-            ctx.setCommandPaletteOpen(false);
-            if (['buddy','bot-group'].includes(routeRef.current.kind)) {
-              ctx.setSidebarOpen(true);
-              if (isMobile) ctx.setMobileDrawerOpen(true);
-              requestAnimationFrame(() => (document.querySelector<HTMLElement>('.nara-buddy-strip [tabindex="0"]') ?? document.querySelector<HTMLElement>('.nara-thread-list'))?.focus());
-              break;
-            }
-            const target = ctx.activeBuddy ?? pickDefaultBuddy(ctx.buddies, ctx.activeBuddyId);
-            if (target) {
-              ctx.selectBuddy(target);
-              if (isMobile) ctx.setMobileDrawerOpen(false);
-            }
-            break;
-          }
           case 'goThreads': {
             ctx.setCommandPaletteOpen(false);
             if (['buddy','bot-group'].includes(routeRef.current.kind)) {
@@ -559,11 +582,13 @@ export function useAppLifecycle({
     authenticated,
     shortcutBindings,
     allowPwaShortcutAliases,
+    standaloneWindow,
     isMac,
     isMobile,
     isRecordingShortcutRef,
     activeThreadRef,
     routeRef,
+    backgroundRouteRef,
     statusModeRef,
     store,
     themeRef,
@@ -585,5 +610,6 @@ export function useAppLifecycle({
     handleTriggerReload,
     handleToggleAutoReload,
     allowPwaShortcutAliases,
+    standaloneWindow,
   };
 }

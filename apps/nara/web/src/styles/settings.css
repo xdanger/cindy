@@ -116,6 +116,15 @@
   opacity: 0.72;
 }
 
+.nara-shortcut-cap.standalone {
+  gap: 5px;
+}
+
+.nara-shortcut-cap.standalone.inactive {
+  border-style: dashed;
+  opacity: 0.45;
+}
+
 .nara-settings-select {
   height: 32px;
   min-width: 190px;

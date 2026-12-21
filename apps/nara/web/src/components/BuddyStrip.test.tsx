@@ -25,6 +25,11 @@ import type { BuddyProfile, UnifiedThread } from '../types';
 import { ThreadSidebar } from './ThreadSidebar';
 import { DEFAULT_THREAD_FILTERS } from '../threadFilters';
 import { BuddyStrip } from './BuddyStrip';
+import {
+  listNumberTargets,
+  pressNumberTarget,
+  resetNumberTargets,
+} from '../numberShortcutTargets';
 
 function makeBuddy(overrides: Partial<BuddyProfile> = {}): BuddyProfile {
   return {
@@ -96,6 +101,7 @@ describe('BuddyStrip', () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     localStorage.setItem('nara_locale', 'en');
+    resetNumberTargets();
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -414,6 +420,82 @@ describe('BuddyStrip', () => {
       expect(setMobileDrawerOpen).not.toHaveBeenCalled();
     },
   );
+
+  it('runs a number shortcut exactly like an avatar click, and only while the strip is shown', () => {
+    const { buddy, ordinary, task, selectBuddy, openThread, render, avatar, exit } = setupSidebar(false);
+    const press = () => act(() => void expect(pressNumberTarget('buddy', 0)).toBe('activated'));
+    render(null);
+    expect(listNumberTargets('buddy')).toEqual([{ key: 'buddy:' + buddy.id }]);
+    expect(pressNumberTarget('buddy', 1)).toBe('empty');
+    expect(selectBuddy).not.toHaveBeenCalled();
+
+    press();
+    expect(selectBuddy).toHaveBeenCalledExactlyOnceWith(buddy, { openChat: true });
+    selectBuddy.mockClear();
+
+    render(task.id);
+    expect(exit()).not.toBeNull();
+    expect(listNumberTargets('task')).toEqual([{ threadId: task.id, buddyId: buddy.id }]);
+    press();
+    expect(selectBuddy).toHaveBeenCalledExactlyOnceWith(buddy, { openChat: true });
+    expect(exit()).not.toBeNull();
+    selectBuddy.mockClear();
+
+    render(buddy.canonicalThreadId);
+    press();
+    expect(selectBuddy).not.toHaveBeenCalled();
+    expect(openThread).not.toHaveBeenCalled();
+    expect(exit()).toBeNull();
+    expect(avatar().hasAttribute('aria-current')).toBe(false);
+    expect(listNumberTargets('task')).toEqual([
+      { threadId: task.id, buddyId: null },
+      { threadId: ordinary.id, buddyId: null },
+    ]);
+    expect(
+      Array.from(container.querySelectorAll('a.nara-thread-row'), (row) => row.textContent),
+    ).toEqual([expect.stringContaining(task.title), expect.stringContaining(ordinary.title)]);
+
+    act(() => root.render(<></>));
+    expect(listNumberTargets('buddy')).toEqual([]);
+    expect(pressNumberTarget('buddy', 0)).toBe('hidden');
+    expect(pressNumberTarget('task', 0)).toBe('hidden');
+    render(null);
+    expect(selectBuddy).not.toHaveBeenCalled();
+    expect(openThread).not.toHaveBeenCalled();
+  });
+
+  it('numbers buddies and groups left to right as shown, following pins, replies and search', () => {
+    const early = makeBuddy({ name: 'Early', lastReplyAt: 10 });
+    const later = makeBuddy({ id: 'x::later', name: 'Later', lastReplyAt: 20 });
+    const pinned = makeBuddy({ id: 'x::pin', name: 'Pinned', pinnedAt: 1, lastReplyAt: 7 });
+    const select = vi.fn();
+    const show = (query: string) =>
+      act(() =>
+        root.render(
+          <I18nProvider>
+            <BuddyStrip
+              buddies={[early, later, pinned]}
+              tasks={new Map()}
+              threads={[]}
+              activeBuddyId={null}
+              isMobile={false}
+              query={query}
+              onSelectBuddy={select}
+            />
+          </I18nProvider>,
+        ),
+      );
+    show('');
+    expect(listNumberTargets('buddy').map((item) => item.key)).toEqual([
+      'buddy:x::pin',
+      'buddy:x::later',
+      'buddy:' + early.id,
+    ]);
+    act(() => void pressNumberTarget('buddy', 1));
+    expect(select).toHaveBeenCalledExactlyOnceWith(later, 'avatar');
+    show('early');
+    expect(listNumberTargets('buddy').map((item) => item.key)).toEqual(['buddy:' + early.id]);
+  });
 
   it.each([false, true])(
     'checks the visible tab, route and runner before clearing the filter (mobile=%s)',
