@@ -226,7 +226,9 @@ export function recoverStaleOnlineConnections(
   const primaryEncrypted =
     ctx.primaryEncrypted && Boolean(ctx.agentNetSocket && !ctx.agentNetRefused);
   if (primaryEncrypted) {
-    ctx.agentNetSocket!.resetSessionsAfterSuspend();
+    ctx.agentNetSocket!.resetSessionsAfterSuspend(
+      reason === 'network-online' ? { resetWebRtcBackoff: true } : undefined,
+    );
     const invalidated = ctx.invalidateAllPeerLinks({ preserveTopics: true, reason });
     recoverCompatLegacyConnection(ctx, reason);
     return invalidated;

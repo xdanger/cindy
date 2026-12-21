@@ -211,7 +211,7 @@ export const desktopAgentNetRtcRuntime: AgentNetRtcRuntime = {
       return session ??= agentNetRtcBridge.runtime.create(id, events);
     };
     return {
-      offer: async (iceServers) => (await get()).offer(iceServers),
+      offer: async (iceServers, options) => (await get()).offer(iceServers, options),
       accept: async (sdp, iceServers) => (await get()).accept(sdp, iceServers),
       answer: async (sdp) => (await get()).answer(sdp),
       send: (frame) => {

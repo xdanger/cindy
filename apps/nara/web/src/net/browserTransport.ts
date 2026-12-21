@@ -10,6 +10,7 @@ import {
   decodeUtf8,
   utf8,
   type AgentNetRtcPeerPort,
+  type NetworkChangedOptions,
   type PeerChannel,
   type RosterEntry,
   type Transport,
@@ -244,6 +245,7 @@ export class BrowserCoreChannel implements PeerChannel {
     if (message.relayVia === 'udp' || message.relayVia === 'websocket' || message.relayVia === 'webrtc') {
       this.peerRelayVia = message.relayVia;
     }
+    const prevDirectPreferred = this.peerPathPreference === 'direct';
     if (
       message.pathPreference === 'auto' ||
       message.pathPreference === 'direct' ||
@@ -254,6 +256,7 @@ export class BrowserCoreChannel implements PeerChannel {
     if (typeof message.autoRelay === 'boolean') {
       this.peerAutoRelay = message.autoRelay;
     }
+    const nextDirectPreferred = this.peerPathPreference === 'direct';
     const nextPreferRelay =
       this.peerPathPreference === 'relay' ||
       (this.peerPathPreference === 'auto' && this.peerAutoRelay);
@@ -262,6 +265,9 @@ export class BrowserCoreChannel implements PeerChannel {
       if (this.webrtcDeviceId && this.webrtcPort) {
         this.webrtcOverlay?.setRelayPreferred(this.webrtcDeviceId, nextPreferRelay, this.webrtcPort);
       }
+    }
+    if (nextDirectPreferred !== prevDirectPreferred && this.webrtcDeviceId && this.webrtcPort) {
+      this.webrtcOverlay?.setDirectPreferred(this.webrtcDeviceId, nextDirectPreferred, this.webrtcPort);
     }
     if (this.webrtcDeviceId) {
       const record = message as Record<string, unknown>;
@@ -603,8 +609,8 @@ export async function createBrowserCoreTransport(
       });
       return channel;
     },
-    networkChanged() {
-      webrtcOverlay?.networkChanged();
+    networkChanged(options?: NetworkChangedOptions) {
+      webrtcOverlay?.networkChanged({ resetBackoff: options?.resetWebRtcBackoff !== false });
     },
     relayRoute() {
       return relay ? { via: 'websocket', rttMs: null } : null;

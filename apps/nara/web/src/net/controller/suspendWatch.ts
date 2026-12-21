@@ -382,6 +382,13 @@ export function handleNetworkOnline(ctx: ControllerContext): void {
 
   if (status === 'online') {
     if (now - ctx.lastForegroundRestartAt < FOREGROUND_RESUME_DEDUP_MS) {
+      if (recoveredFromOffline) {
+        nudgeAgentNetSocket(ctx, {
+          wakeDisconnectedRelay: false,
+          networkChanged: true,
+          probeRelay: false,
+        });
+      }
       return;
     }
     if (recoveredFromOffline) {
