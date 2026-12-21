@@ -101,7 +101,11 @@ export function AccountMenu({
       <div className="nara-account-section">
         <div
           className="nara-account-section-label"
-          title={t('account.appearanceWithShortcut', { shortcut: displayShortcuts.cycleTheme })}
+          title={
+            displayShortcuts.cycleTheme
+              ? t('account.appearanceWithShortcut', { shortcut: displayShortcuts.cycleTheme })
+              : t('account.appearance')
+          }
         >
           {t('account.appearance')}
         </div>

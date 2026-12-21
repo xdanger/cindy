@@ -13,7 +13,8 @@ export type ShortcutActionId =
   | 'commandPalette'
   | 'toggleSidebar'
   | 'toggleRightSidebar'
-  | 'goBuddy'
+  | 'switchBuddy'
+  | 'switchTask'
   | 'goThreads'
   | 'goAutomations'
   | 'goProjects'
@@ -35,8 +36,11 @@ export type SelectionShortcutActionId =
   | 'copySelectionMarkdown'
   | 'copySelectionStyled';
 
-/** Shortcuts handled where they apply (the composer, a selection), never by the global dispatcher. */
-export type LocalShortcutActionId = 'sendMessage' | SelectionShortcutActionId;
+/** `Alt+1..9` / `Mod+1..9` ranges, matched by `matchNumberShortcut` instead of a single combo. */
+export type NumberShortcutActionId = 'switchBuddy' | 'switchTask';
+
+/** Shortcuts handled where they apply (the composer, a selection, a number range), never by the combo dispatcher. */
+export type LocalShortcutActionId = 'sendMessage' | SelectionShortcutActionId | NumberShortcutActionId;
 export type GlobalShortcutActionId = Exclude<ShortcutActionId, LocalShortcutActionId>;
 
 const LOCAL_SHORTCUT_IDS: ReadonlySet<ShortcutActionId> = new Set<LocalShortcutActionId>([
@@ -44,6 +48,8 @@ const LOCAL_SHORTCUT_IDS: ReadonlySet<ShortcutActionId> = new Set<LocalShortcutA
   'replyToSelection',
   'copySelectionMarkdown',
   'copySelectionStyled',
+  'switchBuddy',
+  'switchTask',
 ]);
 
 function isGlobalShortcutId(id: ShortcutActionId): id is GlobalShortcutActionId {
@@ -55,7 +61,12 @@ export interface ShortcutDefinition {
   category: ShortcutCategory;
   labelKey: MessageKey;
   descKey: MessageKey;
+  /** Empty when the action ships unbound and is reached from the command palette until the user assigns a key. */
   defaultCombo: string;
+  /** The binding covers digits 1–9 starting at `defaultCombo`. */
+  numberRange?: boolean;
+  /** `standalone`: the default binding only works in the installed app window, never in a browser tab. */
+  scope?: 'standalone';
   /** Optional fallback combos enabled in standalone PWAs when no primary binding claims them. */
   pwaAliasCombos?: readonly string[];
   /** Whether the global shortcut fires while focus is inside an input/textarea. */
@@ -78,7 +89,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     category: 'navigation',
     labelKey: 'shortcuts.action.toggleSidebar.label',
     descKey: 'shortcuts.action.toggleSidebar.desc',
-    defaultCombo: 'Mod+B',
+    defaultCombo: 'Mod+Shift+S',
     allowInInput: true,
     editable: true,
   },
@@ -87,25 +98,26 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     category: 'navigation',
     labelKey: 'shortcuts.action.toggleRightSidebar.label',
     descKey: 'shortcuts.action.toggleRightSidebar.desc',
-    defaultCombo: 'Mod+Alt+B',
+    defaultCombo: 'Mod+Shift+D',
     allowInInput: true,
     editable: true,
   },
   {
-    id: 'goBuddy',
+    id: 'switchBuddy',
     category: 'navigation',
-    labelKey: 'shortcuts.action.goBuddy.label',
-    descKey: 'shortcuts.action.goBuddy.desc',
-    defaultCombo: 'Mod+1',
+    labelKey: 'shortcuts.action.switchBuddy.label',
+    descKey: 'shortcuts.action.switchBuddy.desc',
+    defaultCombo: 'Alt+1',
+    numberRange: true,
     allowInInput: true,
-    editable: true,
+    editable: false,
   },
   {
     id: 'goThreads',
     category: 'navigation',
     labelKey: 'shortcuts.action.goThreads.label',
     descKey: 'shortcuts.action.goThreads.desc',
-    defaultCombo: 'Mod+2',
+    defaultCombo: '',
     allowInInput: true,
     editable: true,
   },
@@ -114,7 +126,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     category: 'navigation',
     labelKey: 'shortcuts.action.goStatus.label',
     descKey: 'shortcuts.action.goStatus.desc',
-    defaultCombo: 'Mod+3',
+    defaultCombo: '',
     allowInInput: true,
     editable: true,
   },
@@ -123,7 +135,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     category: 'navigation',
     labelKey: 'shortcuts.action.goAutomations.label',
     descKey: 'shortcuts.action.goAutomations.desc',
-    defaultCombo: 'Mod+4',
+    defaultCombo: '',
     allowInInput: true,
     editable: true,
   },
@@ -132,7 +144,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     category: 'navigation',
     labelKey: 'shortcuts.action.goProjects.label',
     descKey: 'shortcuts.action.goProjects.desc',
-    defaultCombo: 'Mod+5',
+    defaultCombo: '',
     allowInInput: true,
     editable: true,
   },
@@ -141,7 +153,8 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     category: 'navigation',
     labelKey: 'shortcuts.action.openPreferences.label',
     descKey: 'shortcuts.action.openPreferences.desc',
-    defaultCombo: 'Mod+,',
+    defaultCombo: '',
+    pwaAliasCombos: ['Mod+,'],
     allowInInput: true,
     editable: true,
   },
@@ -164,6 +177,17 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     editable: true,
   },
   {
+    id: 'switchTask',
+    category: 'threads',
+    labelKey: 'shortcuts.action.switchTask.label',
+    descKey: 'shortcuts.action.switchTask.desc',
+    defaultCombo: 'Mod+1',
+    numberRange: true,
+    scope: 'standalone',
+    allowInInput: true,
+    editable: false,
+  },
+  {
     id: 'newThread',
     category: 'threads',
     labelKey: 'shortcuts.action.newThread.label',
@@ -178,7 +202,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     category: 'threads',
     labelKey: 'shortcuts.action.searchThreads.label',
     descKey: 'shortcuts.action.searchThreads.desc',
-    defaultCombo: 'Mod+Shift+K',
+    defaultCombo: 'Alt+K',
     allowInInput: true,
     editable: true,
   },
@@ -232,7 +256,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     category: 'general',
     labelKey: 'shortcuts.action.cycleTheme.label',
     descKey: 'shortcuts.action.cycleTheme.desc',
-    defaultCombo: 'Mod+Shift+L',
+    defaultCombo: '',
     allowInInput: true,
     editable: true,
   },
@@ -380,6 +404,77 @@ export function matchesShortcut(
   return actual === normalizeCombo(combo);
 }
 
+export const NUMBER_SHORTCUT_SLOTS = 9;
+
+export interface NumberShortcutMatch {
+  target: 'buddy' | 'task';
+  index: number;
+}
+
+export interface NumberShortcutMatchOptions {
+  /** Whether the keydown target is inside an editable input/textarea/contenteditable. */
+  inInput?: boolean;
+  /** Whether the app runs in its own standalone window, where `Mod+1..9` is free to use. */
+  standalone?: boolean;
+}
+
+const US_OPTION_DIGIT_CHARS = '¡™£¢∞§¶•ª';
+const NUMBER_SHORTCUT_COMBO = /^(Alt|Mod)\+[1-9]$/;
+
+/** Which number-shortcut range a normalized combo belongs to, if any. */
+export function numberShortcutOwner(combo: string): 'switchBuddy' | 'switchTask' | null {
+  const match = NUMBER_SHORTCUT_COMBO.exec(normalizeCombo(combo));
+  if (!match) return null;
+  return match[1] === 'Alt' ? 'switchBuddy' : 'switchTask';
+}
+
+/**
+ * Matches `Alt+1..9` (buddies, everywhere) and `Mod+1..9` (tasks, standalone window only) by
+ * physical digit key, so macOS Option+digit characters such as `¡` still resolve to their slot.
+ * Stays out of the way of IME composition and AltGr, and while the user is typing in a field it
+ * yields to layouts whose Option+digit types something they need (`[` `{` `|` on German, `«` on French).
+ */
+export function matchNumberShortcut(
+  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'> & {
+    code?: string;
+    isComposing?: boolean;
+    keyCode?: number;
+    getModifierState?: (key: string) => boolean;
+  },
+  isMac: boolean,
+  options: NumberShortcutMatchOptions = {},
+): NumberShortcutMatch | null {
+  const digit = /^Digit([1-9])$/.exec(typeof event.code === 'string' ? event.code : '');
+  if (!digit || event.shiftKey) return null;
+  if (event.isComposing || event.keyCode === 229) return null;
+  if (event.getModifierState?.('AltGraph')) return null;
+  const mod = isMac ? event.metaKey : event.ctrlKey;
+  const foreignMod = isMac ? event.ctrlKey : event.metaKey;
+  if (foreignMod || mod === event.altKey) return null;
+  const index = Number(digit[1]) - 1;
+  if (mod) return options.standalone ? { target: 'task', index } : null;
+  if (options.inInput && event.key !== digit[1] && event.key !== US_OPTION_DIGIT_CHARS[index]) {
+    return null;
+  }
+  return { target: 'buddy', index };
+}
+
+/**
+ * Whether an Alt-only combo is really the user typing in a field: a dead key, a letter, or an
+ * ASCII symbol their layout puts behind Option/AltGr (`@` on German, `È` on French, `ñ` via `⌥N`).
+ */
+function typesCharacterWithAlt(
+  event: Pick<KeyboardEvent, 'key' | 'altKey'>,
+  combo: string,
+): boolean {
+  if (!event.altKey || /(^|\+)(Mod|Ctrl)\+/.test(combo)) return false;
+  if (event.key === 'Dead') return true;
+  if ([...event.key].length !== 1) return false;
+  const main = combo.slice(combo.lastIndexOf('+') + 1);
+  if (event.key.toUpperCase() === main) return false;
+  return /^[\x21-\x7e]$/.test(event.key) || /\p{L}/u.test(event.key);
+}
+
 export interface ShortcutMatchOptions {
   /** Whether the keydown target is inside an editable input/textarea/contenteditable. */
   inInput?: boolean;
@@ -404,6 +499,7 @@ export function matchGlobalShortcutAction(
   if (!actual) return null;
 
   const inInput = Boolean(options.inInput);
+  if (inInput && typesCharacterWithAlt(event, actual)) return null;
   let claimedByPrimary = false;
 
   for (const def of SHORTCUT_DEFINITIONS) {
@@ -438,7 +534,7 @@ export function getActivePwaAliasCombos(
   bindings: ShortcutBindings,
   allowPwaAliases: boolean,
 ): string[] {
-  if (!allowPwaAliases || actionId === 'sendMessage') return [];
+  if (!allowPwaAliases) return [];
   const def = SHORTCUT_DEFINITIONS.find((entry) => entry.id === actionId);
   if (!def?.pwaAliasCombos?.length) return [];
   const claimedPrimary = new Set(
@@ -475,6 +571,16 @@ export function formatShortcutForDisplay(combo: string, isMac: boolean): string 
     .join('+');
 }
 
+/** Display label for a definition's binding, e.g. `⌥1–9` for a number range. */
+export function formatDefinitionShortcut(
+  def: Pick<ShortcutDefinition, 'numberRange'>,
+  combo: string,
+  isMac: boolean,
+): string {
+  const label = formatShortcutForDisplay(combo, isMac);
+  return def.numberRange && label ? `${label}–${NUMBER_SHORTCUT_SLOTS}` : label;
+}
+
 export function formatShortcutForAria(combo: string, isMac: boolean): string {
   const normalized = normalizeCombo(combo);
   if (!normalized) return '';
@@ -494,7 +600,7 @@ export function resolveShortcutBindings(overrides: ShortcutOverrides): ShortcutB
   const claimedByOverrides = new Set<string>();
   for (const def of SHORTCUT_DEFINITIONS) {
     const custom = def.editable ? overrides[def.id] : undefined;
-    if (custom) {
+    if (custom && !numberShortcutOwner(custom)) {
       const normalized = normalizeCombo(custom);
       bindings[def.id] = normalized;
       if (normalized) claimedByOverrides.add(normalized);
@@ -508,20 +614,31 @@ export function resolveShortcutBindings(overrides: ShortcutOverrides): ShortcutB
   return bindings;
 }
 
+/**
+ * Keeps only overrides that still mean something: a known editable action, a combo outside the
+ * reserved `Alt+1..9` / `Mod+1..9` ranges, and one that differs from the action's current default.
+ * Overrides saved against an older default table therefore survive unless they are now redundant
+ * or reserved; where one lands on another action's new default, the user's choice wins.
+ */
+export function sanitizeShortcutOverrides(raw: Record<string, unknown>): ShortcutOverrides {
+  const out: ShortcutOverrides = {};
+  for (const def of SHORTCUT_DEFINITIONS) {
+    const value = raw[def.id];
+    if (!def.editable || typeof value !== 'string' || !value.trim()) continue;
+    const combo = normalizeCombo(value);
+    if (!combo || numberShortcutOwner(combo) || combo === normalizeCombo(def.defaultCombo)) continue;
+    out[def.id] = combo;
+  }
+  return out;
+}
+
 const shortcutOverridesStore = createScopedStore<ShortcutOverrides>({
   key: STORAGE_KEY,
   defaultValue: () => ({}),
   decode: (raw) => {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object') return {};
-    const validIds = new Set(SHORTCUT_DEFINITIONS.filter((d) => d.editable).map((d) => d.id));
-    const out: ShortcutOverrides = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      if (validIds.has(k as ShortcutActionId) && typeof v === 'string' && v.trim()) {
-        out[k as ShortcutActionId] = normalizeCombo(v);
-      }
-    }
-    return out;
+    return sanitizeShortcutOverrides(parsed);
   },
   encode: (overrides) => (Object.keys(overrides).length === 0 ? null : JSON.stringify(overrides)),
 });
@@ -541,6 +658,8 @@ export function findShortcutConflict(
 ): ShortcutActionId | null {
   const target = normalizeCombo(candidateCombo);
   if (!target) return null;
+  const rangeOwner = numberShortcutOwner(target);
+  if (rangeOwner) return rangeOwner === actionId ? null : rangeOwner;
   for (const def of SHORTCUT_DEFINITIONS) {
     if (def.id === actionId) continue;
     if (normalizeCombo(bindings[def.id]) === target) {

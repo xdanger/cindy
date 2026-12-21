@@ -334,6 +334,7 @@ export function AppModals(props: AppModalsProps) {
           bindings={prefs.shortcutBindings}
           overrides={prefs.shortcutOverrides}
           allowPwaAliases={lifecycle.allowPwaShortcutAliases}
+          standaloneWindow={lifecycle.standaloneWindow}
           sendMode={prefs.sendMode}
           defaultPermissionMode={prefs.defaultPermissionMode}
           notificationsEnabled={notifications.notificationsEnabled}

@@ -64,6 +64,7 @@ import {
   detectIsMac,
   eventToCombo,
   findShortcutConflict,
+  formatDefinitionShortcut,
   formatShortcutForDisplay,
   getActivePwaAliasCombos,
   type ComposerSendMode,
@@ -124,6 +125,7 @@ export function SettingsView({
   bindings,
   overrides,
   allowPwaAliases,
+  standaloneWindow,
   sendMode,
   defaultPermissionMode,
   notificationsEnabled,
@@ -166,6 +168,7 @@ export function SettingsView({
   bindings: ShortcutBindings;
   overrides: ShortcutOverrides;
   allowPwaAliases: boolean;
+  standaloneWindow: boolean;
   sendMode: ComposerSendMode;
   defaultPermissionMode: DefaultPermissionMode;
   notificationsEnabled: boolean;
@@ -267,16 +270,16 @@ export function SettingsView({
         const combo = (
           def.id === 'sendMessage'
             ? sendMessageDisplay
-            : formatShortcutForDisplay(bindings[def.id], isMac)
+            : formatDefinitionShortcut(def, bindings[def.id], isMac)
         ).toLowerCase();
-        const aliasMatch = getActivePwaAliasCombos(def.id, bindings, allowPwaAliases).some((alias) =>
+        const aliasMatch = getActivePwaAliasCombos(def.id, bindings, true).some((alias) =>
           formatShortcutForDisplay(alias, isMac).toLowerCase().includes(query),
         );
         return label.includes(query) || desc.includes(query) || combo.includes(query) || aliasMatch;
       });
       return { category, items };
     }).filter((g) => g.items.length > 0);
-  }, [query, bindings, allowPwaAliases, isMac, sendMessageDescKey, sendMessageDisplay, t]);
+  }, [query, bindings, isMac, sendMessageDescKey, sendMessageDisplay, t]);
 
   const modKeyLabel = isMac ? '⌘' : 'Ctrl';
   const sendModeOptions: ReadonlyArray<{ value: ComposerSendMode; label: string }> = [
@@ -888,8 +891,18 @@ export function SettingsView({
                       const display =
                         def.id === 'sendMessage'
                           ? sendMessageDisplay
-                          : formatShortcutForDisplay(bindings[def.id], isMac);
-                      const activeAliases = getActivePwaAliasCombos(def.id, bindings, allowPwaAliases);
+                          : formatDefinitionShortcut(def, bindings[def.id], isMac);
+                      const standaloneAliases = getActivePwaAliasCombos(def.id, bindings, true);
+                      const standaloneCap = (key: string, label: string, active: boolean) => (
+                        <span
+                          key={key}
+                          className={`nara-shortcut-cap fixed standalone ${active ? '' : 'inactive'}`}
+                          title={t(active ? 'shortcuts.standaloneHint' : 'shortcuts.standaloneInactiveHint')}
+                        >
+                          <AppWindow size={11} aria-hidden="true" />
+                          <span>{label}</span>
+                        </span>
+                      );
                       const descKey = def.id === 'sendMessage' ? sendMessageDescKey : def.descKey;
                       return (
                         <div key={def.id} className="nara-shortcut-row">
@@ -922,15 +935,13 @@ export function SettingsView({
                                 <RotateCcw size={12} />
                               </button>
                             )}
-                            {activeAliases.map((aliasCombo) => (
-                              <span
-                                key={aliasCombo}
-                                className="nara-shortcut-cap fixed"
-                                title={t('shortcuts.pwaAliasHint')}
-                              >
-                                {formatShortcutForDisplay(aliasCombo, isMac)}
-                              </span>
-                            ))}
+                            {standaloneAliases.map((aliasCombo) =>
+                              standaloneCap(
+                                aliasCombo,
+                                formatShortcutForDisplay(aliasCombo, isMac),
+                                allowPwaAliases,
+                              ),
+                            )}
                             {def.editable ? (
                               <button
                                 type="button"
@@ -943,6 +954,8 @@ export function SettingsView({
                               >
                                 {isRecording ? t('shortcuts.recordHint') : display || '—'}
                               </button>
+                            ) : def.scope === 'standalone' ? (
+                              standaloneCap(def.id, display, standaloneWindow)
                             ) : (
                               <span
                                 className="nara-shortcut-cap fixed"

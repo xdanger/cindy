@@ -14,13 +14,14 @@ import {
   type NaraAnnouncement,
 } from '../announcements';
 import type { SupportedLocale } from '../i18n';
-import { pickDefaultBuddy } from '../net/buddies';
+import { resolveNumberTarget, splitNumberTargetKey } from '../numberShortcutTargets';
 import { supportsStandaloneWindowShortcuts, type PwaEnvironment } from '../pwa';
 import { isOverlayRoute } from '../router';
 import {
   formatShortcutForDisplay,
   isEditableEventTarget,
   matchGlobalShortcutAction,
+  matchNumberShortcut,
   matchesShortcut,
 } from '../shortcuts';
 import type { ThreadSessionStore } from '../threadSessionStore';
@@ -134,7 +135,7 @@ export function useAppLifecycle({
   } = prefs;
   const { routeRef, threadTabsRef, navigate, closeOverlayPanel } = routing;
   const { handleCloseFeatureTab } = routeActions;
-  const { olderPagesLoadedRef, selectBuddy } = session;
+  const { olderPagesLoadedRef, selectBuddy, openThread } = session;
   const {
     newThreadOpenRef,
     pendingCreationsRef,
@@ -322,6 +323,7 @@ export function useAppLifecycle({
   }, []);
 
   const allowPwaShortcutAliases = supportsStandaloneWindowShortcuts(pwaEnv);
+  const standaloneWindow = pwaEnv.isStandalone;
 
   const shortcutsCtxRef = useRef({
     activeBuddy,
@@ -329,6 +331,7 @@ export function useAppLifecycle({
     buddies,
     threadById,
     selectBuddy,
+    openThread,
     navigate,
     closeOverlayPanel,
     handleCloseFeatureTab,
@@ -350,6 +353,7 @@ export function useAppLifecycle({
     buddies,
     threadById,
     selectBuddy,
+    openThread,
     navigate,
     closeOverlayPanel,
     handleCloseFeatureTab,
@@ -371,11 +375,54 @@ export function useAppLifecycle({
     const onKeyDown = (e: KeyboardEvent) => {
       if (isRecordingShortcutRef.current || activeAnnouncementRef.current !== null) return;
       if (e.target instanceof Element && e.target.closest('.nara-rd-content')) return;
+      const inInput = isEditableEventTarget(e.target);
+      const ctx = shortcutsCtxRef.current;
+      const numberMatch = matchNumberShortcut(e, isMac, {
+        inInput,
+        standalone: standaloneWindow,
+      });
+      if (numberMatch) {
+        e.preventDefault();
+        ctx.setAccountOpen(false);
+        ctx.setCommandPaletteOpen(false);
+        ctx.setNewThreadOpen(false);
+        ctx.setNewThreadExecutorId(null);
+        ctx.setNewThreadWorkingDir(null);
+        const revealSidebar = () => {
+          if (!['buddy', 'bot-group', 'threads'].includes(routeRef.current.kind)) {
+            ctx.navigate({ kind: 'threads', statusMode: statusModeRef.current });
+          }
+          ctx.setSidebarOpen(true);
+          if (isMobile) ctx.setMobileDrawerOpen(true);
+        };
+        if (numberMatch.target === 'buddy') {
+          const target = resolveNumberTarget('buddy', numberMatch.index);
+          if (target.state === 'live') target.run();
+          else if (target.state === 'unknown') revealSidebar();
+          else if (target.state === 'remembered') {
+            const [kind, id] = splitNumberTargetKey(target.item.key);
+            const buddy = kind === 'buddy' ? ctx.buddies.find((item) => item.id === id) : null;
+            if (buddy) ctx.selectBuddy(buddy, { openChat: true });
+            else if (kind === 'group') ctx.navigate({ kind: 'bot-group', groupId: id });
+          }
+        } else {
+          const target = resolveNumberTarget('task', numberMatch.index);
+          if (target.state === 'live') target.run();
+          else if (target.state === 'unknown') revealSidebar();
+          else if (target.state === 'remembered') {
+            const thread = ctx.threadById.get(target.item.threadId);
+            const buddyId = target.item.buddyId;
+            if (thread) {
+              void ctx.openThread(thread, buddyId ? 'buddy' : 'threads', buddyId ? { buddyId } : undefined);
+            }
+          }
+        }
+        return;
+      }
       const actionId = matchGlobalShortcutAction(e, shortcutBindings, isMac, {
-        inInput: isEditableEventTarget(e.target),
+        inInput,
         allowPwaAliases: allowPwaShortcutAliases,
       });
-      const ctx = shortcutsCtxRef.current;
       if (actionId) {
         if (actionId === 'toggleRightSidebar') {
           const curRoute = routeRef.current;
@@ -428,21 +475,6 @@ export function useAppLifecycle({
                 ?.focus();
             });
             break;
-          case 'goBuddy': {
-            ctx.setCommandPaletteOpen(false);
-            if (['buddy','bot-group'].includes(routeRef.current.kind)) {
-              ctx.setSidebarOpen(true);
-              if (isMobile) ctx.setMobileDrawerOpen(true);
-              requestAnimationFrame(() => (document.querySelector<HTMLElement>('.nara-buddy-strip [tabindex="0"]') ?? document.querySelector<HTMLElement>('.nara-thread-list'))?.focus());
-              break;
-            }
-            const target = ctx.activeBuddy ?? pickDefaultBuddy(ctx.buddies, ctx.activeBuddyId);
-            if (target) {
-              ctx.selectBuddy(target);
-              if (isMobile) ctx.setMobileDrawerOpen(false);
-            }
-            break;
-          }
           case 'goThreads': {
             ctx.setCommandPaletteOpen(false);
             if (['buddy','bot-group'].includes(routeRef.current.kind)) {
@@ -559,6 +591,7 @@ export function useAppLifecycle({
     authenticated,
     shortcutBindings,
     allowPwaShortcutAliases,
+    standaloneWindow,
     isMac,
     isMobile,
     isRecordingShortcutRef,
@@ -585,5 +618,6 @@ export function useAppLifecycle({
     handleTriggerReload,
     handleToggleAutoReload,
     allowPwaShortcutAliases,
+    standaloneWindow,
   };
 }

@@ -82,6 +82,7 @@ import { useSidebarScrollAnchor } from '../sidebarScrollAnchor';
 import { useExecutorPresence } from '../executorPresence';
 import { threadRowHref, threadRowLinkProps } from '../threadRowLink';
 import { workerRowKey } from '../threadRemovalNavigation';
+import { listDisplayedTopLevelThreads, publishNumberTargets } from '../numberShortcutTargets';
 import { useDismissableLayer } from './useDismissableLayer';
 import {
   SidebarConversationSearch,
@@ -722,34 +723,46 @@ export function ThreadSidebar({
     unpinnedThreads,
   ]);
 
+  const displayedTopLevelThreads = useMemo(
+    () =>
+      listDisplayedTopLevelThreads({
+        pinnedThreads,
+        unpinnedThreads,
+        projectGroups: filters.groupByProject ? groupedThreads : null,
+        collapsedGroups,
+        statusMode,
+      }),
+    [pinnedThreads, filters.groupByProject, groupedThreads, collapsedGroups, statusMode, unpinnedThreads],
+  );
+
   const displayedThreadIds = useMemo(() => {
     const ids: string[] = [];
-    const push = (list: readonly UnifiedThread[]) => {
-      for (const th of list) {
-        ids.push(th.id);
-        if (!onSelectWorker || collapsedLeads.has(th.id)) continue;
-        for (const worker of th.orcaWorkers ?? []) ids.push(workerRowKey(th.id, worker.sessionId));
-      }
-    };
-    if (!collapsedGroups.has('section:pinned')) push(pinnedThreads);
-    if (filters.groupByProject) {
-      for (const group of groupedThreads) {
-        if (!collapsedGroups.has(`project:${group.key}`)) push(group.threads);
-      }
-    } else if (!collapsedGroups.has(statusMode === 'archived' ? 'section:archived' : 'section:threads')) {
-      push(unpinnedThreads);
+    for (const th of displayedTopLevelThreads) {
+      ids.push(th.id);
+      if (!onSelectWorker || collapsedLeads.has(th.id)) continue;
+      for (const worker of th.orcaWorkers ?? []) ids.push(workerRowKey(th.id, worker.sessionId));
     }
     return ids;
-  }, [
-    pinnedThreads,
-    filters.groupByProject,
-    groupedThreads,
-    collapsedGroups,
-    collapsedLeads,
-    onSelectWorker,
-    statusMode,
-    unpinnedThreads,
-  ]);
+  }, [displayedTopLevelThreads, collapsedLeads, onSelectWorker]);
+
+  const numberTargets = useRef({ displayedTopLevelThreads, onSelectThread });
+  numberTargets.current = { displayedTopLevelThreads, onSelectThread };
+  const numberTargetBuddyId = scopedBuddy?.id ?? null;
+  useLayoutEffect(
+    () =>
+      publishNumberTargets(
+        'task',
+        showFullTextSearch
+          ? []
+          : displayedTopLevelThreads.map((th) => ({ threadId: th.id, buddyId: numberTargetBuddyId })),
+        ({ threadId }) => {
+          const latest = numberTargets.current;
+          const thread = latest.displayedTopLevelThreads.find((th) => th.id === threadId);
+          if (thread) latest.onSelectThread(thread);
+        },
+      ),
+    [displayedTopLevelThreads, numberTargetBuddyId, showFullTextSearch],
+  );
 
   useLayoutEffect(() => {
     if (!displayedThreadIdsRef) return;
