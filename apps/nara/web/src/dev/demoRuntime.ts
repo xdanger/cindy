@@ -134,6 +134,7 @@ import {
   demoMailBannerPng,
 } from './demoFiles';
 import { DEMO_GHOST_CARDS_SESSION_ID, createDemoGhostCardController } from './demoGhostCards';
+import { failDemoSendOnce } from './demoSendFailure';
 import { createDemoMcpManagement } from './demoMcpManagement';
 import { createDemoMcpAppsHost } from './demoMcpApps';
 import { createDemoPluginsHost } from './demoPlugins';
@@ -1199,6 +1200,7 @@ function createDemoController(
     const now = Date.now();
     const text = queued.text ?? '';
     const files = queued.files ?? [];
+    failDemoSendOnce(queued.clientId, text);
     if (freshSessions.delete(threadId)) {
       const displayPrompt =
         text && queued.chatMessage.slashCommandRanges?.length

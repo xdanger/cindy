@@ -4,16 +4,17 @@ import {
   hasDraftContent,
   pushStashedDraft,
   type ComposerActionButtonState,
+  type StashedDraftAttachment,
 } from '../../composerState';
 import {
   deserializeStashedDrafts,
   serializeStashedDrafts,
   threadDraftSync,
 } from '../../draftSync';
-import type { MessageKey } from '../../i18n';
 import { randomUuid } from '../../net/browserCrypto';
 import { isUncertainDeliveryError } from '../../net/tabSyncHub';
 import { createPendingSend } from '../../pendingSends';
+import { failedSendGenerations, putFailedSend, removeFailedSends } from '../../failedSends';
 import { INPUT_RETAINED_UNSENT_ERROR_CODE } from '../../runtimeErrorCodes';
 import type { SlashCommandRange } from '../../slashCommands';
 import type { RawMessage, UnifiedThread } from '../../types';
@@ -21,7 +22,6 @@ import type { useComposerAttachments } from '../ComposerAttachments';
 import type { MarkdownComposerHandle } from '../MarkdownComposer';
 import type { useIdempotentSend } from '../useIdempotentSend';
 import {
-  EMPTY_STASHED_DRAFTS,
   formatErrorMessage,
   isCancelledByStop,
   type ThreadViewProps,
@@ -58,8 +58,16 @@ export interface UseThreadSubmitParams {
   onAbort: () => Promise<void>;
   beginSendDispatch?: (threadId: string) => void;
   endSendDispatch?: (threadId: string) => void;
-  t: (key: MessageKey) => string;
 }
+
+export interface OutgoingSend {
+  clientId: string;
+  text: string;
+  files: readonly StashedDraftAttachment[];
+  uncertain?: boolean;
+}
+
+export type SendOutcome = 'accepted' | 'failed' | 'cancelled';
 
 export function useThreadSubmit({
   activeThread,
@@ -84,7 +92,6 @@ export function useThreadSubmit({
   onAbort,
   beginSendDispatch,
   endSendDispatch,
-  t,
 }: UseThreadSubmitParams) {
   const { nearBottomRef, scrollToBottom } = scroll;
   const {
@@ -107,23 +114,139 @@ export function useThreadSubmit({
     inFlightSubmissionRef,
     historyConfirmedSendsRef,
     updatePendingSends,
-    stashedDraftsRef,
     applyWithdrawnPromptToDraft,
     restoreTopStashedOrClear,
   } = draftBridge;
-  const { uncertainUnsentErrorRef } = queueEditor;
-  const handleSubmit = async () => {
-    if (
-      switchingModel ||
-      switchingPermission ||
-      inFlightModelSwitchThreadsRef.current.has(activeThread.id) ||
-      queuedModelSwitchesRef.current.has(activeThread.id) ||
-      hasPendingModelSwitch?.(activeThread.id) ||
-      inFlightPermissionSwitchThreadsRef.current.has(activeThread.id) ||
-      queuedPermissionSwitchesRef.current.has(activeThread.id)
-    ) {
-      return;
+  const { uncertainUnsentErrorRef, wasKeptByHost, wasDiscarded } = queueEditor;
+
+  const sendBlocked = () =>
+    switchingModel ||
+    switchingPermission ||
+    inFlightModelSwitchThreadsRef.current.has(activeThread.id) ||
+    queuedModelSwitchesRef.current.has(activeThread.id) ||
+    Boolean(hasPendingModelSwitch?.(activeThread.id)) ||
+    inFlightPermissionSwitchThreadsRef.current.has(activeThread.id) ||
+    queuedPermissionSwitchesRef.current.has(activeThread.id);
+
+  const deliver = async (send: OutgoingSend): Promise<SendOutcome> => {
+    const { clientId } = send;
+    const threadId = activeThread.id;
+    const scope = accountScopeRef.current;
+    const expectedGenerations = scope ? failedSendGenerations(scope) : undefined;
+    const mode = isStreaming ? 'enqueue' : 'send';
+    const ready = send.files.map((entry) => entry.uploaded);
+    const createdAt = Date.now();
+    const pendingKey = `${scope ?? ''}\u0000${threadId}`;
+    const isViewing = () =>
+      mountedRef.current &&
+      activeThreadIdRef.current === threadId &&
+      accountScopeRef.current === scope;
+    const showPending = (
+      text: string,
+      slashCommandRanges?: readonly { start: number; end: number }[],
+    ) => {
+      const pending = createPendingSend({
+        clientId,
+        mode,
+        text,
+        attachments: ready,
+        slashCommandRanges,
+        now: createdAt,
+      });
+      updatePendingSends(pendingKey, (list) => [
+        ...list.filter((entry) => entry.clientId !== clientId),
+        ...(pending ? [pending] : []),
+      ]);
+    };
+    const dropPending = () =>
+      updatePendingSends(pendingKey, (list) =>
+        list.some((entry) => entry.clientId === clientId)
+          ? list.filter((entry) => entry.clientId !== clientId)
+          : list,
+      );
+    const settle = (): SendOutcome => {
+      attachments.endSubmission(ready, { accepted: true });
+      if (scope) removeFailedSends(scope, threadId, new Set([clientId]));
+      return 'accepted';
+    };
+
+    beginSendDispatch?.(threadId);
+    setSendError(null);
+    nearBottomRef.current = true;
+    attachments.beginSubmission(ready);
+    showPending(send.text);
+    try {
+      const resolved = send.text ? await resolveSendPayload(send.text) : { text: '' };
+      if (resolved.cancelled || !isViewing()) {
+        attachments.endSubmission(ready, { accepted: false });
+        dropPending();
+        return 'cancelled';
+      }
+      if (resolved.text !== send.text || resolved.slashCommandRanges) {
+        showPending(resolved.text, resolved.slashCommandRanges);
+      }
+      await onSend(resolved.text, mode, ready, {
+        clientId,
+        ...(resolved.slashCommandRanges ? { slashCommandRanges: resolved.slashCommandRanges } : {}),
+      });
+      updatePendingSends(pendingKey, (list) =>
+        list.some((entry) => entry.clientId === clientId)
+          ? list.map((entry) => (entry.clientId === clientId ? { ...entry, acked: true } : entry))
+          : list,
+      );
+      return settle();
+    } catch (err) {
+      dropPending();
+      if (
+        historyConfirmedSendsRef.current.has(`${pendingKey}\u0000${clientId}`) ||
+        wasDiscarded(threadId, clientId) ||
+        (isViewing() && messagesRef.current.some((m) => Boolean(m.id) && m.clientId === clientId))
+      ) {
+        return settle();
+      }
+      const hostKept =
+        (err as { code?: unknown } | null)?.code === INPUT_RETAINED_UNSENT_ERROR_CODE ||
+        wasKeptByHost(threadId, clientId);
+      const unanswered = isUncertainDeliveryError(err);
+      const uncertain = unanswered || send.uncertain === true;
+      attachments.endSubmission(ready, {
+        accepted: false,
+        keepProtected: uncertain || hostKept,
+      });
+      if (isCancelledByStop(err)) return 'cancelled';
+      const reason = isMaintenanceRetryError(err)
+        ? toMaintenanceRetryWireMessage(err)
+        : formatErrorMessage(err);
+      if (
+        scope &&
+        accountScopeRef.current === scope &&
+        putFailedSend(
+          scope,
+          threadId,
+          {
+            clientId,
+            createdAt,
+            text: send.text,
+            attachments: ready,
+            deviceId: activeThread.executorId,
+            reason: hostKept || unanswered ? '' : reason,
+            ...(uncertain ? { uncertain: true } : {}),
+            ...(hostKept ? { hostKept: true } : {}),
+          },
+          { files: send.files, expectedGenerations },
+        )
+      ) {
+        return 'failed';
+      }
+      if (isViewing()) setSendError(reason);
+      return 'cancelled';
+    } finally {
+      historyConfirmedSendsRef.current.delete(`${pendingKey}\u0000${clientId}`);
+      endSendDispatch?.(threadId);
     }
+  };
+  const handleSubmit = async () => {
+    if (sendBlocked()) return;
     if (actionButton.kind !== 'send' || actionButton.disabled) return;
     const rawText = draft.trim();
     const ready = attachments.readyAttachments;
@@ -153,7 +276,6 @@ export function useThreadSubmit({
     const submittedDraftRev = submittedScope
       ? threadDraftSync.getDraft(submittedScope, targetThreadId).rev
       : null;
-    const effectiveMode = isStreaming ? 'enqueue' : 'send';
     const clientId = pendingSend.acquire();
     uncertainUnsentErrorRef.current = null;
     const submittedDraft = draft;
@@ -162,29 +284,6 @@ export function useThreadSubmit({
         ? [{ file: item.file, uploaded: item.uploaded }]
         : [],
     );
-    const pendingKey = `${submittedScope ?? ''}\u0000${targetThreadId}`;
-    const showPendingSend = (
-      text: string,
-      slashCommandRanges?: readonly { start: number; end: number }[],
-    ) => {
-      const pending = createPendingSend({
-        clientId,
-        mode: effectiveMode,
-        text,
-        attachments: ready,
-        slashCommandRanges,
-      });
-      updatePendingSends(pendingKey, (list) => [
-        ...list.filter((entry) => entry.clientId !== clientId),
-        ...(pending ? [pending] : []),
-      ]);
-    };
-    const dropPendingSend = () =>
-      updatePendingSends(pendingKey, (list) =>
-        list.some((entry) => entry.clientId === clientId)
-          ? list.filter((entry) => entry.clientId !== clientId)
-          : list,
-      );
     const isViewingTarget = () =>
       mountedRef.current &&
       activeThreadIdRef.current === targetThreadId &&
@@ -192,7 +291,7 @@ export function useThreadSubmit({
     const submittedFields = submittedScope
       ? threadDraftSync.getDraft(submittedScope, targetThreadId).fields
       : undefined;
-    const restoreSubmittedDraft = (keepSendId = true) => {
+    const restoreSubmittedDraft = () => {
       if (!mountedRef.current || accountScopeRef.current !== submittedScope) return;
       const viewing = activeThreadIdRef.current === targetThreadId;
       const shared = submittedScope
@@ -221,7 +320,7 @@ export function useThreadSubmit({
                 text: submittedDraft,
                 attachments: submittedAttachments,
                 createdAt: Date.now(),
-                ...(keepSendId ? { sendClientId: clientId } : { reuploadOnRestore: true }),
+                sendClientId: clientId,
               }),
             ),
           },
@@ -239,12 +338,11 @@ export function useThreadSubmit({
         attachments: submittedAttachments,
         focusAfter: viewing,
         fromRecovery: sharedChanged,
-        ...(keepSendId ? { sendClientId: clientId } : { reuploadOnRestore: true }),
+        sendClientId: clientId,
       });
       pendingSend.clientIdRef.current = viewing && !(sharedChanged && composerHadWork) ? clientId : null;
     };
-    const settleAccepted = () => {
-      attachments.endSubmission(ready, { accepted: true });
+    const releaseComposer = () => {
       pendingSend.clearIfMatches(clientId);
       const revBeforeSettle = submittedScope
         ? threadDraftSync.getDraft(submittedScope, targetThreadId).rev
@@ -280,10 +378,6 @@ export function useThreadSubmit({
     };
     setSending(true);
     sendingRef.current = true;
-    beginSendDispatch?.(targetThreadId);
-    setSendError(null);
-    nearBottomRef.current = true;
-    attachments.beginSubmission(ready);
     inFlightSubmissionRef.current = {
       scope: submittedScope,
       threadId: targetThreadId,
@@ -296,89 +390,20 @@ export function useThreadSubmit({
     composerRef.current?.clear();
     lastSyncedAttachmentsKeyRef.current = '';
     attachments.clearAll({ discardRemote: false });
-    showPendingSend(rawText);
     try {
-      const resolvedSend = rawText ? await resolveSendPayload(rawText) : { text: '' };
-      if (
-        resolvedSend.cancelled ||
-        !mountedRef.current ||
-        activeThreadIdRef.current !== targetThreadId ||
-        accountScopeRef.current !== submittedScope
-      ) {
-        attachments.endSubmission(ready, { accepted: false });
-        dropPendingSend();
+      const outcome = await deliver({ clientId, text: rawText, files: submittedAttachments });
+      if (outcome === 'cancelled') {
         restoreSubmittedDraft();
         return;
       }
-      const text = resolvedSend.text;
-      if (text !== rawText || resolvedSend.slashCommandRanges) {
-        showPendingSend(text, resolvedSend.slashCommandRanges);
-      }
-      await onSend(text, effectiveMode, ready, {
-        clientId,
-        ...(resolvedSend.slashCommandRanges
-          ? { slashCommandRanges: resolvedSend.slashCommandRanges }
-          : {}),
-      });
-      updatePendingSends(pendingKey, (list) =>
-        list.some((entry) => entry.clientId === clientId)
-          ? list.map((entry) => (entry.clientId === clientId ? { ...entry, acked: true } : entry))
-          : list,
-      );
-      settleAccepted();
-      if (isViewingTarget()) {
-        scrollToBottom('auto');
-      }
-    } catch (err) {
-      dropPendingSend();
-      if (
-        historyConfirmedSendsRef.current.has(`${pendingKey}\u0000${clientId}`) ||
-        (isViewingTarget() &&
-          messagesRef.current.some((m) => Boolean(m.id) && m.clientId === clientId))
-      ) {
-        settleAccepted();
-        return;
-      }
-      const viewing = isViewingTarget();
-      const msg = formatErrorMessage(err);
-      const isUncertainTimeout = isUncertainDeliveryError(err);
-      const retainedUnsent =
-        err &&
-        typeof err === 'object' &&
-        (err as { code?: unknown }).code === INPUT_RETAINED_UNSENT_ERROR_CODE;
-      attachments.endSubmission(ready, {
-        accepted: false,
-        keepProtected: isUncertainTimeout || Boolean(retainedUnsent),
-      });
-      if (submittedScope) {
-        const currentStashed = stashedDraftsRef.current[targetThreadId] ?? EMPTY_STASHED_DRAFTS;
-        const syncedStashed = threadDraftSync.getDraft(submittedScope, targetThreadId).stashedDrafts;
-        if (currentStashed.length !== syncedStashed.length) {
-          threadDraftSync.updateDraft(
-            submittedScope,
-            targetThreadId,
-            { stashedDrafts: serializeStashedDrafts(currentStashed) },
-            { immediatePersist: true },
-          );
-        }
-      }
-      restoreSubmittedDraft(!retainedUnsent);
-      if (retainedUnsent) {
-        pendingSend.invalidateIfMatches(clientId);
-        if (viewing) {
-          setSendError(t('thread.unsentLabel'));
-        }
-      } else if (!isCancelledByStop(err) && viewing) {
-        setSendError(isMaintenanceRetryError(err) ? toMaintenanceRetryWireMessage(err) : msg);
-      }
+      releaseComposer();
+      if (isViewingTarget()) scrollToBottom('auto');
     } finally {
       if (inFlightSubmissionRef.current?.threadId === targetThreadId) {
         inFlightSubmissionRef.current = null;
       }
-      historyConfirmedSendsRef.current.delete(`${pendingKey}\u0000${clientId}`);
       sendingRef.current = false;
       setSending(false);
-      endSendDispatch?.(targetThreadId);
     }
   };
 
@@ -397,5 +422,5 @@ export function useThreadSubmit({
     }
   };
 
-  return { handleSubmit, handleAbort };
+  return { handleSubmit, handleAbort, deliver, sendBlocked };
 }

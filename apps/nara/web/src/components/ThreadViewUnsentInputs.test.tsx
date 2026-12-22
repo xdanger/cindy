@@ -20,6 +20,7 @@ vi.hoisted(() => {
 
 import { api } from '../api';
 import { threadDraftSync } from '../draftSync';
+import { listFailedSends } from '../failedSends';
 import { I18nProvider } from '../i18n';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
 import type { RawMessage, StreamingState, ThreadInputProjection, UnifiedThread } from '../types';
@@ -206,8 +207,34 @@ describe('ThreadView unsent inputs', () => {
       .filter((el) => !el.closest('[data-unsent-client-id]') || el.hasAttribute('data-unsent-client-id'))
       .map((el) => el.getAttribute('data-unsent-client-id') ?? el.getAttribute('data-message-client-id'));
 
-  const button = (label: string) =>
-    container.querySelector<HTMLButtonElement>(`[data-unsent-client-id="u-1"] button[aria-label="${label}"]`);
+  const badge = (clientId = 'u-1') =>
+    container.querySelector<HTMLButtonElement>(
+      `[data-unsent-client-id="${clientId}"] button[aria-label="Not sent"]`,
+    );
+  const menuItem = (label: string) =>
+    [...document.querySelectorAll<HTMLButtonElement>('.nara-send-failed-menu [role="menuitem"]')].find(
+      (item) => item.textContent === label,
+    );
+  const openMenu = async (clientId = 'u-1') => {
+    await act(async () => {
+      badge(clientId)!.click();
+    });
+  };
+  const choose = async (label: string, clientId = 'u-1') => {
+    await openMenu(clientId);
+    await act(async () => {
+      menuItem(label)!.click();
+    });
+  };
+  const disabledItems = async (clientId = 'u-1') => {
+    await openMenu(clientId);
+    const labels = [...document.querySelectorAll<HTMLButtonElement>('.nara-send-failed-menu [role="menuitem"]')]
+      .filter((item) => item.disabled)
+      .map((item) => item.textContent);
+    await openMenu(clientId);
+    return labels;
+  };
+  const composerText = () => threadDraftSync.getDraft('user-1', 'dev-1::s-1').text;
 
   it('shows the unsent input between the turns around the time the computer received it', async () => {
     renderView({ onMutateUnsentInput: vi.fn(async () => undefined) });
@@ -215,22 +242,21 @@ describe('ThreadView unsent inputs', () => {
     expect(timelineOrder()).toEqual(['m-1', 'u-1', 'm-3']);
     const row = container.querySelector('[data-unsent-client-id="u-1"]');
     expect(row?.textContent).toContain('lost follow-up');
-    expect(row?.textContent).toContain('Not sent');
-    expect(button('Retry')).not.toBeNull();
-    expect(button('Delete')).not.toBeNull();
+    await openMenu();
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual([
+      'Resend',
+      'Edit',
+      'Delete',
+    ]);
   });
 
   it('sends the retained generation for retry and delete', async () => {
     const onMutateUnsentInput = vi.fn(async () => undefined);
     renderView({ onMutateUnsentInput });
     await flushMicrotasks();
-    await act(async () => {
-      button('Retry')!.click();
-    });
+    await choose('Resend');
     await flushMicrotasks();
-    await act(async () => {
-      button('Delete')!.click();
-    });
+    await choose('Delete');
     await flushMicrotasks();
     expect(onMutateUnsentInput.mock.calls).toEqual([
       [{ action: 'retry', clientId: 'u-1', generation: 'gen-1' }],
@@ -248,13 +274,10 @@ describe('ThreadView unsent inputs', () => {
     );
     renderView({ onMutateUnsentInput });
     await flushMicrotasks();
-    await act(async () => {
-      button('Retry')!.click();
-    });
-    expect(button('Retry')!.disabled).toBe(true);
-    expect(button('Retry')!.getAttribute('aria-busy')).toBe('true');
-    expect(button('Delete')!.disabled).toBe(true);
-    button('Delete')!.click();
+    await choose('Resend');
+    expect(badge()!.disabled).toBe(true);
+    expect(badge()!.parentElement!.getAttribute('aria-busy')).toBe('true');
+    badge()!.click();
     expect(onMutateUnsentInput).toHaveBeenCalledTimes(1);
 
     renderView({
@@ -264,20 +287,17 @@ describe('ThreadView unsent inputs', () => {
       }),
     });
     await flushMicrotasks();
-    expect(button('Retry')!.getAttribute('aria-busy')).toBeNull();
-    expect(button('Retry')!.disabled).toBe(false);
-    expect(button('Delete')!.disabled).toBe(false);
+    expect(badge()!.parentElement!.getAttribute('aria-busy')).toBeNull();
+    expect(await disabledItems()).toEqual([]);
     const releaseFirst = release;
-    await act(async () => {
-      button('Delete')!.click();
-    });
+    await choose('Delete');
     expect(onMutateUnsentInput).toHaveBeenLastCalledWith({ action: 'delete', clientId: 'u-1', generation: 'gen-2' });
     await act(async () => {
       releaseFirst();
       release();
     });
     await flushMicrotasks();
-    expect(button('Retry')!.disabled).toBe(false);
+    expect(await disabledItems()).toEqual([]);
   });
 
   it('shows the failure and lets the person try again', async () => {
@@ -286,12 +306,10 @@ describe('ThreadView unsent inputs', () => {
     });
     renderView({ onMutateUnsentInput });
     await flushMicrotasks();
-    await act(async () => {
-      button('Retry')!.click();
-    });
+    await choose('Resend');
     await flushMicrotasks();
     expect(container.textContent).toContain('Input is no longer available on this computer');
-    expect(button('Retry')!.disabled).toBe(false);
+    expect(await disabledItems()).toEqual([]);
   });
 
   it('keeps the row but disables its actions while the computer is offline', async () => {
@@ -300,9 +318,7 @@ describe('ThreadView unsent inputs', () => {
       thread: makeThread({ running: false, executorOnline: false }),
     });
     await flushMicrotasks();
-    expect(container.querySelector('[data-unsent-client-id="u-1"]')?.textContent).toContain('Not sent');
-    expect(button('Retry')!.disabled).toBe(true);
-    expect(button('Delete')!.disabled).toBe(true);
+    expect(await disabledItems()).toEqual(['Resend', 'Edit', 'Delete']);
   });
 
   it('drops the row once history or the queue has the input', async () => {
@@ -321,11 +337,10 @@ describe('ThreadView unsent inputs', () => {
     expect(container.querySelector('[data-unsent-client-id]')).toBeNull();
   });
 
-  it('shows the row without actions when the view cannot act on it', async () => {
+  it('disables every action when the view cannot act on it', async () => {
     renderView({});
     await flushMicrotasks();
-    expect(container.querySelector('[data-unsent-client-id="u-1"]')?.textContent).toContain('Not sent');
-    expect(button('Retry')).toBeNull();
+    expect(await disabledItems()).toEqual(['Resend', 'Edit', 'Delete']);
   });
 
   it('shows the row in a task with no loaded history', async () => {
@@ -361,7 +376,7 @@ describe('ThreadView unsent inputs', () => {
     });
     await flushMicrotasks();
     expect(timelineOrder()).toEqual(['u-1']);
-    expect(button('Retry')).not.toBeNull();
+    expect(badge()).not.toBeNull();
   });
 
   it('retires a stale edit withdrawal once the computer keeps the input as unsent', async () => {
@@ -503,8 +518,9 @@ describe('ThreadView unsent inputs', () => {
       container.querySelector<HTMLButtonElement>('.nara-send-circle')!.click();
     });
     await flushMicrotasks();
-    expect(container.textContent).toContain('RPC timed out');
     const clientId = (onSend.mock.calls[0]![3] as { clientId: string }).clientId;
+    expect(badge(clientId)).not.toBeNull();
+    expect(container.textContent).not.toContain('RPC timed out');
     onSend.mockImplementation(async () => undefined);
     renderView({
       onMutateUnsentInput,
@@ -517,18 +533,123 @@ describe('ThreadView unsent inputs', () => {
     return { onSend, clientId };
   }
 
-  it('sends a timed-out prompt as a new message once the computer keeps the first try as unsent', async () => {
+  it('replaces a timed-out message with the copy the computer kept', async () => {
     const onMutateUnsentInput = vi.fn(async () => undefined);
     const { onSend, clientId } = await timeOutSend('timed out prompt', onMutateUnsentInput);
-    expect(container.querySelector(`[data-unsent-client-id="${clientId}"]`)).not.toBeNull();
+    expect(container.querySelectorAll(`[data-unsent-client-id="${clientId}"]`)).toHaveLength(1);
+    expect(listFailedSends('user-1', 'dev-1::s-1')).toEqual([]);
+    await choose('Resend', clientId);
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onMutateUnsentInput).toHaveBeenCalledWith({ action: 'retry', clientId, generation: 'gen-t' });
+  });
+
+  it('moves a kept input into the composer and removes the computer copy on edit', async () => {
+    const onMutateUnsentInput = vi.fn(async () => undefined);
+    threadDraftSync.updateDraft('user-1', 'dev-1::s-1', { text: 'half written', attachments: [], stashedDrafts: [] }, { immediatePersist: true });
+    renderView({ onMutateUnsentInput });
+    await flushMicrotasks();
+    await choose('Edit');
+    await flushMicrotasks();
+    expect(composerText()).toBe('lost follow-up');
+    expect(threadDraftSync.getDraft('user-1', 'dev-1::s-1').stashedDrafts.map((entry) => entry.text)).toEqual([
+      'half written',
+    ]);
+    expect(onMutateUnsentInput.mock.calls).toEqual([
+      [{ action: 'delete', clientId: 'u-1', generation: 'gen-1' }],
+    ]);
+  });
+
+  it('keeps a kept input out of the composer when the computer refuses to remove it', async () => {
+    const onMutateUnsentInput = vi.fn(async () => {
+      throw new Error('Input is no longer available on this computer');
+    });
+    threadDraftSync.updateDraft('user-1', 'dev-1::s-1', { text: '', attachments: [], stashedDrafts: [] }, { immediatePersist: true });
+    renderView({ onMutateUnsentInput });
+    await flushMicrotasks();
+    await choose('Edit');
+    await flushMicrotasks();
+    expect(composerText()).toBe('');
+    expect(badge()).not.toBeNull();
+  });
+
+  it('keeps a backup of the words until an edited input is safely in the composer', async () => {
+    threadDraftSync.updateDraft('user-1', 'dev-1::s-1', { text: '', attachments: [], stashedDrafts: [] }, { immediatePersist: true });
+    let finish!: () => void;
+    const onMutateUnsentInput = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    renderView({ onMutateUnsentInput });
+    await flushMicrotasks();
+    await choose('Edit');
+    await flushMicrotasks();
+    expect(composerText()).toBe('');
+    expect(listFailedSends('user-1', 'dev-1::s-1').map((send) => send.text)).toEqual(['lost follow-up']);
+    expect(container.querySelectorAll('[data-unsent-client-id="u-1"]')).toHaveLength(1);
+    await act(async () => {
+      finish();
+    });
+    await flushMicrotasks();
+    expect(composerText()).toBe('lost follow-up');
+    expect(listFailedSends('user-1', 'dev-1::s-1')).toEqual([]);
+  });
+
+  it('does not bring back a kept message that was deleted before its send timed out', async () => {
+    threadDraftSync.updateDraft('user-1', 'dev-1::s-1', { text: 'slow prompt', attachments: [], stashedDrafts: [] }, { immediatePersist: true });
+    let rejectSend!: (err: unknown) => void;
+    const onSend = vi.fn((..._args: unknown[]) => new Promise<void>((_resolve, reject) => { rejectSend = reject; }));
+    const onMutateUnsentInput = vi.fn(async () => undefined);
+    renderView({ onMutateUnsentInput, onSend, inputProjection: projection({ unsentInputs: [] }) });
+    await flushMicrotasks();
     await act(async () => {
       container.querySelector<HTMLButtonElement>('.nara-send-circle')!.click();
     });
+    const clientId = (onSend.mock.calls[0]![3] as { clientId: string }).clientId;
+    renderView({
+      onMutateUnsentInput,
+      onSend,
+      inputProjection: projection({
+        unsentInputs: [{ generation: 'gen-s', receivedAt: T0 + 5_000, item: { clientId, text: 'slow prompt' } }],
+      }),
+    });
     await flushMicrotasks();
-    expect(onMutateUnsentInput).not.toHaveBeenCalled();
-    expect(onSend).toHaveBeenCalledTimes(2);
-    expect(onSend.mock.calls[1]![0]).toBe('timed out prompt');
-    expect((onSend.mock.calls[1]![3] as { clientId: string }).clientId).not.toBe(clientId);
+    await choose('Delete', clientId);
+    renderView({ onMutateUnsentInput, onSend, inputProjection: projection({ unsentInputs: [] }) });
+    await act(async () => {
+      rejectSend(Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true }));
+    });
+    await flushMicrotasks();
+    expect(badge(clientId)).toBeNull();
+    expect(composerText()).toBe('');
+  });
+
+  it('waits for the computer before showing a second copy when an edit removal is unconfirmed', async () => {
+    const onMutateUnsentInput = vi.fn(async () => {
+      throw Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true });
+    });
+    const stored = () => listFailedSends('user-1', 'dev-1::s-1').map((send) => send.text);
+    threadDraftSync.updateDraft('user-1', 'dev-1::s-1', { text: '', attachments: [], stashedDrafts: [] }, { immediatePersist: true });
+    renderView({ onMutateUnsentInput });
+    await flushMicrotasks();
+    await choose('Edit');
+    await flushMicrotasks();
+    expect(composerText()).toBe('');
+    expect(container.querySelectorAll('[data-unsent-client-id="u-1"]')).toHaveLength(1);
+    expect(stored()).toEqual(['lost follow-up']);
+
+    renderView({ onMutateUnsentInput, inputProjection: projection({ unsentInputs: [] }) });
+    await flushMicrotasks();
+    expect(container.querySelectorAll('[data-unsent-client-id="u-1"]')).toHaveLength(1);
+    expect(stored()).toEqual(['lost follow-up']);
+
+    renderView({
+      onMutateUnsentInput,
+      inputProjection: projection({
+        unsentInputs: [],
+        pendingQueue: [{ clientId: 'u-1', text: 'lost follow-up' }],
+      }),
+    });
+    await flushMicrotasks();
+    expect(badge()).toBeNull();
+    expect(stored()).toEqual([]);
+    expect(composerText()).toBe('');
   });
 
   it('keeps a slow action on one task busy while another task acts', async () => {
@@ -545,27 +666,23 @@ describe('ThreadView unsent inputs', () => {
     });
     renderView({ onMutateUnsentInput });
     await flushMicrotasks();
-    await act(async () => {
-      button('Retry')!.click();
-    });
+    await choose('Resend');
     renderView({ onMutateUnsentInput, thread: threadB, inputProjection: projectionB });
     await flushMicrotasks();
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-unsent-client-id="u-b"] button[aria-label="Delete"]')!.click();
-    });
+    await choose('Delete', 'u-b');
     await act(async () => {
       releases[1]!();
     });
     await flushMicrotasks();
     renderView({ onMutateUnsentInput });
     await flushMicrotasks();
-    expect(button('Retry')!.disabled).toBe(true);
+    expect(badge()!.disabled).toBe(true);
     expect(onMutateUnsentInput).toHaveBeenCalledTimes(2);
     await act(async () => {
       releases[0]!();
     });
     await flushMicrotasks();
-    expect(button('Retry')!.disabled).toBe(false);
+    expect(await disabledItems()).toEqual([]);
   });
 
   it('retires a send id the computer kept as unsent while the send was still waiting', async () => {
@@ -599,9 +716,7 @@ describe('ThreadView unsent inputs', () => {
     });
     await flushMicrotasks();
     onSend.mockImplementation(async () => undefined);
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('.nara-send-circle')!.click();
-    });
+    await choose('Resend', clientId);
     await flushMicrotasks();
     expect(onSend).toHaveBeenCalledTimes(2);
     expect((onSend.mock.calls[1]![3] as { clientId: string }).clientId).not.toBe(clientId);
@@ -654,9 +769,7 @@ describe('ThreadView unsent inputs', () => {
     );
     renderView({ onMutateUnsentInput });
     await flushMicrotasks();
-    await act(async () => {
-      button('Retry')!.click();
-    });
+    await choose('Resend');
     renderView({
       onMutateUnsentInput,
       inputProjection: projection({ unsentInputs: [], pendingQueue: [{ clientId: 'u-1', text: 'lost follow-up' }] }),
@@ -675,9 +788,7 @@ describe('ThreadView unsent inputs', () => {
     });
     renderView({ onMutateUnsentInput });
     await flushMicrotasks();
-    await act(async () => {
-      button('Retry')!.click();
-    });
+    await choose('Resend');
     await flushMicrotasks();
     expect(container.textContent).toContain('RPC timed out');
     renderView({
@@ -688,7 +799,7 @@ describe('ThreadView unsent inputs', () => {
     expect(container.textContent).not.toContain('RPC timed out');
   });
 
-  it('keeps the draft and drops the old send id when the computer kept a timed-out send as unsent', async () => {
+  it('resends under a new id when the computer said it kept the message as unsent', async () => {
     threadDraftSync.updateDraft('user-1', 'dev-1::s-1', { text: 'kept prompt', attachments: [], stashedDrafts: [] }, { immediatePersist: true });
     const onSend = vi.fn(async (..._args: unknown[]) => {
       throw Object.assign(new Error('Input kept as unsent'), { code: 'INPUT_RETAINED_UNSENT', uncertainDelivery: false });
@@ -699,14 +810,12 @@ describe('ThreadView unsent inputs', () => {
       container.querySelector<HTMLButtonElement>('.nara-send-circle')!.click();
     });
     await flushMicrotasks();
-    expect(threadDraftSync.getDraft('user-1', 'dev-1::s-1').text).toBe('kept prompt');
-    expect(container.textContent).toContain('Not sent');
-    expect(container.textContent).not.toContain('Input kept as unsent');
     const firstId = (onSend.mock.calls[0]![3] as { clientId: string }).clientId;
+    expect(composerText()).toBe('');
+    expect(badge(firstId)!.parentElement!.textContent).toContain('kept prompt');
+    expect(container.textContent).not.toContain('Input kept as unsent');
     onSend.mockImplementation(async () => undefined);
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('.nara-send-circle')!.click();
-    });
+    await choose('Resend', firstId);
     await flushMicrotasks();
     expect((onSend.mock.calls[1]![3] as { clientId: string }).clientId).not.toBe(firstId);
   });
@@ -721,9 +830,7 @@ describe('ThreadView unsent inputs', () => {
     );
     renderView({ onMutateUnsentInput });
     await flushMicrotasks();
-    await act(async () => {
-      button('Retry')!.click();
-    });
+    await choose('Resend');
     renderView({
       onMutateUnsentInput,
       inputProjection: projection({
@@ -750,9 +857,7 @@ describe('ThreadView unsent inputs', () => {
     });
     renderView({ onMutateUnsentInput, inputProjection: twoRows });
     await flushMicrotasks();
-    await act(async () => {
-      button('Retry')!.click();
-    });
+    await choose('Resend');
     renderView({
       onMutateUnsentInput,
       inputProjection: projection({
@@ -762,9 +867,7 @@ describe('ThreadView unsent inputs', () => {
       }),
     });
     await flushMicrotasks();
-    expect(
-      container.querySelector<HTMLButtonElement>('[data-unsent-client-id="u-2"] button[aria-label="Delete"]')!.disabled,
-    ).toBe(true);
+    expect(await disabledItems('u-2')).toEqual(['Resend', 'Edit', 'Delete']);
   });
 
   it('disables unsent actions while another tab is saving a retry', async () => {
@@ -773,11 +876,10 @@ describe('ThreadView unsent inputs', () => {
       inputProjection: projection({ queueInteractionLocks: ['unsent-retry:gen-other'] }),
     });
     await flushMicrotasks();
-    expect(button('Retry')!.disabled).toBe(true);
-    expect(button('Delete')!.disabled).toBe(true);
+    expect(await disabledItems()).toEqual(['Resend', 'Edit', 'Delete']);
   });
 
-  it('keeps the send id when another tab already retried the kept input', async () => {
+  it('shows no failed message when another tab already retried the kept input', async () => {
     threadDraftSync.updateDraft('user-1', 'dev-1::s-1', { text: 'slow prompt', attachments: [], stashedDrafts: [] }, { immediatePersist: true });
     let rejectSend!: (err: unknown) => void;
     const onSend = vi.fn(
@@ -811,11 +913,9 @@ describe('ThreadView unsent inputs', () => {
       rejectSend(Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true }));
     });
     await flushMicrotasks();
-    onSend.mockImplementation(async () => undefined);
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('.nara-send-circle')!.click();
-    });
-    await flushMicrotasks();
-    expect((onSend.mock.calls[1]![3] as { clientId: string }).clientId).toBe(clientId);
+    expect(badge(clientId)).toBeNull();
+    expect(composerText()).toBe('');
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(listFailedSends('user-1', 'dev-1::s-1')).toEqual([]);
   });
 });

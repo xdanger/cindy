@@ -1,5 +1,6 @@
 import { insertUnsentInputs } from '@cindy/maker-shared/agent-input-projection';
 import { stringifyPersistedUserContent } from './attachments';
+import type { FailedSend } from './failedSends';
 import { buildTranscriptItems, type TranscriptItem } from './transcriptModel';
 import { isTurnBoundary, type TranscriptRow } from './turnFold';
 import type { ThreadInputProjection, UnsentQueuedInput } from './types';
@@ -11,6 +12,7 @@ export interface UnsentTimelineRow {
   key: string;
   entry: UnsentQueuedInput;
   item: UserItem;
+  failed?: FailedSend;
 }
 
 export type TimelineRow = TranscriptRow | UnsentTimelineRow;

@@ -410,6 +410,8 @@ const fr: MessageCatalog = {
   'thread.chooseAnotherModel': 'Choisir un autre modèle',
   'thread.inputDismiss': 'Fermer',
   'thread.unsentLabel': 'Non envoyé',
+  'thread.unsentResend': 'Renvoyer',
+  'thread.error.notConnected': 'Non connecté',
   'thread.unsentDelete': 'Supprimer',
   'thread.autoContinue.at': 'Reprise automatique à {time}',
   'thread.autoContinue.retryIn': 'Nouvelle tentative automatique dans {seconds} s',

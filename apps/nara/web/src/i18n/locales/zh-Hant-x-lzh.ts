@@ -410,6 +410,8 @@ const zhHantLzh: MessageCatalog = {
   'thread.chooseAnotherModel': '另擇模型',
   'thread.inputDismiss': '闔',
   'thread.unsentLabel': '未遣',
+  'thread.unsentResend': '重遣',
+  'thread.error.notConnected': '未連',
   'thread.unsentDelete': '刪',
   'thread.autoContinue.at': '將於 {time} 自續',
   'thread.autoContinue.retryIn': '{seconds} 秒後自試',

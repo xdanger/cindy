@@ -1,5 +1,5 @@
 import { Fragment, useLayoutEffect, useMemo, useRef, type ComponentProps, type ReactNode } from 'react';
-import { AlertCircle, ArrowDown, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import { ArrowDown, RefreshCw } from 'lucide-react';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
 import {
@@ -9,6 +9,7 @@ import {
   filterWorkFoldRowForGhostCards,
   useGhostCardDisplayRecords,
 } from '../../ghostCards/ghostCardRegistry';
+import { localizeCodedError } from '../../codedError';
 import type { HistoryWorkReference } from '../../historyView';
 import { useI18n } from '../../i18n';
 import type { TurnChangeSetSummary } from '../../net/gitReview';
@@ -30,6 +31,7 @@ import { GeneratedFilesCard } from '../GeneratedFilesCard';
 import { MarkdownResizedContext } from '../MarkdownProse';
 import { RelayFold } from '../RelayFold';
 import { RouteDeviceNameContext, RouteProviderNameContext } from '../RouteDivider';
+import { SendFailureButton } from '../SendFailureButton';
 import { Spinner } from '../Spinner';
 import { StartedTaskLinks } from '../StartedTaskLinks';
 import { TurnChangesCard } from '../TurnChangesCard';
@@ -39,6 +41,7 @@ import {
   resolveStableAssistantKeys,
 } from './stableAssistantKeys';
 import { TranscriptItemRow } from './TranscriptItemRow';
+import type { useFailedSends } from './useFailedSends';
 import type { useQueuedItemEditor } from './useQueuedItemEditor';
 import type { useThreadModelSwitchQueue } from './useThreadModelSwitchQueue';
 import type { useThreadScrollPagination } from './useThreadScrollPagination';
@@ -98,6 +101,8 @@ export interface ThreadTranscriptPaneProps {
   onChooseAnotherModelForTailError?: () => void;
   modelQueue: ReturnType<typeof useThreadModelSwitchQueue>;
   queueEditor: ReturnType<typeof useQueuedItemEditor>;
+  failedSends: ReturnType<typeof useFailedSends>;
+  composerLocked: boolean;
   helpers: ReturnType<typeof useThreadTranscriptHelpers>;
   scroll: ReturnType<typeof useThreadScrollPagination>;
 }
@@ -241,6 +246,8 @@ export function ThreadTranscriptPane({
   onChooseAnotherModelForTailError,
   modelQueue,
   queueEditor,
+  failedSends,
+  composerLocked,
   helpers,
   scroll,
 }: ThreadTranscriptPaneProps) {
@@ -252,7 +259,11 @@ export function ThreadTranscriptPane({
     () => createRouteProviderNameLookup(executorId, providers, remoteCatalogs),
     [executorId, providers, remoteCatalogs],
   );
-  const { unsentActions, handleMutateUnsent: onMutateUnsent } = queueEditor;
+  const {
+    unsentActions,
+    handleMutateUnsent: onMutateUnsent,
+    handleEditUnsent: onEditUnsent,
+  } = queueEditor;
   const {
     transcriptActionMeta,
     handleForkAtMessage: onForkAtMessage,
@@ -277,7 +288,7 @@ export function ThreadTranscriptPane({
     handleTranscriptTouchMove: onTouchMove,
     handleTranscriptTouchEnd: onTouchEnd,
   } = scroll;
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const assistantKeyTrackerRef = useRef(createAssistantKeyTracker(activeThread.id));
   const stableAssistantKeys = resolveStableAssistantKeys(
     assistantKeyTrackerRef.current,
@@ -428,54 +439,47 @@ export function ThreadTranscriptPane({
   };
 
   const renderUnsentRow = (row: UnsentTimelineRow) => {
-    const { entry } = row;
+    const { entry, failed } = row;
     const clientId = entry.item.clientId;
     const pending = unsentActions[activeThread.id] ?? null;
-    const busyAction =
-      pending?.clientId === clientId && pending.generation === entry.generation
-        ? pending.action
-        : null;
+    const busy =
+      !failed && pending?.clientId === clientId && pending.generation === entry.generation;
     const hostSavingRetry = Boolean(
       inputProjection?.queueInteractionLocks?.some((lock) => lock.startsWith('unsent-retry:')),
     );
-    const disabled = !activeThread.executorOnline || pending !== null || hostSavingRetry;
-    const retryDisabled =
-      disabled || inputBlocked || aborting || switchingModel || switchingPermission;
+    const hostBlocked =
+      !hasMutateUnsentHandler || !activeThread.executorOnline || pending !== null || hostSavingRetry;
+    const retryBlocked = inputBlocked || aborting || switchingModel || switchingPermission;
     const mutate = (action: UnsentInputMutation['action']) =>
       void onMutateUnsent({ action, clientId, generation: entry.generation });
     return (
-      <div key={row.key} className="nara-unsent-row" data-unsent-client-id={clientId}>
+      <div
+        key={row.key}
+        className={`nara-unsent-row ${busy ? 'is-busy' : ''}`}
+        data-unsent-client-id={clientId}
+        aria-busy={busy || undefined}
+      >
+        {failed ? (
+          <SendFailureButton
+            reason={localizeCodedError(failed.reason, t, { locale })}
+            retryDisabled={failedSends.retryBlocked || retryBlocked}
+            editDisabled={failedSends.editBlocked}
+            onRetry={() => void failedSends.retry(failed)}
+            onEdit={() => failedSends.edit(failed)}
+            onDelete={() => failedSends.discard(failed)}
+          />
+        ) : (
+          <SendFailureButton
+            busy={busy}
+            retryDisabled={hostBlocked || retryBlocked}
+            editDisabled={hostBlocked || inputBlocked || composerLocked}
+            deleteDisabled={hostBlocked}
+            onRetry={() => mutate('retry')}
+            onEdit={entry.item.nonEditable ? undefined : () => void onEditUnsent(entry)}
+            onDelete={() => mutate('delete')}
+          />
+        )}
         {renderTranscriptItem(row.item, Number.NaN, false)}
-        <div className="nara-unsent-status">
-          <AlertCircle size={12} aria-hidden="true" />
-          <span>{t('thread.unsentLabel')}</span>
-          {hasMutateUnsentHandler && (
-            <>
-              <button
-                type="button"
-                className={`nara-unsent-btn ${busyAction === 'retry' ? 'is-busy' : ''}`}
-                title={t('thread.inputRetry')}
-                aria-label={t('thread.inputRetry')}
-                aria-busy={busyAction === 'retry' || undefined}
-                disabled={retryDisabled}
-                onClick={() => mutate('retry')}
-              >
-                <RotateCcw size={12} />
-              </button>
-              <button
-                type="button"
-                className={`nara-unsent-btn ${busyAction === 'delete' ? 'is-busy' : ''}`}
-                title={t('thread.unsentDelete')}
-                aria-label={t('thread.unsentDelete')}
-                aria-busy={busyAction === 'delete' || undefined}
-                disabled={disabled}
-                onClick={() => mutate('delete')}
-              >
-                <Trash2 size={12} />
-              </button>
-            </>
-          )}
-        </div>
       </div>
     );
   };

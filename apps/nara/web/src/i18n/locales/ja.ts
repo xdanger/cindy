@@ -410,6 +410,8 @@ const ja: MessageCatalog = {
   'thread.chooseAnotherModel': '別のモデルを選ぶ',
   'thread.inputDismiss': '閉じる',
   'thread.unsentLabel': '未送信',
+  'thread.unsentResend': '再送信',
+  'thread.error.notConnected': '未接続',
   'thread.unsentDelete': '削除',
   'thread.autoContinue.at': '{time} に自動で続行',
   'thread.autoContinue.retryIn': '{seconds} 秒後に自動で再試行',

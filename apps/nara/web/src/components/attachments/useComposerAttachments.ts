@@ -201,6 +201,7 @@ export function useComposerAttachments({
   const beginSubmission = useCallback((submitted: readonly NaraSerializedAttachment[]) => {
     const paths: string[] = [];
     for (const item of submitted) {
+      if (submittedPathsRef.current.has(item.path)) continue;
       submittedPathsRef.current.add(item.path);
       paths.push(item.path);
     }
@@ -215,8 +216,7 @@ export function useComposerAttachments({
       if (opts.accepted || !opts.keepProtected) {
         const paths: string[] = [];
         for (const item of submitted) {
-          submittedPathsRef.current.delete(item.path);
-          paths.push(item.path);
+          if (submittedPathsRef.current.delete(item.path)) paths.push(item.path);
         }
         threadDraftSync.releaseInFlightAttachments(paths);
       }

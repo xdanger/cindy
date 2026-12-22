@@ -333,70 +333,89 @@
 
 .nara-unsent-row {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
   min-width: 0;
   max-width: 100%;
 }
 
-.nara-unsent-row .nara-msg-user-bubble {
-  opacity: 0.72;
+.nara-unsent-row > .nara-msg-user-row {
+  max-width: 78%;
 }
 
-.nara-unsent-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 22px;
-  color: var(--nara-red);
-  font-size: 12px;
-  line-height: 1;
+.nara-unsent-row > .nara-msg-user-row > .nara-msg-user-bubble {
+  max-width: 100%;
 }
 
-.nara-unsent-status > span {
-  margin-right: 2px;
-}
-
-.nara-unsent-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
+.nara-send-failed-btn {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--nara-fg-muted);
+  border-radius: 50%;
+  background: var(--nara-red);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
   cursor: pointer;
+  animation: nara-send-failed-enter 180ms ease-out;
 }
 
-.nara-unsent-btn:hover:not(:disabled) {
-  color: var(--nara-fg);
+.nara-send-failed-btn::after {
+  content: '';
+  position: absolute;
+  inset: -12px;
 }
 
-.nara-unsent-btn:focus-visible {
-  outline: 1.5px solid var(--nara-border-strong);
-  outline-offset: -1.5px;
+.nara-send-failed-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
 }
 
-.nara-unsent-btn:disabled {
+.nara-send-failed-btn:focus-visible {
+  outline: 2px solid var(--nara-red);
+  outline-offset: 2px;
+}
+
+.nara-unsent-row.is-busy .nara-send-failed-btn {
   cursor: default;
-  opacity: 0.45;
-}
-
-.nara-unsent-btn.is-busy {
-  color: var(--nara-fg);
-  opacity: 1;
-}
-
-.nara-unsent-btn.is-busy svg {
   animation: nara-dot-breathe 1.4s ease-in-out infinite;
 }
 
+.nara-ctx-menu.nara-send-failed-menu {
+  min-width: 132px;
+  max-width: 240px;
+}
+
+.nara-send-failed-reason {
+  padding: 5px 9px 6px;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .nara-send-failed-menu .nara-ctx-item {
+    min-height: 44px;
+  }
+}
+
+@keyframes nara-send-failed-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .nara-unsent-btn.is-busy svg {
+  .nara-send-failed-btn,
+  .nara-unsent-row.is-busy .nara-send-failed-btn {
     animation: none;
   }
 }

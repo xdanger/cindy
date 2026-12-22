@@ -410,6 +410,8 @@ const zhCN: MessageCatalog = {
   'thread.chooseAnotherModel': '换个模型',
   'thread.inputDismiss': '关闭',
   'thread.unsentLabel': '未发送',
+  'thread.unsentResend': '重发',
+  'thread.error.notConnected': '连接已断开',
   'thread.unsentDelete': '删除',
   'thread.autoContinue.at': '将于 {time} 自动继续',
   'thread.autoContinue.retryIn': '{seconds} 秒后自动重试',

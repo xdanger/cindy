@@ -410,6 +410,8 @@ const zhTW: MessageCatalog = {
   'thread.chooseAnotherModel': '換個模型',
   'thread.inputDismiss': '關閉',
   'thread.unsentLabel': '未傳送',
+  'thread.unsentResend': '重新傳送',
+  'thread.error.notConnected': '連線已中斷',
   'thread.unsentDelete': '刪除',
   'thread.autoContinue.at': '將於 {time} 自動繼續',
   'thread.autoContinue.retryIn': '{seconds} 秒後自動重試',

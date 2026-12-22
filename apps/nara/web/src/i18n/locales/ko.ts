@@ -410,6 +410,8 @@ const ko: MessageCatalog = {
   'thread.chooseAnotherModel': '다른 모델 선택',
   'thread.inputDismiss': '닫기',
   'thread.unsentLabel': '전송 안 됨',
+  'thread.unsentResend': '다시 보내기',
+  'thread.error.notConnected': '연결되지 않음',
   'thread.unsentDelete': '삭제',
   'thread.autoContinue.at': '{time}에 자동으로 계속',
   'thread.autoContinue.retryIn': '{seconds}초 후 자동 재시도',
