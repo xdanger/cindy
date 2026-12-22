@@ -191,18 +191,26 @@ export function backUpWithdrawal(scope: string, id: string, send: FailedSend): (
 
 export const isWithdrawing = (clientId: string): boolean => withdrawing.has(clientId);
 
+export function awaitsComputerCopy(send: FailedSend, projection: ThreadInputProjection | null): boolean {
+  return Boolean(
+    send.hostKept &&
+      (projection?.queueInteractionLocks?.some((lock) => lock.startsWith('unsent-retry:')) ||
+        projection?.unsentInputs?.some((entry) => entry.item.clientId === send.clientId)),
+  );
+}
+
 export function deliveredFailedSends(
   sends: readonly FailedSend[],
   projection: ThreadInputProjection | null,
   history: ReadonlySet<string>,
 ): ReadonlySet<string> {
   return new Set(
-    sends.flatMap(({ clientId }) =>
+    sends.flatMap(({ clientId, hostKept, uncertain }) =>
       history.has(clientId) ||
       projection?.queueSnapshot?.dispatchClientId === clientId ||
       projection?.pendingQueue.some((item) => item.clientId === clientId) ||
       projection?.steeringQueueClientIds?.includes(clientId) ||
-      (!withdrawing.has(clientId) &&
+      (!(hostKept && uncertain) &&
         projection?.unsentInputs?.some((entry) => entry.item.clientId === clientId))
         ? [clientId]
         : [],

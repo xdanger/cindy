@@ -51,22 +51,9 @@ interface GroupOutbox {
 
 const EMPTY_OUTBOX: GroupOutbox = { pendingSends: [], messageKeys: new Map() };
 
-export function hasSameFiles(sent: BotGroupMessageView, echo: BotGroupMessageView): boolean {
-  return sent.attachments.every((file, index) => {
-    const other = echo.attachments[index];
-    const { originalName } = file as Partial<NaraSerializedAttachment>;
-    return (
-      other !== undefined &&
-      other.size === file.size &&
-      (other.name === file.name || other.name === originalName)
-    );
-  });
-}
-
 export function reconcileGroupSends(
   outbox: GroupOutbox,
   messages: readonly BotGroupMessageView[],
-  matches: (sent: BotGroupMessageView, echo: BotGroupMessageView) => boolean = () => true,
 ): GroupOutbox {
   const messageKeys = new Map<string, string>();
   for (const message of messages) {
@@ -82,8 +69,7 @@ export function reconcileGroupSends(
       candidate.isSelf !== false &&
       candidate.content.trim() === message.content &&
       (!candidate.quote || candidate.quote.messageId === message.quote?.messageId) &&
-      candidate.attachments.length === message.attachments.length &&
-      matches(message, candidate),
+      candidate.attachments.length === message.attachments.length,
     );
     if (!echo) return true;
     messageKeys.set(echo.id, message.id);
@@ -626,29 +612,6 @@ export function useBotGroupChat({
       ];
     });
   }, [storedFailedSends, pendingSends, group]);
-
-  useEffect(() => {
-    const unsure = failedSends.filter(({ send }) => send.uncertain);
-    if (!group || group.id !== groupId || unsure.length === 0) return;
-    const waiting = unsure.map(({ send, message }) => ({
-      clientId: send.clientId,
-      afterSequence: send.group?.afterSequence ?? 0,
-      acked: false,
-      message,
-    }));
-    const next = reconcileGroupSends({ pendingSends: waiting, messageKeys }, group.messages, hasSameFiles);
-    if (next.pendingSends.length === waiting.length) return;
-    const left = new Set(next.pendingSends.map((send) => send.clientId));
-    removeFailedSends(
-      failedScope,
-      failedConversation,
-      new Set(waiting.flatMap(({ clientId }) => (left.has(clientId) ? [] : [clientId]))),
-    );
-    setOutbox((prev) => ({
-      ...prev,
-      messageKeys: new Map([...prev.messageKeys, ...next.messageKeys]),
-    }));
-  }, [failedSends, group, groupId, messageKeys, failedScope, failedConversation]);
 
   const retryFailedSend = useCallback(
     (send: FailedSend) =>

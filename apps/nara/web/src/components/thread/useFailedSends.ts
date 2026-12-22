@@ -2,6 +2,7 @@ import { useEffect, useMemo } from 'react';
 import { api } from '../../api';
 import { threadDraftSync } from '../../draftSync';
 import {
+  awaitsComputerCopy,
   deliveredFailedSends,
   failedSendFiles,
   failedSendTimelineRow,
@@ -74,9 +75,15 @@ export function useFailedSends({
   const rows = useMemo(() => {
     const sending = new Set(pendingSends?.map((entry) => entry.clientId));
     return stored
-      .filter(({ clientId }) => !delivered.has(clientId) && !sending.has(clientId) && !isWithdrawing(clientId))
+      .filter(
+        (send) =>
+          !delivered.has(send.clientId) &&
+          !sending.has(send.clientId) &&
+          !isWithdrawing(send.clientId) &&
+          !awaitsComputerCopy(send, inputProjection),
+      )
       .map(failedSendTimelineRow);
-  }, [stored, delivered, pendingSends]);
+  }, [stored, delivered, pendingSends, inputProjection]);
 
   const drop = (send: FailedSend) =>
     removeFailedSends(accountScope, threadId, new Set([send.clientId]));

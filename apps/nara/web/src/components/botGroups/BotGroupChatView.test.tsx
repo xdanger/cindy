@@ -25,7 +25,8 @@ import {
   BOT_GROUP_REMOTE_RESOURCE_KIND,
 } from '@cindy/maker-shared/botGroupChat';
 import { api } from '../../api';
-import { hasSameFiles, reconcileGroupSends, type PendingBotGroupSend } from '../../useBotGroupChat';
+import { groupConversationId, listFailedSends } from '../../failedSends';
+import { reconcileGroupSends, type PendingBotGroupSend } from '../../useBotGroupChat';
 import {
   DEMO_HOUSEHOLD_GROUP_ID,
   DEMO_SQUAD_GROUP_ID,
@@ -438,6 +439,28 @@ describe('BuddyStrip and BotGroupChatView', () => {
     expect(failed()[0]!.querySelector('.nara-bg-quote-block')).not.toBeNull();
     expect(failed()[0]!.textContent).toContain('Quoted retry message');
 
+    const [unconfirmed] = listFailedSends('test-scope-retry', groupConversationId(DEMO_HOUSEHOLD_GROUP_ID));
+    await demo.handleInvoke('runner-studio', {
+      client: { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE], locale: 'en' },
+      collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      resourceRef: { kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: DEMO_HOUSEHOLD_GROUP_ID },
+      actionId: 'send',
+      input: { ...sentInputs[0], clientId: 'same-words-from-another-tab' },
+    });
+    renderGroup(DEMO_SQUAD_GROUP_ID, squad);
+    await flushUi(4);
+    renderGroup(DEMO_HOUSEHOLD_GROUP_ID, household);
+    await flushUi(6);
+    expect(
+      [...container.querySelectorAll('.nara-bg-msg:not(.is-failed)')].some((row) =>
+        row.textContent?.includes('Quoted retry message'),
+      ),
+    ).toBe(true);
+    expect(failed()).toHaveLength(1);
+    expect(listFailedSends('test-scope-retry', groupConversationId(DEMO_HOUSEHOLD_GROUP_ID))).toEqual([
+      unconfirmed,
+    ]);
+
     await choose('Resend');
     expect(failed()).toHaveLength(0);
     expect(sentInputs).toHaveLength(2);
@@ -576,23 +599,4 @@ it('matches a retry once despite clock skew, missing quote metadata and identica
   const delivered = reconcileGroupSends(waiting, [old, echo]);
   expect(delivered.pendingSends).toEqual([second]);
   expect(reconcileGroupSends({ ...delivered, pendingSends: [send] }, [echo]).pendingSends).toEqual([]);
-});
-
-it('clears a failed file send only when the same file arrived', () => {
-  const file = (name: string) => ({
-    id: name, name, category: 'file' as const, mimeType: '', size: 3, url: null, path: null,
-  });
-  const sent: PendingBotGroupSend['message'] = {
-    id: 'pending:f', sequence: 8, kind: 'message', authorKind: 'user', authorName: 'Alex',
-    authorBotId: null, content: '', createdAt: 1, mentions: { all: false, botIds: [] },
-    attachments: [file('a.txt')], files: [], planId: null, noticeCode: null,
-  };
-  const outbox = {
-    pendingSends: [{ clientId: 'f', afterSequence: 7, acked: false, message: sent }],
-    messageKeys: new Map<string, string>(),
-  };
-  const other = { ...sent, id: 'other', attachments: [file('b.txt')] };
-  const same = { ...sent, id: 'same', sequence: 9 };
-  expect(reconcileGroupSends(outbox, [other], hasSameFiles).pendingSends).toHaveLength(1);
-  expect(reconcileGroupSends(outbox, [other, same], hasSameFiles).pendingSends).toHaveLength(0);
 });

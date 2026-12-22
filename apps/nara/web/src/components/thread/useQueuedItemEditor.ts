@@ -23,7 +23,7 @@ import type {
   UnifiedThread,
   UnsentQueuedInput,
 } from '../../types';
-import { backUpWithdrawal, removeFailedSends } from '../../failedSends';
+import { backUpWithdrawal, isWithdrawing, removeFailedSends } from '../../failedSends';
 import { UNSENT_INPUT_GONE_ERROR_CODE } from '../../runtimeErrorCodes';
 import { useDismissableLayer } from '../useDismissableLayer';
 import {
@@ -711,6 +711,9 @@ export function useQueuedItemEditor({
         discardedUnsentRef.current.add(`${targetThreadId}::${mutation.clientId}`);
         retireRemovedSend(scope, targetThreadId, mutation.clientId);
       }
+      if (scope && !isWithdrawing(mutation.clientId)) {
+        removeFailedSends(scope, targetThreadId, new Set([mutation.clientId]));
+      }
       return 'applied';
     } catch (err) {
       if ((err as { code?: unknown } | null)?.code === UNSENT_INPUT_GONE_ERROR_CODE) return 'rejected';
@@ -767,7 +770,7 @@ export function useQueuedItemEditor({
     const abortController = new AbortController();
     editAbortControllerRef.current = abortController;
     const freshlyUploaded: NaraSerializedAttachment[] = [];
-    let applied = false;
+    let uploadsKept = false;
     let endBackup: (() => void) | null = null;
     setWithdrawingEditClientId(item.clientId);
     setSendError(null);
@@ -799,6 +802,7 @@ export function useQueuedItemEditor({
           attachments: prepared.map(({ uploaded }) => uploaded),
           deviceId: executorId,
           reason: '',
+          uncertain: true,
           hostKept: true,
         });
       }
@@ -810,14 +814,12 @@ export function useQueuedItemEditor({
         clientId: item.clientId,
         generation,
       });
-      const requeued = inputProjectionRef.current?.pendingQueue.some(
-        (entry) => entry.clientId === item.clientId,
-      );
-      if (removal === 'rejected' || (removal === 'unknown' && requeued)) {
+      if (removal === 'rejected') {
         dropBackup();
         return;
       }
-      applied = true;
+      uploadsKept = removal === 'applied' || endBackup !== null;
+      if (removal === 'unknown') return;
       if (accountScopeRef.current !== scope) return;
       applyWithdrawnPromptToDraft({
         threadId,
@@ -834,7 +836,7 @@ export function useQueuedItemEditor({
     } finally {
       endBackup?.();
       if (editAbortControllerRef.current === abortController) editAbortControllerRef.current = null;
-      if (!applied) {
+      if (!uploadsKept) {
         for (const attachment of freshlyUploaded) void api.discardUploadedAttachment(attachment);
       }
       if (mountedRef.current) {

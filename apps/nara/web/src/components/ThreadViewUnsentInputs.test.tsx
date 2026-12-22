@@ -620,16 +620,36 @@ describe('ThreadView unsent inputs', () => {
     expect(composerText()).toBe('');
   });
 
-  it('keeps the words when the reply to an edit removal is lost', async () => {
+  it('waits for the computer before showing a second copy when an edit removal is unconfirmed', async () => {
     const onMutateUnsentInput = vi.fn(async () => {
       throw Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true });
     });
+    const stored = () => listFailedSends('user-1', 'dev-1::s-1').map((send) => send.text);
     threadDraftSync.updateDraft('user-1', 'dev-1::s-1', { text: '', attachments: [], stashedDrafts: [] }, { immediatePersist: true });
     renderView({ onMutateUnsentInput });
     await flushMicrotasks();
     await choose('Edit');
     await flushMicrotasks();
-    expect(composerText()).toBe('lost follow-up');
+    expect(composerText()).toBe('');
+    expect(container.querySelectorAll('[data-unsent-client-id="u-1"]')).toHaveLength(1);
+    expect(stored()).toEqual(['lost follow-up']);
+
+    renderView({ onMutateUnsentInput, inputProjection: projection({ unsentInputs: [] }) });
+    await flushMicrotasks();
+    expect(container.querySelectorAll('[data-unsent-client-id="u-1"]')).toHaveLength(1);
+    expect(stored()).toEqual(['lost follow-up']);
+
+    renderView({
+      onMutateUnsentInput,
+      inputProjection: projection({
+        unsentInputs: [],
+        pendingQueue: [{ clientId: 'u-1', text: 'lost follow-up' }],
+      }),
+    });
+    await flushMicrotasks();
+    expect(badge()).toBeNull();
+    expect(stored()).toEqual([]);
+    expect(composerText()).toBe('');
   });
 
   it('keeps a slow action on one task busy while another task acts', async () => {
