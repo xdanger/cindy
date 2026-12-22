@@ -25,7 +25,7 @@ import {
   BOT_GROUP_REMOTE_RESOURCE_KIND,
 } from '@cindy/maker-shared/botGroupChat';
 import { api } from '../../api';
-import { reconcileGroupSends, type PendingBotGroupSend } from '../../useBotGroupChat';
+import { hasSameFiles, reconcileGroupSends, type PendingBotGroupSend } from '../../useBotGroupChat';
 import {
   DEMO_HOUSEHOLD_GROUP_ID,
   DEMO_SQUAD_GROUP_ID,
@@ -306,7 +306,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
     demo.dispose();
   });
 
-  it('preserves quote and clientId on uncertain retry and isolates failed drafts across group switches', async () => {
+  it('keeps failed messages in their own group and resends with the same quote and id', async () => {
     const demo = createDemoBotGroups('default', () => undefined);
     vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
     vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
@@ -402,51 +402,78 @@ describe('BuddyStrip and BotGroupChatView', () => {
     });
     await flushUi(6);
 
-    expect(textarea.value).toBe('Quoted retry message');
-    expect(container.querySelector('.nara-bg-composer-quote')).not.toBeNull();
+    const failed = () => [...container.querySelectorAll<HTMLElement>('.nara-bg-msg.is-failed')];
+    const openMenu = (index = 0) =>
+      act(() => failed()[index]!.querySelector<HTMLButtonElement>('.nara-send-failed-btn')!.click());
+    const choose = async (label: string, index = 0) => {
+      openMenu(index);
+      await act(async () => {
+        [...document.querySelectorAll<HTMLButtonElement>('.nara-send-failed-menu [role="menuitem"]')]
+          .find((item) => item.textContent === label)!
+          .click();
+      });
+      await flushUi(4);
+    };
+    const composer = () => container.querySelector<HTMLTextAreaElement>('textarea.nara-bg-textarea')!;
+    const type = async (value: string, send: boolean) => {
+      act(() => {
+        setValue.call(composer(), value);
+        composer().setSelectionRange(value.length, value.length);
+        composer().dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await flushUi(2);
+      if (!send) return;
+      act(() => {
+        composer().dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        );
+      });
+      await flushUi(2);
+    };
 
-    act(() => {
-      textarea.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
-      );
-    });
-    await flushUi(6);
+    expect(textarea.value).toBe('');
+    expect(container.querySelector('.nara-bg-composer-quote')).toBeNull();
+    expect(container.querySelector('.nara-bg-action-error')).toBeNull();
+    expect(failed()).toHaveLength(1);
+    expect(failed()[0]!.querySelector('.nara-bg-quote-block')).not.toBeNull();
+    expect(failed()[0]!.textContent).toContain('Quoted retry message');
 
+    await choose('Resend');
+    expect(failed()).toHaveLength(0);
     expect(sentInputs).toHaveLength(2);
     expect(sentInputs[0]?.clientId).toBe(sentInputs[1]?.clientId);
     expect(sentInputs[0]?.quote).toEqual(sentInputs[1]?.quote);
 
-    act(() => {
-      setValue.call(textarea, 'Group A pending draft');
-      textarea.selectionStart = 21;
-      textarea.selectionEnd = 21;
-      textarea.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await flushUi(2);
-    act(() => {
-      textarea.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
-      );
-    });
-    await flushUi(2);
-
+    await type('Group A pending draft', true);
     renderGroup(DEMO_SQUAD_GROUP_ID, squad);
     await flushUi(4);
-
     act(() => {
       rejectDeferredSend?.(new Error('RPC timeout'));
     });
     await flushUi(4);
-
-    expect(container.querySelector<HTMLTextAreaElement>('textarea.nara-bg-textarea')!.value).toBe(
-      '',
-    );
+    expect(failed()).toHaveLength(0);
+    expect(composer().value).toBe('');
 
     renderGroup(DEMO_HOUSEHOLD_GROUP_ID, household);
     await flushUi(4);
-    expect(container.querySelector<HTMLTextAreaElement>('textarea.nara-bg-textarea')!.value).toBe(
+    expect(failed().map((row) => row.querySelector('.nara-bg-plain-text')?.textContent)).toEqual([
       'Group A pending draft',
-    );
+    ]);
+    expect(composer().value).toBe('');
+
+    await type('newer words', false);
+    await choose('Edit');
+    expect(failed()).toHaveLength(0);
+    expect(composer().value).toBe('Group A pending draft\nnewer words');
+
+    await type('Drop me', true);
+    act(() => {
+      rejectDeferredSend?.(new Error('RPC timeout'));
+    });
+    await flushUi(4);
+    await choose('Delete');
+    expect(failed()).toHaveLength(0);
+    expect(composer().value).toBe('');
     demo.dispose();
   });
 
@@ -549,4 +576,23 @@ it('matches a retry once despite clock skew, missing quote metadata and identica
   const delivered = reconcileGroupSends(waiting, [old, echo]);
   expect(delivered.pendingSends).toEqual([second]);
   expect(reconcileGroupSends({ ...delivered, pendingSends: [send] }, [echo]).pendingSends).toEqual([]);
+});
+
+it('clears a failed file send only when the same file arrived', () => {
+  const file = (name: string) => ({
+    id: name, name, category: 'file' as const, mimeType: '', size: 3, url: null, path: null,
+  });
+  const sent: PendingBotGroupSend['message'] = {
+    id: 'pending:f', sequence: 8, kind: 'message', authorKind: 'user', authorName: 'Alex',
+    authorBotId: null, content: '', createdAt: 1, mentions: { all: false, botIds: [] },
+    attachments: [file('a.txt')], files: [], planId: null, noticeCode: null,
+  };
+  const outbox = {
+    pendingSends: [{ clientId: 'f', afterSequence: 7, acked: false, message: sent }],
+    messageKeys: new Map<string, string>(),
+  };
+  const other = { ...sent, id: 'other', attachments: [file('b.txt')] };
+  const same = { ...sent, id: 'same', sequence: 9 };
+  expect(reconcileGroupSends(outbox, [other], hasSameFiles).pendingSends).toHaveLength(1);
+  expect(reconcileGroupSends(outbox, [other, same], hasSameFiles).pendingSends).toHaveLength(0);
 });

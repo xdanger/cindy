@@ -28,6 +28,8 @@ export interface LocalizeCodedErrorOptions {
 
 export const MAINTENANCE_RETRY_WIRE_MESSAGE = '[PRECONDITION_FAILED] MAINTENANCE_RETRY: retry later';
 
+const RELAY_NOT_CONNECTED = 'not connected to relay';
+
 const SUBSCRIPTION_ERROR_KEYS: ReadonlyMap<string, MessageKey> = new Map([
   ['chat.subscriptionAccountError.loginRequired', 'thread.error.subLoginRequired'],
   ['chat.subscriptionAccountError.poolVerification', 'thread.error.subPoolVerification'],
@@ -182,6 +184,9 @@ export function localizeCodedError(
   const trimmed = raw.trim();
   if (trimmed) {
     const unwrapped = stripTransportPrefix(trimmed);
+    if (unwrapped === RELAY_NOT_CONNECTED) {
+      return t('thread.error.notConnected');
+    }
     if (isCompanionModelRequiredError(unwrapped)) {
       return t('thread.companionModelRequired');
     }

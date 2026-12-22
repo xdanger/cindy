@@ -27,6 +27,7 @@ import {
 } from '@cindy/maker-shared/botGroupChat';
 import { DEMO_CLARA_AVATAR_URL } from './demoBuddySettings';
 import { DEMO_MAIL_BANNER_URL } from './demoFiles';
+import { failDemoSendOnce } from './demoSendFailure';
 
 export const DEMO_HOUSEHOLD_GROUP_ID = '11111111-1111-4111-8111-111111111111';
 export const DEMO_SQUAD_GROUP_ID = '22222222-2222-4222-8222-222222222222';
@@ -652,8 +653,9 @@ export function createDemoBotGroups(
         if (clientId && seenClientIds.has(clientId)) {
           return { effects: [{ kind: 'refresh-resource', ref: groupRef(groupId) }] };
         }
-        if (clientId) seenClientIds.add(clientId);
         const textValue = typeof input.text === 'string' ? input.text.trim() : '';
+        failDemoSendOnce(clientId, textValue);
+        if (clientId) seenClientIds.add(clientId);
         const rawMentions = (input.mentions ?? {}) as Partial<BotGroupMention>;
         const mentions: BotGroupMention = {
           all: rawMentions.all === true,

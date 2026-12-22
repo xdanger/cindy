@@ -21,6 +21,7 @@ import type {
   RawMessage,
   ThreadInputProjection,
   UnifiedThread,
+  UnsentQueuedInput,
 } from '../../types';
 import { useDismissableLayer } from '../useDismissableLayer';
 import {
@@ -242,6 +243,9 @@ export function useQueuedItemEditor({
   const retainedSince = (key: string, since: number) =>
     (retainedSeenAtRef.current.get(key) ?? Number.NEGATIVE_INFINITY) >= since;
 
+  const wasKeptByHost = (threadId: string, clientId: string) =>
+    retainedSeenAtRef.current.has(`${threadId}::${clientId}`);
+
   useEffect(() => {
     if (!activeThread.executorOnline) {
       reconciledQueueStateRef.current.clear();
@@ -365,6 +369,15 @@ export function useQueuedItemEditor({
     retireRemovedSend,
   ]);
 
+  const composerReadyForEdit = () => {
+    if (hasUploadingAttachments || hasFailedAttachments) {
+      setSendError(t(hasUploadingAttachments ? 'composer.attachPendingSend' : 'composer.attachFailedSend'));
+      return false;
+    }
+    setInteractionsCollapsed(true);
+    return true;
+  };
+
   const handleEditQueuedItem = async (item: QueuedInputItem) => {
     if (
       item.synthetic ||
@@ -378,15 +391,7 @@ export function useQueuedItemEditor({
     ) {
       return;
     }
-    if (hasUploadingAttachments) {
-      setSendError(t('composer.attachPendingSend'));
-      return;
-    }
-    if (hasFailedAttachments) {
-      setSendError(t('composer.attachFailedSend'));
-      return;
-    }
-    setInteractionsCollapsed(true);
+    if (!composerReadyForEdit()) return;
     const targetThreadId = activeThread.id;
     const targetExecutorId = activeThread.executorId;
     const editScope = accountScopeRef.current;
@@ -661,7 +666,9 @@ export function useQueuedItemEditor({
     }
   };
 
-  const handleMutateUnsent = async (mutation: UnsentInputMutation) => {
+  const handleMutateUnsent = async (
+    mutation: UnsentInputMutation,
+  ): Promise<'applied' | 'unknown' | 'rejected'> => {
     const targetThreadId = activeThread.id;
     if (
       !onMutateUnsentInput ||
@@ -681,7 +688,7 @@ export function useQueuedItemEditor({
           queuedPermissionSwitchesRef.current.has(targetThreadId))) ||
       unsentActionsRef.current[targetThreadId]
     ) {
-      return;
+      return 'rejected';
     }
     const action = { ...mutation };
     uncertainUnsentErrorRef.current = null;
@@ -695,6 +702,7 @@ export function useQueuedItemEditor({
       const scope = accountScopeRef.current;
       await onMutateUnsentInput(mutation);
       if (mutation.action === 'delete') retireRemovedSend(scope, targetThreadId, mutation.clientId);
+      return 'applied';
     } catch (err) {
       const latestProjection = inputProjectionRef.current;
       const settledElsewhere =
@@ -718,6 +726,7 @@ export function useQueuedItemEditor({
           : null;
         setSendError(message);
       }
+      return isUncertainDeliveryError(err) ? 'unknown' : 'rejected';
     } finally {
       if (unsentActionsRef.current[targetThreadId] === action) {
         const next = { ...unsentActionsRef.current };
@@ -727,6 +736,80 @@ export function useQueuedItemEditor({
       }
       if (mutation.action === 'retry') {
         endSendDispatch?.(targetThreadId);
+      }
+    }
+  };
+
+  const handleEditUnsent = async ({ item, generation }: UnsentQueuedInput) => {
+    if (
+      !onMutateUnsentInput ||
+      !activeThread.executorOnline ||
+      sendingRef.current ||
+      withdrawingEditClientId !== null ||
+      unsentActionsRef.current[activeThread.id] ||
+      !composerReadyForEdit()
+    ) {
+      return;
+    }
+    const threadId = activeThread.id;
+    const { executorId } = activeThread;
+    const scope = accountScopeRef.current;
+    const abortController = new AbortController();
+    editAbortControllerRef.current = abortController;
+    const freshlyUploaded: NaraSerializedAttachment[] = [];
+    let applied = false;
+    setWithdrawingEditClientId(item.clientId);
+    setSendError(null);
+    try {
+      const prepared = await captureQueuedAttachments(
+        item.files ?? [],
+        executorId,
+        abortController.signal,
+        freshlyUploaded,
+      );
+      const stillKept = inputProjectionRef.current?.unsentInputs?.some(
+        (entry) => entry.item.clientId === item.clientId && entry.generation === generation,
+      );
+      if (
+        !prepared ||
+        !stillKept ||
+        abortController.signal.aborted ||
+        !mountedRef.current ||
+        activeThreadIdRef.current !== threadId ||
+        accountScopeRef.current !== scope
+      ) {
+        return;
+      }
+      const removal = await handleMutateUnsent({
+        action: 'delete',
+        clientId: item.clientId,
+        generation,
+      });
+      const requeued = inputProjectionRef.current?.pendingQueue.some(
+        (entry) => entry.clientId === item.clientId,
+      );
+      if (removal === 'rejected' || (removal === 'unknown' && requeued) || accountScopeRef.current !== scope) {
+        return;
+      }
+      applied = true;
+      applyWithdrawnPromptToDraft({
+        threadId,
+        executorId,
+        scope,
+        text: item.text,
+        attachments: prepared,
+      });
+    } catch (err) {
+      if (!abortController.signal.aborted && mountedRef.current && activeThreadIdRef.current === threadId) {
+        setSendError(formatErrorMessage(err));
+      }
+    } finally {
+      if (editAbortControllerRef.current === abortController) editAbortControllerRef.current = null;
+      if (!applied) {
+        for (const attachment of freshlyUploaded) void api.discardUploadedAttachment(attachment);
+      }
+      if (mountedRef.current) {
+        setWithdrawingEditClientId((prev) => (prev === item.clientId ? null : prev));
       }
     }
   };
@@ -853,6 +936,9 @@ export function useQueuedItemEditor({
     handleEditQueuedItem,
     handleRemoveQueuedItem,
     handleMutateUnsent,
+    handleEditUnsent,
+    composerReadyForEdit,
+    wasKeptByHost,
     handleSteerQueuedItem,
   };
 }

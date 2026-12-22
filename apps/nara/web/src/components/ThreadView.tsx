@@ -88,6 +88,7 @@ import {
   useComposerAttachments,
   type LightboxImageTarget,
 } from './ComposerAttachments';
+import { useStoredFailedSends } from '../failedSends';
 import { useVirtualKeyboardActive, type MarkdownComposerHandle } from './MarkdownComposer';
 import type { MarkdownMediaContext } from './MarkdownProse';
 import { McpAppCard } from './McpAppCard';
@@ -147,6 +148,7 @@ import {
   useScrollFollowTail,
   useThreadScrollPagination,
 } from './thread/useThreadScrollPagination';
+import { useFailedSends } from './thread/useFailedSends';
 import { useThreadSubmit } from './thread/useThreadSubmit';
 import {
   useThreadTabStrip,
@@ -494,9 +496,13 @@ export function ThreadView({
     },
   });
 
-  const unsentLayoutKey = (inputProjection?.unsentInputs ?? [])
-    .map((entry) => `${entry.item.clientId}\u0000${entry.generation}`)
-    .join('\u0001');
+  const storedFailedSends = useStoredFailedSends(accountScope, activeThread.id);
+  const unsentLayoutKey = [
+    ...(inputProjection?.unsentInputs ?? []).map(
+      (entry) => `${entry.item.clientId}\u0000${entry.generation}`,
+    ),
+    ...storedFailedSends.map((entry) => `${entry.clientId}\u0000${entry.createdAt}`),
+  ].join('\u0001');
 
   const scroll = useThreadScrollPagination({
     mountedRef,
@@ -782,7 +788,7 @@ export function ThreadView({
                 ariaShortcut: activeSendAriaShortcut,
               };
 
-  const { handleSubmit, handleAbort } = useThreadSubmit({
+  const submit = useThreadSubmit({
     activeThread,
     activeThreadIdRef,
     accountScopeRef,
@@ -805,8 +811,8 @@ export function ThreadView({
     onAbort,
     beginSendDispatch,
     endSendDispatch,
-    t,
   });
+  const { handleSubmit, handleAbort } = submit;
 
   const projectBadgeLabel =
     (activeThread.projectName && activeThread.projectName.trim()) ||
@@ -920,9 +926,30 @@ export function ThreadView({
     () => new Set(visibleMessages.flatMap((m) => (m.clientId ? [m.clientId] : []))),
     [visibleMessages],
   );
+  const pendingSendKey = `${accountScope ?? ''}\u0000${activeThread.id}`;
+  const storedPendingSends = draftBridge.pendingSends[pendingSendKey];
+  const failedSends = useFailedSends({
+    accountScope,
+    activeThread,
+    inputProjection,
+    historyClientIds,
+    stored: storedFailedSends,
+    pendingSends: storedPendingSends,
+    retryBlocked: !acceptsInput || creationPending || aborting,
+    editBlocked: !acceptsInput || creationPending || composerLocked,
+    submit,
+    draftBridge,
+    queueEditor,
+    pendingSend,
+    attachments,
+  });
+  const failedRows = failedSends.rows;
   const unsentRows = useMemo(
-    () => visibleUnsentInputs(inputProjection, historyClientIds).map(unsentTimelineRow),
-    [inputProjection, historyClientIds],
+    () => [
+      ...visibleUnsentInputs(inputProjection, historyClientIds).map(unsentTimelineRow),
+      ...failedRows,
+    ],
+    [inputProjection, historyClientIds, failedRows],
   );
   const timelineRows = useMemo(
     () => placeUnsentRows(transcriptRows, unsentRows),
@@ -935,8 +962,6 @@ export function ThreadView({
   const displayRowsRef = useRef(displayRows);
   displayRowsRef.current = displayRows;
 
-  const pendingSendKey = `${accountScope ?? ''}\u0000${activeThread.id}`;
-  const storedPendingSends = draftBridge.pendingSends[pendingSendKey];
   const { retained, queuedPendingSends, tailPendingSends, composerProjection } = useMemo(
     () => presentPendingSends(storedPendingSends ?? [], inputProjection, historyClientIds),
     [storedPendingSends, inputProjection, historyClientIds],
@@ -1921,6 +1946,8 @@ export function ThreadView({
           onChooseAnotherModelForTailError={onChooseAnotherModelForTailError}
           modelQueue={modelQueue}
           queueEditor={queueEditor}
+          failedSends={failedSends}
+          composerLocked={composerLocked}
           helpers={helpers}
           scroll={scroll}
         />

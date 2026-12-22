@@ -20,6 +20,7 @@ import {
   formatBotTimelineDate,
   isSameBotTimelineDay,
 } from '@cindy/maker-shared/botTimeline';
+import type { FailedSend } from '../../failedSends';
 import { useI18n } from '../../i18n';
 import type { FilePreviewTarget } from '../../filePreview';
 import { lazyView } from '../../lazyView';
@@ -30,6 +31,7 @@ import {
   resolveBotGroupTitle,
   type BotGroupExecutionTier,
   type BotGroupLocalReadState,
+  type BotGroupUserErrorKey,
   type UnifiedBotGroup,
 } from '../../net/botGroups';
 import { RichAnswerHostProvider, type RichAnswerHost } from '../../richAnswerHost';
@@ -39,6 +41,8 @@ import { useBotGroupChat } from '../../useBotGroupChat';
 import { useDocumentVisible } from '../../useDocumentVisible';
 import type { LightboxImageTarget } from '../DesktopMediaViews';
 import { ImageLightbox } from '../attachments/ImageLightbox';
+import { SendFailureButton } from '../SendFailureButton';
+import { discardFailedAttachments } from '../thread/useFailedSends';
 import { BotGroupComposer, type BotGroupComposerHandle } from './BotGroupComposer';
 import { BotGroupHeader } from './BotGroupHeader';
 import { BotGroupLiveStrip } from './BotGroupLiveStrip';
@@ -115,9 +119,12 @@ export function BotGroupChatView({
     actionErrorKey,
     busyAction,
     pendingSends,
+    failedSends,
     messageKeys,
     clearActionError,
     sendMessage,
+    retryFailedSend,
+    removeFailedSend,
     stopRound,
     continueRound,
     markRead,
@@ -202,8 +209,9 @@ export function BotGroupChatView({
   const latestTailKey = useMemo(() => {
     const lastMsg = visibleMessages.at(-1);
     const lastPending = pendingSends.at(-1);
-    return `${lastMsg?.id ?? ''}:${lastMsg?.sequence ?? ''}:${lastPending?.clientId ?? ''}`;
-  }, [visibleMessages, pendingSends]);
+    const failedKey = failedSends.map(({ send }) => `${send.clientId}@${send.createdAt}`).join();
+    return `${lastMsg?.id ?? ''}:${lastMsg?.sequence ?? ''}:${lastPending?.clientId ?? ''}:${failedKey}`;
+  }, [visibleMessages, pendingSends, failedSends]);
 
   useEffect(() => {
     if (!group) return;
@@ -313,7 +321,7 @@ export function BotGroupChatView({
           ? [...BOT_GROUP_BOT_BROADCAST_LABELS, t('botGroup.composer.allBuddies')]
           : [],
       });
-      const res = await sendMessage({ text, mentions });
+      const res = await sendMessage({ text, mentions, keepFailed: false });
       return res.ok;
     },
     [canExecute, group, mentionRoster, sendMessage, t],
@@ -364,7 +372,15 @@ export function BotGroupChatView({
       joinedFirstId = '';
     };
 
-    for (const msg of [...visibleMessages, ...pendingSends.map((send) => send.message)]) {
+    const failed = [...failedSends].sort((a, b) => a.placedAfter - b.placedAfter);
+    const ordered: BotGroupMessageView[] = [];
+    for (const msg of visibleMessages) {
+      while (failed[0] && failed[0].placedAfter < msg.sequence) ordered.push(failed.shift()!.message);
+      ordered.push(msg);
+    }
+    ordered.push(...failed.map(({ message }) => message));
+
+    for (const msg of [...ordered, ...pendingSends.map((send) => send.message)]) {
       if (msg.kind === 'notice' && msg.authorKind === 'system' && msg.noticeCode === 'member-joined') {
         if (!joinedFirstId) joinedFirstId = msg.id;
         const name = msg.authorName.trim() || msg.content.trim();
@@ -415,7 +431,28 @@ export function BotGroupChatView({
     }
     flushJoined();
     return blocks;
-  }, [group, visibleMessages, locale, initialReadSeq, pendingSends, messageKeys]);
+  }, [group, visibleMessages, locale, initialReadSeq, pendingSends, failedSends, messageKeys]);
+
+  const renderFailure = (send: FailedSend) => {
+    const blocked =
+      !canExecute || (send.attachments.length > 0 && send.deviceId !== activeDeviceId);
+    return (
+      <SendFailureButton
+        reason={send.reason ? t(send.reason as BotGroupUserErrorKey) : undefined}
+        retryDisabled={blocked}
+        editDisabled={blocked}
+        onRetry={() => void retryFailedSend(send)}
+        onEdit={() => {
+          composerRef.current?.restore(send);
+          removeFailedSend(send);
+        }}
+        onDelete={() => {
+          removeFailedSend(send);
+          discardFailedAttachments(send);
+        }}
+      />
+    );
+  };
 
   const waitingPlan = useMemo(
     () => group?.plans.find((plan) => plan.status === 'waiting') ?? null,
@@ -513,8 +550,10 @@ export function BotGroupChatView({
                       </div>
                     );
                   }
+                  const failed = failedSends.find((entry) => entry.message === block.message);
                   return (
                     <BotGroupMessageRow
+                      failure={failed && renderFailure(failed.send)}
                       key={block.key}
                       group={group}
                       message={block.message}
@@ -611,9 +650,7 @@ export function BotGroupChatView({
         onClearQuote={() =>
           setQuoteState((cur) => (cur?.groupId === groupId ? null : cur))
         }
-        onRestoreQuote={(targetGroupId, msg) =>
-          setQuoteState({ groupId: targetGroupId, message: msg })
-        }
+        onRestoreQuote={(msg) => setQuoteState({ groupId, message: msg })}
         onSend={async (params) => {
           setInitialReadSeq(null);
           return sendMessage(params);

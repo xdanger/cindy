@@ -408,6 +408,8 @@ export const en = {
   'thread.chooseAnotherModel': 'Choose another model',
   'thread.inputDismiss': 'Dismiss',
   'thread.unsentLabel': 'Not sent',
+  'thread.unsentResend': 'Resend',
+  'thread.error.notConnected': 'Not connected',
   'thread.unsentDelete': 'Delete',
   'thread.autoContinue.at': 'Continues automatically at {time}',
   'thread.autoContinue.retryIn': 'Retrying automatically in {seconds} s',

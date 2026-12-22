@@ -556,7 +556,8 @@
   .nara-scroll-bottom-btn {
     left: calc(50% + (var(--nara-safe-left) - var(--nara-safe-right)) / 2);
   }
-  .nara-msg-user-bubble {
+  .nara-msg-user-bubble,
+  .nara-unsent-row > .nara-msg-user-row {
     max-width: 88%;
   }
   .nara-icard {

@@ -7,8 +7,17 @@ import {
   type BotGroupRemoteChatData,
 } from '@cindy/maker-shared/botGroupChat';
 import { latestBotGroupMainReadMessage } from '@cindy/maker-shared/botGroupPresentation';
+import type { BotGroupTrackedMention } from '@cindy/maker-shared/botGroupMentions';
 import type { NaraSerializedAttachment } from './attachments';
 import { api } from './api';
+import {
+  failedSendGenerations,
+  groupConversationId,
+  putFailedSend,
+  removeFailedSends,
+  useStoredFailedSends,
+  type FailedSend,
+} from './failedSends';
 import { useI18n } from './i18n';
 import { randomUuid } from './net/browserCrypto';
 import {
@@ -42,7 +51,23 @@ interface GroupOutbox {
 
 const EMPTY_OUTBOX: GroupOutbox = { pendingSends: [], messageKeys: new Map() };
 
-export function reconcileGroupSends(outbox: GroupOutbox, messages: readonly BotGroupMessageView[]): GroupOutbox {
+export function hasSameFiles(sent: BotGroupMessageView, echo: BotGroupMessageView): boolean {
+  return sent.attachments.every((file, index) => {
+    const other = echo.attachments[index];
+    const { originalName } = file as Partial<NaraSerializedAttachment>;
+    return (
+      other !== undefined &&
+      other.size === file.size &&
+      (other.name === file.name || other.name === originalName)
+    );
+  });
+}
+
+export function reconcileGroupSends(
+  outbox: GroupOutbox,
+  messages: readonly BotGroupMessageView[],
+  matches: (sent: BotGroupMessageView, echo: BotGroupMessageView) => boolean = () => true,
+): GroupOutbox {
   const messageKeys = new Map<string, string>();
   for (const message of messages) {
     const key = outbox.messageKeys.get(message.id);
@@ -57,7 +82,8 @@ export function reconcileGroupSends(outbox: GroupOutbox, messages: readonly BotG
       candidate.isSelf !== false &&
       candidate.content.trim() === message.content &&
       (!candidate.quote || candidate.quote.messageId === message.quote?.messageId) &&
-      candidate.attachments.length === message.attachments.length,
+      candidate.attachments.length === message.attachments.length &&
+      matches(message, candidate),
     );
     if (!echo) return true;
     messageKeys.set(echo.id, message.id);
@@ -66,8 +92,71 @@ export function reconcileGroupSends(outbox: GroupOutbox, messages: readonly BotG
   return { pendingSends, messageKeys };
 }
 
+function groupSendMessage({
+  clientId,
+  text,
+  mentions,
+  quote,
+  attachments,
+  placedAfter,
+  createdAt,
+  self,
+}: {
+  clientId: string;
+  text: string;
+  mentions: BotGroupMention;
+  quote: BotGroupMessageView | null;
+  attachments: readonly NaraSerializedAttachment[];
+  placedAfter: number;
+  createdAt: number;
+  self: BotGroupMessageView | undefined;
+}): BotGroupMessageView {
+  return {
+    id: `pending:${clientId}`,
+    sequence: placedAfter + 1,
+    kind: 'message',
+    authorKind: 'user',
+    authorName: self?.authorName ?? '',
+    authorBotId: self?.authorBotId ?? null,
+    isSelf: true,
+    content: text,
+    mentions,
+    ...(quote ? { quote: botGroupQuoteFromMessage(quote) } : {}),
+    attachments: attachments.map((item) => ({ ...item, url: item.url ?? null })),
+    noticeCode: null,
+    planId: null,
+    files: [],
+    createdAt,
+  };
+}
+
+const latestSelfMessage = (messages: readonly BotGroupMessageView[]) =>
+  messages.findLast((msg) => msg.authorKind === 'user' && msg.isSelf !== false);
+
+const lastSequence = (messages: readonly BotGroupMessageView[]) =>
+  messages.reduce((last, msg) => Math.max(last, msg.sequence), 0);
+
+export interface FailedBotGroupSend {
+  send: FailedSend;
+  placedAfter: number;
+  message: BotGroupMessageView;
+}
+
+export interface SendBotGroupMessageParams {
+  text: string;
+  mentions: BotGroupMention;
+  trackedMentions?: BotGroupTrackedMention[];
+  quote?: BotGroupMessageView | null;
+  attachments?: readonly NaraSerializedAttachment[];
+  clientId?: string;
+  afterSequence?: number;
+  uncertain?: boolean;
+  keepFailed?: boolean;
+}
+
 export interface SendBotGroupMessageResult {
   ok: boolean;
+  kept?: boolean;
   uncertain?: boolean;
   clientId: string;
 }
@@ -81,17 +170,13 @@ export interface UseBotGroupChatResult {
   actionErrorKey: BotGroupUserErrorKey | null;
   busyAction: string | null;
   pendingSends: readonly PendingBotGroupSend[];
+  failedSends: readonly FailedBotGroupSend[];
   messageKeys: ReadonlyMap<string, string>;
   clearActionError: () => void;
   reload: () => Promise<void>;
-  sendMessage: (params: {
-    text: string;
-    mentions: BotGroupMention;
-    quoteMessageId?: string;
-    attachments?: readonly NaraSerializedAttachment[];
-    clientId?: string;
-    afterSequence?: number;
-  }) => Promise<SendBotGroupMessageResult>;
+  sendMessage: (params: SendBotGroupMessageParams) => Promise<SendBotGroupMessageResult>;
+  retryFailedSend: (send: FailedSend) => Promise<SendBotGroupMessageResult>;
+  removeFailedSend: (send: FailedSend) => void;
   stopRound: () => Promise<boolean>;
   continueRound: () => Promise<boolean>;
   markRead: (detail?: BotGroupRemoteChatData | null) => Promise<void>;
@@ -140,6 +225,9 @@ export function useBotGroupChat({
   const [actionErrorKey, setActionErrorKey] = useState<BotGroupUserErrorKey | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [{ pendingSends, messageKeys }, setOutbox] = useState(EMPTY_OUTBOX);
+  const failedScope = accountScope ?? '';
+  const failedConversation = groupId ? groupConversationId(groupId) : '';
+  const storedFailedSends = useStoredFailedSends(failedScope, failedConversation);
   const [failedHosts, setFailedHosts] = useState<ReadonlySet<string>>(() => new Set());
 
   const localeRef = useRef(locale);
@@ -410,48 +498,69 @@ export function useBotGroupChat({
   );
 
   const sendMessage = useCallback(
-    async (params: {
-      text: string;
-      mentions: BotGroupMention;
-      quoteMessageId?: string;
-      attachments?: readonly NaraSerializedAttachment[];
-      clientId?: string;
-      afterSequence?: number;
-    }): Promise<SendBotGroupMessageResult> => {
+    async (params: SendBotGroupMessageParams): Promise<SendBotGroupMessageResult> => {
       const clientId = params.clientId ?? randomUuid();
-      if (!authenticated || !groupId || !activeDeviceId || !hostOnline) {
+      const text = params.text.trim();
+      const attachments = params.attachments ?? [];
+      if (!authenticated || !groupId || (!text && attachments.length === 0)) {
         return { ok: false, clientId };
       }
-      const trimmed = params.text.trim();
-      const attachments = params.attachments ?? [];
-      if (!trimmed && attachments.length === 0) return { ok: false, clientId };
+      const { mentions, quote = null, keepFailed = true } = params;
       const startEpoch = groupEpochRef.current;
-      const targetDeviceId = activeDeviceId;
+      const expectedGenerations = failedSendGenerations(failedScope);
       const messages = group?.messages ?? [];
-      const quoted = messages.find((msg) => msg.id === params.quoteMessageId);
-      const self = [...messages].reverse().find((msg) => msg.authorKind === 'user' && msg.isSelf !== false);
-      const afterSequence = params.afterSequence ?? messages.reduce((last, msg) => Math.max(last, msg.sequence), 0);
+      const placedAfter = lastSequence(messages);
+      const afterSequence = params.afterSequence ?? placedAfter;
+      const createdAt = Date.now();
+      const fail = (
+        reason: BotGroupUserErrorKey,
+        deviceId: string,
+        uncertain: boolean,
+      ): SendBotGroupMessageResult => {
+        const kept =
+          keepFailed &&
+          putFailedSend(
+            failedScope,
+            failedConversation,
+            {
+              clientId,
+              createdAt,
+              text,
+              attachments: [...attachments],
+              deviceId,
+              reason,
+              ...(uncertain ? { uncertain } : {}),
+              group: {
+                mentions,
+                trackedMentions: params.trackedMentions ?? [],
+                quote,
+                afterSequence,
+                placedAfter,
+              },
+            },
+            { expectedGenerations },
+          );
+        if (!kept && groupEpochRef.current === startEpoch) setActionErrorKey(reason);
+        return { ok: false, kept, uncertain, clientId };
+      };
+      if (!activeDeviceId || !hostOnline) {
+        return fail('botGroup.state.offline', activeDeviceId ?? '', params.uncertain === true);
+      }
+      const targetDeviceId = activeDeviceId;
       const pending: PendingBotGroupSend = {
         clientId,
         afterSequence,
         acked: false,
-        message: {
-          id: `pending:${clientId}`,
-          sequence: afterSequence + 1,
-          kind: 'message',
-          authorKind: 'user',
-          authorName: self?.authorName ?? '',
-          authorBotId: self?.authorBotId ?? null,
-          isSelf: true,
-          content: trimmed,
-          mentions: params.mentions,
-          ...(quoted ? { quote: botGroupQuoteFromMessage(quoted) } : {}),
-          attachments: attachments.map((item) => ({ ...item, url: item.url ?? null })),
-          noticeCode: null,
-          planId: null,
-          files: [],
-          createdAt: Date.now(),
-        },
+        message: groupSendMessage({
+          clientId,
+          text,
+          mentions,
+          quote,
+          attachments,
+          placedAfter,
+          createdAt,
+          self: latestSelfMessage(messages),
+        }),
       };
       setOutbox((prev) => {
         const next = { ...prev, pendingSends: [...prev.pendingSends, pending] };
@@ -460,35 +569,103 @@ export function useBotGroupChat({
       setActionErrorKey(null);
       try {
         await invokeRemoteBotGroupAction(targetDeviceId, groupId, 'send', localeRef.current, {
-          text: trimmed,
-          mentions: params.mentions,
+          text,
+          mentions,
           clientId,
-          ...(params.quoteMessageId ? { quote: { messageId: params.quoteMessageId } } : {}),
+          ...(quote ? { quote: { messageId: quote.id } } : {}),
           ...(attachments.length > 0 ? { attachments } : {}),
         });
-        if (groupEpochRef.current !== startEpoch) return { ok: true, clientId };
-        setOutbox((prev) => ({
-          ...prev,
-          pendingSends: prev.pendingSends.map((item) =>
-            item.clientId === clientId ? { ...item, acked: true } : item,
-          ),
-        }));
-        if (activeDeviceIdRef.current === targetDeviceId) {
-          await loadFromHost(targetDeviceId, false);
-        }
-        return { ok: true, clientId };
       } catch (err) {
-        const uncertain = isUncertainDeliveryError(err);
-        if (groupEpochRef.current !== startEpoch) return { ok: false, uncertain, clientId };
-        setOutbox((prev) => ({
-          ...prev,
-          pendingSends: prev.pendingSends.filter((item) => item.clientId !== clientId),
-        }));
-        setActionErrorKey(resolveBotGroupErrorKey(err, 'send'));
-        return { ok: false, uncertain, clientId };
+        const uncertain = params.uncertain === true || isUncertainDeliveryError(err);
+        const result = fail(resolveBotGroupErrorKey(err, 'send'), targetDeviceId, uncertain);
+        if (groupEpochRef.current === startEpoch) {
+          setOutbox((prev) => ({
+            ...prev,
+            pendingSends: prev.pendingSends.filter((item) => item.clientId !== clientId),
+          }));
+        }
+        return result;
       }
+      removeFailedSends(failedScope, failedConversation, new Set([clientId]));
+      if (groupEpochRef.current !== startEpoch) return { ok: true, clientId };
+      setOutbox((prev) => ({
+        ...prev,
+        pendingSends: prev.pendingSends.map((item) =>
+          item.clientId === clientId ? { ...item, acked: true } : item,
+        ),
+      }));
+      if (activeDeviceIdRef.current === targetDeviceId) {
+        await loadFromHost(targetDeviceId, false);
+      }
+      return { ok: true, clientId };
     },
-    [authenticated, groupId, group, activeDeviceId, hostOnline, loadFromHost],
+    [
+      authenticated,
+      groupId,
+      group,
+      activeDeviceId,
+      hostOnline,
+      loadFromHost,
+      failedScope,
+      failedConversation,
+    ],
+  );
+
+  const failedSends = useMemo<FailedBotGroupSend[]>(() => {
+    const self = latestSelfMessage(group?.messages ?? []);
+    const sending = new Set(pendingSends.map((send) => send.clientId));
+    return storedFailedSends.flatMap((send) => {
+      if (!send.group || sending.has(send.clientId)) return [];
+      const { mentions, quote, placedAfter } = send.group;
+      return [
+        {
+          send,
+          placedAfter,
+          message: groupSendMessage({ ...send, mentions, quote, placedAfter, self }),
+        },
+      ];
+    });
+  }, [storedFailedSends, pendingSends, group]);
+
+  useEffect(() => {
+    const unsure = failedSends.filter(({ send }) => send.uncertain);
+    if (!group || group.id !== groupId || unsure.length === 0) return;
+    const waiting = unsure.map(({ send, message }) => ({
+      clientId: send.clientId,
+      afterSequence: send.group?.afterSequence ?? 0,
+      acked: false,
+      message,
+    }));
+    const next = reconcileGroupSends({ pendingSends: waiting, messageKeys }, group.messages, hasSameFiles);
+    if (next.pendingSends.length === waiting.length) return;
+    const left = new Set(next.pendingSends.map((send) => send.clientId));
+    removeFailedSends(
+      failedScope,
+      failedConversation,
+      new Set(waiting.flatMap(({ clientId }) => (left.has(clientId) ? [] : [clientId]))),
+    );
+    setOutbox((prev) => ({
+      ...prev,
+      messageKeys: new Map([...prev.messageKeys, ...next.messageKeys]),
+    }));
+  }, [failedSends, group, groupId, messageKeys, failedScope, failedConversation]);
+
+  const retryFailedSend = useCallback(
+    (send: FailedSend) =>
+      sendMessage({
+        ...send,
+        mentions: send.group?.mentions ?? { all: false, botIds: [] },
+        trackedMentions: send.group?.trackedMentions,
+        quote: send.group?.quote,
+        afterSequence: send.group?.afterSequence,
+      }),
+    [sendMessage],
+  );
+
+  const removeFailedSend = useCallback(
+    (send: FailedSend) =>
+      removeFailedSends(failedScope, failedConversation, new Set([send.clientId])),
+    [failedScope, failedConversation],
   );
 
   const markRead = useCallback(
@@ -587,10 +764,13 @@ export function useBotGroupChat({
     actionErrorKey,
     busyAction,
     pendingSends,
+    failedSends,
     messageKeys,
     clearActionError,
     reload,
     sendMessage,
+    retryFailedSend,
+    removeFailedSend,
     stopRound,
     continueRound,
     markRead,

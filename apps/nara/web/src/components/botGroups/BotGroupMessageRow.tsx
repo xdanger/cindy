@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   ExternalLink,
@@ -355,6 +355,7 @@ export function BotGroupMessageRow({
   group,
   message,
   pending,
+  failure,
   continued,
   mentionLabels,
   executorId,
@@ -377,6 +378,7 @@ export function BotGroupMessageRow({
   group: BotGroupRemoteChatData;
   message: BotGroupMessageView;
   pending?: PendingBotGroupSend;
+  failure?: ReactNode;
   continued: boolean;
   mentionLabels: readonly string[];
   executorId: string | null;
@@ -466,7 +468,7 @@ export function BotGroupMessageRow({
 
   const timeLabel = formatBotTimelineClock(message.createdAt, locale);
   const resolvedQuote = message.quote ? resolveBotGroupQuote(message.quote, group.messages) : null;
-  const quotable = canQuote && isBotGroupMessageQuotable(message);
+  const quotable = canQuote && !failure && isBotGroupMessageQuotable(message);
   const isSelf = message.authorKind === 'user' && message.isSelf !== false;
 
   const quoteNode =
@@ -491,13 +493,14 @@ export function BotGroupMessageRow({
     return (
       <div
         aria-busy={pending && !pending.acked || undefined}
-        className={`nara-bg-msg is-self ${pending ? 'is-pending' : ''} ${pending?.acked ? 'is-acked' : ''} ${continued ? 'is-continued' : ''} ${highlighted ? 'is-locate-flash' : ''}`}
+        className={`nara-bg-msg is-self ${failure ? 'is-failed' : ''} ${pending ? 'is-pending' : ''} ${pending?.acked ? 'is-acked' : ''} ${continued ? 'is-continued' : ''} ${highlighted ? 'is-locate-flash' : ''}`}
         data-bot-group-msg-id={message.id}
       >
         <div className="nara-msg-user-row nara-bg-self-row">
           <div className="nara-bg-self-stack">
             {!continued && <div className="nara-bg-self-meta">{timeLabel}</div>}
             <div className="nara-bg-self-bubble-wrap">
+              {failure}
               {quotable && (
                 <div className="nara-bg-msg-actions" inert={Boolean(pending)}>
                   <button

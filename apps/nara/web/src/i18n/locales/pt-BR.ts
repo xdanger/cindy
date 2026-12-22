@@ -410,6 +410,8 @@ const ptBR: MessageCatalog = {
   'thread.chooseAnotherModel': 'Escolher outro modelo',
   'thread.inputDismiss': 'Fechar',
   'thread.unsentLabel': 'Não enviado',
+  'thread.unsentResend': 'Reenviar',
+  'thread.error.notConnected': 'Sem conexão',
   'thread.unsentDelete': 'Excluir',
   'thread.autoContinue.at': 'Continua automaticamente às {time}',
   'thread.autoContinue.retryIn': 'Nova tentativa automática em {seconds} s',

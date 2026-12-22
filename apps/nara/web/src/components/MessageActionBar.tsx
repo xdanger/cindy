@@ -2,7 +2,6 @@ import {handleMenuKeyDown} from './menuNavigation';
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -15,11 +14,7 @@ import {
 } from '@cindy/maker-shared/usage-cost-details';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { useI18n, type MessageKey, type SupportedLocale } from '../i18n';
-import {
-  computeContextMenuPosition,
-  copyTextToClipboard,
-  type Point,
-} from '../threadContextMenuModel';
+import { copyTextToClipboard } from '../threadContextMenuModel';
 import {
   normalizeVideoSettlementDisplays,
   type TranscriptTurnUsage,
@@ -27,7 +22,7 @@ import {
 import { turnOutputRate } from '../liveGeneration';
 import { useMinuteClock } from '../useMinuteClock';
 import { Spinner } from './Spinner';
-import { useDismissableLayer } from './useDismissableLayer';
+import { useAnchoredMenu } from './useAnchoredMenu';
 
 export function formatTurnCostMoney(money: UsageCostMoney): string {
   const symbol = money.currency === 'CNY' ? '¥' : '$';
@@ -223,11 +218,14 @@ export function MessageActionBar({
 }: MessageActionBarProps) {
   const { locale, t, tp } = useI18n();
   const [copied, setCopied] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [menuCoords, setMenuCoords] = useState<Point | null>(null);
   const copyTimerRef = useRef<number | null>(null);
-  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
+  const {
+    menuOpen,
+    setMenuOpen,
+    triggerRef: moreBtnRef,
+    menuRef,
+    menuStyle,
+  } = useAnchoredMenu(align);
 
   useEffect(() => {
     return () => {
@@ -236,60 +234,6 @@ export function MessageActionBar({
       }
     };
   }, []);
-
-  useLayoutEffect(() => {
-    if (!menuOpen) {
-      setMenuCoords(null);
-      return;
-    }
-    const trigger = moreBtnRef.current;
-    const menu = menuRef.current;
-    if (!trigger || !menu) return;
-    const tRect = trigger.getBoundingClientRect();
-    const mRect = menu.getBoundingClientRect();
-    const anchorX = align === 'right' ? tRect.right - mRect.width : tRect.left;
-    const belowY = tRect.bottom + 4;
-    const fitsBelow = belowY + mRect.height + 8 <= window.innerHeight;
-    const anchorY = fitsBelow ? belowY : Math.max(8, tRect.top - mRect.height - 4);
-    setMenuCoords(
-      computeContextMenuPosition(
-        { x: anchorX, y: anchorY },
-        { width: mRect.width, height: mRect.height },
-        { width: window.innerWidth, height: window.innerHeight },
-        8,
-      ),
-    );
-  }, [menuOpen, align]);
-
-  useDismissableLayer({
-    enabled: menuOpen,
-    refs: [menuRef, moreBtnRef],
-    pointerCapture: true,
-    onPointerDownOutside: () => setMenuOpen(false),
-    onEscapeKeyDown: () => {
-      setMenuOpen(false);
-      moreBtnRef.current?.focus();
-    },
-  });
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onClose = () => setMenuOpen(false);
-    window.addEventListener('scroll', onClose, true);
-    window.addEventListener('resize', onClose);
-    window.addEventListener('blur', onClose);
-    return () => {
-      window.removeEventListener('scroll', onClose, true);
-      window.removeEventListener('resize', onClose);
-      window.removeEventListener('blur', onClose);
-    };
-  }, [menuOpen]);
-
-  useEffect(() => {
-    if (!menuOpen || !menuCoords) return;
-    const first = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
-    first?.focus();
-  }, [menuOpen, menuCoords]);
 
   const handleCopy = useCallback(async () => {
     const ok = await copyTextToClipboard(copyText);
@@ -307,7 +251,7 @@ export function MessageActionBar({
     setMenuOpen(false);
     const ok = await copyTextToClipboard(copyLinkText);
     onCopiedLink?.(ok);
-  }, [copyLinkText, onCopiedLink]);
+  }, [copyLinkText, onCopiedLink, setMenuOpen]);
 
   const usageDisplay = useMemo(
     () => (align === 'left' ? buildUsageDisplay(usage, t) : null),
@@ -433,11 +377,7 @@ export function MessageActionBar({
             tabIndex={-1}
             aria-label={t('messageActionBar.moreActions')}
             className="nara-ctx-menu nara-msg-more-menu"
-            style={{
-              left: menuCoords?.x ?? 0,
-              top: menuCoords?.y ?? 0,
-              visibility: menuCoords ? 'visible' : 'hidden',
-            }}
+            style={menuStyle}
             onContextMenu={(e) => {
               e.preventDefault();
               e.stopPropagation();
