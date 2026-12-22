@@ -23,6 +23,9 @@ import {
   GitFork,
   Keyboard,
   Link2,
+  ListChecks,
+  Mail,
+  MailOpen,
   MessageSquare,
   PanelLeft,
   PanelRight,
@@ -126,6 +129,9 @@ export interface CommandPaletteModalProps {
   onOpenThreadInNewTab: (thread: UnifiedThread) => void;
   onShareThread: (thread: UnifiedThread) => void;
   onDeleteThread: (thread: UnifiedThread) => void;
+  onMarkReadThread?: (thread: UnifiedThread) => void;
+  onMarkUnreadThread?: (thread: UnifiedThread) => void;
+  onSelectTasks?: () => void;
 }
 
 const MAX_LISTED_ENTRIES = 50;
@@ -207,6 +213,9 @@ function CommandPaletteContent({
   onOpenThreadInNewTab,
   onShareThread,
   onDeleteThread,
+  onMarkReadThread,
+  onMarkUnreadThread,
+  onSelectTasks,
 }: Omit<CommandPaletteModalProps, 'open'>) {
   const { t, tp,locale:paletteLocale } = useI18n();
   const translateTime = useCallback(
@@ -580,6 +589,17 @@ function CommandPaletteContent({
           run: () => onTogglePinThread(activeThread),
         });
       }
+      const markThread = onMarkReadThread ?? onMarkUnreadThread;
+      if (markThread) {
+        entries.push({
+          id: 'cmd:mark-thread',
+          section: 'commands',
+          label: onMarkReadThread ? t('threadMenu.markRead') : t('threadMenu.markUnread'),
+          keywords: 'mark read unread seen',
+          icon: onMarkReadThread ? <MailOpen size={15} /> : <Mail size={15} />,
+          run: () => markThread(activeThread),
+        });
+      }
       if (caps.canSnooze && !caps.writesBlocked) {
         entries.push({
           id: 'cmd:snooze-thread',
@@ -660,6 +680,17 @@ function CommandPaletteContent({
       }
     }
 
+    if (onSelectTasks) {
+      entries.push({
+        id: 'cmd:select-tasks',
+        section: 'commands',
+        label: t('taskBulk.select'),
+        keywords: 'select multiple bulk archive tasks',
+        icon: <ListChecks size={15} />,
+        run: onSelectTasks,
+      });
+    }
+
     entries.push(
       {
         id: 'cmd:open-settings',
@@ -713,6 +744,9 @@ function CommandPaletteContent({
     onGoAutomations,
     onGoProjects,
     onGoThreads,
+    onMarkReadThread,
+    onMarkUnreadThread,
+    onSelectTasks,
     creation,
     onNewThread,
     onOpenSearch,

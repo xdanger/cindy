@@ -351,7 +351,7 @@ describe('ThreadRightSidebar', () => {
     expect(toggles[2]!.getAttribute('aria-expanded')).toBe('true');
     expect(toggles[3]!.getAttribute('aria-expanded')).toBe('false');
     expect(aside.querySelector('.nara-pr-card')).toBeNull();
-    expect(aside.querySelector('.nara-rside-section-dot.is-running')).not.toBeNull();
+    expect(aside.querySelector('.nara-pr-tally[data-tone="busy"]')!.textContent).toBe('Checks running1');
     expect(aside.querySelector('.nara-rside-usage-summary')!.textContent).toContain('70%');
     expect(aside.querySelector('.nara-rside-info-summary')!.textContent).toBe('Claude Opus');
 

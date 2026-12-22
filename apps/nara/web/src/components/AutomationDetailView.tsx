@@ -8,13 +8,15 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
+  Copy,
   FolderClosed,
+  Pencil,
   Play,
   SkipForward,
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
-import type { RunScheduleNowResult, ScheduleRunEntry, UnifiedSchedule } from '../types';
+import type { RunnerDevice, RunScheduleNowResult, ScheduleRunEntry, UnifiedSchedule } from '../types';
 import { formatAutomationDisplayName, useI18n } from '../i18n';
 import { useMinuteClock } from '../useMinuteClock';
 import {
@@ -38,7 +40,11 @@ import {
   latestUnrecoveredFailedRun,
 } from '../scheduleFailureReason';
 import { AutomationsOverview } from './AutomationsOverview';
+import { AutomationTitle } from './automation/AutomationTitle';
+import { DeleteRunDialog } from './automation/DeleteRunDialog';
+import { useScheduleHold } from './automation/useScheduleHold';
 import { MarkdownProse } from './MarkdownProse';
+import { formatTurnCostMoney } from './MessageActionBar';
 import { Spinner } from './Spinner';
 
 interface ScopedRunsState {
@@ -122,6 +128,10 @@ export function AutomationDetailView({
   onLatestRunLoaded,
   onOpenThread,
   onBackToList,
+  runners,
+  onCreate,
+  onEdit,
+  onDuplicate,
 }: {
   schedule: UnifiedSchedule | null;
   schedules?: readonly UnifiedSchedule[];
@@ -144,6 +154,10 @@ export function AutomationDetailView({
   ) => void;
   onOpenThread: (threadId: string) => void;
   onBackToList: () => void;
+  runners?: readonly RunnerDevice[];
+  onCreate?: (templateId?: string) => void;
+  onEdit?: (schedule: UnifiedSchedule) => void;
+  onDuplicate?: (schedule: UnifiedSchedule) => void;
 }) {
   const { t, locale } = useI18n();
   const translateFn = t as (k: string, p?: Record<string, string | number>) => string;
@@ -159,6 +173,9 @@ export function AutomationDetailView({
   const [confirmPauseInflight, setConfirmPauseInflight] = useState<number | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [failuresFor, setFailuresFor] = useState<string | null>(null);
+  const [runToDelete, setRunToDelete] = useState<ScheduleRunEntry | null>(null);
+  const hold = useScheduleHold(schedule);
   const [markReadRetryRevision, setMarkReadRetryRevision] = useState(0);
   const scheduleRef = useRef(schedule);
   const onMarkReadRef = useRef(onMarkRead);
@@ -191,6 +208,7 @@ export function AutomationDetailView({
     setConfirmPauseInflight(null);
     setActionError(null);
     setActionNotice(null);
+    setRunToDelete(null);
   }, [scheduleId]);
 
   // Hydrate full schedule prompt & hook metadata when viewing a summary-only schedule.
@@ -411,13 +429,15 @@ export function AutomationDetailView({
   );
   const runsSummary = useMemo(() => summarizeScheduleRuns(scopedRuns), [scopedRuns]);
 
-  if (!schedule && !loading && !scheduleNotFound && onSelectSchedule && schedules.length > 0) {
+  if (!schedule && !loading && !scheduleNotFound && onSelectSchedule && (schedules.length > 0 || onCreate)) {
     return (
       <AutomationsOverview
         schedules={schedules}
+        runners={runners}
         isMobile={isMobile}
         leadingControl={leadingControl}
         onSelect={onSelectSchedule}
+        onCreate={onCreate}
       />
     );
   }
@@ -459,6 +479,17 @@ export function AutomationDetailView({
   }
 
   const runs = scopedRuns;
+  const failedRuns = runs.filter((run) => run.status === 'failed' || run.status === 'interrupted');
+  const failuresOnly = failuresFor === schedule.id;
+  const listedRuns = failuresOnly ? failedRuns : runs;
+  const editBlock =
+    schedule.source === 'project'
+      ? t('automationEditor.blocked.project')
+      : schedule.source === 'bot'
+        ? t('automationEditor.blocked.buddy')
+        : schedule.executionMode === 'script'
+          ? t('automationEditor.blocked.script')
+          : null;
   const loadingRuns = runsState.scheduleId === schedule.id ? runsState.loading : false;
   const runSummaryParts: string[] = [];
   if (runsSummary.skipped > 0) {
@@ -484,6 +515,15 @@ export function AutomationDetailView({
             tokens: formattedTokens,
           }),
     );
+  }
+  const costs = new Map<string, number>();
+  for (const { costMoney } of runs) {
+    if (costMoney && costMoney.amount > 0) {
+      costs.set(costMoney.currency, (costs.get(costMoney.currency) ?? 0) + costMoney.amount);
+    }
+  }
+  for (const [currency, amount] of costs) {
+    runSummaryParts.push(formatTurnCostMoney({ currency, amount } as NonNullable<ScheduleRunEntry['costMoney']>));
   }
   const hasRunSummary = runSummaryParts.length > 0 || runsSummary.highRounds;
 
@@ -630,6 +670,32 @@ export function AutomationDetailView({
         )}
       </button>
 
+      {onEdit && (
+        <button
+          type="button"
+          className="nara-icon-btn"
+          disabled={!schedule.executorOnline || editBlock !== null}
+          onClick={() => onEdit(schedule)}
+          title={editBlock ?? t('automationEditor.edit')}
+          aria-label={t('automationEditor.edit')}
+        >
+          <Pencil size={14} />
+        </button>
+      )}
+
+      {onDuplicate && !isMobile && schedule.executionMode !== 'script' && (
+        <button
+          type="button"
+          className="nara-icon-btn"
+          disabled={!schedule.executorOnline}
+          onClick={() => onDuplicate(schedule)}
+          title={t('automationEditor.duplicate')}
+          aria-label={t('automationEditor.duplicate')}
+        >
+          <Copy size={14} />
+        </button>
+      )}
+
       {confirmDelete ? (
         <div className="nara-sched-confirm-group">
           <button
@@ -681,9 +747,13 @@ export function AutomationDetailView({
                 <Clock size={14} style={{ color: 'var(--nara-fg-secondary)' }} />
               )}
             </span>
-            <h1 className="nara-mobile-topbar-title" title={formatAutomationDisplayName(schedule.name, t)}>
-              {formatAutomationDisplayName(schedule.name, t)}
-            </h1>
+            <AutomationTitle
+              key={schedule.id}
+              schedule={schedule}
+              className="nara-mobile-topbar-title"
+              editable={Boolean(onEdit) && canControl && editBlock === null}
+              onError={setActionError}
+            />
           </div>
           <div className="nara-mobile-topbar-right">{renderControls()}</div>
         </header>
@@ -702,9 +772,13 @@ export function AutomationDetailView({
               ) : (
                 <Clock size={14} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
               )}
-              <h1 className="nara-auto-header-title" title={formatAutomationDisplayName(schedule.name, t)}>
-                {formatAutomationDisplayName(schedule.name, t)}
-              </h1>
+              <AutomationTitle
+                key={schedule.id}
+                schedule={schedule}
+                className="nara-auto-header-title"
+                editable={Boolean(onEdit) && canControl && editBlock === null}
+                onError={setActionError}
+              />
               <span
                 className={`nara-sched-status-pill ${
                   schedule.running
@@ -814,7 +888,17 @@ export function AutomationDetailView({
                       ? t('automations.cadence.manual')
                       : '—')}
               </div>
-              {nextAbs && <div className="nara-auto-metric-sub">{nextAbs}</div>}
+              {hold ? (
+                <div
+                  className="nara-auto-metric-sub nara-auto-hold"
+                  title={formatAbsoluteScheduleTime(hold.since, locale) ?? undefined}
+                >
+                  {t(`automationRuns.${hold.kind}`)}
+                  {hold.count > 1 && ` · ${hold.count}`}
+                </div>
+              ) : (
+                nextAbs && <div className="nara-auto-metric-sub">{nextAbs}</div>
+              )}
             </div>
 
             <div className="nara-auto-metric-card">
@@ -897,6 +981,19 @@ export function AutomationDetailView({
                 {loadingRuns && (
                   <Spinner size={12} style={{ color: 'var(--nara-fg-muted)' }} />
                 )}
+                {(failedRuns.length > 0 || failuresOnly) && (
+                  <button
+                    type="button"
+                    className={`nara-auto-failures${failuresOnly ? ' is-on' : ''}`}
+                    aria-pressed={failuresOnly}
+                    aria-label={t('automationRuns.failedOnly')}
+                    title={t('automationRuns.failedOnly')}
+                    onClick={() => setFailuresFor(failuresOnly ? null : schedule.id)}
+                  >
+                    <AlertCircle size={12} aria-hidden="true" />
+                    {failedRuns.length}
+                  </button>
+                )}
               </span>
               {hasRunSummary && (
                 <div className="nara-auto-runs-summary">
@@ -910,13 +1007,13 @@ export function AutomationDetailView({
               )}
             </div>
 
-            {runs.length === 0 ? (
+            {listedRuns.length === 0 ? (
               <div className="nara-auto-runs-empty">
-                {loadingRuns ? t('automations.runs.loading') : t('automations.runs.empty')}
+                {failuresOnly ? t('automationRuns.noFailures') : loadingRuns ? t('automations.runs.loading') : t('automations.runs.empty')}
               </div>
             ) : (
               <div className="nara-auto-runs-list" role="list">
-                {runs.map((run) => {
+                {listedRuns.map((run) => {
                   const rel = formatRelativeScheduleTime(run.firedAt, translateFn);
                   const abs = formatAbsoluteScheduleTime(run.firedAt, locale);
                   const duration =
@@ -961,6 +1058,9 @@ export function AutomationDetailView({
                             <span className="nara-sched-tag">{t('automations.runs.trigger.pr')}</span>
                           )}
                           {duration && <span className="nara-auto-run-dur mono">{duration}</span>}
+                          {run.costMoney && run.costMoney.amount > 0 && (
+                            <span className="nara-auto-run-dur mono">{formatTurnCostMoney(run.costMoney)}</span>
+                          )}
                           <span className="nara-auto-run-time" title={abs ?? undefined}>
                             {rel ?? abs ?? '—'}
                           </span>
@@ -1014,6 +1114,19 @@ export function AutomationDetailView({
                         )}
                       </div>
 
+                      {onEdit && run.status !== 'running' && (
+                        <button
+                          type="button"
+                          className="nara-icon-btn nara-auto-run-delete"
+                          disabled={!schedule.executorOnline}
+                          onClick={() => setRunToDelete(run)}
+                          title={t('automationRuns.delete')}
+                          aria-label={t('automationRuns.delete')}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+
                       {targetThreadId && (
                         <button
                           type="button"
@@ -1031,8 +1144,36 @@ export function AutomationDetailView({
               </div>
             )}
           </section>
+          {isMobile && onDuplicate && schedule.executionMode !== 'script' && (
+            <button
+              type="button"
+              className="nara-btn-secondary nara-auto-duplicate"
+              disabled={!schedule.executorOnline}
+              onClick={() => onDuplicate(schedule)}
+            >
+              <Copy size={14} aria-hidden="true" />
+              {t('automationEditor.duplicate')}
+            </button>
+          )}
         </div>
       </div>
+      {runToDelete && (
+        <DeleteRunDialog
+          executorId={schedule.executorId}
+          runId={runToDelete.id}
+          summary={[
+            t(`automations.runs.status.${runToDelete.status}`),
+            formatAbsoluteScheduleTime(runToDelete.firedAt, locale),
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+          onClose={() => setRunToDelete(null)}
+          onDeleted={(runId) => {
+            setRunToDelete(null);
+            setRunsState((current) => ({ ...current, items: current.items.filter((item) => item.id !== runId) }));
+          }}
+        />
+      )}
     </div>
   );
 }

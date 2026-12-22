@@ -13,7 +13,7 @@ import type {
   SessionEstimatedValueResult,
 } from './net/runtimeContract';
 import type { ThreadSessionUsageSnapshot } from './net/threadLiveState';
-import type { PrAttentionTone } from './prStatus';
+import type { PrAttentionTone } from './prSignal';
 import { asRecord } from './record';
 import type {
   NaraAgentCapabilitySnapshot,

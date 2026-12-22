@@ -1,0 +1,77 @@
+:root {
+  --nara-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --nara-ease-in: cubic-bezier(0.5, 0, 0.75, 0);
+  --nara-ease-spring: linear(
+    0, 0.009, 0.037 2.1%, 0.151 4.6%, 0.688 13.3%, 0.861 17.3%, 0.977 21.6%, 1.018 24.3%,
+    1.041 27.3%, 1.047 31.2%, 1.018 43.6%, 1.002 54.6%, 0.998 66.4%, 1
+  );
+  --nara-t-press: 110ms;
+  --nara-t-state: 180ms;
+  --nara-t-enter: 280ms;
+  --nara-t-exit: 160ms;
+  --nara-t-stage: 420ms;
+  --nara-t-spring: 520ms;
+  --nara-rise: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --nara-t-press: 1ms;
+    --nara-t-state: 1ms;
+    --nara-t-enter: 1ms;
+    --nara-t-exit: 1ms;
+    --nara-t-stage: 1ms;
+    --nara-t-spring: 1ms;
+    --nara-rise: 0px;
+  }
+}
+
+@keyframes nara-m-rise {
+  from {
+    opacity: 0;
+    transform: translateY(var(--nara-rise));
+  }
+}
+
+@keyframes nara-m-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+.nara-m-rise {
+  animation: nara-m-rise var(--nara-t-enter) var(--nara-ease-out) backwards;
+  animation-delay: calc(min(var(--nara-i, 0), 8) * var(--nara-t-press) * 0.3);
+}
+
+.nara-m-pop {
+  animation: nara-m-pop var(--nara-t-state) var(--nara-ease-out) backwards;
+}
+
+.nara-reveal {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--nara-t-exit) var(--nara-ease-out),
+    opacity var(--nara-t-exit) linear;
+}
+
+.nara-reveal.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--nara-t-enter) var(--nara-ease-out),
+    opacity var(--nara-t-enter) linear;
+}
+
+.nara-reveal > .nara-reveal-clip {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nara-reveal.is-settled > .nara-reveal-clip {
+  overflow: visible;
+}

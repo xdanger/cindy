@@ -30,6 +30,7 @@ import type { useAppRouting } from './useAppRouting';
 import type { useOrcaCollab } from './useOrcaCollab';
 import type { usePendingCreationsState } from './usePendingThreadCreations';
 import type { useThreadActions } from './useThreadActions';
+import type { BulkTaskActions } from './useBulkTaskActions';
 import type { useThreadsAndSchedulesSync } from './useThreadsAndSchedulesSync';
 
 export interface AppIconRailProps {
@@ -211,6 +212,7 @@ export interface AppSidebarSwitchProps {
   session: ReturnType<typeof useActiveThreadSession>;
   sync: ReturnType<typeof useThreadsAndSchedulesSync>;
   actions: ReturnType<typeof useThreadActions>;
+  bulk: BulkTaskActions;
   workspaceNavSection: 'buddy' | 'threads' | 'automations' | 'projects';
   buddies: BuddyProfile[];
   botGroups: UnifiedBotGroup[];
@@ -279,6 +281,7 @@ export function AppSidebarSwitch({
   session,
   sync,
   actions,
+  bulk,
   workspaceNavSection,
   buddies,
   botGroups,
@@ -546,6 +549,11 @@ export function AppSidebarSwitch({
           onNavigate({ kind: 'automations', scheduleId: schedule.id });
           closeSearchAndDrawerOnMobile();
         }}
+        runners={runners}
+        onCreate={(templateId) => {
+          onNavigate({ kind: 'automations', view: 'new', ...(templateId ? { templateId } : {}) });
+          closeSearchAndDrawerOnMobile();
+        }}
       />
     );
   }
@@ -638,6 +646,7 @@ export function AppSidebarSwitch({
       contextMenuThreadId={threadContextMenu?.threadId ?? null}
       renamingThreadId={renamingThreadId}
       onArchiveToggleThread={(thread) => void onQuickArchiveToggle(thread)}
+      bulk={bulk}
       isThreadPendingCreation={(threadId) => Boolean(pendingCreationsById[threadId])}
       displayedThreadIdsRef={isMobile ? undefined : sidebarThreadOrderRef}
       rememberedTabId={(thread) => {

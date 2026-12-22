@@ -488,10 +488,8 @@ export function useThreadActions({
     [shared],
   );
 
-  const handleTogglePinThread = useCallback(
-    async (thread: UnifiedThread) => {
-      if (!thread.executorOnline) return;
-      const nextPinned = !thread.pinned;
+  const setThreadPinned = useCallback(
+    async (thread: UnifiedThread, nextPinned: boolean) => {
       const nextPinnedAt = nextPinned ? new Date().toISOString() : null;
       const prevPinned = thread.pinned;
       const prevPinnedAt = thread.pinnedAt ?? null;
@@ -502,17 +500,30 @@ export function useThreadActions({
       }));
       try {
         await api.patchThreadMeta(thread.id, { pinnedAt: nextPinnedAt });
-        showToast(t(nextPinned ? 'threadMenu.toast.pinned' : 'threadMenu.toast.unpinned'));
-      } catch {
+      } catch (err) {
         patchThreadInUiState(thread.id, (th) => ({
           ...th,
           pinned: prevPinned,
           pinnedAt: prevPinnedAt,
         }));
+        throw err;
+      }
+    },
+    [patchThreadInUiState],
+  );
+
+  const handleTogglePinThread = useCallback(
+    async (thread: UnifiedThread) => {
+      if (!thread.executorOnline) return;
+      const nextPinned = !thread.pinned;
+      try {
+        await setThreadPinned(thread, nextPinned);
+        showToast(t(nextPinned ? 'threadMenu.toast.pinned' : 'threadMenu.toast.unpinned'));
+      } catch {
         showToast(t('threadMenu.toast.pinFailed'), 'error');
       }
     },
-    [patchThreadInUiState, showToast, t],
+    [setThreadPinned, showToast, t],
   );
 
   const [markReadUnsupportedKeys, setMarkReadUnsupportedKeys] = useState<ReadonlySet<string>>(
@@ -671,8 +682,12 @@ export function useThreadActions({
   );
 
   const handleMarkThreadRead = useCallback(
-    async (thread: UnifiedThread) => {
-      if (!thread.executorOnline) return;
+    async (
+      thread: UnifiedThread,
+      opts?: { quiet?: boolean },
+    ): Promise<'done' | 'unsupported' | 'failed'> => {
+      if (!thread.executorOnline) return 'failed';
+      let outcome: 'done' | 'unsupported' | 'failed' = 'done';
       const scope = shared.authScopeKeyRef.current;
       const supportKey = markReadSupportKey(thread, runners);
       const deviceEpoch = supportEpochByDeviceRef.current.get(thread.executorId) ?? 0;
@@ -735,7 +750,8 @@ export function useThreadActions({
             if ((supportEpochByDeviceRef.current.get(thread.executorId) ?? 0) === deviceEpoch) {
               setMarkReadUnsupportedKeys((prev) => new Set(prev).add(supportKey));
             }
-            showToast(t('threadMenu.toast.markReadUnsupported'), 'error');
+            outcome = 'unsupported';
+            if (!opts?.quiet) showToast(t('threadMenu.toast.markReadUnsupported'), 'error');
             return;
           }
           if (cleared === 'stale-token' || cleared === 'unconfirmed') {
@@ -782,7 +798,8 @@ export function useThreadActions({
           }
           scheduleThreadsSync('mark-read', true, [thread.executorId]);
         } catch {
-          if (shared.authScopeKeyRef.current === scope) {
+          outcome = 'failed';
+          if (shared.authScopeKeyRef.current === scope && !opts?.quiet) {
             showToast(t('threadMenu.toast.markReadFailed'), 'error');
           }
         } finally {
@@ -798,6 +815,7 @@ export function useThreadActions({
         }
       });
       await run;
+      return outcome;
     },
     [
       findLiveThreadById,
@@ -1655,8 +1673,11 @@ export function useThreadActions({
     async (
       thread: UnifiedThread,
       nextStatus: 'active' | 'archived',
-      opts?: { discardWorktreeChanges?: true },
+      opts?: { discardWorktreeChanges?: true; quiet?: boolean },
     ) => {
+      const archiveOpts = opts?.discardWorktreeChanges
+        ? ({ discardWorktreeChanges: true } as const)
+        : undefined;
       const targetId = thread.id;
       const orderBefore = sidebarThreadOrderRef.current;
       const scope = shared.authScopeKeyRef.current;
@@ -1669,7 +1690,7 @@ export function useThreadActions({
         return false;
       }
       try {
-        await setThreadArchiveStatus(thread, nextStatus, opts, api);
+        await setThreadArchiveStatus(thread, nextStatus, archiveOpts, api);
       } catch (err) {
         if (err instanceof OrcaWorkerArchiveKeptError) {
           scheduleThreadsSync('archive-refused', true, [thread.executorId]);
@@ -1708,9 +1729,11 @@ export function useThreadActions({
             : null;
         leaveActiveThread(targetId, buddyFallback);
       }
-      showToast(
-        t(nextStatus === 'archived' ? 'threadMenu.toast.archived' : 'threadMenu.toast.restored'),
-      );
+      if (!opts?.quiet) {
+        showToast(
+          t(nextStatus === 'archived' ? 'threadMenu.toast.archived' : 'threadMenu.toast.restored'),
+        );
+      }
       scheduleThreadsSync('archive-toggle', true, [thread.executorId]);
       return true;
     },
@@ -1740,28 +1763,8 @@ export function useThreadActions({
     [t],
   );
 
-  const handleRequestArchiveToggle = useCallback(
+  const inspectThreadArchive = useCallback(
     async (thread: UnifiedThread, preflightHint?: WorktreeRemovalPreflight | null) => {
-      if (!thread.executorOnline) return;
-      const nextStatus: 'active' | 'archived' =
-        thread.status === 'archived' ? 'active' : 'archived';
-      if (nextStatus === 'active') {
-        try {
-          await executeArchiveThread(thread, 'active');
-        } catch {
-          showToast(t('threadMenu.toast.archiveFailed'), 'error');
-        }
-        return;
-      }
-      if (
-        thread.running ||
-        thread.autoContinuePending === true ||
-        thread.orcaWorkers?.some((w) => w.running)
-      ) {
-        showToast(t('threadMenu.archiveRunningBlocked'), 'error');
-        return;
-      }
-      const scope = shared.authScopeKeyRef.current;
       const activeLead = activeLeadWorkersRef.current;
       const readArchiveBindings = async () => {
         const roster = await readLeadRosterWorkerIds(thread, api.listOrcaWorkers);
@@ -1784,13 +1787,43 @@ export function useThreadActions({
           : api.getWorktreeRemovalPreview(thread.id),
         readArchiveBindings(),
       ]);
+      return {
+        preflight,
+        boundSchedules: collectArchiveBoundSchedules(
+          thread,
+          bindings.workerIds,
+          bindings.index,
+          bindings.roster,
+        ),
+      };
+    },
+    [shared],
+  );
+
+  const handleRequestArchiveToggle = useCallback(
+    async (thread: UnifiedThread, preflightHint?: WorktreeRemovalPreflight | null) => {
+      if (!thread.executorOnline) return;
+      const nextStatus: 'active' | 'archived' =
+        thread.status === 'archived' ? 'active' : 'archived';
+      if (nextStatus === 'active') {
+        try {
+          await executeArchiveThread(thread, 'active');
+        } catch {
+          showToast(t('threadMenu.toast.archiveFailed'), 'error');
+        }
+        return;
+      }
+      if (
+        thread.running ||
+        thread.autoContinuePending === true ||
+        thread.orcaWorkers?.some((w) => w.running)
+      ) {
+        showToast(t('threadMenu.archiveRunningBlocked'), 'error');
+        return;
+      }
+      const scope = shared.authScopeKeyRef.current;
+      const { preflight, boundSchedules } = await inspectThreadArchive(thread, preflightHint);
       if (shared.authScopeKeyRef.current !== scope) return;
-      const boundSchedules = collectArchiveBoundSchedules(
-        thread,
-        bindings.workerIds,
-        bindings.index,
-        bindings.roster,
-      );
       if (!archivesWithoutWorktreeNotice(preflight) || boundSchedules.length > 0) {
         setThreadModal(
           (prev) =>
@@ -1810,7 +1843,7 @@ export function useThreadActions({
         showToast(describeArchiveFailure(err), 'error');
       }
     },
-    [describeArchiveFailure, executeArchiveThread, shared, showToast, t],
+    [describeArchiveFailure, executeArchiveThread, inspectThreadArchive, shared, showToast, t],
   );
 
   const deleteSchedulesAfterArchive = useCallback(
@@ -1946,6 +1979,8 @@ export function useThreadActions({
     markReadUnsupportedKeys,
     markUnreadUnsupportedKeys,
     handleTogglePinThread,
+    setThreadPinned,
+    inspectThreadArchive,
     handleMarkThreadRead,
     handleMarkThreadUnread,
     handleSnoozeThread,

@@ -207,7 +207,12 @@ function isValidInternalNaraPathSegments(segments: readonly string[]): boolean {
     );
   }
   if (head === 'automations' || head === 'automation') {
-    return segments.length === 1 || segments.length === 3;
+    return (
+      segments.length === 1 ||
+      (segments.length === 2 && segments[1] === 'new') ||
+      segments.length === 3 ||
+      (segments.length === 4 && segments[3] === 'edit')
+    );
   }
   if (head === 'projects' || head === 'project') {
     return segments.length === 1 || segments.length === 3;
@@ -392,7 +397,14 @@ export type NaraRoute =
       line?: number;
       workerId?: string;
     }
-  | { kind: 'automations'; scheduleId?: string }
+  | {
+      kind: 'automations';
+      scheduleId?: string;
+      view?: 'new' | 'edit';
+      templateId?: string;
+      copyId?: string;
+      threadId?: string;
+    }
   | { kind: 'projects'; projectId?: string }
   | {
       kind: 'plugin-page';
@@ -645,13 +657,26 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
     return { kind: 'threads', statusMode: archivedFromQuery ? 'archived' : 'active' };
   }
 
-  // /automations | /automations/:executorId/:scheduleId
   if (head === 'automations' || head === 'automation') {
     const rest = segments.slice(1);
+    if (rest.length === 1 && rest[0] === 'new') {
+      const params = new URLSearchParams(search);
+      const templateId = params.get('template')?.trim();
+      const copyId = params.get('copy')?.trim();
+      const threadId = params.get('thread')?.trim();
+      return {
+        kind: 'automations',
+        view: 'new',
+        ...(templateId ? { templateId } : {}),
+        ...(copyId && parseThreadKey(copyId) ? { copyId } : {}),
+        ...(threadId && parseThreadKey(threadId) ? { threadId } : {}),
+      };
+    }
     if (rest.length >= 2 && rest[0] && rest[1]) {
       return {
         kind: 'automations',
         scheduleId: makeThreadKey(rest[0], rest[1]),
+        ...(rest[2] === 'edit' ? { view: 'edit' as const } : {}),
       };
     }
     return { kind: 'automations' };
@@ -797,10 +822,17 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
       break;
     }
     case 'automations': {
-      if (route.scheduleId) {
+      if (route.view === 'new') {
+        pathname = '/automations/new';
+        if (route.templateId) outParams.set('template', route.templateId);
+        if (route.copyId) outParams.set('copy', route.copyId);
+        if (route.threadId) outParams.set('thread', route.threadId);
+      } else if (route.scheduleId) {
         const parsed = parseThreadKey(route.scheduleId);
         if (parsed) {
-          pathname = `/automations/${encodeSeg(parsed.executorId)}/${encodeSeg(parsed.sessionId)}`;
+          pathname = `/automations/${encodeSeg(parsed.executorId)}/${encodeSeg(parsed.sessionId)}${
+            route.view === 'edit' ? '/edit' : ''
+          }`;
         } else {
           pathname = '/automations';
         }
@@ -876,7 +908,14 @@ export function routesEqual(a: NaraRoute, b: NaraRoute): boolean {
         (a.workerId ?? null) === (b.workerId ?? null)
       );
     case 'automations':
-      return b.kind === 'automations' && (a.scheduleId ?? null) === (b.scheduleId ?? null);
+      return (
+        b.kind === 'automations' &&
+        (a.scheduleId ?? null) === (b.scheduleId ?? null) &&
+        (a.view ?? null) === (b.view ?? null) &&
+        (a.templateId ?? null) === (b.templateId ?? null) &&
+        (a.copyId ?? null) === (b.copyId ?? null) &&
+        (a.threadId ?? null) === (b.threadId ?? null)
+      );
     case 'projects':
       return b.kind === 'projects' && (a.projectId ?? null) === (b.projectId ?? null);
     case 'plugin-page':

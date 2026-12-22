@@ -121,6 +121,7 @@ export interface UsePendingThreadCreationsParams {
   routeActions: ReturnType<typeof useRouteThreadReconciliation>;
   t: (key: MessageKey, params?: Record<string, string | number>) => string;
   notificationTrackerRef: MutableRefObject<ThreadNotificationTracker>;
+  noticeRef?: MutableRefObject<(message: string) => void>;
 }
 
 export function usePendingThreadCreations({
@@ -133,6 +134,7 @@ export function usePendingThreadCreations({
   routeActions,
   t,
   notificationTrackerRef,
+  noticeRef,
 }: UsePendingThreadCreationsParams) {
   const {
     messageLoadSeqRef,
@@ -208,6 +210,9 @@ export function usePendingThreadCreations({
           });
           if (res.threadId && res.threadId !== threadId) {
             resolvedThreadId = res.threadId;
+          }
+          if (entry.payload.worktree && res.workspace !== 'worktree') {
+            noticeRef?.current(t('taskWorktree.ranInFolder'));
           }
         }
         if (shared.authScopeKeyRef.current !== startScope) return;
@@ -430,6 +435,8 @@ export function usePendingThreadCreations({
       store,
       subscribeActiveThread,
       subscribedThreadIdRef,
+      noticeRef,
+      t,
       updatePendingCreations,
     ],
   );
@@ -567,6 +574,8 @@ export function usePendingThreadCreations({
         prompt: entry.payload.prompt,
         modelSelection: entry.modelSelection,
         permissionMode: entry.payload.permissionMode ?? null,
+        worktree: entry.payload.worktree,
+        planMode: entry.payload.planMode,
         attachments: entry.draftFiles,
         keepProtected: entry.uncertainTimeout,
         error: entry.error,

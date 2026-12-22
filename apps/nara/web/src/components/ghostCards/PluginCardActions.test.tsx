@@ -220,7 +220,8 @@ describe('PluginCardActions lifecycle and badges', () => {
     );
 
     const text = container?.textContent ?? '';
-    expect(text).toContain('No open review threads');
+    expect(container!.querySelector('.nara-pr-signal')!.textContent).toBe('Has conflicts');
+    expect(container!.querySelector('.nara-gcard-pr-row')!.textContent).not.toContain('review');
     expect(text).not.toContain('Ready to merge');
     expect(text).toContain('Last click unconfirmed. Try again.');
     expect(text).not.toContain('Action failed');
@@ -626,7 +627,8 @@ describe('PluginCardActions lifecycle and badges', () => {
       />,
     );
 
-    expect(container?.querySelector('.nara-gcard-badge.is-pending')).not.toBeNull();
+    expect(container?.querySelector('.nara-pr-signal')?.textContent).toBe('1 check running');
+    expect(container?.querySelector('.nara-pr-meter-part[data-kind="pending"]')).not.toBeNull();
 
     const btn = container!.querySelector('button')!;
     await act(async () => {

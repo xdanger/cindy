@@ -5,6 +5,8 @@ import {
   ArrowUpRight,
   Ellipsis,
   FolderClosed,
+  FolderOpen,
+  FileDiff,
   Monitor,
   PanelRight,
   ShieldCheck,
@@ -13,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { AgentNetPromptMode } from '../../agentNetPrompt';
 import { formatThreadDisplayTitle, useI18n } from '../../i18n';
+import type { ThreadPrEntry } from '../../prStatus';
 import type { StatusTab } from '../../router';
 import type { RightSidebarAttention } from '../../threadSidebarUsage';
 import { THREAD_CHAT_TAB_ID, type ThreadFeatureTab } from '../../threadTabs';
@@ -23,12 +26,15 @@ import type {
   UnifiedSchedule,
   UnifiedThread,
 } from '../../types';
+import { SubagentsIndicator } from '../../subagents/SubagentsIndicator';
 import { BackgroundCommandsIndicator } from '../BackgroundCommandsIndicator';
 import { DeviceStatusPopover } from '../DeviceStatusPopover';
 import { FileGlyph } from '../FileGlyph';
+import { PrHeaderChip } from '../PrMarks';
 import { Spinner } from '../Spinner';
 import { ThreadCrystal } from '../ThreadCrystal';
 import { ThreadSchedulePopover } from '../ThreadSchedulePopover';
+import type { WorkspaceTools } from '../workspace/WorkspacePanels';
 import { FeatureTabIcon } from './FeatureTabIcon';
 import { featureTabLabel, isDesktopPlatform } from './types';
 
@@ -53,7 +59,10 @@ export interface ThreadHeaderProps {
     buttonRef: MutableRefObject<HTMLButtonElement | null>;
     onToggle: () => void;
   };
+  prEntries?: readonly ThreadPrEntry[];
+  onOpenPr?: (prKey: string) => void;
   projectBadgeLabel: string | null;
+  workspaceTools?: WorkspaceTools;
   executorDevice: RunnerDevice | null;
   executorPresence: string;
   executorHasSyncError: boolean;
@@ -101,7 +110,10 @@ export const ThreadHeader = memo(function ThreadHeader({
   leadingControl,
   headerExtraAction,
   rightSidebarButton,
+  prEntries,
+  onOpenPr,
   projectBadgeLabel,
+  workspaceTools,
   executorDevice,
   executorPresence,
   executorHasSyncError,
@@ -220,6 +232,27 @@ export const ThreadHeader = memo(function ThreadHeader({
         <Monitor size={compact ? 16 : 14} />
       </button>
     ) : null;
+
+  const openWorkspaceTab = (kind: 'changes' | 'files') => onOpenFeatureTab?.({ id: kind, kind });
+  const renderWorkspaceAction = (kind: 'changes' | 'files', compact: boolean) => {
+    if (!onOpenFeatureTab || !workspaceTools?.[kind]) return null;
+    const label = t(kind === 'changes' ? 'workspace.changes.title' : 'thread.tab.files');
+    const Icon = kind === 'changes' ? FileDiff : FolderOpen;
+    return (
+      <button
+        type="button"
+        className={compact ? 'nara-icon-btn nara-mobile-icon-btn' : 'nara-icon-btn'}
+        onClick={() => {
+          setTrayThreadId(null);
+          openWorkspaceTab(kind);
+        }}
+        title={label}
+        aria-label={label}
+      >
+        <Icon size={compact ? 17 : 14} />
+      </button>
+    );
+  };
 
   const renderSchedulesPopover = (compact: boolean) =>
     threadSchedules &&
@@ -355,11 +388,19 @@ export const ThreadHeader = memo(function ThreadHeader({
                   {projectBadgeLabel && (
                     <span className="nara-mobile-topbar-project">{projectBadgeLabel}</span>
                   )}
+                  {prEntries && <PrHeaderChip entries={prEntries} compact />}
                 </span>
               </div>
             </div>
 
             <div className="nara-mobile-topbar-right">
+              <SubagentsIndicator
+                threadId={activeThread.id}
+                online={activeThread.executorOnline}
+                visible={chatSurfaceVisible}
+                compact={true}
+                onOpenTab={onOpenFeatureTab}
+              />
               <BackgroundCommandsIndicator
                 threadId={activeThread.id}
                 executorOnline={activeThread.executorOnline}
@@ -407,6 +448,8 @@ export const ThreadHeader = memo(function ThreadHeader({
                 <SquarePen size={17} />
               </button>
             )}
+            {renderWorkspaceAction('changes', true)}
+            {renderWorkspaceAction('files', true)}
             {renderRemoteDesktopAction(true)}
             {headerExtraAction}
             {renderSchedulesPopover(true)}
@@ -459,6 +502,15 @@ export const ThreadHeader = memo(function ThreadHeader({
       </div>
 
       <div className="nara-tabbar-meta">
+        {prEntries && rightSidebarButton && (
+          <PrHeaderChip entries={prEntries} onOpen={onOpenPr} />
+        )}
+        <SubagentsIndicator
+          threadId={activeThread.id}
+          online={activeThread.executorOnline}
+          visible={chatSurfaceVisible}
+          onOpenTab={onOpenFeatureTab}
+        />
         <BackgroundCommandsIndicator
           threadId={activeThread.id}
           executorOnline={activeThread.executorOnline}
@@ -470,17 +522,27 @@ export const ThreadHeader = memo(function ThreadHeader({
           outputReadable={!activeThread.remoteHostId}
         />
         {renderSchedulesPopover(false)}
-        {projectBadgeLabel && (
-          <span
-            className="nara-meta-chip nara-meta-project"
-            title={activeThread.workingDir ?? activeThread.projectDir ?? undefined}
-          >
-            <FolderClosed size={12} style={{ flexShrink: 0 }} />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {projectBadgeLabel}
+        {projectBadgeLabel &&
+          (onOpenFeatureTab && workspaceTools?.files ? (
+            <button
+              type="button"
+              className="nara-meta-chip nara-meta-project is-link"
+              title={`${t('thread.tab.files')} · ${activeThread.workingDir ?? projectBadgeLabel}`}
+              aria-label={`${t('thread.tab.files')} · ${projectBadgeLabel}`}
+              onClick={() => openWorkspaceTab('files')}
+            >
+              <FolderClosed size={12} style={{ flexShrink: 0 }} />
+              <span className="nara-meta-project-name">{projectBadgeLabel}</span>
+            </button>
+          ) : (
+            <span
+              className="nara-meta-chip nara-meta-project"
+              title={activeThread.workingDir ?? activeThread.projectDir ?? undefined}
+            >
+              <FolderClosed size={12} style={{ flexShrink: 0 }} />
+              <span className="nara-meta-project-name">{projectBadgeLabel}</span>
             </span>
-          </span>
-        )}
+          ))}
         <DeviceStatusPopover
           name={activeThread.executorName}
           online={activeThread.executorOnline}
@@ -493,6 +555,8 @@ export const ThreadHeader = memo(function ThreadHeader({
           onOpenAgentNetSettings={hasAgentNetSettingsTarget ? onOpenAgentNetSettings : undefined}
           onOpenStatus={onOpenDeviceStatus}
         />
+        {renderWorkspaceAction('changes', false)}
+        {!projectBadgeLabel && renderWorkspaceAction('files', false)}
         {renderRemoteDesktopAction(false)}
         {headerExtraAction}
         <button

@@ -60,7 +60,7 @@ export function buildDemoQueueProjection(now: number): Record<string, unknown> {
         'demo-queued-changelog',
         '再把这次改动整理进 CHANGELOG：按新增、修复、性能三类分组，每条附上对应的 PR 编号和一句话说明，涉及配置变更的条目单独标注需要用户手动迁移的步骤。',
       ),
-      queued('demo-queued-tag', '最后打一个 v0.9.0-rc.1 的预发布 tag。'),
+      { ...queued('demo-queued-tag', '最后打一个 v0.9.0-rc.1 的预发布 tag。'), held: true },
     ],
     unsentInputs: [
       {
@@ -75,6 +75,7 @@ export function buildDemoQueueProjection(now: number): Record<string, unknown> {
       },
     ],
     queuePaused: false,
+    queueHoldPerMessage: true,
     turnInProgress: false,
     queueSnapshot: { host: 'demo', sequence: 1 },
   };
@@ -136,7 +137,8 @@ export function applyDemoQueueMove(
     }
     resolvedTarget = before ? anchorIndex : anchorIndex + 1;
   }
-  const stopIndex = queue.findIndex((item) => item.held === true);
+  const stopIndex =
+    projection.queueHoldPerMessage === true ? -1 : queue.findIndex((item) => item.held === true);
   if (stopIndex >= 0) {
     const crossesHold =
       from < stopIndex

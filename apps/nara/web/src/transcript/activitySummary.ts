@@ -67,6 +67,7 @@ const EDIT_TOOL_NAMES = new Set([
   'write_file',
   'write_to_file',
   'file_change',
+  'apply_patch',
 ]);
 
 export function formatActivityVerb(
@@ -257,6 +258,18 @@ function describeEditToolCall(ctx: ToolCallContext, filePath: string | null): Ac
           .map((change) => change.movePath ?? change.path)
           .filter(Boolean);
       }
+    }
+  }
+
+  const patchText = readString(ctx.inp?.input) ?? readString(ctx.inp?.patch);
+  if (!target && patchText) {
+    const patched = [...patchText.matchAll(/^\*\*\* (Add|Update|Delete) File: (.+)$/gm)];
+    const [only] = patched;
+    if (only) {
+      const name = basenameOf(only[2]!.trim());
+      target = patched.length > 1 ? `${name} (+${patched.length - 1})` : name;
+      changedPath = patched.length === 1 ? only[2]!.trim() : null;
+      removed ||= patched.length === 1 && only[1] === 'Delete';
     }
   }
 

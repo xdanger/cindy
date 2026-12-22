@@ -846,6 +846,7 @@ export function useThreadScrollPagination({
     clearProgrammaticScrollRaf,
     setScrollTopProgrammatically,
     scrollToBottom,
+    captureScrollAnchor,
     triggerManualLoadOlder,
     handleTranscriptWheel,
     handleTranscriptTouchStart,

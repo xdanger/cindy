@@ -1,8 +1,10 @@
 import type { ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import {
   BOT_GROUP_SEND_TIMEOUT_MS,
+  MACHINE_STATUS_CHANNEL,
   ORCA_EXECUTION_DEVICES_CHANNEL,
   PLUGIN_COLLECTION,
+  PEER_APP_UPDATE_CHANNEL,
   PLUGIN_OAUTH_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS,
@@ -10,7 +12,11 @@ import {
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL,
   REMOTE_RESOURCE_MANIFEST_CHANNEL,
+  parseMachineStatus,
+  parsePeerAppUpdateStatus,
   type DesktopVideoIceConfig,
+  type MachineStatus,
+  type PeerAppUpdateStatus,
   type RemoteActionInvokeRequest,
   type RemoteActionInvokeResponse,
   type RemoteCollectionListRequest,
@@ -48,6 +54,16 @@ import {
   SETTINGS_NAVIGATE_CHANNEL,
   type SettingsNavigationTarget,
 } from '@cindy/maker-shared/settings-navigation';
+import type { RemoteScheduleTemplate, RemoteScheduleWriteInput } from '@cindy/maker-shared/schedule-types';
+import {
+  parsePendingAutomationImports,
+  parseScheduleRecord,
+  parseScheduleRuntimeState,
+  parseScheduleTemplates,
+  parseScheduleWriteSupport,
+  type PendingAutomationImport,
+  type ScheduleRuntimeState,
+} from '../automationHost';
 import { translateRuntime } from '../i18n/runtimeBridge';
 import { normalizeInputProjection } from '../inputProjection';
 import { unwrapMessages } from '../messageOrder';
@@ -57,6 +73,7 @@ import {
   parseOrcaWorkerProjectContext,
   parseOrcaWorkerProjectInfo,
 } from '../orcaWorkerProject';
+import type { SchedulePatch, ScheduleRecord, ScheduleWriteSupport } from '../scheduleEditing';
 import { makeThreadKey, parseThreadKey } from '../threadKey';
 import type {
   NaraProjectOrderSnapshot,
@@ -77,8 +94,27 @@ import type {
   WorktreeRemovalPreflight,
 } from '../types';
 import {
+  parseWorktreeBranches,
+  parseWorktreeRepo,
+  type WorktreeBranches,
+  type WorktreeRepo,
+} from '../worktreeLaunch';
+import {
+  parseWorktreeRestoreResult,
+  parseWorktreeRestoreState,
+  type WorktreeRestoreResult,
+  type WorktreeRestoreState,
+} from '../worktreeRestore';
+import {
+  parseProjectArchiveOutcome,
+  parseProjectArchivePreview,
+  type ProjectArchiveCandidate,
+  type ProjectArchiveOutcome,
+} from '../projectArchive';
+import {
   classifyThreadSessionLookup,
   isAuthoritativeSessionNotFoundError,
+  isDeviceMissingChannelError,
   type ThreadSessionLookupResult,
 } from './channelErrors';
 import type {
@@ -88,6 +124,21 @@ import type {
   ThreadContextUsageResult,
 } from './runtimeContract';
 import type { RpcEndpoint } from './tabSyncHub';
+import {
+  AT_RESOURCE_SCAN_CAP,
+  GOAL_NO_PROGRESS_LIMIT,
+  parseAtResources,
+  parseSessionReviewResult,
+  parseThreadGoal,
+  type AtResource,
+  type SessionReviewResult,
+  type ThreadGoalResult,
+} from '../sessionControl';
+import {
+  REVIEW_START_TIMEOUT_MS,
+  TURN_CHANGE_APPLY_TIMEOUT_MS,
+  WORKTREE_RESTORE_TIMEOUT_MS,
+} from './runtime/constants';
 import type { ThreadLiveSnapshot } from './threadLiveState';
 
 declare const ENDPOINT_SIGNATURE: unique symbol;
@@ -103,6 +154,9 @@ export type EndpointTimeoutKey =
   | 'remoteDesktopRpc'
   | 'mcpAppsOpenRpc'
   | 'pluginOauthRpc'
+  | 'turnChangeApplyRpc'
+  | 'reviewStartRpc'
+  | 'worktreeRestoreRpc'
   | 'botGroupSendRpc';
 
 export type EndpointTimeoutTable = Readonly<Record<EndpointTimeoutKey, number>>;
@@ -124,7 +178,11 @@ type EndpointEmittedEvent =
       type: 'orca-workers-changed';
       data: { executorId: string; leadSessionId: string; leadThreadId: string };
     }
-  | { type: 'threads-changed'; data: { reason: string; threadId?: string } };
+  | { type: 'threads-changed'; data: { reason: string; threadId?: string } }
+  | {
+      type: 'schedules-changed';
+      data: { reason: string; executorId?: string; scheduleId?: string };
+    };
 
 export interface EndpointHost {
   readonly auth: {
@@ -368,6 +426,17 @@ function emitOrcaWorkersChanged(ctx: {
   });
 }
 
+function emitSchedulesChanged(
+  ctx: { host: EndpointHost; deviceId: string },
+  reason: string,
+  scheduleId?: string,
+): void {
+  ctx.host.emit({
+    type: 'schedules-changed',
+    data: { reason, executorId: ctx.deviceId, ...(scheduleId ? { scheduleId } : {}) },
+  });
+}
+
 function subscribeSessions(host: EndpointHost, deviceId: string): void {
   if (deviceId) {
     void host.controller.subscribe?.(deviceId, ['sessions'])?.catch(() => undefined);
@@ -574,6 +643,101 @@ export const HOST_ENDPOINTS = {
       throw err;
     },
   }),
+  setThreadPlanMode: threadEndpoint<[threadId: string, enabled: boolean], void, unknown>({
+    channel: 'maker:set-plan-mode',
+    parse: toVoid,
+  }),
+  getThreadGoal: threadEndpoint<[threadId: string], ThreadGoalResult, unknown>({
+    channel: 'maker:goal:get-status',
+    invalidKey: () => ({ supported: false, goal: null }),
+    invokeOptions: () => ({ noResultCache: true }),
+    parse: (raw) => ({ supported: true, goal: parseThreadGoal(raw) }),
+    onError: (err) => {
+      if (isDeviceMissingChannelError(err)) return { supported: false, goal: null };
+      throw err;
+    },
+  }),
+  setThreadGoal: threadEndpoint<
+    [threadId: string, objective: string, maxTurns: number | null],
+    void,
+    unknown
+  >({
+    channel: 'maker:goal:set',
+    payload: (sessionId, objective, maxTurns) => [
+      {
+        sessionId,
+        objective,
+        ...(maxTurns !== null
+          ? { limits: { maxTurns, budgetTokens: null, noProgressLimit: GOAL_NO_PROGRESS_LIMIT } }
+          : {}),
+      },
+    ],
+    parse: toVoid,
+  }),
+  updateThreadGoal: threadEndpoint<
+    [threadId: string, patch: { objective?: string; maxTurns?: number | null }],
+    void,
+    unknown
+  >({
+    channel: 'maker:goal:update',
+    payload: (sessionId, patch) => [{ sessionId, patch }],
+    parse: toVoid,
+  }),
+  pauseThreadGoal: threadEndpoint<[threadId: string], void, unknown>({
+    channel: 'maker:goal:pause',
+    parse: toVoid,
+  }),
+  resumeThreadGoal: threadEndpoint<[threadId: string], void, unknown>({
+    channel: 'maker:goal:resume',
+    parse: toVoid,
+  }),
+  clearThreadGoal: threadEndpoint<[threadId: string], void, unknown>({
+    channel: 'maker:goal:clear',
+    parse: toVoid,
+  }),
+  setQueuedInputHold: threadEndpoint<
+    [threadId: string, clientId: string, held: boolean, perMessage: boolean],
+    ThreadInputProjection | null,
+    unknown
+  >({
+    channel: 'maker:input:set-hold',
+    payload: (sessionId, clientId, held, perMessage) =>
+      held
+        ? [sessionId, clientId]
+        : perMessage
+          ? [sessionId, null, { releaseClientId: clientId }]
+          : [sessionId, null],
+    parse: applyProjection,
+  }),
+  clearThreadContext: threadEndpoint<[threadId: string], ThreadInputProjection | null, unknown>({
+    channel: 'maker:input:clear-session',
+    parse: applyProjection,
+  }),
+  startSessionReview: threadEndpoint<
+    [threadId: string, focus: string | null],
+    SessionReviewResult,
+    unknown
+  >({
+    channel: 'maker:review:start',
+    payload: (sourceSessionId, focus) => [{ sourceSessionId, ...(focus ? { focus } : {}) }],
+    timeout: 'reviewStartRpc',
+    invokeOptions: () => ({ noResultCache: true, timeoutMs: REVIEW_START_TIMEOUT_MS }),
+    parse: parseSessionReviewResult,
+  }),
+  scanAtResources: deviceEndpoint<
+    [deviceId: string, agentKind: string, workingDir: string, query: string],
+    AtResource[] | null,
+    unknown
+  >({
+    channel: 'maker:scan-at-resources',
+    payload: (agentKind, workingDir, query) => [
+      agentKind,
+      { workingDir, cap: AT_RESOURCE_SCAN_CAP, ...(query ? { query } : {}) },
+    ],
+    retryOnFailover: true,
+    parse: parseAtResources,
+    onError: () => null,
+  }),
   resumeThreadQueue: threadEndpoint<[threadId: string], ThreadInputProjection | null, unknown>({
     channel: 'maker:input:resume',
     payload: (sessionId) => [sessionId, { resumeExecution: true }],
@@ -677,6 +841,81 @@ export const HOST_ENDPOINTS = {
     invalidKey: () => 'unknown',
     parse: (raw) => parseWorktreeRemovalPreview(raw ?? null),
     onError: () => 'unknown',
+  }),
+  getWorktreeRestoreState: threadEndpoint<[threadId: string], WorktreeRestoreState, unknown>({
+    channel: 'worktree:restore-status',
+    invalidKey: () => ({ state: 'none' }),
+    retryOnFailover: true,
+    parse: (raw) => parseWorktreeRestoreState(raw),
+    onError: () => ({ state: 'none' }),
+    invokeOptions: () => ({ noResultCache: true }),
+  }),
+  restoreThreadWorktree: threadEndpoint<[threadId: string], WorktreeRestoreResult, unknown>({
+    channel: 'worktree:restore-for-session',
+    timeout: 'worktreeRestoreRpc',
+    parse: (raw) => parseWorktreeRestoreResult(raw),
+    invokeOptions: () => ({ noResultCache: true, timeoutMs: WORKTREE_RESTORE_TIMEOUT_MS }),
+  }),
+  detectWorktreeRepo: deviceEndpoint<
+    [deviceId: string, workingDir: string],
+    WorktreeRepo | null,
+    unknown
+  >({
+    channel: 'worktree:detect-cwd',
+    retryOnFailover: true,
+    payload: (workingDir) => [{ cwd: workingDir }],
+    parse: (raw) => parseWorktreeRepo(raw),
+    onError: () => null,
+    invokeOptions: () => ({ noResultCache: true }),
+  }),
+  listWorktreeBranches: deviceEndpoint<
+    [deviceId: string, baseRepo: string],
+    WorktreeBranches,
+    unknown
+  >({
+    channel: 'worktree:list-branches',
+    retryOnFailover: true,
+    payload: (baseRepo) => [{ baseRepo }],
+    parse: (raw) => parseWorktreeBranches(raw),
+    invokeOptions: () => ({ noResultCache: true }),
+  }),
+  previewProjectArchive: deviceEndpoint<
+    [deviceId: string, directory: string],
+    ProjectArchiveCandidate[],
+    unknown
+  >({
+    channel: 'local-db:sessions:project-archive',
+    retryOnFailover: true,
+    payload: (directory) => [{ operation: 'preview', directory, action: 'archive' }],
+    parse: (raw) => parseProjectArchivePreview(raw),
+    invokeOptions: () => ({ noResultCache: true }),
+  }),
+  applyProjectArchive: deviceEndpoint<
+    [deviceId: string, directory: string, sessionId: string],
+    ProjectArchiveOutcome,
+    unknown
+  >({
+    channel: 'local-db:sessions:project-archive',
+    payload: (directory, sessionId) => [
+      { operation: 'apply', directory, action: 'archive', sessionId },
+    ],
+    parse: (raw) => parseProjectArchiveOutcome(raw),
+    invokeOptions: () => ({ noResultCache: true }),
+  }),
+  readMachineStatus: deviceEndpoint<[deviceId: string], MachineStatus | null, unknown>({
+    channel: MACHINE_STATUS_CHANNEL,
+    retryOnFailover: true,
+    payload: () => [],
+    parse: (raw) => parseMachineStatus(raw),
+    invokeOptions: () => ({ noResultCache: true }),
+  }),
+  readDesktopUpdateStatus: deviceEndpoint<[deviceId: string], PeerAppUpdateStatus | null, unknown>({
+    channel: PEER_APP_UPDATE_CHANNEL,
+    retryOnFailover: true,
+    payload: () => [{ action: 'status' }],
+    parse: (raw) => parsePeerAppUpdateStatus(raw),
+    onError: () => null,
+    invokeOptions: () => ({ noResultCache: true }),
   }),
   getScheduleInflightCount: threadEndpoint<[scheduleKey: string], number, unknown>({
     channel: 'maker:schedule:get-inflight-count',
@@ -851,6 +1090,64 @@ export const HOST_ENDPOINTS = {
   listBackgroundCommands: threadEndpoint<[threadId: string], unknown>({
     channel: 'maker:session-background-tasks:list',
     timeout: 'runnerInvoke',
+  }),
+  previewRewind: threadEndpoint<[threadId: string, messageClientId: string], unknown>({
+    channel: 'maker:rewind:preview',
+    timeout: 'runnerInvoke',
+    invokeOptions: () => ({ noResultCache: true }),
+  }),
+  readMessageNavIndex: threadEndpoint<
+    [threadId: string, opts: { limit: number; before?: unknown; clearedAtMs?: number }],
+    unknown
+  >({
+    channel: 'local-db:messages:nav-index',
+    timeout: 'runnerInvoke',
+    retryOnFailover: true,
+    invokeOptions: () => ({ noResultCache: true }),
+  }),
+  retryImageDelivery: threadEndpoint<[threadId: string, imageId: string], void, unknown>({
+    channel: 'maker:images:retry',
+    timeout: 'runnerInvoke',
+    parse: toVoid,
+  }),
+  listSubagentRuns: threadEndpoint<
+    [threadId: string, page?: { cursor?: string; limit?: number }],
+    unknown
+  >({
+    channel: 'local-db:subagent-runs:list',
+    payload: (sessionId, page) => [{ sessionId, ...page }],
+    timeout: 'runnerInvoke',
+    retryOnFailover: true,
+    invokeOptions: () => ({ noResultCache: true }),
+  }),
+  readSubagentRun: threadEndpoint<
+    [threadId: string, run: { provider: string; runIdOrAlias: string }],
+    unknown
+  >({
+    channel: 'local-db:subagent-runs:detail',
+    payload: (sessionId, run) => [{ sessionId, ...run }],
+    timeout: 'runnerInvoke',
+    retryOnFailover: true,
+    invokeOptions: () => ({ noResultCache: true }),
+  }),
+  readSubagentTranscript: threadEndpoint<
+    [
+      threadId: string,
+      page: { provider: string; runIdOrAlias: string; cursor?: string; limit?: number },
+    ],
+    unknown
+  >({
+    channel: 'local-db:subagent-runs:transcript',
+    payload: (sessionId, page) => [{ sessionId, ...page }],
+    timeout: 'runnerInvoke',
+    retryOnFailover: true,
+    invokeOptions: () => ({ noResultCache: true }),
+  }),
+  readWorkflowProgress: threadEndpoint<[threadId: string, taskId: string], unknown>({
+    channel: 'maker:get-workflow-progress',
+    timeout: 'runnerInvoke',
+    retryOnFailover: true,
+    invokeOptions: () => ({ noResultCache: true }),
   }),
   readBackgroundCommandOutput: threadEndpoint<[threadId: string, taskId: string], unknown>({
     channel: 'maker:background-task:output-tail',
@@ -1137,6 +1434,107 @@ export const HOST_ENDPOINTS = {
           ? opts.timeoutMs
           : 125_000,
     }),
+  }),
+  fileBrowserRemoteOp: deviceEndpoint<
+    [deviceId: string, args: { op: string; workdir: string } & Record<string, unknown>],
+    unknown
+  >({
+    channel: 'file-browser:remote-op',
+    retryOnFailover: true,
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
+    invokeOptions: () => ({ noResultCache: true }),
+  }),
+  applyTurnChangeSet: threadEndpoint<
+    [threadId: string, changeSetId: string, action: 'undo' | 'reapply'],
+    unknown
+  >({
+    channel: 'maker:turn-change-set:apply',
+    timeout: 'turnChangeApplyRpc',
+    invokeOptions: () => ({ noResultCache: true, timeoutMs: TURN_CHANGE_APPLY_TIMEOUT_MS }),
+  }),
+  readScheduleRecord: deviceEndpoint<[deviceId: string, scheduleId: string], ScheduleRecord | null, unknown>({
+    channel: 'maker:schedule:get',
+    retryOnFailover: true,
+    timeout: 'runnerInvoke',
+    invokeOptions: () => ({ noResultCache: true }),
+    parse: parseScheduleRecord,
+  }),
+  createSchedule: deviceEndpoint<
+    [deviceId: string, input: RemoteScheduleWriteInput],
+    ScheduleRecord | null,
+    unknown
+  >({
+    channel: 'maker:schedule:create',
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
+    invokeOptions: () => ({ noResultCache: true }),
+    parse: parseScheduleRecord,
+    after: (created, ctx) => emitSchedulesChanged(ctx, 'create', created?.id),
+  }),
+  updateSchedule: deviceEndpoint<
+    [deviceId: string, scheduleId: string, patch: SchedulePatch, expected: ScheduleRecord],
+    void,
+    unknown
+  >({
+    channel: 'maker:schedule:update',
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
+    invokeOptions: () => ({ noResultCache: true }),
+    parse: toVoid,
+    after: (_result, ctx) => emitSchedulesChanged(ctx, 'update', ctx.args[1]),
+  }),
+  listScheduleTemplates: deviceEndpoint<[deviceId: string], RemoteScheduleTemplate[], unknown>({
+    channel: 'maker:schedule:list-templates',
+    retryOnFailover: true,
+    timeout: 'runnerInvoke',
+    parse: parseScheduleTemplates,
+  }),
+  getScheduleWriteSupport: deviceEndpoint<[deviceId: string], ScheduleWriteSupport, unknown>({
+    channel: 'maker:get-capabilities',
+    payload: () => ['claude-code'],
+    retryOnFailover: true,
+    timeout: 'runnerInvoke',
+    parse: parseScheduleWriteSupport,
+  }),
+  getScheduleRuntimeState: deviceEndpoint<[deviceId: string], ScheduleRuntimeState, unknown>({
+    channel: 'maker:schedule:get-runtime-state',
+    retryOnFailover: true,
+    timeout: 'runnerInvoke',
+    invokeOptions: () => ({ noResultCache: true }),
+    parse: parseScheduleRuntimeState,
+  }),
+  deleteScheduleRun: deviceEndpoint<[deviceId: string, runId: string], void, unknown>({
+    channel: 'maker:schedule:delete-run',
+    timeout: 'runnerInvoke',
+    parse: toVoid,
+    after: (_result, ctx) => emitSchedulesChanged(ctx, 'delete-run'),
+  }),
+  markAllScheduleRunsRead: deviceEndpoint<[deviceId: string], void, unknown>({
+    channel: 'maker:schedule:mark-all-runs-read',
+    timeout: 'runnerInvoke',
+    parse: toVoid,
+    after: (_result, ctx) => emitSchedulesChanged(ctx, 'mark-all-read'),
+  }),
+  listPendingAutomationImports: deviceEndpoint<[deviceId: string], PendingAutomationImport[], unknown>({
+    channel: 'maker:project-automation:pending-imports',
+    retryOnFailover: true,
+    timeout: 'runnerInvoke',
+    invokeOptions: () => ({ noResultCache: true }),
+    parse: parsePendingAutomationImports,
+  }),
+  approveAutomationImport: deviceEndpoint<
+    [deviceId: string, approval: { workingDir: string; approvedHash: string }],
+    PendingAutomationImport | null,
+    unknown
+  >({
+    channel: 'maker:project-automation:reconcile',
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
+    invokeOptions: () => ({ noResultCache: true }),
+    parse: (raw) =>
+      parsePendingAutomationImports([(raw as { pendingImport?: unknown } | null)?.pendingImport])[0] ?? null,
+    after: (_result, ctx) => emitSchedulesChanged(ctx, 'project-import'),
   }),
   gitReviewRemoteOp: deviceEndpoint<
     [deviceId: string, args: { op: string; payload: Record<string, unknown> }],

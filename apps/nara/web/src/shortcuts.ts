@@ -24,7 +24,10 @@ export type ShortcutActionId =
   | 'newThread'
   | 'searchThreads'
   | 'closeTab'
+  | 'findInThread'
   | 'sendMessage'
+  | 'steerMessage'
+  | 'togglePlanMode'
   | 'replyToSelection'
   | 'copySelectionMarkdown'
   | 'copySelectionStyled'
@@ -39,11 +42,20 @@ export type SelectionShortcutActionId =
 export type NumberShortcutActionId = 'switchBuddy' | 'switchTask';
 
 /** Shortcuts handled where they apply (the composer, a selection), never by the global dispatcher. */
-export type LocalShortcutActionId = 'sendMessage' | SelectionShortcutActionId | NumberShortcutActionId;
+export type LocalShortcutActionId =
+  | 'findInThread'
+  | 'sendMessage'
+  | 'steerMessage'
+  | 'togglePlanMode'
+  | SelectionShortcutActionId
+  | NumberShortcutActionId;
 export type GlobalShortcutActionId = Exclude<ShortcutActionId, LocalShortcutActionId>;
 
 const LOCAL_SHORTCUT_IDS: ReadonlySet<ShortcutActionId> = new Set<LocalShortcutActionId>([
+  'findInThread',
   'sendMessage',
+  'steerMessage',
+  'togglePlanMode',
   'replyToSelection',
   'copySelectionMarkdown',
   'copySelectionStyled',
@@ -78,6 +90,8 @@ export const SHORTCUT_CATEGORIES: readonly ShortcutCategory[] = [
   'selection',
   'general',
 ];
+
+export const STEER_SHORTCUT = 'Alt+Enter';
 
 export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   {
@@ -203,6 +217,15 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     editable: true,
   },
   {
+    id: 'findInThread',
+    category: 'threads',
+    labelKey: 'threadFind.open',
+    descKey: 'threadFind.shortcutDesc',
+    defaultCombo: 'Mod+Shift+F',
+    allowInInput: true,
+    editable: true,
+  },
+  {
     id: 'closeTab',
     category: 'threads',
     labelKey: 'shortcuts.action.closeTab.label',
@@ -219,6 +242,24 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     defaultCombo: 'Mod+Enter',
     allowInInput: true,
     editable: false,
+  },
+  {
+    id: 'steerMessage',
+    category: 'composer',
+    labelKey: 'shortcuts.action.steerMessage.label',
+    descKey: 'shortcuts.action.steerMessage.desc',
+    defaultCombo: STEER_SHORTCUT,
+    allowInInput: true,
+    editable: false,
+  },
+  {
+    id: 'togglePlanMode',
+    category: 'composer',
+    labelKey: 'shortcuts.action.togglePlanMode.label',
+    descKey: 'shortcuts.action.togglePlanMode.desc',
+    defaultCombo: 'Alt+P',
+    allowInInput: true,
+    editable: true,
   },
   {
     id: 'replyToSelection',

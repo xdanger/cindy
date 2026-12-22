@@ -21,8 +21,6 @@ import {
   prCardTitle,
   prCommentCount,
   refusedPrReadChannel,
-  resolvePrAttentionTone,
-  resolvePrHeadline,
   selectSessionPrRefs,
   sortPrEntries,
   type ThreadPrEntry,
@@ -243,71 +241,6 @@ describe('sortPrEntries', () => {
   });
 });
 
-describe('resolvePrAttentionTone', () => {
-  it('returns bad for failed checks or conflicts, running for active checks, wait for review alerts, and null for passive states', () => {
-    expect(resolvePrAttentionTone([])).toBeNull();
-    expect(
-      resolvePrAttentionTone([
-        { ref: ref(1), status: ok(1, { status: 'merged' }) },
-        { ref: ref(2), status: ok(2, { reviewDecision: 'REVIEW_REQUIRED' }) },
-        { ref: ref(3), status: ok(3, { mergeState: 'BEHIND' }) },
-        { ref: ref(4), status: ok(4, { mergeState: 'CLEAN' }) },
-      ]),
-    ).toBeNull();
-    expect(
-      resolvePrAttentionTone([
-        {
-          ref: ref(1),
-          status: ok(1, { checks: { total: 2, failed: 0, passed: 1, pending: 1, skipped: 0 } }),
-        },
-      ]),
-    ).toBe('running');
-    expect(
-      resolvePrAttentionTone([
-        {
-          ref: ref(1),
-          status: ok(1, {
-            reviewDecision: 'CHANGES_REQUESTED',
-            checks: { total: 2, failed: 0, passed: 1, pending: 1, skipped: 0 },
-          }),
-        },
-      ]),
-    ).toBe('running');
-    expect(
-      resolvePrAttentionTone([
-        { ref: ref(1), status: ok(1, { unresolvedCount: 2 }) },
-        {
-          ref: ref(2),
-          status: ok(2, { checks: { total: 2, failed: 0, passed: 1, pending: 1, skipped: 0 } }),
-        },
-      ]),
-    ).toBe('running');
-    expect(
-      resolvePrAttentionTone([{ ref: ref(1), status: ok(1, { unresolvedCount: 2 }) }]),
-    ).toBe('wait');
-    expect(
-      resolvePrAttentionTone([
-        { ref: ref(1), status: ok(1, { reviewDecision: 'CHANGES_REQUESTED' }) },
-      ]),
-    ).toBe('wait');
-    expect(
-      resolvePrAttentionTone([
-        {
-          ref: ref(1),
-          status: ok(1, { checks: { total: 2, failed: 0, passed: 1, pending: 1, skipped: 0 } }),
-        },
-        {
-          ref: ref(2),
-          status: ok(2, { checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } }),
-        },
-      ]),
-    ).toBe('bad');
-    expect(resolvePrAttentionTone([{ ref: ref(1), status: ok(1, { conflicts: true }) }])).toBe(
-      'bad',
-    );
-  });
-});
-
 describe('mergedPrKeys', () => {
   it('names only merged requests as settled; a closed one can be reopened', () => {
     expect(
@@ -358,48 +291,6 @@ describe('isLivePrEntry', () => {
   });
 });
 
-describe('resolvePrHeadline', () => {
-  const checks = (failed: number, pending: number, passed: number) => ({
-    total: failed + pending + passed,
-    failed,
-    pending,
-    passed,
-    skipped: 0,
-  });
-  it.each<[string, PrStatusResult | null, { key: string; tone: string; count?: number }]>([
-    ['nothing read yet', null, { key: 'unavailable', tone: 'neutral' }],
-    [
-      'read failed',
-      { ok: false, owner: 'acme', repo: 'app', prNumber: 1, reason: 'no-token' },
-      { key: 'unavailable', tone: 'neutral' },
-    ],
-    ['merged, whatever its checks say', ok(1, { status: 'merged', checks: checks(2, 0, 3) }), { key: 'merged', tone: 'done' }],
-    ['closed', ok(1, { status: 'closed' }), { key: 'closed', tone: 'neutral' }],
-    [
-      'a failure outranks checks still running',
-      ok(1, { checks: checks(1, 9, 4) }),
-      { key: 'checksFailed', tone: 'bad', count: 1 },
-    ],
-    ['conflicts outrank running checks', ok(1, { mergeState: 'DIRTY', checks: checks(0, 3, 1) }), { key: 'conflict', tone: 'bad' }],
-    [
-      'requested changes outrank running checks',
-      ok(1, { reviewDecision: 'CHANGES_REQUESTED', checks: checks(0, 3, 1) }),
-      { key: 'changesRequested', tone: 'wait' },
-    ],
-    ['checks running', ok(1, { checks: checks(0, 3, 1) }), { key: 'checksRunning', tone: 'wait', count: 3 }],
-    ['open review comments', ok(1, { unresolvedCount: 2, checks: checks(0, 0, 4) }), { key: 'threadsOpen', tone: 'wait', count: 2 }],
-    ['a draft with nothing pending', ok(1, { status: 'draft', checks: checks(0, 0, 4) }), { key: 'draft', tone: 'neutral' }],
-    ['ready', ok(1, { mergeState: 'CLEAN', checks: checks(0, 0, 4) }), { key: 'ready', tone: 'good' }],
-    ['behind its base', ok(1, { mergeState: 'BEHIND' }), { key: 'behind', tone: 'wait' }],
-    ['waiting for approval', ok(1, { mergeState: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED' }), { key: 'reviewRequired', tone: 'wait' }],
-    // An older computer sends no merge fields: green checks are all that is known.
-    ['checks passed, merge state unknown', ok(1, { checks: checks(0, 0, 4) }), { key: 'checksPassed', tone: 'good' }],
-    // Unknown checks are not passing checks.
-    ['nothing known beyond open', ok(1, { checks: null, unresolvedCount: null }), { key: 'open', tone: 'neutral' }],
-  ])('%s', (_name, status, expected) => {
-    expect(resolvePrHeadline(status)).toEqual(expected);
-  });
-});
 
 describe('derivePrSignal', () => {
   const base: RawMessage[] = [

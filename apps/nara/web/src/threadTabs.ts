@@ -26,8 +26,10 @@ export const THREAD_FEATURE_TAB_KINDS = [
   'portal',
   'terminal',
   'files',
+  'changes',
   'remote-desktop',
   'artifacts',
+  'subagent',
   'file',
 ] as const;
 
@@ -122,7 +124,7 @@ export function parseFeatureTabFromId(rawTabId: string): ThreadFeatureTab | null
   const id = rawTabId.trim();
   if (!id || id === THREAD_CHAT_TAB_ID) return null;
   if (isThreadFeatureTabKind(id)) {
-    return id === 'file' ? null : { id, kind: id };
+    return id === 'file' || id === 'subagent' ? null : { id, kind: id };
   }
   const sep = id.indexOf(':');
   if (sep > 0 && sep < id.length - 1) {

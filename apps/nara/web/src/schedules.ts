@@ -2,6 +2,7 @@
  * Schedule / Automation data normalization, Amp-style cadence formatting,
  * reverse thread binding index, and device-agnostic sorting for Nara.
  */
+import { normalizeUsageCostMoney } from '@cindy/maker-shared/usage-cost-details';
 import { projectScheduleEvent } from '@cindy/maker-shared/schedule-events';
 import {
   activeScheduleFailures,
@@ -952,6 +953,7 @@ export function parseScheduleRuns(raw: unknown, executorId: string): ScheduleRun
         }
       : undefined;
     const remote = toRemoteFailureFields(row, errorMsg);
+    const costMoney = normalizeUsageCostMoney(row.costMoney);
     const preRunBlocked =
       status === 'failed' &&
       (remote.preRunBlocked === true || remote.preRunHookResult?.decision === 'block');
@@ -981,6 +983,7 @@ export function parseScheduleRuns(raw: unknown, executorId: string): ScheduleRun
       readAt: asTimestamp(row.readAt),
       ...(row.failureRecovered === true ? { failureRecovered: true } : {}),
       totalTokens: asPositiveNumber(row.totalTokens),
+      ...(costMoney ? { costMoney } : {}),
       ...(status === 'failed' ? { failureKind: classifyScheduleFailure(remote) } : {}),
       ...(preRunBlocked ? { preRunBlocked: true as const } : {}),
       ...(preRunTransientQuiet ? { preRunTransientQuiet: true as const } : {}),

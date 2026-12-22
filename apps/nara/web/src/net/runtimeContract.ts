@@ -33,6 +33,7 @@ import type {
   AppStateResponse,
   AuthState,
   CreateThreadPayload,
+  CreateThreadResult,
   DeleteMessageResult,
   ForkThreadResult,
   MovedThreadProjectResult,
@@ -210,6 +211,7 @@ export interface SendMessageOptions {
   clientId?: string;
   slashCommandRanges?: readonly SlashCommandRange[];
   uiLanguage?: string | null;
+  planMode?: boolean;
 }
 
 export interface UploadAttachmentOptions {
@@ -361,9 +363,7 @@ export interface NaraRuntime extends Omit<EndpointClient<HostEndpointMap>, 'remo
     patch: ExecutorComposerPrefsPatch,
     expectedScope?: string | null,
   ): Promise<void>;
-  createThread(
-    payload: CreateThreadPayload,
-  ): Promise<{ threadId: string | null; executorId: string; sessionId: string }>;
+  createThread(payload: CreateThreadPayload): Promise<CreateThreadResult>;
   getThreadMessages(threadId: string, limit?: number): Promise<ThreadMessagesResponse>;
   loadOlderThreadMessages(
     threadId: string,
@@ -446,6 +446,12 @@ export interface NaraRuntime extends Omit<EndpointClient<HostEndpointMap>, 'remo
     opts?: { messageClientId?: string; requestId?: string },
   ): Promise<ForkThreadResult>;
   deleteMessage(threadId: string, messageClientId: string): Promise<DeleteMessageResult>;
+  commitRewind(
+    threadId: string,
+    messageClientId: string,
+    opts: import('../rewind/rewindModel').RewindCommitOptions,
+    rewoundClientIds?: readonly string[],
+  ): Promise<void>;
   getThreadPrStatus(
     threadId: string,
     skipStatusFor?: readonly string[],

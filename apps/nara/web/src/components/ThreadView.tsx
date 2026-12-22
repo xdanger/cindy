@@ -27,7 +27,9 @@ import { formatBackgroundToolWaitStatus } from '../backgroundToolWait';
 import { formatModelRetryProgress } from '../modelRetry';
 import { presentPendingSends } from '../pendingSends';
 import { DEFAULT_PERMISSION_MODE } from '../permissionMode';
-import { derivePrSignal, resolvePrAttentionTone } from '../prStatus';
+import { resolvePrAttentionTone } from '../prSignal';
+import { requestPrFocus } from '../prFocus';
+import { derivePrSignal } from '../prStatus';
 import { useQueueMove } from '../queueMove';
 import { resolveQueuePauseState, withoutHiddenQueueItems } from '../queuePauseState';
 import { foldRelayRounds, isRelayFoldOpen, type RelayFoldRow } from '../relayFold';
@@ -40,8 +42,11 @@ import {
 } from '../responsive';
 import {
   DEFAULT_COMPOSER_SEND_MODE,
+  STEER_SHORTCUT,
   detectIsMac,
+  formatShortcutForDisplay,
   formatShortcutForAria,
+  matchesShortcut,
 } from '../shortcuts';
 import type { StartedTask } from '../startedTaskReceipt';
 import { placeStartedTasks } from '../startedTasks';
@@ -74,10 +79,12 @@ import {
   collectTrimmedPrefixGeneratedFiles,
   placeTurnChangeSets,
   type GeneratedFileEntry,
+  type TranscriptItem,
 } from '../transcriptModel';
 import { buildTranscriptRows, forgetWorkMemory } from '../turnFold';
 import type { RawMessage } from '../types';
 import { placeUnsentRows, unsentTimelineRow, visibleUnsentInputs } from '../unsentInputs';
+import { useAtMentions } from '../useAtMentions';
 import { useSessionResourceCards } from '../useSessionResourceCards';
 import { useSlashCommands } from '../useSlashCommands';
 import { useThreadPrStatus } from '../useThreadPrStatus';
@@ -98,6 +105,7 @@ import { RemoteDesktopPanelBoundary } from './RemoteDesktopPanelBoundary';
 import { SelectionToolbar } from './SelectionToolbar';
 import { SessionResourceCards } from './SessionResourceCards';
 import { Spinner } from './Spinner';
+import { KnownPrsProvider } from './PrMarks';
 import { ThreadRightSidebar } from './ThreadRightSidebar';
 import {
   useThreadModelContextLimit,
@@ -108,6 +116,7 @@ import { useFileDropZone } from './useFileDropZone';
 import { useIdempotentSend } from './useIdempotentSend';
 import { runnerRouteKind } from './deviceVisuals';
 import { FeatureTabIcon } from './thread/FeatureTabIcon';
+import { ChangesPane, FilesPane, workspaceToolsFor } from './workspace/WorkspacePanels';
 import {
   hasAlternativeModelForError,
   isDifferentEngineRoute,
@@ -115,7 +124,11 @@ import {
 } from './thread/errorModelRecovery';
 import { ThreadComposerDock, ThreadInteractionDock } from './thread/ThreadComposerDock';
 import { AgentNetUpgradeBanner, ThreadHeader } from './thread/ThreadHeader';
+import { WorktreeRestoreNotice } from './thread/WorktreeRestoreNotice';
 import { ThreadQueueItemMenu } from './thread/ThreadQueueStrip';
+import { useMessageTools } from '../messageTools/useMessageTools';
+import { SubagentPane } from '../subagents/SubagentPane';
+import { ThreadNavLayer } from '../threadNav/ThreadNavLayer';
 import { ThreadTranscriptPane } from './thread/ThreadTranscriptPane';
 import { TranscriptItemRow } from './thread/TranscriptItemRow';
 import {
@@ -149,6 +162,10 @@ import {
   useThreadScrollPagination,
 } from './thread/useThreadScrollPagination';
 import { useFailedSends } from './thread/useFailedSends';
+import { usePromptHistory } from './thread/usePromptHistory';
+import { useQueueHold } from './thread/useQueueHold';
+import { parseSessionAction } from './thread/useSessionActions';
+import { useSessionControls } from './thread/useSessionControls';
 import { useThreadSubmit } from './thread/useThreadSubmit';
 import {
   useThreadTabStrip,
@@ -379,7 +396,7 @@ export function ThreadView({
   const executorPresence =
     activeThread.orcaWorkerState === 'unreachable' ? 'offline' : resolvedPresence;
   const pendingInteractions = taskMoveFence ? NO_PENDING_INTERACTIONS : pendingInteractionsProp;
-  const onSend: typeof onSendProp = taskMoveFence
+  const sendToThread: typeof onSendProp = taskMoveFence
     ? async () => {
         throw new Error(
           t(taskMoveFence.state === 'moved' ? 'thread.taskMoved' : 'thread.taskMoving', {
@@ -611,6 +628,60 @@ export function ThreadView({
   const slashPluginEngineActive =
     isPluginEngineProviderId(modelQueue.effectiveModelRoute.providerId) ||
     modelQueue.effectiveModelRoute.agentKind === 'acp';
+  const compactChannel = useMemo(
+    () =>
+      resolveCompactChannel(
+        activeThread,
+        modelQueue.agentCapabilities,
+        !acceptsInput || creationPending,
+      ),
+    [activeThread, modelQueue.agentCapabilities, acceptsInput, creationPending],
+  );
+  const pendingQueueCount = inputProjection?.pendingQueue.length ?? 0;
+  const compactDisabledReason = useMemo(() => {
+    if (!compactChannel) return null;
+    if (!activeThread.executorOnline || !canLoadOlderRemote) {
+      return t('thread.sidebar.usage.compactOffline');
+    }
+    if ((sessionUsage?.contextTokens ?? 0) <= 0) {
+      return t('thread.sidebar.usage.compactEmpty');
+    }
+    if (inTurn || (compactChannel === 'claude-input' && pendingQueueCount > 0)) {
+      return t('thread.sidebar.usage.compactBusy');
+    }
+    return null;
+  }, [
+    compactChannel,
+    activeThread.executorOnline,
+    canLoadOlderRemote,
+    sessionUsage?.contextTokens,
+    inTurn,
+    pendingQueueCount,
+    t,
+  ]);
+  const handleCompactThread = useCallback(async () => {
+    if (!compactChannel) {
+      return { kind: 'completed' as const, noop: true };
+    }
+    return api.compactThread(activeThread.id, compactChannel);
+  }, [activeThread.id, compactChannel]);
+  const session = useSessionControls({
+    activeThread,
+    modelQueue,
+    pluginEngineActive: slashPluginEngineActive,
+    acceptsInput,
+    creationPending,
+    inTurn,
+    covered,
+    chatVisible: isChatTabActive && !covered && !panelCovered && !chatHidden,
+    planShortcut: shortcutBindings?.togglePlanMode ?? '',
+    canCompact: compactChannel !== null,
+    compactDisabledReason,
+    onCompact: handleCompactThread,
+    onError: setSendError,
+    onToast,
+  });
+  const onSend = session.plan.withPlanMode(sendToThread);
   const slash = useSlashCommands({
     enabled: !covered && acceptsInput && !creationPending && isChatTabActive,
     accountScope,
@@ -622,6 +693,32 @@ export function ThreadView({
     pluginEngineActive: slashPluginEngineActive,
     agentDeviceId: modelQueue.effectiveModelRoute.agentDeviceId,
     composerRef,
+    sessionCommands: session.actions.commands,
+    onRunSessionCommand: (name, run) => {
+      const action = parseSessionAction(`/${name}`);
+      if (!action || action.name === 'review') return false;
+      composerRef.current?.replaceRun(run, '');
+      session.actions.run(action);
+      return true;
+    },
+  });
+  const mentions = useAtMentions({
+    enabled:
+      !covered &&
+      acceptsInput &&
+      !creationPending &&
+      isChatTabActive &&
+      !activeThread.remoteHostId,
+    executorId: activeThread.executorId,
+    agentKind: modelQueue.effectiveModelRoute.agentKind,
+    workingDir: activeThread.workingDir,
+    composerRef,
+  });
+  const queueHold = useQueueHold({
+    threadId: activeThread.id,
+    projection: inputProjection,
+    enabled: acceptsInput && !creationPending,
+    onError: setSendError,
   });
 
   const queueEditor = useQueuedItemEditor({
@@ -814,6 +911,45 @@ export function ThreadView({
   });
   const { handleSubmit, handleAbort } = submit;
 
+  const canSendNow = actionButton.kind === 'send' && !actionButton.disabled;
+  const steerable =
+    isStreaming &&
+    acceptsInput &&
+    !creationPending &&
+    !session.plan.enabled &&
+    !inputProjection?.steerUnsupported &&
+    !resolveQueuePauseState(inputProjection).paused;
+  const steerReady = steerable && canSendNow && actionButton.mode === 'enqueue';
+  const submitDraft = async () => {
+    const written = draftBridge.draft;
+    const action = canSendNow ? parseSessionAction(written) : null;
+    if (action && (await slash.ownsCommand(action.name))) {
+      if (draftBridge.draftRef.current !== written || activeThreadIdRef.current !== activeThread.id) {
+        return;
+      }
+      if (session.actions.run(action)) composerRef.current?.replaceText('');
+      return;
+    }
+    await handleSubmit();
+  };
+  const transcriptItemsRef = useRef<readonly TranscriptItem[]>([]);
+  const recallPrompt = usePromptHistory({
+    threadId: activeThread.id,
+    itemsRef: transcriptItemsRef,
+    draftRef: draftBridge.draftRef,
+    blocked: composerLocked || slash.open || mentions.open,
+    composerRef,
+  });
+  const handleComposerKeyDown = (event: KeyboardEvent): boolean => {
+    if (slash.onKeyDownIntercept(event) || mentions.onKeyDownIntercept(event)) return true;
+    if (recallPrompt(event)) return true;
+    const steers = steerReady && matchesShortcut(event, STEER_SHORTCUT, detectIsMac());
+    if (!steers) return false;
+    event.preventDefault();
+    if (!event.repeat) void handleSubmit({ steer: true });
+    return true;
+  };
+
   const projectBadgeLabel =
     (activeThread.projectName && activeThread.projectName.trim()) ||
     (activeThread.workingDir
@@ -866,6 +1002,7 @@ export function ThreadView({
       activeThread.sessionId,
     ],
   );
+  transcriptItemsRef.current = transcriptItems;
   const threadPlan = useMemo(
     () =>
       deriveThreadPlan(visibleMessages, hasStreaming ? streaming : null, {
@@ -1194,43 +1331,6 @@ export function ThreadView({
     () => resolveRightSidebarAttention(prAttentionTone, sidebarContextPercent),
     [prAttentionTone, sidebarContextPercent],
   );
-  const compactChannel = useMemo(
-    () =>
-      resolveCompactChannel(
-        activeThread,
-        modelQueue.agentCapabilities,
-        !acceptsInput || creationPending,
-      ),
-    [activeThread, modelQueue.agentCapabilities, acceptsInput, creationPending],
-  );
-  const pendingQueueCount = inputProjection?.pendingQueue.length ?? 0;
-  const compactDisabledReason = useMemo(() => {
-    if (!compactChannel) return null;
-    if (!activeThread.executorOnline || !canLoadOlderRemote) {
-      return t('thread.sidebar.usage.compactOffline');
-    }
-    if ((sessionUsage?.contextTokens ?? 0) <= 0) {
-      return t('thread.sidebar.usage.compactEmpty');
-    }
-    if (inTurn || (compactChannel === 'claude-input' && pendingQueueCount > 0)) {
-      return t('thread.sidebar.usage.compactBusy');
-    }
-    return null;
-  }, [
-    compactChannel,
-    activeThread.executorOnline,
-    canLoadOlderRemote,
-    sessionUsage?.contextTokens,
-    inTurn,
-    pendingQueueCount,
-    t,
-  ]);
-  const handleCompactThread = useCallback(async () => {
-    if (!compactChannel) {
-      return { kind: 'completed' as const, noop: true };
-    }
-    return api.compactThread(activeThread.id, compactChannel);
-  }, [activeThread.id, compactChannel]);
   const sidebarUsage = useMemo<ThreadSidebarUsageInput>(
     () => ({
       accountScope,
@@ -1368,6 +1468,23 @@ export function ThreadView({
     onToast,
     t,
     tRef,
+  });
+
+  const messageTools = useMessageTools({
+    activeThread,
+    accountScope,
+    messages,
+    busy: inTurn || isStreaming || awaitingTurnStart,
+    acceptsInput: acceptsInput && !creationPending && !taskMoveFence,
+    composerLocked,
+    queuedCount: pendingQueueCount,
+    capabilities: modelQueue.agentCapabilities,
+    deliver: submit.deliver,
+    applyDraft: draftBridge.applyWithdrawnPromptToDraft,
+    insertQuote: helpers.handleReplyToSelection,
+    onStop: handleAbort,
+    onOpenTab: onOpenFeatureTab,
+    onToast,
   });
 
   const deepLink = useMessageDeepLink({
@@ -1567,7 +1684,49 @@ export function ThreadView({
       activeThread.sessionId,
       activeThread.remoteHostId,
     ],
-  );
+  );  const workspaceTools = workspaceToolsFor(activeThread);
+  const subagentPanel =
+    activeFeatureTab?.kind === 'subagent' ? (
+      <SubagentPane
+        tabId={activeFeatureTab.id}
+        threadId={activeThread.id}
+        online={activeThread.executorOnline}
+        active={!covered}
+        mediaContext={filePreviewMediaContext}
+      />
+    ) : null;
+  const workspacePanel =
+    activeFeatureTab?.kind === 'changes' && workspaceTools.changes ? (
+      <ChangesPane
+        key={activeThread.id}
+        deviceId={activeThread.executorId}
+        sessionId={activeThread.sessionId}
+        workingDir={activeThread.workingDir ?? null}
+        online={activeThread.executorOnline}
+        running={inTurn}
+        mediaContext={filePreviewMediaContext}
+        onOpenFile={helpers.handleOpenFile}
+      />
+    ) : activeFeatureTab?.kind === 'files' && workspaceTools.files && activeThread.workingDir ? (
+      <FilesPane
+        key={activeThread.id}
+        deviceId={activeThread.executorId}
+        workingDir={activeThread.workingDir}
+        online={activeThread.executorOnline}
+        running={inTurn}
+        mediaContext={filePreviewMediaContext}
+        onOpenFile={helpers.handleOpenFile}
+        renderPreview={(tab) => (
+          <FileTabPreview
+            tab={tab}
+            mediaContext={fileTabContext}
+            active={!covered}
+            agentRunning={inTurn}
+          />
+        )}
+      />
+    ) : null;
+
 
   const computeWorkspaceMaxRightWidth = useCallback((): number | undefined => {
     const workspaceWidth = workspaceRef.current?.clientWidth ?? 0;
@@ -1630,6 +1789,14 @@ export function ThreadView({
   const handleToggleRightSidebar = useCallback(() => {
     setRightSidebarOpen((v) => !v);
   }, [setRightSidebarOpen]);
+
+  const handleOpenPr = useCallback(
+    (prKey: string) => {
+      requestPrFocus({ threadId: activeThread.id, prKey });
+      setRightSidebarOpen(true);
+    },
+    [activeThread.id, setRightSidebarOpen],
+  );
 
   const handleCloseRightSidebar = useCallback(() => {
     setRightSidebarOpen(false);
@@ -1735,6 +1902,7 @@ export function ThreadView({
       onNavigateHash={deepLink.handleThreadHashNavigate}
       resolveHashHref={deepLink.resolveThreadHashHref}
     >
+      <KnownPrsProvider entries={prEntries}>
       <ThreadHeader
         isMobile={isMobile}
         activeThread={activeThread}
@@ -1749,7 +1917,10 @@ export function ThreadView({
         leadingControl={leadingControl}
         headerExtraAction={headerExtraAction}
         rightSidebarButton={rightSidebarButton}
+        prEntries={prEntries}
+        onOpenPr={handleOpenPr}
         projectBadgeLabel={projectBadgeLabel}
+        workspaceTools={isPluginPage ? undefined : workspaceTools}
         executorDevice={executorDevice}
         executorPresence={executorPresence}
         executorHasSyncError={executorHasSyncError}
@@ -1815,7 +1986,7 @@ export function ThreadView({
               role="tabpanel"
               aria-label={activeFeatureLabel ?? undefined}
             >
-              {renderedFeaturePanel ?? (
+              {renderedFeaturePanel ?? workspacePanel ?? subagentPanel ?? (
                 <div className="nara-feature-tab-empty">
                   <FeatureTabIcon kind={activeFeatureTab.kind} size={20} />
                   <div style={{ fontWeight: 500, color: 'var(--nara-fg)' }}>{activeFeatureLabel}</div>
@@ -1839,6 +2010,14 @@ export function ThreadView({
             openingSettings={helpers.openingAgentNetSettings}
             onOpenSettings={helpers.handleOpenAgentNetSettings}
             onDismiss={onDismissAgentNetPrompt}
+          />
+        )}
+
+        {!isPluginPage && (
+          <WorktreeRestoreNotice
+            threadId={activeThread.id}
+            enabled={activeThread.executorOnline && activeThread.status === 'active'}
+            onToast={onToast}
           />
         )}
 
@@ -1898,7 +2077,7 @@ export function ThreadView({
           </>
         ) : (
           <>
-            <ThreadTranscriptPane
+            {messageTools.wrap(<ThreadTranscriptPane
           activeThread={activeThread}
           accountScope={accountScope}
           buddyId={buddyId}
@@ -1950,7 +2129,28 @@ export function ThreadView({
           composerLocked={composerLocked}
           helpers={helpers}
           scroll={scroll}
-        />
+          overlay={
+            <ThreadNavLayer
+              threadId={activeThread.id}
+              items={transcriptItems}
+              messages={messages}
+              scrollRef={scroll.scrollRef}
+              nearBottomRef={scroll.nearBottomRef}
+              scrolledUp={scroll.showScrollToBottom}
+              active={chatSurfaceVisible}
+              online={activeThread.executorOnline}
+              hasMoreOlder={hasMoreOlder}
+              loadingOlder={loadingOlder}
+              shortcutBindings={shortcutBindings}
+              onLoadOlder={() =>
+                void onLoadOlder?.({
+                  beforeApply: () => scroll.captureScrollAnchor(activeThread.id, 'prepend'),
+                })
+              }
+              onNavigateHash={deepLink.handleThreadHashNavigate}
+            />
+          }
+        />)}
 
         <SessionResourceCards state={sessionResources} />
 
@@ -2106,7 +2306,22 @@ export function ThreadView({
           actionButton={actionButton}
           sendTooltipId={sendTooltipId}
           sendTooltip={sendTooltip}
-          onSubmit={handleSubmit}
+          onSubmit={submitDraft}
+          onComposerKeyDown={handleComposerKeyDown}
+          session={session}
+          mentions={mentions}
+          queueHold={queueHold}
+          steer={{
+            offered: steerable,
+            ready: steerReady,
+            shortcut: formatShortcutForDisplay(STEER_SHORTCUT, detectIsMac()),
+            onSteer: () => void handleSubmit({ steer: true }),
+          }}
+          planShortcut={
+            shortcutBindings?.togglePlanMode
+              ? formatShortcutForDisplay(shortcutBindings.togglePlanMode, detectIsMac())
+              : null
+          }
           onAbort={handleAbort}
           draftBridge={draftBridge}
           queueEditor={queueEditor}
@@ -2135,6 +2350,7 @@ export function ThreadView({
             omittedFileCount={sidebarFilesResult.omittedCount}
             mediaContext={filePreviewMediaContext}
             onOpenFile={handleOpenSidebarFile}
+            onOpenFeatureTab={onOpenFeatureTab}
             onClose={handleCloseRightSidebar}
             onStartResize={handleStartRightSidebarResize}
             onResetWidth={handleResetRightSidebarWidth}
@@ -2166,6 +2382,7 @@ export function ThreadView({
           onResetWidth={handleResetRightSidebarWidth}
           onResizerKeyDown={handleRightSidebarResizerKeyDown}
           triggerRef={rightSidebarToggleRef}
+          onOpenFeatureTab={onOpenFeatureTab}
         />
       )}
 
@@ -2176,6 +2393,7 @@ export function ThreadView({
           inputProjection={inputProjection}
           queuePause={queuePause}
           queueMove={queueMove}
+          queueHold={queueHold}
           sending={draftBridge.sending}
           withdrawingEditClientId={withdrawingEditClientId}
           hasUploadingAttachments={attachments.hasUploading}
@@ -2186,6 +2404,7 @@ export function ThreadView({
         />
       )}
 
+      {messageTools.dialog}
       {!isPluginPage && (
         <SelectionToolbar
           rootRef={scroll.scrollRef}
@@ -2231,6 +2450,7 @@ export function ThreadView({
           </NaraHashLinkProvider>
         );
       })()}
+      </KnownPrsProvider>
     </NaraHashLinkProvider>
   );
 }

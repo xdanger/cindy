@@ -22,6 +22,7 @@ import {
   subscribeSlashCommandInvalidations,
   writeSlashCommandCache,
   type ListSlashCommandsResult,
+  type NaraDesktopSlashCommand,
   type NaraPiRuntimeCommandStatus,
   type NaraSlashCommand,
   type SlashCommandRange,
@@ -29,6 +30,21 @@ import {
 import type { SlashTriggerState } from './slashCommandEditor';
 
 const TTL_CACHE_HIT_REASON = Symbol('slash-ttl-cache-hit');
+const NO_SESSION_COMMANDS: readonly NaraDesktopSlashCommand[] = [];
+
+export function unclaimedSessionCommands(
+  sessionCommands: readonly NaraDesktopSlashCommand[],
+  roster: readonly NaraSlashCommand[],
+): NaraDesktopSlashCommand[] {
+  const claimed = new Set<string>();
+  for (const command of roster) {
+    claimed.add(command.name.toLowerCase());
+    if (command.kind === 'agent-skill' && command.runtimeCommandName) {
+      claimed.add(command.runtimeCommandName.toLowerCase());
+    }
+  }
+  return sessionCommands.filter((command) => !claimed.has(command.name.toLowerCase()));
+}
 
 export interface UseSlashCommandsOptions {
   enabled: boolean;
@@ -41,6 +57,8 @@ export interface UseSlashCommandsOptions {
   pluginEngineActive?: boolean;
   agentDeviceId?: string | null;
   composerRef: RefObject<MarkdownComposerHandle | null>;
+  sessionCommands?: readonly NaraDesktopSlashCommand[];
+  onRunSessionCommand?: (name: string, trigger: { from: number; query: string }) => boolean;
 }
 
 export interface ResolvedSlashSendPayload {
@@ -73,6 +91,7 @@ export interface UseSlashCommandsResult {
     text: string,
     opts?: { isNewThread?: boolean },
   ) => Promise<ResolvedSlashSendPayload>;
+  ownsCommand: (name: string) => Promise<boolean>;
 }
 
 export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashCommandsResult {
@@ -87,6 +106,8 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
     pluginEngineActive = false,
     agentDeviceId,
     composerRef,
+    sessionCommands = NO_SESSION_COMMANDS,
+    onRunSessionCommand,
   } = options;
 
   const trimmedExecutorId = executorId?.trim() ?? '';
@@ -412,10 +433,22 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
     void reloadCommands({ coalesceInFlight: false });
   }, [reloadCommands]);
 
-  const commands = rosterState.key === cacheKey ? rosterState.commands : EMPTY_SLASH_COMMANDS;
+  const roster = rosterState.key === cacheKey ? rosterState.commands : EMPTY_SLASH_COMMANDS;
   const loading = rosterState.key === cacheKey ? rosterState.loading : contextReady;
   const piRuntimeStatus = rosterState.key === cacheKey ? rosterState.piRuntimeStatus : null;
   const refreshTick = rosterState.key === cacheKey ? rosterState.refreshTick : 0;
+
+  const ownCommands = useMemo(
+    () =>
+      contextReady && !loading
+        ? unclaimedSessionCommands(sessionCommands, roster)
+        : NO_SESSION_COMMANDS,
+    [contextReady, loading, roster, sessionCommands],
+  );
+  const commands = useMemo(
+    () => (ownCommands.length > 0 ? [...ownCommands, ...roster] : roster),
+    [ownCommands, roster],
+  );
 
   const availableCommands = useMemo(
     () => commands.filter((command) => !isSlashCommandUnavailable(command)),
@@ -527,7 +560,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
     if (effectiveAgentKind !== 'pi' || !sessionId) return;
     if (loads.flight.has(cacheKey)) return;
     const waitingForRuntime = piRuntimeStatus === 'pending';
-    const waitingForProjectSkills = hasUnavailableProjectSkillPreview(commands);
+    const waitingForProjectSkills = hasUnavailableProjectSkillPreview(roster);
     if (!waitingForRuntime && !waitingForProjectSkills) return;
     const attempt = piRetryAttemptRef.current;
     if (attempt >= PI_RUNTIME_SKILL_RETRY_DELAYS_MS.length) return;
@@ -542,7 +575,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
     effectiveAgentKind,
     sessionId,
     piRuntimeStatus,
-    commands,
+    roster,
     refreshTick,
     reloadCommands,
   ]);
@@ -556,9 +589,15 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
   const onSelectCommand = useCallback(
     (command: NaraSlashCommand) => {
       if (trigger.kind !== 'slash' || isSlashCommandUnavailable(command)) return;
+      if (
+        ownCommands.some((own) => own === command) &&
+        onRunSessionCommand?.(command.name, trigger)
+      ) {
+        return;
+      }
       composerRef.current?.insertSlashCommand(trigger, command);
     },
-    [composerRef, trigger],
+    [composerRef, onRunSessionCommand, ownCommands, trigger],
   );
 
   const onKeyDownIntercept = useCallback(
@@ -707,6 +746,24 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
     ],
   );
 
+  const ownsCommand = useCallback(
+    async (name: string): Promise<boolean> => {
+      const wanted = sessionCommands.filter((command) => command.name === name);
+      if (wanted.length === 0 || !contextReady) return false;
+      const current = rosterStateRef.current;
+      const known =
+        current.key === cacheKey && current.settled
+          ? current.commands
+          : await reloadCommands({ coalesceInFlight: true });
+      return (
+        contextReadyRef.current &&
+        cacheKeyRef.current === cacheKey &&
+        unclaimedSessionCommands(wanted, known).length > 0
+      );
+    },
+    [cacheKey, contextReady, reloadCommands, sessionCommands],
+  );
+
   const activeOptionId =
     open && filteredCommands[focusedIndex]
       ? slashCommandOptionId(listboxId, focusedIndex)
@@ -728,5 +785,6 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
     onClosePalette,
     onKeyDownIntercept,
     resolveSendPayload,
+    ownsCommand,
   };
 }

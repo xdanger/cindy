@@ -64,6 +64,7 @@ import type {
 } from '../types';
 import { BuddyAvatar } from './BuddyAvatar';
 import { NaraLink } from './NaraLink';
+import { LinkedPrBody, useLinkedPr, usePrLinkTitle } from './PrMarks';
 import { ProjectIcon } from './ProjectIcon';
 import { ThreadCrystal } from './ThreadCrystal';
 import { featureTabLabel } from './thread/types';
@@ -893,6 +894,20 @@ export function InlineNaraLink({
   children: ReactNode;
 }) {
   const internalTarget = isHashOnlyHref(href) ? null : resolveInternalNaraLink(href);
+  const linkedPr = useLinkedPr(internalTarget ? undefined : href);
+  const prTitle = usePrLinkTitle(linkedPr);
+  if (href && linkedPr) {
+    return (
+      <NaraLink href={href} className="nara-pr-inline" title={prTitle}>
+        <LinkedPrBody
+          linked={linkedPr}
+          bare={bare || isBareInternalLinkLabel(children, href, rawHref)}
+        >
+          {children}
+        </LinkedPrBody>
+      </NaraLink>
+    );
+  }
   if (!href || !internalTarget) {
     return <NaraLink href={href}>{children}</NaraLink>;
   }

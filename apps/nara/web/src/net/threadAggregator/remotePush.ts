@@ -848,6 +848,11 @@ function applySessionFieldPatchToThread(
     }
   }
   if (assignNullableTrimmedField(ctx, key, thread, patch, 'permissionMode')) changed = true;
+  if (typeof patch.planModeEnabled === 'boolean' && thread.planModeEnabled !== patch.planModeEnabled) {
+    thread.planModeEnabled = patch.planModeEnabled;
+    ctx.liveTouchedThreads.add(key);
+    changed = true;
+  }
   if ('title' in patch && typeof patch.title === 'string') {
     const nextTitle = patch.title.trim();
     if (thread.title !== nextTitle) {

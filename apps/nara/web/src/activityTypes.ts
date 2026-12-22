@@ -33,6 +33,7 @@ export interface ActivityStep {
   toolUseId?: string;
   inputText?: string;
   outputText?: string;
+  failedImageId?: string;
   isError?: boolean;
   running?: boolean;
   startedTask?: StartedTask;

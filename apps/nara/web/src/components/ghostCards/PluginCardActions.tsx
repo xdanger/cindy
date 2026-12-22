@@ -14,9 +14,6 @@ import {
 import {
   Archive,
   Check,
-  CircleMinus,
-  CircleX,
-  Clock,
   Cpu,
   ExternalLink,
   GitBranch,
@@ -31,12 +28,7 @@ import {
   type PluginNativeIntent,
   type PluginPageConfirm,
 } from '@cindy/device-link';
-import {
-  prStatusItemKeys,
-  type PrStatusItemKey,
-  type PrStatusItemTone,
-  type PrStatusKind,
-} from '@cindy/maker-shared';
+import { prNumberLabel, type PrStatusKind } from '@cindy/maker-shared';
 import {
   GHOST_CARD_PENDING_LEGACY_MS,
   ghostCardPendingNotice,
@@ -67,7 +59,16 @@ import type { LightboxImageTarget } from '../ComposerAttachments';
 import { MarkdownProse, type MarkdownMediaContext } from '../MarkdownProse';
 import { NaraLink, useInternalLinkNavigator } from '../NaraLink';
 import { resolveInternalNaraLink } from '../../router';
+import { prSecondaryMarks, resolvePrSignal } from '../../prSignal';
 import { PrGlyph } from '../PrGlyph';
+import {
+  ChecksMeter,
+  PrMarkIcon,
+  PrSignalLabel,
+  prChecksLabel,
+  prMarkText,
+  prSignalText,
+} from '../PrStatusParts';
 import { GhostCardForm, MAIL_ATTACHMENT_MAX_BYTES } from './GhostCardForm';
 import type {
   GhostCardDraftCommitHandler,
@@ -142,34 +143,10 @@ export interface PluginCardActionsProps {
   renderMailExtension?: (parsed: ParsedGhostCardActions) => ReactNode;
 }
 
-const PR_ITEM_LABEL_KEYS: Readonly<Record<PrStatusItemKey, MessageKey>> = {
-  merged: 'thread.pr.headline.merged',
-  closed: 'thread.pr.headline.closed',
-  draft: 'thread.pr.headline.draft',
-  mergeConflict: 'thread.pr.headline.conflict',
-  mergeBehind: 'thread.pr.headline.behind',
-  checksFailed: 'thread.pr.checks.failed',
-  checksPending: 'thread.pr.checks.running',
-  checksPassed: 'thread.pr.checks.passed',
-  checksSkipped: 'thread.pr.checks.skipped',
-  mergeChanges: 'thread.pr.headline.changesRequested',
-  mergeApproval: 'thread.pr.headline.reviewRequired',
-  mergeReady: 'thread.pr.headline.ready',
-  mergeWaiting: 'thread.pr.headline.open',
-  threadsOpen: 'ghostCard.pr.comments',
-  threadsNone: 'ghostCard.pr.noComments',
-};
-
-function badgeToneClass(tone: PrStatusItemTone): string {
-  if (tone === 'good') return 'is-tone-good';
-  if (tone === 'bad') return 'is-tone-bad';
-  if (tone === 'wait') return 'is-tone-wait';
-  return 'is-tone-muted';
-}
-
-function PrStatusRow({ slot }: { slot: PrStatusSlot }) {
-  const { t, tp } = useI18n();
-  if (!slot.status) {
+function PrStatusRow({ slot, named }: { slot: PrStatusSlot; named: boolean }) {
+  const { t, locale } = useI18n();
+  const { status } = slot;
+  if (!status) {
     if (slot.fallback.length === 0) return null;
     return (
       <div className="nara-gcard-pr-badges">
@@ -181,43 +158,24 @@ function PrStatusRow({ slot }: { slot: PrStatusSlot }) {
       </div>
     );
   }
-  const entries = prStatusItemKeys(slot.status);
-  if (entries.length === 0) return null;
+  const signal = resolvePrSignal(status);
+  const marks = prSecondaryMarks(status, signal);
+  const checksLabel = prChecksLabel(status.checks, t);
+  const settled = status.status === 'merged' || status.status === 'closed';
   return (
-    <div className="nara-gcard-pr-badges">
-      {entries.map(({ tone, key, count }) => {
-        const isThreadCount = key === 'threadsOpen';
-        const label = isThreadCount
-          ? tp(
-              count ?? 1,
-              'thread.pr.headline.threadsOpenOne',
-              'thread.pr.headline.threadsOpenMany',
-            )
-          : t(PR_ITEM_LABEL_KEYS[key]);
-        const icon =
-          key === 'checksFailed' ? (
-            <CircleX size={11} strokeWidth={2} aria-hidden="true" />
-          ) : key === 'checksPending' ? (
-            <Clock size={11} strokeWidth={2} aria-hidden="true" />
-          ) : key === 'checksPassed' ? (
-            <Check size={11} strokeWidth={2.2} aria-hidden="true" />
-          ) : key === 'checksSkipped' ? (
-            <CircleMinus size={11} strokeWidth={2} aria-hidden="true" />
-          ) : null;
-        const pendingCheck = key === 'checksPending';
-        return (
-          <span
-            key={key}
-            className={`nara-gcard-badge ${badgeToneClass(tone)} ${pendingCheck ? 'is-pending' : ''}`}
-          >
-            {icon}
-            {!isThreadCount && count !== undefined && (
-              <span className="nara-gcard-badge-count">{count}</span>
-            )}
-            <span>{label}</span>
-          </span>
-        );
-      })}
+    <div className="nara-gcard-pr-row">
+      {named && <span className="nara-gcard-pr-number">{prNumberLabel(status)}</span>}
+      <PrSignalLabel signal={signal} text={prSignalText(signal, status, locale, t)} animate={false} />
+      {marks.map((mark) => (
+        <span key={mark.key} title={prMarkText(mark, t)}>
+          <PrMarkIcon mark={mark} />
+        </span>
+      ))}
+      {!settled && checksLabel && (
+        <span className="nara-gcard-pr-checks" title={checksLabel}>
+          <ChecksMeter status={status} label={checksLabel} />
+        </span>
+      )}
     </div>
   );
 }
@@ -1701,6 +1659,8 @@ export function PluginCardActions({
       action.id === 'prui:settings' || (action.iconOnly && action.icon === 'settings'),
   );
   const prState = resolvePrState(parsed.prStatus, parsed.items);
+  const firstPrStatus = parsed.prStatus.find((slot) => slot.status)?.status;
+  const prTone = firstPrStatus ? resolvePrSignal(firstPrStatus).tone : undefined;
   const hasPendingPrChecks = parsed.prStatus.some(
     (slot) => slot.status?.checks && slot.status.checks.pending > 0,
   );
@@ -1819,7 +1779,12 @@ export function PluginCardActions({
         <div className="nara-gcard-head">
           <div className="nara-gcard-head-main">
             {prState ? (
-              <span className="nara-gcard-pr-glyph-wrap" data-state={prState} aria-hidden="true">
+              <span
+                className="nara-gcard-pr-glyph-wrap"
+                data-state={prState}
+                data-tone={prTone}
+                aria-hidden="true"
+              >
                 <PrGlyph state={prState} working={Boolean(busyState) || hasPendingPrChecks} size={17} />
               </span>
             ) : settingsAction ? (
@@ -1882,7 +1847,7 @@ export function PluginCardActions({
       {parsed.prStatus.length > 0 && (
         <div className="nara-gcard-pr-strip">
           {parsed.prStatus.map((slot) => (
-            <PrStatusRow key={slot.key} slot={slot} />
+            <PrStatusRow key={slot.key} slot={slot} named={parsed.prStatus.length > 1} />
           ))}
         </div>
       )}

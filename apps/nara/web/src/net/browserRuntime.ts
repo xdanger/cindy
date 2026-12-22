@@ -48,6 +48,7 @@ import {
 } from './localCache';
 import * as authOps from './runtime/auth';
 import * as cacheSync from './runtime/cacheSync';
+import * as rewindOps from './runtime/rewind';
 import {
   BOT_GROUP_SEND_RPC_TIMEOUT_MS,
   DISCOVER_SSO_RPC_TIMEOUT_MS,
@@ -58,6 +59,9 @@ import {
   PLUGIN_OAUTH_RPC_TIMEOUT_MS,
   REMOTE_DESKTOP_PROXY_MARGIN_MS,
   RUNNER_INVOKE_RPC_TIMEOUT_MS,
+  TURN_CHANGE_APPLY_RPC_TIMEOUT_MS,
+  REVIEW_START_RPC_TIMEOUT_MS,
+  WORKTREE_RESTORE_RPC_TIMEOUT_MS,
 } from './runtime/constants';
 import {
   createRuntimeState,
@@ -152,6 +156,9 @@ const HOST_ENDPOINT_TIMEOUTS: EndpointTimeoutTable = {
   remoteDesktopRpc: REMOTE_DESKTOP_INVOKE_MS + REMOTE_DESKTOP_PROXY_MARGIN_MS,
   mcpAppsOpenRpc: MCP_APPS_OPEN_RPC_TIMEOUT_MS,
   pluginOauthRpc: PLUGIN_OAUTH_RPC_TIMEOUT_MS,
+  turnChangeApplyRpc: TURN_CHANGE_APPLY_RPC_TIMEOUT_MS,
+  reviewStartRpc: REVIEW_START_RPC_TIMEOUT_MS,
+  worktreeRestoreRpc: WORKTREE_RESTORE_RPC_TIMEOUT_MS,
   botGroupSendRpc: BOT_GROUP_SEND_RPC_TIMEOUT_MS,
 };
 
@@ -187,6 +194,7 @@ const PUBLIC_RUNTIME_METHODS = {
   patchThreadMeta: threadOps.patchThreadMeta,
   deleteThread: threadOps.deleteThread,
   deleteMessage: threadOps.deleteMessage,
+  commitRewind: rewindOps.commitRewind,
   getThreadMessages: threadHistory.getThreadMessages,
   loadOlderThreadMessages: threadHistory.loadOlderThreadMessages,
   loadThreadWorkDetails: threadHistory.loadThreadWorkDetails,

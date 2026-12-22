@@ -579,17 +579,17 @@ describe('ThreadPrSection', () => {
     expect(card.querySelector('.nara-pr-card-title')!.textContent).toBe('add the thing');
     expect(card.querySelector('.nara-pr-card-id')!.textContent).toBe('#7');
     expect([...card.querySelectorAll('.nara-pr-card-mark')].map((mark) => mark.textContent)).toEqual([
-      '2',
       '3',
     ]);
+    expect(card.querySelector('.nara-pr-signal')!.textContent).toBe('2 checks failed');
     expect(
       [...card.querySelectorAll<HTMLElement>('.nara-pr-meter-part')].map((part) => [
         part.dataset.kind,
         part.style.flexGrow,
       ]),
     ).toEqual([
-      ['passed', '3'],
       ['failed', '2'],
+      ['passed', '3'],
       ['pending', '1'],
     ]);
     expect(toggle.getAttribute('aria-label')).toBe(
@@ -628,8 +628,16 @@ describe('ThreadPrSection', () => {
       status: first.status,
     }));
     render(fifteen);
-    expect(cards()).toHaveLength(15);
+    expect(cards()).toHaveLength(2);
     expect(container.querySelector('.nara-rside-section-count')!.textContent).toBe('15');
+    const fold = container.querySelector<HTMLButtonElement>('.nara-pr-fold')!;
+    expect(fold.textContent).toContain('13');
+    act(() => fold.click());
+    expect(cards()).toHaveLength(15);
+
+    render(fifteen.map((item) => ({ ...item, status: entry('open').status })));
+    expect(cards()).toHaveLength(15);
+    expect(container.querySelector('.nara-pr-fold')).toBeNull();
 
     render([]);
     expect(container.querySelector('.nara-pr-panel')).toBeNull();
@@ -742,15 +750,13 @@ describe('ThreadPrSection inline details', () => {
     ]);
     expect(toggleBtn().getAttribute('aria-expanded')).toBe('true');
 
-    expect(detailBody()!.querySelector('.nara-pr-detail-full-title')!.textContent).toBe(
-      'feat(app): add the thing and everything that goes with it',
+    expect(container.querySelector('.nara-pr-card-title')!.textContent).toBe(
+      'add the thing and everything that goes with it',
     );
     expect(detailBody()!.querySelector('.nara-pr-detail-sub')!.textContent).toBe(
       'acme/appfeat/thing→ main',
     );
-    expect(detailBody()!.querySelector('.nara-pr-detail-headline')!.textContent).toBe(
-      '1 check running',
-    );
+    expect(container.querySelector('.nara-pr-signal')!.textContent).toBe('1 check running');
     expect(
       [...detailBody()!.querySelectorAll<HTMLElement>('.nara-pr-detail-check')].map((row) => [
         row.dataset.state,
@@ -772,6 +778,8 @@ describe('ThreadPrSection inline details', () => {
     expect(detailBody()!.querySelector('.nara-pr-detail-check-time')!.textContent).toBe('2m 8s');
 
     clickToggle();
+    expect(toggleBtn().getAttribute('aria-expanded')).toBe('false');
+    await advance(500);
     expect(detailBody()).toBeNull();
     clickToggle();
     await advance(0);

@@ -233,6 +233,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
   const steeringQueueClientIds = normalizeTrimmedIdList(rec.steeringQueueClientIds);
   const queueEditLocks = normalizeTrimmedIdList(rec.queueEditLocks);
   const queueInteractionLocks = normalizeTrimmedIdList(rec.queueInteractionLocks);
+  const queueHoldPerMessage = rec.queueHoldPerMessage === true;
   const error = typeof rec.error === 'string' && rec.error.trim() ? rec.error.trim() : null;
   const errorReason =
     typeof rec.errorReason === 'string' && rec.errorReason.trim() ? rec.errorReason.trim() : null;
@@ -279,6 +280,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     ...(steeringQueueClientIds.length > 0 ? { steeringQueueClientIds } : {}),
     ...(queueEditLocks.length > 0 ? { queueEditLocks } : {}),
     ...(queueInteractionLocks.length > 0 ? { queueInteractionLocks } : {}),
+    ...(queueHoldPerMessage ? { queueHoldPerMessage: true } : {}),
     error,
     ...(errorReason ? { errorReason } : {}),
     errorRetryText,
@@ -316,7 +318,9 @@ export function readQueueMoveView(rawProjection: unknown) {
       ? rec.queueInteractionLocks.filter((id): id is string => typeof id === 'string')
       : null,
   );
-  return { full, visible, locked, blocked, stop: visible.findIndex((item) => item.held) };
+  const stop =
+    rec?.queueHoldPerMessage === true ? -1 : visible.findIndex((item) => item.held);
+  return { full, visible, locked, blocked, stop };
 }
 
 function movableQueueIndex(view: ReturnType<typeof readQueueMoveView>, clientId: string): number {

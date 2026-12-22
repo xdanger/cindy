@@ -618,6 +618,95 @@ button.nara-activity-file:disabled .nara-activity-file-name {
   margin-top: 8px;
 }
 
+.nara-activity-detail.has-tool-view {
+  max-height: 420px;
+  padding: 0;
+  overflow: hidden auto;
+}
+
+.nara-activity-detail.has-tool-view .nara-diff {
+  background: transparent;
+}
+
+.nara-activity-detail.has-tool-view > .nara-activity-status-row {
+  padding: 8px 12px;
+}
+
+.nara-tooldiff-file + .nara-tooldiff-file {
+  border-top: 1px solid var(--nara-border);
+}
+
+.nara-tooldiff-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 4px;
+  font-size: 0.75rem;
+}
+
+.nara-term {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.55;
+}
+
+.nara-term-command {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 8px 8px 12px;
+  background: var(--nara-code-bg);
+}
+
+.nara-term-command code {
+  flex: 1;
+  min-width: 0;
+  color: var(--nara-fg);
+  font: inherit;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.nara-term-prompt {
+  color: var(--nara-green);
+  user-select: none;
+}
+
+.nara-term-copy {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  margin: -3px 0;
+}
+
+.nara-term-output {
+  margin: 0;
+  padding: 0 12px 10px;
+  color: var(--nara-fg-secondary);
+  font: inherit;
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.nara-term-output.is-error {
+  color: var(--nara-red);
+}
+
+.nara-tooldiff > .nara-term-output {
+  padding-top: 10px;
+}
+
+@media (pointer: coarse) {
+  .nara-term-copy {
+    width: 40px;
+    height: 40px;
+    margin: -10px -4px -10px 0;
+  }
+}
+
 /* Work fold. A turn's process as one line: how long it took, then the rhythm of its steps as
    ticks. Each child folds on its own grid track, so a phase that finishes mid-run closes into the
    line while the phase after it stays in view. */

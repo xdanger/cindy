@@ -1,0 +1,440 @@
+.nara-command-pills [data-picker='branch'] {
+  flex: 0 200 auto;
+}
+
+.nara-branch-pill {
+  max-width: 180px;
+}
+
+.nara-branch-pill.is-worktree .nara-composer-pill-icon {
+  color: var(--nara-green);
+}
+
+.nara-command-footer .nara-plan-toggle.is-on {
+  background: color-mix(in srgb, var(--nara-ring) 14%, transparent);
+  color: var(--nara-ring);
+}
+
+.nara-branch-popover {
+  width: 360px;
+  max-width: calc(100vw - 32px);
+}
+
+.nara-branch-row {
+  padding: 7px 11px;
+}
+
+.nara-branch-tag {
+  flex-shrink: 0;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.71875rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-branch-retry {
+  width: 100%;
+  cursor: pointer;
+}
+
+.nara-branch-retry:hover {
+  color: var(--nara-fg);
+}
+
+@media (max-width: 640px) {
+  .nara-branch-pill {
+    max-width: 132px;
+  }
+
+  .nara-command-pills [data-picker='branch']:has(.is-muted) {
+    flex-shrink: 0;
+  }
+
+  .nara-branch-pill:not(.is-worktree) {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .nara-branch-pill:not(.is-worktree) .nara-composer-pill-label {
+    display: none;
+  }
+}
+
+.nara-bulk-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 41px;
+  padding: 8px 4px 2px;
+  flex-shrink: 0;
+}
+
+.nara-sidebar.is-mobile .nara-bulk-bar {
+  padding: 6px 12px 2px 14px;
+}
+
+.nara-bulk-count {
+  min-width: 26px;
+  padding: 0 4px;
+  text-align: center;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg);
+}
+
+.nara-bulk-gap {
+  flex: 1;
+}
+
+.nara-bulk-progress {
+  position: absolute;
+  inset: auto 4px -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--nara-green);
+  transform: scaleX(var(--p, 0));
+  transform-origin: left;
+  opacity: 0;
+  transition:
+    transform var(--nara-t-enter) var(--nara-ease-out),
+    opacity var(--nara-t-exit) linear;
+}
+
+.nara-bulk-progress.is-on {
+  opacity: 1;
+}
+
+.nara-pick-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 5px;
+  border: 1.5px solid var(--nara-border-strong);
+  color: var(--nara-cta-fg);
+  transition:
+    background var(--nara-t-press) linear,
+    border-color var(--nara-t-press) linear;
+}
+
+.nara-pick-box.is-on {
+  background: var(--nara-cta-bg);
+  border-color: var(--nara-cta-bg);
+}
+
+.nara-pick-box > svg {
+  animation: nara-m-pop var(--nara-t-state) var(--nara-ease-spring) backwards;
+}
+
+.nara-thread-row.is-picking {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.nara-thread-row.is-picked {
+  background: var(--nara-selected);
+}
+
+.nara-filter-row-glyph {
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+}
+
+.nara-bulk-modal {
+  width: min(460px, calc(100vw - 32px));
+}
+
+.nara-bulk-rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nara-bulk-scroll,
+.nara-bulk-modal > .nara-action-modal-body > .nara-bulk-rows {
+  max-height: min(52vh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.nara-bulk-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 0.8125rem;
+  color: var(--nara-fg);
+  transition: opacity var(--nara-t-state) linear;
+}
+
+button.nara-bulk-row:hover .nara-bulk-title {
+  text-decoration: underline;
+  text-decoration-color: var(--nara-border-strong);
+  text-underline-offset: 3px;
+}
+
+button.nara-bulk-row:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
+}
+
+.nara-bulk-row.is-done,
+.nara-bulk-row.is-kept,
+.nara-bulk-row.is-older {
+  color: var(--nara-fg-secondary);
+}
+
+.nara-bulk-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-bulk-row.is-done .nara-bulk-mark {
+  color: var(--nara-green);
+}
+
+.nara-bulk-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-bulk-reason {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  max-width: 58%;
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-bulk-reason > svg {
+  flex-shrink: 0;
+}
+
+.nara-bulk-reason > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-bulk-reason.is-failed {
+  color: var(--nara-red);
+}
+
+.nara-bulk-project {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 8px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--nara-border);
+  font-size: 0.78125rem;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-bulk-project > .nara-bulk-progress {
+  inset: auto 0 -1px;
+}
+
+.nara-bulk-head {
+  margin: 12px 6px 2px;
+  font-size: 0.71875rem;
+  font-weight: 600;
+  color: var(--nara-fg-muted);
+}
+
+.nara-bulk-empty {
+  margin: 0;
+  padding: 18px 6px;
+  text-align: center;
+  font-size: 0.8125rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-bulk-reading {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 6px;
+}
+
+.nara-bulk-reading > i {
+  height: 13px;
+  border-radius: 6px;
+  background: var(--nara-subtle);
+  animation: nara-bulk-breathe 2.4s ease-in-out infinite;
+}
+
+.nara-bulk-reading > i:nth-of-type(2) {
+  width: 78%;
+  animation-delay: 0.2s;
+}
+
+.nara-bulk-reading > i:nth-of-type(3) {
+  width: 62%;
+  animation-delay: 0.4s;
+}
+
+@keyframes nara-bulk-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.nara-device-vitals-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 16px;
+}
+
+.nara-vitals {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+  min-height: 16px;
+}
+
+.nara-vital {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-vital > svg {
+  flex-shrink: 0;
+}
+
+.nara-vital-track {
+  position: relative;
+  flex: 1;
+  height: 3px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--nara-fg) 12%, transparent);
+}
+
+.nara-vital-track::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--nara-fg-secondary);
+  transform: scaleX(var(--v, 0));
+  transform-origin: left;
+  transition: transform var(--nara-t-stage) var(--nara-ease-out);
+}
+
+.nara-vital.is-high,
+.nara-vital-note {
+  color: var(--nara-fg-secondary);
+}
+
+.nara-vital.is-high .nara-vital-track::after,
+.nara-vitals-glyph > i.is-high::after {
+  background: var(--nara-amber);
+}
+
+.nara-vital-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.nara-vitals-glyph {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.nara-vitals-glyph > i {
+  position: relative;
+  width: 3px;
+  height: 100%;
+  border-radius: 2px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--nara-fg) 12%, transparent);
+}
+
+.nara-vitals-glyph > i::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--nara-fg-secondary);
+  transform: scaleY(var(--v, 0));
+  transform-origin: bottom;
+  transition: transform var(--nara-t-stage) var(--nara-ease-out);
+}
+
+.nara-device-build {
+  margin-left: auto;
+  font-size: 0.6875rem;
+}
+
+.nara-device-card {
+  container-type: inline-size;
+}
+
+@container (max-width: 250px) {
+  .nara-device-build > span {
+    display: none;
+  }
+
+  .nara-vital-note-text {
+    display: none;
+  }
+}
+
+.nara-device-version.has-update {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--nara-green);
+}
+
+.nara-worktree-notice-glyph {
+  flex-shrink: 0;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-worktree-notice-glyph.is-working {
+  animation: nara-bulk-breathe 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-bulk-reading > i,
+  .nara-worktree-notice-glyph.is-working {
+    animation: none;
+  }
+}

@@ -1,4 +1,3 @@
-/* Home desk and the overview pages that share its rhythm. */
 .nara-desk {
   flex: 1;
   min-height: 0;
@@ -473,7 +472,6 @@
   }
 }
 
-/* Automation timeline: one shared time axis, a lane per automation. */
 .nara-timeline {
   --gutter: 236px;
   --inset: 16px;

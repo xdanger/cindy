@@ -1,6 +1,7 @@
 import type { SessionDeleteTarget, TaskTag } from '@cindy/maker-shared';
 import type { AgentInputTailRecovery } from '@cindy/maker-shared/agent-input-projection';
 import type { PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
+import type { UsageCostMoney } from '@cindy/maker-shared/usage-cost-details';
 import type { AutoResumeCardInfo } from './autoResume';
 import type {
   PrecheckContext,
@@ -286,6 +287,7 @@ export interface UnifiedThread {
   effort?: string | null;
   fastMode?: ModelSpeed;
   permissionMode?: string | null;
+  planModeEnabled?: boolean;
   remoteHostId?: string | null;
   source?: string | null;
   pluginSession?: PluginSessionSource;
@@ -631,6 +633,7 @@ export interface ThreadInputProjection {
   steeringQueueClientIds?: string[];
   queueEditLocks?: string[];
   queueInteractionLocks?: string[];
+  queueHoldPerMessage?: boolean;
   error: string | null;
   errorReason?: string | null;
   errorRetryText: string | null;
@@ -807,10 +810,19 @@ export interface CreateThreadPayload {
   effort?: string;
   fastMode?: ModelSpeed;
   permissionMode?: string;
+  planMode?: boolean;
+  worktree?: import('./worktreeLaunch').WorktreeLaunchRequest;
   prompt?: string;
   attachments?: readonly import('./attachments').NaraSerializedAttachment[];
   slashCommandRanges?: readonly { start: number; end: number }[];
   clientId?: string;
+}
+
+export interface CreateThreadResult {
+  threadId: string | null;
+  executorId: string;
+  sessionId: string;
+  workspace?: import('./worktreeLaunch').ThreadWorkspaceKind;
 }
 
 export interface NaraCapabilityModel {
@@ -826,6 +838,8 @@ export interface NaraCapabilityModel {
 export interface NaraAgentCapabilitySnapshot {
   hasFastMode?: boolean;
   manualCompact?: boolean;
+  planMode?: boolean;
+  rewind?: boolean;
   availableModels?: NaraCapabilityModel[];
   permissionModes?: string[];
 }
@@ -916,6 +930,7 @@ export interface ScheduleRunEntry {
   readAt: number | null;
   failureRecovered?: boolean;
   totalTokens?: number | null;
+  costMoney?: UsageCostMoney;
   failureKind?: ScheduleFailureKind;
   preRunBlocked?: true;
   preRunTransientQuiet?: true;

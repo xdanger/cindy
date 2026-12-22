@@ -4,89 +4,27 @@ import {
   ArrowUpRight,
   ChevronRight,
   FileDiff,
+  Redo2,
+  Undo2,
 } from 'lucide-react';
 import type { DesktopMediaContext } from '../desktopMedia';
 import { resolveFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
 import type {
-  TurnChangeKind,
   TurnChangeSetDetail,
   TurnChangeSetSummary,
   TurnFileDiff,
 } from '../net/gitReview';
-
-function statusBadgeLetter(status: TurnChangeKind): string {
-  switch (status) {
-    case 'added':
-    case 'untracked':
-      return 'A';
-    case 'deleted':
-      return 'D';
-    case 'renamed':
-      return 'R';
-    case 'copied':
-      return 'C';
-    default:
-      return 'M';
-  }
-}
-
-function statusBadgeTone(status: TurnChangeKind): string {
-  if (status === 'added' || status === 'untracked') return 'is-added';
-  if (status === 'deleted') return 'is-deleted';
-  return 'is-modified';
-}
+import type { TurnChangeAction } from '../workspace/turnChangeAction';
+import { Reveal } from './Reveal';
+import { ChangeStats, ChangeStatusMark, SplitPath } from './workspace/ChangeMarks';
+import { FileDiffBody } from './workspace/DiffLines';
+import { TurnChangeActionDialog } from './workspace/TurnChangeActionDialog';
 
 function resolveDiffPath(cwd: string, filePath: string): string {
   if (filePath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(filePath)) return filePath;
   if (!cwd) return filePath;
   return `${cwd.replace(/\/+$/, '')}/${filePath.replace(/^\/+/, '')}`;
-}
-
-function FileDiffBody({ diff }: { diff: TurnFileDiff }) {
-  const { t } = useI18n();
-  if (diff.error) {
-    return <div className="nara-turnchanges-note is-error">{diff.error}</div>;
-  }
-  if (diff.isBinary) {
-    return <div className="nara-turnchanges-note">{t('turnChanges.binaryFile')}</div>;
-  }
-  if (diff.isTooLarge) {
-    return <div className="nara-turnchanges-note">{t('turnChanges.tooLarge')}</div>;
-  }
-  if (diff.hunks.length > 0) {
-    return (
-      <div className="nara-turnchanges-diff" role="region" aria-label={diff.path}>
-        {diff.hunks.map((hunk) => (
-          <div key={hunk.index} className="nara-turnchanges-hunk">
-            {hunk.header && (
-              <div className="nara-turnchanges-hunk-head">{hunk.header}</div>
-            )}
-            <div className="nara-turnchanges-lines">
-              {hunk.lines.map((line) => (
-                <div key={line.index} className={`nara-turnchanges-line is-${line.type}`}>
-                  <span className="nara-turnchanges-ln" aria-hidden="true">
-                    {line.oldLineNumber ?? ''}
-                  </span>
-                  <span className="nara-turnchanges-ln" aria-hidden="true">
-                    {line.newLineNumber ?? ''}
-                  </span>
-                  <span className="nara-turnchanges-prefix" aria-hidden="true">
-                    {line.type === 'add' ? '+' : line.type === 'delete' ? '-' : ' '}
-                  </span>
-                  <span className="nara-turnchanges-code">{line.content}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
-    );
-  }
-  if (diff.rawPatch.trim()) {
-    return <pre className="nara-turnchanges-raw">{diff.rawPatch}</pre>;
-  }
-  return <div className="nara-turnchanges-note">{t('turnChanges.emptyDiff')}</div>;
 }
 
 export function TurnChangesCard({
@@ -97,6 +35,8 @@ export function TurnChangesCard({
   mediaContext,
   onLoadDetail,
   onOpenFile,
+  busy = false,
+  onApplyAction,
 }: {
   summary: TurnChangeSetSummary;
   detail?: TurnChangeSetDetail;
@@ -105,9 +45,15 @@ export function TurnChangesCard({
   mediaContext: DesktopMediaContext;
   onLoadDetail: (changeSetId: string) => Promise<TurnChangeSetDetail | null>;
   onOpenFile?: (target: FilePreviewTarget) => void;
+  busy?: boolean;
+  onApplyAction?: (changeSetId: string, action: TurnChangeAction) => Promise<void>;
 }) {
   const { t, tp } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const [confirming, setConfirming] = useState<TurnChangeAction | null>(null);
+  const undone = summary.workspaceState === 'undone';
+  const nextAction: TurnChangeAction = undone ? 'reapply' : 'undo';
+  const canApply = Boolean(onApplyAction) && summary.isReversible;
   const [expandedFiles, setExpandedFiles] = useState<ReadonlySet<string>>(
     () => new Set(summary.files.length === 1 ? [summary.files[0]!.id] : []),
   );
@@ -172,7 +118,7 @@ export function TurnChangesCard({
 
   return (
     <div
-      className="nara-turnchanges"
+      className={`nara-turnchanges${undone ? ' is-undone' : ''}`}
       data-testid="turn-changes-card"
       data-change-set-id={summary.id}
     >
@@ -185,14 +131,8 @@ export function TurnChangesCard({
         >
           <FileDiff size={13} className="nara-syscard-icon" aria-hidden="true" />
           <span className="nara-turnchanges-title">{label}</span>
-          <span className="nara-turnchanges-stats">
-            {summary.additions > 0 && (
-              <span className="nara-turnchanges-add">+{summary.additions}</span>
-            )}
-            {summary.deletions > 0 && (
-              <span className="nara-turnchanges-del">-{summary.deletions}</span>
-            )}
-          </span>
+          {undone && <span className="nara-turnchanges-undone nara-m-pop">{t('workspace.undo.undone')}</span>}
+          <ChangeStats additions={summary.additions} deletions={summary.deletions} />
           {summary.state === 'partial' && (
             <span
               className="nara-turnchanges-partial"
@@ -208,9 +148,36 @@ export function TurnChangesCard({
             aria-hidden="true"
           />
         </button>
+        {canApply && (
+          <button
+            type="button"
+            className="nara-icon-btn nara-turnchanges-action"
+            disabled={busy}
+            title={t(
+              busy
+                ? 'workspace.undo.running'
+                : undone
+                  ? 'workspace.undo.reapplyAction'
+                  : 'workspace.undo.undoAction',
+            )}
+            aria-label={t(undone ? 'workspace.undo.reapplyAction' : 'workspace.undo.undoAction')}
+            onClick={() => setConfirming(nextAction)}
+          >
+            {undone ? <Redo2 size={13} /> : <Undo2 size={13} />}
+          </button>
+        )}
       </div>
+      {confirming && onApplyAction && (
+        <TurnChangeActionDialog
+          action={confirming}
+          files={displayedFiles}
+          partial={summary.state === 'partial'}
+          onApply={(action) => onApplyAction(summary.id, action)}
+          onClose={() => setConfirming(null)}
+        />
+      )}
 
-      {expanded && (
+      <Reveal open={expanded}>
         <div className="nara-turnchanges-body">
           {summary.state === 'partial' && (
             <div className="nara-turnchanges-note">{t('turnChanges.partialHint')}</div>
@@ -242,18 +209,9 @@ export function TurnChangesCard({
                       title={file.path}
                       onClick={() => toggleFile(file.id)}
                     >
-                      <span className={`nara-turnchanges-status ${statusBadgeTone(file.status)}`}>
-                        {statusBadgeLetter(file.status)}
-                      </span>
-                      <span className="nara-turnchanges-path">{file.path}</span>
-                      <span className="nara-turnchanges-stats">
-                        {file.additions > 0 && (
-                          <span className="nara-turnchanges-add">+{file.additions}</span>
-                        )}
-                        {file.deletions > 0 && (
-                          <span className="nara-turnchanges-del">-{file.deletions}</span>
-                        )}
-                      </span>
+                      <ChangeStatusMark status={file.status} />
+                      <SplitPath path={file.path} oldPath={file.oldPath} />
+                      <ChangeStats additions={file.additions} deletions={file.deletions} />
                       <ChevronRight
                         size={11}
                         className={`nara-syscard-chevron ${isOpen ? 'is-open' : ''}`}
@@ -272,7 +230,9 @@ export function TurnChangesCard({
                       </button>
                     )}
                   </div>
-                  {isOpen && fileDiff && <FileDiffBody diff={fileDiff} />}
+                  <Reveal open={isOpen && Boolean(fileDiff)}>
+                    {fileDiff && <FileDiffBody diff={fileDiff} />}
+                  </Reveal>
                 </div>
               );
             })}
@@ -283,7 +243,7 @@ export function TurnChangesCard({
             )}
           </div>
         </div>
-      )}
+      </Reveal>
     </div>
   );
 }

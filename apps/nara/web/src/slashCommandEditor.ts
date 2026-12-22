@@ -38,18 +38,14 @@ function isCaretInInlineCode(state: EditorState): boolean {
   return Boolean(codeMark.isInSet(marks));
 }
 
-/**
- * Detect whether the current caret sits inside an active `/` (or leading `、`) trigger run.
- */
-export function detectSlashTrigger(state: EditorState): SlashTriggerState {
+export function readTriggerTextBeforeCaret(state: EditorState): string | null {
   const { selection } = state;
-  if (!selection.empty) return { kind: 'none' };
+  if (!selection.empty) return null;
 
-  const pos = selection.from;
-  const $pos = state.doc.resolve(pos);
+  const $pos = state.doc.resolve(selection.from);
   const parent = $pos.parent;
-  if (parent.type.name !== 'paragraph') return { kind: 'none' };
-  if (isCaretInInlineCode(state)) return { kind: 'none' };
+  if (parent.type.name !== 'paragraph') return null;
+  if (isCaretInInlineCode(state)) return null;
 
   const offsetInParent = $pos.parentOffset;
   let textSoFar = '';
@@ -76,6 +72,13 @@ export function detectSlashTrigger(state: EditorState): SlashTriggerState {
       consumed += size;
     }
   });
+  return textSoFar;
+}
+
+export function detectSlashTrigger(state: EditorState): SlashTriggerState {
+  const textSoFar = readTriggerTextBeforeCaret(state);
+  if (textSoFar === null) return { kind: 'none' };
+  const pos = state.selection.from;
 
   const slashIdx = textSoFar.lastIndexOf('/');
   if (slashIdx >= 0) {

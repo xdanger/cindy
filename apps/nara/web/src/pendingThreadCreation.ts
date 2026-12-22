@@ -17,6 +17,8 @@ export interface NewThreadDraftRestore {
   prompt?: string;
   modelSelection?: ModelSelectionState | null;
   permissionMode?: string | null;
+  worktree?: CreateThreadPayload['worktree'];
+  planMode?: boolean;
   attachments?: readonly PreservedDraftAttachment[];
   keepProtected?: boolean;
   error?: string | null;

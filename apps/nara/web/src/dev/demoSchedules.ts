@@ -1,5 +1,7 @@
 import { DAY, HOUR, type DemoScenario } from './demoSeed';
 import type { ScheduleRunEntry, UnifiedSchedule } from '../types';
+import { nextFires } from '../cronFires';
+import { browserTimezone } from '../scheduleEditing';
 import { sortUnifiedSchedules } from '../schedules';
 
 export function buildDemoSchedules(
@@ -50,6 +52,7 @@ export function buildDemoSchedules(
       triggerSource: null,
       readAt: now - 20 * 60 * 1000,
       totalTokens: 12_400,
+      costMoney: { amount: 0.38, currency: 'USD', approximate: false, kind: 'actual-cost' },
     },
     {
       id: 'run-mpr-3',
@@ -65,6 +68,7 @@ export function buildDemoSchedules(
       triggerSource: null,
       readAt: now - DAY,
       totalTokens: 6_450,
+      costMoney: { amount: 0.17, currency: 'USD', approximate: false, kind: 'actual-cost' },
     },
     {
       id: 'run-mpr-2',
@@ -153,6 +157,8 @@ export function buildDemoSchedules(
       resultText: 'Audited 14 outdated packages; prepared changelog summary.',
       triggerSource: null,
       readAt: now - 5 * DAY,
+      totalTokens: 41_800,
+      costMoney: { amount: 1.24, currency: 'USD', approximate: false, kind: 'actual-cost' },
     },
   ];
   runsByScheduleId.set(sch3Id, sch3Runs);
@@ -179,6 +185,12 @@ export function buildDemoSchedules(
       resultText: run.resultText,
       triggerSource: null,
       readAt: now - run.hoursAgo * HOUR + 5 * 60 * 1000,
+      ...(run.status === 'success'
+        ? {
+            totalTokens: 3_100 + index * 420,
+            costMoney: { amount: 0.05 + index * 0.01, currency: 'USD', approximate: false, kind: 'actual-cost' },
+          }
+        : {}),
     }),
   );
   runsByScheduleId.set(sch4Id, sch4Runs);
@@ -197,7 +209,7 @@ export function buildDemoSchedules(
       source: 'user',
       projectConfigId: null,
       cronExpr: '0 9 * * 1-5',
-      timezone: 'Asia/Shanghai',
+      timezone: browserTimezone(),
       recurring: true,
       manual: false,
       intervalMs: null,
@@ -212,7 +224,7 @@ export function buildDemoSchedules(
       silentWhenIdle: true,
       hasWebhook: false,
       hasPreRunHook: true,
-      nextFireAt: now + 3 * HOUR + 15 * 60 * 1000,
+      nextFireAt: nextFires({ cronExpr: '0 9 * * 1-5', timezone: browserTimezone(), intervalMs: null, manual: false }, now, 1)[0] ?? null,
       lastFiredAt: now - 5 * 60 * 1000,
       lastFinishedAt: now - 5 * 60 * 1000 + 2_000,
       expireAt: null,

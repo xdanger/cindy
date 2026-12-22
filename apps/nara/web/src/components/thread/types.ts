@@ -35,6 +35,12 @@ import type {
   UnifiedThread,
 } from '../../types';
 
+export interface ThreadSendOptions {
+  clientId?: string;
+  slashCommandRanges?: readonly SlashCommandRange[];
+  planMode?: boolean;
+}
+
 export interface ThreadViewProps {
   accountScope?: string;
   authIdentity?: WebPluginAuthIdentity | null;
@@ -111,7 +117,7 @@ export interface ThreadViewProps {
     text: string,
     mode: 'send' | 'steer' | 'enqueue',
     attachments?: readonly NaraSerializedAttachment[],
-    opts?: { clientId?: string; slashCommandRanges?: readonly SlashCommandRange[] },
+    opts?: ThreadSendOptions,
   ) => Promise<void>;
   onAbort: () => Promise<void>;
   onResumeQueue?: () => Promise<void>;
@@ -226,8 +232,10 @@ const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
   portal: 'thread.tab.portal',
   terminal: 'thread.tab.terminal',
   files: 'thread.tab.files',
+  changes: 'workspace.changes.title',
   'remote-desktop': 'thread.tab.remoteDesktop',
   artifacts: 'thread.tab.artifacts',
+  subagent: 'thread.tab.subagent',
   file: 'thread.tab.file',
 };
 

@@ -161,6 +161,15 @@ function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean
   });
 }
 
+const PRIMED_FRESH_MS = 5 * 60_000;
+
+export async function primeThreadPrStatus(threadId: string): Promise<void> {
+  if (document.hidden || arePrReadsUnsupported(threadId, 'status')) return;
+  const cached = cache.get(threadId);
+  if (cached && Date.now() - cached.fetchedAt < PRIMED_FRESH_MS) return;
+  await readThreadPrStatus(threadId, true);
+}
+
 export function useThreadPrStatus({
   threadId,
   enabled,

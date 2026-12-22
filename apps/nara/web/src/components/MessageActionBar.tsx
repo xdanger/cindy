@@ -1,13 +1,14 @@
 import {handleMenuKeyDown} from './menuNavigation';
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Copy, Ellipsis, Link2, Split, Trash2 } from 'lucide-react';
+import { Check, Copy, Ellipsis, Link2, PencilLine, Split, TextQuote, Trash2, Undo2 } from 'lucide-react';
 import {
   messageCostParts,
   type UsageCostMoney,
@@ -20,6 +21,11 @@ import {
   type TranscriptTurnUsage,
 } from '../transcriptModel';
 import { turnOutputRate } from '../liveGeneration';
+import {
+  MessageToolsContext,
+  resolveMessageToolActions,
+  type MessageSubject,
+} from '../messageTools/messageTools';
 import { useMinuteClock } from '../useMinuteClock';
 import { Spinner } from './Spinner';
 import { useAnchoredMenu } from './useAnchoredMenu';
@@ -184,6 +190,7 @@ export interface MessageActionBarProps {
   onFork?: () => void;
   onDelete?: () => void;
   onCopiedLink?: (ok: boolean) => void;
+  subject?: Omit<MessageSubject, 'text'>;
 }
 
 /** Subscribes to the shared clock only while a timestamp is shown; formats against live wall time. */
@@ -215,7 +222,12 @@ export function MessageActionBar({
   onFork,
   onDelete,
   onCopiedLink,
+  subject,
 }: MessageActionBarProps) {
+  const extra = resolveMessageToolActions(
+    useContext(MessageToolsContext),
+    subject && { ...subject, text: copyText },
+  );
   const { locale, t, tp } = useI18n();
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
@@ -262,7 +274,7 @@ export function MessageActionBar({
     [align, usage, t],
   );
 
-  const hasMoreItems = Boolean(copyLinkText || onDelete);
+  const hasMoreItems = Boolean(copyLinkText || onDelete || extra.quote || extra.rewind);
 
   const copyBtn = (
     <button
@@ -298,6 +310,22 @@ export function MessageActionBar({
       ) : (
         <Split size={14} strokeWidth={2} />
       )}
+    </button>
+  ) : null;
+
+  const editBtn = extra.edit ? (
+    <button
+      key="edit"
+      type="button"
+      className="nara-msg-action-btn"
+      data-tooltip={t('messageTools.edit')}
+      aria-label={t('messageTools.edit')}
+      onClick={(e) => {
+        e.stopPropagation();
+        extra.edit?.();
+      }}
+    >
+      <PencilLine size={14} strokeWidth={2} />
     </button>
   ) : null;
 
@@ -362,6 +390,7 @@ export function MessageActionBar({
       ) : (
         <>
           {timeEl}
+          {editBtn}
           {copyBtn}
           {forkBtn}
           {moreBtn}
@@ -397,7 +426,41 @@ export function MessageActionBar({
                 <span className="nara-ctx-label">{t('messageActionBar.copyLink')}</span>
               </button>
             )}
-            {copyLinkText && onDelete && <div className="nara-ctx-divider" />}
+            {extra.quote && (
+              <button
+                type="button"
+                role="menuitem"
+                className="nara-ctx-item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  extra.quote?.();
+                }}
+              >
+                <span className="nara-ctx-icon">
+                  <TextQuote size={14} />
+                </span>
+                <span className="nara-ctx-label">{t('messageTools.quote')}</span>
+              </button>
+            )}
+            {(copyLinkText || extra.quote) && (onDelete || extra.rewind) && (
+              <div className="nara-ctx-divider" />
+            )}
+            {extra.rewind && (
+              <button
+                type="button"
+                role="menuitem"
+                className="nara-ctx-item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  extra.rewind?.();
+                }}
+              >
+                <span className="nara-ctx-icon">
+                  <Undo2 size={14} />
+                </span>
+                <span className="nara-ctx-label">{t('rewind.action')}</span>
+              </button>
+            )}
             {onDelete && (
               <button
                 type="button"

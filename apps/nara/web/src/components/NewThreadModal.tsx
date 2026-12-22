@@ -57,6 +57,7 @@ import { useNewThreadDraftSync } from './newThread/useNewThreadDraftSync';
 import { useProjectDirNames } from './newThread/useProjectDirNames';
 import { useProjectLaunchLifecycle } from './newThread/useProjectLaunchLifecycle';
 import { useRestoreNewThreadDraft } from './newThread/useRestoreNewThreadDraft';
+import { useThreadLaunchOptions } from './newThread/useThreadLaunchOptions';
 import { useRunnerLiveRefresh } from './newThread/useRunnerLiveRefresh';
 import { useRunnerMetaHandlers } from './newThread/useRunnerMetaHandlers';
 import { useRunnerMetaHydration } from './newThread/useRunnerMetaHydration';
@@ -324,6 +325,15 @@ export function NewThreadModal({
     (supportedPermissionModes.length > 0 &&
       shouldShowPermissionMenu(defaultPermissionMode, effectivePermissionMode));
 
+  const launch = useThreadLaunchOptions({
+    open,
+    executorId: awaitingTargetExecutor ? '' : executorId,
+    workingDir,
+    resolvedModel,
+    runnerMeta,
+    restoreDraft,
+  });
+
   const slash = useSlashCommands({
     enabled:
       open &&
@@ -479,8 +489,10 @@ export function NewThreadModal({
 
   if (!open) return null;
 
+  const hasSendableInput = Boolean(prompt.trim()) || attachments.readyAttachments.length > 0;
   const canSubmit =
     Boolean(executorId) &&
+    (hasSendableInput || !launch.worktree) &&
     !rosterLoadError &&
     !loadingRoster &&
     !submitting &&
@@ -488,7 +500,6 @@ export function NewThreadModal({
     !attachments.hasFailed &&
     Boolean(resolvedModel);
 
-  const hasSendableInput = Boolean(prompt.trim()) || attachments.readyAttachments.length > 0;
   const useModEnterShortcut = !plainEnterSends || isTouchOnly || !hasSendableInput;
   const activeSendShortcut = useModEnterShortcut ? sendShortcut : 'Enter';
   const activeSendAriaShortcut = useModEnterShortcut
@@ -537,6 +548,7 @@ export function NewThreadModal({
     pendingSend,
     slash,
     isRetainedAttachmentExpired,
+    launch,
     t,
     refs,
     setters,
@@ -616,6 +628,7 @@ export function NewThreadModal({
         recentDirs={recentDirs}
         resolveDirName={resolveDirName}
         loadingWorkdirs={loadingWorkdirs}
+        launch={launch}
         catalog={catalog}
         modelSelection={modelSelection}
         modelLoading={loadingRoster || (loadingRemoteCatalogs && !resolvedModel)}

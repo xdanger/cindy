@@ -4,9 +4,12 @@ import type { ModelPickerCatalog, ModelSelectionState } from '../../modelPicker'
 import type { SharedPermissionMode } from '../../permissionMode';
 import type { RunnerDevice } from '../../types';
 import { DevicePicker, WorkdirPicker } from '../ComposerPickers';
+import { PlanModeToggle } from '../composer/PlanModeToggle';
 import { ModelPicker, type ModelChangeCue } from '../ModelPicker';
 import { PermissionPicker } from '../PermissionPicker';
 import { Spinner } from '../Spinner';
+import { BranchPicker } from './BranchPicker';
+import type { ThreadLaunchOptions } from './useThreadLaunchOptions';
 import type { NewThreadSubmitTooltip, OpenComposerPicker, TranslateFn } from './types';
 
 export function NewThreadModalFooter({
@@ -18,6 +21,7 @@ export function NewThreadModalFooter({
   recentDirs,
   resolveDirName,
   loadingWorkdirs,
+  launch,
   catalog,
   modelSelection,
   modelLoading,
@@ -47,6 +51,7 @@ export function NewThreadModalFooter({
   recentDirs: string[];
   resolveDirName: (dir: string) => string | null;
   loadingWorkdirs: boolean;
+  launch: ThreadLaunchOptions;
   catalog: ModelPickerCatalog;
   modelSelection: ModelSelectionState | null;
   modelLoading: boolean;
@@ -68,10 +73,18 @@ export function NewThreadModalFooter({
   leadingAction?: ReactNode;
   onSubmit: () => void;
 }) {
+  const planToggle = launch.planSupported ? (
+    <PlanModeToggle
+      enabled={launch.planMode}
+      disabled={submitting}
+      onToggle={() => launch.setPlanMode(!launch.planMode)}
+    />
+  ) : null;
   return (
     <div className="nara-command-footer">
       <div className="nara-command-pills">
         {leadingAction}
+        {leadingAction && planToggle}
         <DevicePicker
           runners={onlineRunners}
           value={executorId}
@@ -91,6 +104,15 @@ export function NewThreadModalFooter({
           onOpenChange={(next) => onOpenPickerChange(next ? 'workdir' : null)}
           onSelect={onSelectWorkdir}
         />
+
+        {(launch.repo || launch.worktree) && (
+          <BranchPicker
+            launch={launch}
+            disabled={submitting}
+            open={openPicker === 'branch'}
+            onOpenChange={(next) => onOpenPickerChange(next ? 'branch' : null)}
+          />
+        )}
 
         <ModelPicker
           catalog={catalog}
@@ -115,6 +137,7 @@ export function NewThreadModalFooter({
             onSelect={onSelectPermissionMode}
           />
         )}
+        {!leadingAction && planToggle}
       </div>
 
       <div className="nara-command-footer-actions">

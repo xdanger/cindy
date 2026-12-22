@@ -1,3 +1,4 @@
+import { nextFires } from './cronFires';
 import type { ScheduleRecentRun, ScheduleRunStatus, UnifiedSchedule } from './types';
 
 const HOUR = 3_600_000;
@@ -82,7 +83,10 @@ export function buildTimelineLane(
     for (let at = start; at <= window.to; at += interval) fires.push(timelinePosition(at, window));
     return { schedule, runs, fires, denseFrom: null };
   }
-  return { schedule, runs, fires: [timelinePosition(start, window)], denseFrom: null };
+  const upcoming = [start, ...nextFires(schedule, start, maxFires, window.to)];
+  return upcoming.length > maxFires
+    ? { schedule, runs, fires: [], denseFrom: timelinePosition(start, window) }
+    : { schedule, runs, fires: upcoming.map((at) => timelinePosition(at, window)), denseFrom: null };
 }
 
 export function sortByUpcoming(schedules: readonly UnifiedSchedule[]): UnifiedSchedule[] {

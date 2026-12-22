@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   PanelLeftClose,
+  Plus,
   Search,
   X,
 } from 'lucide-react';
-import type { UnifiedSchedule } from '../types';
+import type { RunnerDevice, UnifiedSchedule } from '../types';
+import { MarkAllRunsRead } from './automation/MarkAllRunsRead';
+import { ProjectImports } from './automation/ProjectImports';
+import { TemplateCards } from './automation/TemplateCards';
+import { isRunnerReady } from './automation/useAutomationDevice';
 import { formatAutomationDisplayName, useI18n } from '../i18n';
 import { useMinuteClock } from '../useMinuteClock';
 import {
@@ -41,6 +46,8 @@ export function AutomationsSidebar({
   sidebarBottomSlot,
   onToggleSidebar,
   onSelectSchedule,
+  onCreate,
+  runners = [],
 }: {
   schedules: readonly UnifiedSchedule[];
   selectedScheduleId: string | null;
@@ -54,6 +61,8 @@ export function AutomationsSidebar({
   sidebarBottomSlot?: ReactNode;
   onToggleSidebar: () => void;
   onSelectSchedule: (schedule: UnifiedSchedule) => void;
+  onCreate?: (templateId?: string) => void;
+  runners?: readonly RunnerDevice[];
 }) {
   const { t } = useI18n();
   const [statusFilter, setStatusFilter] = useState<AutomationsStatusFilter>('all');
@@ -104,6 +113,8 @@ export function AutomationsSidebar({
   const statusPillsScroll = useHorizontalScrollStrip<HTMLDivElement>(
     `${counts.active}:${counts.paused}:${counts.failed}:${activeLabel}:${pausedLabel}:${failedLabel}:${isMobile}`,
   );
+
+  const templateDevice = runners.find(isRunnerReady)?.deviceId;
 
   const toggleSearch = () =>
     setSearchOpen((v) => {
@@ -254,6 +265,18 @@ export function AutomationsSidebar({
             </button>
           )}
         </div>
+        {isMobile && <MarkAllRunsRead schedules={schedules} />}
+        {onCreate && (
+          <button
+            type="button"
+            className="nara-icon-btn nara-auto-sidebar-new"
+            title={t('automationEditor.new')}
+            aria-label={t('automationEditor.new')}
+            onClick={() => onCreate()}
+          >
+            <Plus size={16} />
+          </button>
+        )}
       </div>
 
       {/* Flat, device-agnostic Automations list */}
@@ -284,6 +307,7 @@ export function AutomationsSidebar({
           });
         }}
       >
+        {isMobile && !effectiveQuery && <ProjectImports runners={runners} />}
         {visibleSchedules.length === 0 ? (
           <div className="nara-empty-muted">
             {loading && schedules.length === 0
@@ -360,6 +384,9 @@ export function AutomationsSidebar({
               );
             })}
           </div>
+        )}
+        {isMobile && onCreate && templateDevice && !effectiveQuery && (
+          <TemplateCards deviceId={templateDevice} onSelect={onCreate} />
         )}
       </div>
 

@@ -1,32 +1,56 @@
-import type { ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
+import { Plus } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { sortByUpcoming } from '../automationTimeline';
-import type { UnifiedSchedule } from '../types';
+import type { RunnerDevice, UnifiedSchedule } from '../types';
 import { useTimelineRunHistory } from '../useTimelineRunHistory';
+import { MarkAllRunsRead } from './automation/MarkAllRunsRead';
+import { ProjectImports } from './automation/ProjectImports';
+import { TemplateCards } from './automation/TemplateCards';
+import { isRunnerReady } from './automation/useAutomationDevice';
 import { AutomationTimeline } from './AutomationTimeline';
 
 export function AutomationsOverview({
   schedules,
+  runners = [],
   isMobile,
   leadingControl,
   onSelect,
+  onCreate,
 }: {
   schedules: readonly UnifiedSchedule[];
+  runners?: readonly RunnerDevice[];
   isMobile: boolean;
   leadingControl?: ReactNode;
   onSelect: (schedule: UnifiedSchedule) => void;
+  onCreate?: (templateId?: string) => void;
 }) {
   const { t } = useI18n();
   const spanHours = isMobile ? 6 : 12;
   const history = useTimelineRunHistory(schedules, spanHours * 3_600_000);
+  const devices = useMemo(() => runners.filter(isRunnerReady).map((runner) => runner.deviceId), [runners]);
   return (
     <div className="nara-home-shell">
       {leadingControl && <div className="nara-home-topbar">{leadingControl}</div>}
       <div className="nara-desk is-overview">
-        <h1 className="nara-desk-title">{t('automations.title')}</h1>
-        {schedules.length === 0 ? (
-          <div className="nara-empty-muted">{t('automations.empty')}</div>
-        ) : (
+        <header className="nara-auto-overview-head">
+          <h1 className="nara-desk-title">{t('automations.title')}</h1>
+          <MarkAllRunsRead schedules={schedules} />
+          {onCreate && devices.length > 0 && (
+            <button
+              type="button"
+              className="nara-btn-primary nara-auto-new"
+              title={t('automationEditor.new')}
+              aria-label={t('automationEditor.new')}
+              onClick={() => onCreate()}
+            >
+              <Plus size={15} aria-hidden="true" />
+              {t('automationEditor.create')}
+            </button>
+          )}
+        </header>
+        <ProjectImports runners={runners} />
+        {schedules.length > 0 ? (
           <AutomationTimeline
             schedules={sortByUpcoming(schedules)}
             pastHours={spanHours}
@@ -35,7 +59,10 @@ export function AutomationsOverview({
             history={history}
             onSelect={onSelect}
           />
+        ) : (
+          (!onCreate || devices.length === 0) && <div className="nara-empty-muted">{t('automations.empty')}</div>
         )}
+        {onCreate && devices[0] && <TemplateCards deviceId={devices[0]} onSelect={onCreate} />}
       </div>
     </div>
   );

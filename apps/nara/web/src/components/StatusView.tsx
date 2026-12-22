@@ -24,6 +24,7 @@ import {
 import { OverlayPanelModal, type OverlayPanelNavItem } from './OverlayPanelModal';
 import { Spinner } from './Spinner';
 import { formatLocalizedClock, useI18n } from '../i18n';
+import { canReadVitals, useDeviceVitals } from '../deviceVitals';
 import { canOpenAgentNetSettings, resolveAgentNetPromptMode } from '../agentNetPrompt';
 import { deviceRemovedNoticeKey, isAgentNetDegradedIssue } from '../controllerIssueDiagnostic';
 import type { StatusTab } from '../router';
@@ -31,6 +32,7 @@ import type { AuthRegion } from '@cindy/auth-client';
 import { getActiveSyncErrorCount, type SyncDiagnosticsState } from '../syncDiagnostics';
 import type { DiagnosticsReporterStatus } from '../diagnosticsReporter';
 import type { ControllerStatus, LogEntry, RunnerDevice } from '../types';
+import { DeviceActivity, DeviceUpdateNote, DeviceVitalsMeters } from './DeviceVitals';
 import {
   DevicePlatformGlyph,
   LatencyBars,
@@ -145,6 +147,7 @@ export function StatusView({
   onClose: () => void;
 }) {
   const { t, locale } = useI18n();
+  const vitals = useDeviceVitals(runners, { active: tab === 'devices', withUpdate: true });
   const formatClock = (ts: number | null) => formatLocalizedClock(ts, locale);
   const [logLevel, setLogLevel] = useState<LogLevelFilter>('all');
   const [pushFilter, setPushFilter] = useState('');
@@ -711,6 +714,9 @@ export function StatusView({
                                   </>
                                 )}
                               </span>
+                              {!isEditing && !isConfirmingDelete && canReadVitals(r) && (
+                                <DeviceUpdateNote vitals={vitals.get(r.deviceId)} appVersion={r.appVersion} />
+                              )}
                               {isConfirmingDelete ? (
                                 <div className="nara-device-card-actions">
                                   <button
@@ -871,6 +877,12 @@ export function StatusView({
                               </div>
                             )}
 
+                            {!isEditing && !isConfirmingDelete && canReadVitals(r) && (
+                              <div className="nara-device-vitals-row">
+                                <DeviceVitalsMeters vitals={vitals.get(r.deviceId)} />
+                              </div>
+                            )}
+
                             {/* Tier 3: Visual status glyph + readable state + Latency telemetry */}
                             {isConfirmingDelete ? (
                               <div className="nara-device-card-foot">
@@ -918,6 +930,8 @@ export function StatusView({
                                     </>
                                   )}
                                 </span>
+
+                                <DeviceActivity vitals={vitals.get(r.deviceId)} />
 
                                 <span className="nara-device-telemetry">
                                   {r.online ? (

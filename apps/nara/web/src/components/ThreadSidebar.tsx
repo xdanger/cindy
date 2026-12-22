@@ -20,6 +20,7 @@ import {
   Clock,
   FolderClosed,
   History,
+  ListChecks,
   ListFilter,
   PanelLeftClose,
   Pin,
@@ -30,6 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { setThreadPreviewsShown, useThreadPreviewsShown } from '../threadListDensity';
+import { ThreadPrMark } from './PrMarks';
 import { ThreadAge } from './ThreadAge';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import type { BuddyProfile, RunnerDevice, UnifiedThread } from '../types';
@@ -90,6 +92,10 @@ import { useExecutorPresence } from '../executorPresence';
 import { threadRowHref, threadRowLinkProps } from '../threadRowLink';
 import { workerRowKey } from '../threadRemovalNavigation';
 import { listDisplayedTopLevelThreads, publishNumberTargets } from '../numberShortcutTargets';
+import { BulkTaskBar } from './taskOps/BulkTaskBar';
+import { useSidebarTaskSelection } from './taskOps/useSidebarTaskSelection';
+import { taskSelection } from '../taskOps/taskSelection';
+import type { BulkTaskActions } from '../app/useBulkTaskActions';
 import { useDismissableLayer } from './useDismissableLayer';
 import {
   SidebarConversationSearch,
@@ -361,6 +367,7 @@ export function ThreadSidebar({
   onCancelRenameThread,
   onRenameError,
   onArchiveToggleThread,
+  bulk,
   isThreadPendingCreation,
   displayedThreadIdsRef,
   rememberedTabId,
@@ -418,6 +425,7 @@ export function ThreadSidebar({
   onCancelRenameThread?: () => void;
   onRenameError?: (message: string) => void;
   onArchiveToggleThread?: (thread: UnifiedThread) => void;
+  bulk?: Pick<BulkTaskActions, 'progress' | 'run'>;
   /** Optimistic rows whose thread does not exist on the runner yet cannot be archived. */
   isThreadPendingCreation?: (threadId: string) => boolean;
   displayedThreadIdsRef?: MutableRefObject<readonly string[] | null>;
@@ -746,6 +754,20 @@ export function ThreadSidebar({
     [pinnedThreads, filters.groupByProject, groupedThreads, collapsedGroups, statusMode, unpinnedThreads],
   );
 
+  const pendingCreationRef = useRef(isThreadPendingCreation);
+  pendingCreationRef.current = isThreadPendingCreation;
+  const isTaskSelectable = useCallback((thread: UnifiedThread) => {
+    if (pendingCreationRef.current?.(thread.id)) return false;
+    const caps = resolveThreadMenuCapabilities(thread);
+    return caps.canArchive || caps.canUnarchive;
+  }, []);
+  const selection = useSidebarTaskSelection({
+    listed: displayedTopLevelThreads,
+    isSelectable: isTaskSelectable,
+    enabled: Boolean(bulk) && !showFullTextSearch,
+    resetKey: `${statusMode}:${scopedBuddy?.id ?? ''}`,
+  });
+
   const displayedThreadIds = useMemo(() => {
     const ids: string[] = [];
     for (const th of displayedTopLevelThreads) {
@@ -1042,8 +1064,11 @@ export function ThreadSidebar({
     const scheduleHint = isMobile && getScheduleHint ? getScheduleHint() : '';
     const tooltip = [baseTooltip, createdByLabel, scheduleHint].filter(Boolean).join('\n');
     const caps = resolveThreadMenuCapabilities(thread);
+    const picking = selection.active && isTaskSelectable(thread);
+    const picked = picking && selection.has(thread.id);
     const archiveAction =
       !isMobile &&
+      !selection.active &&
       onArchiveToggleThread &&
       !caps.writesBlocked &&
       !isThreadPendingCreation?.(thread.id)
@@ -1081,25 +1106,37 @@ export function ThreadSidebar({
         }}
       >
       <a
-        {...threadRowLinkProps(
+        {...selection.wrapRow(thread, threadRowLinkProps(
           isThreadPendingCreation?.(thread.id) ? null : threadRowHref(thread, { buddyId:scopedBuddy?.id,statusMode, tabId: rememberedTabId?.(thread) }),
           () => onSelectThread(thread),
-        )}
-        className={`nara-thread-row ${active ? 'active' : ''} ${rowNeedsYou ? 'needs-you' : ''} ${isContextOpen ? 'context-open' : ''}`}
+        ))}
+        className={`nara-thread-row ${active ? 'active' : ''} ${rowNeedsYou ? 'needs-you' : ''} ${isContextOpen ? 'context-open' : ''} ${picking ? 'is-picking' : ''} ${picked ? 'is-picked' : ''}`}
         aria-current={active ? 'true' : undefined}
+        {...(picking ? { role: 'checkbox', 'aria-checked': picked } : {})}
+        onMouseDown={(e) => {
+          if (bulk && e.shiftKey) e.preventDefault();
+        }}
         onPointerDown={(e) => {
           if (e.button === 0) prefetchIntent.now(thread);
         }}
         onFocus={() => prefetchIntent.schedule(thread)}
         onBlur={prefetchIntent.cancel}
         onDoubleClick={(e) => {
-          if (isMobile || !thread.executorOnline || !onStartRenameThread) return;
+          if (isMobile || picking || !thread.executorOnline || !onStartRenameThread) return;
           e.stopPropagation();
           onStartRenameThread(thread);
         }}
         title={isMobile ? tooltip : undefined}
       >
-        {rowIcon}
+        {picking ? (
+          <span className="nara-thread-icon-wrap" aria-hidden="true">
+            <span className={`nara-pick-box${picked ? ' is-on' : ''}`}>
+              {picked && <Check size={11} strokeWidth={2.8} />}
+            </span>
+          </span>
+        ) : (
+          rowIcon
+        )}
         {taskStatus && <span className="nara-sr-only">{taskStatus}</span>}
         <div className="nara-thread-body">
           <div className="nara-thread-title-row">
@@ -1118,6 +1155,7 @@ export function ThreadSidebar({
                 <Clock size={11} strokeWidth={1.85} />
               </span>
             )}
+            <ThreadPrMark threadId={thread.id} />
             {!hasTree && <ThreadAge at={getThreadRecencyTimestamp(thread)} />}
           </div>
           {showPreviews && thread.preview && <div className="nara-thread-preview">{thread.preview}</div>}
@@ -1317,7 +1355,18 @@ export function ThreadSidebar({
         />
       )}
 
-      <div className="nara-status-strip" hidden={showFullTextSearch}>
+      {selection.active && bulk && (
+        <BulkTaskBar
+          selected={selection.selected}
+          selectableCount={selection.selectableCount}
+          archivedList={statusMode === 'archived'}
+          progress={bulk.progress}
+          onSelectAll={selection.toggleAll}
+          onClose={taskSelection.stop}
+          onRun={(action) => void bulk.run(action, selection.selected, selectedThreadId)}
+        />
+      )}
+      <div className="nara-status-strip" hidden={showFullTextSearch || (selection.active && Boolean(bulk))}>
         <div
           ref={statusPillsScroll.ref}
           className={`nara-status-pills ${statusPillsScroll.edgeClassName}`.trim()}
@@ -1560,6 +1609,22 @@ export function ThreadSidebar({
                     {previewsShown && <Check size={11} strokeWidth={2.6} />}
                   </span>
                   <span className="nara-filter-row-label">{t('threads.filter.showPreviews')}</span>
+                </button>
+              )}
+
+              {bulk && selection.selectableCount > 0 && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="nara-filter-row nara-filter-check-row"
+                  onMouseEnter={() => setOpenSubmenu(null)}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    taskSelection.start();
+                  }}
+                >
+                  <ListChecks size={14} className="nara-filter-row-glyph" aria-hidden="true" />
+                  <span className="nara-filter-row-label">{t('taskBulk.select')}</span>
                 </button>
               )}
 

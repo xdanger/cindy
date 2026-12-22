@@ -20,7 +20,7 @@ import type { useComposerAttachments, LightboxImageTarget } from '../ComposerAtt
 
 export type ResolvedModelSelection = NonNullable<ReturnType<typeof resolveSelectedModel>>;
 
-export type OpenComposerPicker = 'device' | 'workdir' | 'model' | 'permission' | null;
+export type OpenComposerPicker = 'device' | 'workdir' | 'branch' | 'model' | 'permission' | null;
 
 export type ModelSelectionSource = 'explicit' | 'dir-saved' | 'dir-thread' | 'fallback' | null;
 

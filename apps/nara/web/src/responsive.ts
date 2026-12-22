@@ -142,7 +142,7 @@ export function saveRightSidebarWidth(width: number): void {
 export function shouldAutoOpenMobileDrawer(route: NaraRoute): boolean {
   if (route.kind === 'root') return true;
   if (route.kind === 'threads' && !route.threadId) return true;
-  if (route.kind === 'automations' && !route.scheduleId) return true;
+  if (route.kind === 'automations' && !route.scheduleId && !route.view) return true;
   return false;
 }
 

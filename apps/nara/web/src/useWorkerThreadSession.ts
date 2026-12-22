@@ -40,7 +40,7 @@ import {
   UNCONFIRMED_CLEAR_RECONCILE_MS,
 } from './readReceipt';
 import { INPUT_RETAINED_UNSENT_ERROR_CODE } from './runtimeErrorCodes';
-import type { SlashCommandRange } from './slashCommands';
+import type { ThreadSendOptions } from './components/thread/types';
 import {
   EMPTY_STREAMING,
   reconcileStreamingWithMessages,
@@ -251,7 +251,7 @@ export interface UseWorkerThreadSessionResult {
     text: string,
     mode: 'send' | 'steer' | 'enqueue',
     attachments?: readonly NaraSerializedAttachment[],
-    opts?: { clientId?: string; slashCommandRanges?: readonly SlashCommandRange[] },
+    opts?: ThreadSendOptions,
   ) => Promise<void>;
   onAbort: () => Promise<void>;
   onResumeQueue: () => Promise<void>;
@@ -1411,7 +1411,7 @@ export function useWorkerThreadSession({
       text: string,
       mode: 'send' | 'steer' | 'enqueue',
       attachments?: readonly NaraSerializedAttachment[],
-      opts?: { clientId?: string; slashCommandRanges?: readonly SlashCommandRange[] },
+      opts?: ThreadSendOptions,
     ) => {
       const activeId = store.getTargetThreadId();
       if (!activeId) return;

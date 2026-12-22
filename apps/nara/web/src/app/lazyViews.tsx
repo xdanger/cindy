@@ -88,6 +88,10 @@ export const AutomationsSidebar = lazyView(
   () => import('../components/AutomationsSidebar'),
   (mod) => mod.AutomationsSidebar,
 );
+export const AutomationEditor = lazyView(
+  () => import('../components/automation/AutomationEditor'),
+  (mod) => mod.AutomationEditor,
+);
 export const AutomationDetailView = lazyView(
   () => import('../components/AutomationDetailView'),
   (mod) => mod.AutomationDetailView,
@@ -164,6 +168,7 @@ export const LAZY_VIEWS = [
   StatusView,
   AutomationsSidebar,
   AutomationDetailView,
+  AutomationEditor,
   ProjectsSidebar,
   ProjectsView,
   NewProjectModal,
