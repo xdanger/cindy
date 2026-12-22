@@ -48,7 +48,23 @@ export function useRestoreNewThreadDraft({
   refs: NewThreadSharedRefs;
   setters: NewThreadSetters;
 }): void {
-  const { setPrompt, setWorkingDir, setError, setModelSelection, setHasExplicitDraftPermission, setPermissionMode } = setters;
+  const {
+    setPrompt,
+    applyExternalPrompt,
+    setWorkingDir,
+    setError,
+    setModelSelection,
+    setHasExplicitDraftPermission,
+    setPermissionMode,
+  } = setters;
+  const setExternalPrompt = (nextPrompt: string) => {
+    if (applyExternalPrompt) {
+      applyExternalPrompt(nextPrompt);
+    } else {
+      refs.prompt = nextPrompt;
+      setPrompt(nextPrompt);
+    }
+  };
   useEffect(() => {
     if (!open) return;
     if (restoreDraft && refs.appliedRestoreNonce !== restoreDraft.nonce) {
@@ -90,7 +106,7 @@ export function useRestoreNewThreadDraft({
         };
       }
       refs.rehydrateGlobalOnNextOpen = false;
-      setPrompt(nextPrompt);
+      setExternalPrompt(nextPrompt);
       const restoredDir = restoreDraft.workingDir ?? '';
       refs.workingDir = restoredDir;
       setWorkingDir(restoredDir);
@@ -160,7 +176,7 @@ export function useRestoreNewThreadDraft({
       const stashed = refs.stashedDraft;
       refs.stashedDraft = null;
       refs.restoreStashedOnNextOpen = false;
-      setPrompt(stashed.prompt);
+      setExternalPrompt(stashed.prompt);
       refs.workingDir = stashed.workingDir;
       setWorkingDir(stashed.workingDir);
       refs.draftExecutorId = executorId;

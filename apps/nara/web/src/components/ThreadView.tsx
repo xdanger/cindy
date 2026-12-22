@@ -2015,6 +2015,15 @@ export function ThreadView({
             }
             if (!result.committed) {
               threadDraftSync.cancelImeDraft(targetScope, targetThreadId);
+              if (
+                activeThreadIdRef.current === targetThreadId &&
+                accountScopeRef.current === targetScope
+              ) {
+                const authoritative = threadDraftSync.getDraft(targetScope, targetThreadId).text;
+                if (authoritative !== draftBridge.draftRef.current) {
+                  draftBridge.applyExternalDraft(authoritative);
+                }
+              }
               return true;
             }
             const committed = threadDraftSync.commitImeDraftText(
@@ -2045,14 +2054,12 @@ export function ThreadView({
                 if (!stillHeld) return;
               }
               if (isCurrent) {
-                draftBridge.draftRef.current = nextValue;
-                draftBridge.setDraft(nextValue);
+                draftBridge.setLocalDraft(nextValue);
               }
               return;
             }
             if (isCurrent) {
-              draftBridge.draftRef.current = nextValue;
-              draftBridge.setDraft(nextValue);
+              draftBridge.setLocalDraft(nextValue);
             }
             if (isCurrent) {
               invalidatePendingSend();

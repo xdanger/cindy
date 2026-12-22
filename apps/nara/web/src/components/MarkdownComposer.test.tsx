@@ -5,6 +5,7 @@
 // Tier: unit
 import React, { act, Component, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { AllSelection } from '@tiptap/pm/state';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
@@ -2103,5 +2104,1025 @@ describe('MarkdownComposer input rules', () => {
       expect(editorEl.querySelector(selector)).not.toBeNull();
       expect(editor.state.doc.textContent).toBe('');
     }
+  });
+});
+
+describe('MarkdownComposer voice dictation and caret stability', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let prevActEnv: boolean | undefined;
+
+  function mockModalDeviceConfig(): void {
+    vi.spyOn(api, 'retainDeviceConfig').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'getDeviceConfigSnapshot').mockReturnValue({
+      primaryLoaded: true,
+      coreReady: true,
+      hasStalePrimary: false,
+      remoteCatalogsFresh: true,
+      hasStaleWorkdirs: false,
+      meta: {
+        agents: [{ id: 'claude-code', name: 'Claude Code' }],
+        providers: [
+          {
+            id: 'anthropic',
+            name: 'Claude',
+            connected: true,
+            agents: ['claude-code'],
+            routing: {
+              'claude-code': { wireProtocol: 'anthropic-messages' },
+            },
+            models: {
+              'claude-code': [
+                {
+                  id: 'claude-sonnet-4-5',
+                  name: 'Sonnet 4.5',
+                  group: 'anthropic',
+                  efforts: ['low', 'medium', 'high'],
+                  defaultEffort: 'medium',
+                },
+              ],
+            },
+          },
+        ],
+        workdirs: ['/workspace/cindy'],
+      },
+    } as ReturnType<typeof api.getDeviceConfigSnapshot>);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'peekCachedRunnerWorkdirs').mockReturnValue([]);
+  }
+
+  function replaceEditorText(editor: any, nextText: string): void {
+    const tr = editor.state.tr;
+    const end = editor.state.doc.content.size - 1;
+    if (nextText.length > 0) {
+      tr.insertText(nextText, 1, Math.max(1, end));
+    } else if (end > 1) {
+      tr.delete(1, end);
+    }
+    editor.view.dispatch(tr);
+  }
+
+  function stubViewComposing(editor: any, initial: boolean) {
+    let value = initial;
+    const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(editor.view), 'composing');
+    Object.defineProperty(editor.view, 'composing', {
+      configurable: true,
+      get: () => value,
+    });
+    return {
+      set(next: boolean) {
+        value = next;
+      },
+      restore() {
+        if (desc) {
+          Object.defineProperty(editor.view, 'composing', desc);
+        } else {
+          delete editor.view.composing;
+        }
+      },
+    };
+  }
+
+  beforeEach(() => {
+    prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    localStorage.clear();
+    installProseMirrorJsdomPolyfills();
+    vi.useFakeTimers();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    localStorage.clear();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+  });
+
+  it.each([{ versioned: false }, { versioned: true }])(
+    'preserves caret at end and text order when stale local echoes lag behind rapid non-composing voice edits (versioned=$versioned)',
+    async ({ versioned }) => {
+      const queuedProps: string[] = [];
+      let applyPropValue!: (next: string, external?: boolean) => void;
+
+      function LaggedEchoHarness() {
+        const [val, setVal] = useState('');
+        const [ver, setVer] = useState(0);
+        applyPropValue = (next, external = false) => {
+          setVal(next);
+          if (external) setVer((v) => v + 1);
+        };
+        return (
+          <MarkdownComposer
+            value={val}
+            {...(versioned ? { valueVersion: ver } : {})}
+            onChange={(next) => {
+              queuedProps.push(next);
+            }}
+          />
+        );
+      }
+
+      await act(async () => {
+        root.render(<LaggedEchoHarness />);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+      });
+
+      const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+      const editor = editorEl.editor;
+      editor.commands.focus('end');
+
+      await act(async () => {
+        editor.view.dispatch(editor.state.tr.insertText('今天'));
+        editor.view.dispatch(editor.state.tr.insertText('天气'));
+      });
+      expect(queuedProps).toEqual(['今天', '今天天气']);
+      expect(editor.state.doc.textContent).toBe('今天天气');
+      const endAfterSecond = editor.state.selection.to;
+
+      await act(async () => {
+        applyPropValue(queuedProps[0]!);
+      });
+      expect(editor.state.doc.textContent).toBe('今天天气');
+      expect(editor.state.selection.to).toBe(endAfterSecond);
+
+      await act(async () => {
+        applyPropValue(queuedProps[1]!);
+      });
+      expect(editor.state.doc.textContent).toBe('今天天气');
+      expect(editor.state.selection.to).toBe(endAfterSecond);
+
+      await act(async () => {
+        editor.view.dispatch(editor.state.tr.insertText('真好'));
+      });
+      expect(editor.state.doc.textContent).toBe('今天天气真好');
+
+      queuedProps.length = 0;
+      await act(async () => {
+        editor.view.dispatch(editor.state.tr.delete(1, editor.state.doc.content.size - 1));
+        editor.view.dispatch(editor.state.tr.insertText('您好明天'));
+      });
+      expect(queuedProps).toEqual(['', '您好明天']);
+
+      await act(async () => {
+        applyPropValue(queuedProps[0]!);
+      });
+      await act(async () => {
+        applyPropValue(queuedProps[1]!);
+      });
+      expect(editor.state.doc.textContent).toBe('您好明天');
+
+      await act(async () => {
+        editor.view.dispatch(editor.state.tr.insertText('见'));
+      });
+      expect(editor.state.doc.textContent).toBe('您好明天见');
+    },
+  );
+
+  it.each([{ versioned: false }, { versioned: true }])(
+    'does not poison pending external sync with stale streaming compositionupdate echoes (versioned=$versioned)',
+    async ({ versioned }) => {
+      const queuedProps: string[] = [];
+      let applyPropValue!: (next: string, external?: boolean) => void;
+
+      function StreamingCompositionHarness() {
+        const [val, setVal] = useState('前缀');
+        const [ver, setVer] = useState(0);
+        applyPropValue = (next, external = false) => {
+          setVal(next);
+          if (external) setVer((v) => v + 1);
+        };
+        return (
+          <MarkdownComposer
+            value={val}
+            {...(versioned ? { valueVersion: ver } : {})}
+            onChange={(next) => {
+              queuedProps.push(next);
+            }}
+          />
+        );
+      }
+
+      await act(async () => {
+        root.render(<StreamingCompositionHarness />);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+      });
+
+      const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+      const editor = editorEl.editor;
+      editor.commands.focus('end');
+
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+        editor.view.dispatch(editor.state.tr.insertText('今'));
+        editor.view.dispatch(editor.state.tr.insertText('天'));
+      });
+      expect(queuedProps).toEqual(['前缀今', '前缀今天']);
+
+      await act(async () => {
+        applyPropValue(queuedProps[0]!);
+      });
+      await act(async () => {
+        applyPropValue(queuedProps[1]!);
+      });
+
+      await act(async () => {
+        editor.view.dispatch(editor.state.tr.delete(3, 5));
+        editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: '' }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(editor.state.doc.textContent).toBe('前缀');
+
+      await act(async () => {
+        editorEl.dispatchEvent(new FocusEvent('focus'));
+        await vi.advanceTimersByTimeAsync(60);
+      });
+      expect(editor.state.doc.textContent).toBe('前缀');
+
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+        editor.view.dispatch(editor.state.tr.insertText('晚上'));
+        applyPropValue('远程更新', true);
+      });
+      expect(editor.state.doc.textContent).toBe('前缀晚上');
+
+      await act(async () => {
+        editor.view.dispatch(editor.state.tr.delete(3, 5));
+        editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: '' }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(editor.state.doc.textContent).toBe('远程更新');
+    },
+  );
+
+  it('does not overwrite live DOM in beforeinput or input before ProseMirror reads a new voice chunk', async () => {
+    let applyPropValue!: (next: string) => void;
+
+    function DeferredExternalHarness() {
+      const [val, setVal] = useState('初始');
+      const [ver, setVer] = useState(0);
+      applyPropValue = (next) => {
+        setVal(next);
+        setVer((v) => v + 1);
+      };
+      return (
+        <MarkdownComposer
+          value={val}
+          valueVersion={ver}
+          onChange={() => undefined}
+        />
+      );
+    }
+
+    await act(async () => {
+      root.render(<DeferredExternalHarness />);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+    const editor = editorEl.editor;
+    editor.commands.focus('end');
+
+    let viewComposing = true;
+    const ownDescriptor = Object.getOwnPropertyDescriptor(editor.view, 'composing');
+    Object.defineProperty(editor.view, 'composing', {
+      configurable: true,
+      get: () => viewComposing,
+    });
+
+    try {
+      await act(async () => {
+        applyPropValue('过期远端草稿');
+      });
+      expect(editor.state.doc.textContent).toBe('初始');
+
+      viewComposing = false;
+      const dispatchSpy = vi.spyOn(editor.view, 'dispatch');
+
+      await act(async () => {
+        editorEl.dispatchEvent(
+          new InputEvent('beforeinput', {
+            inputType: 'insertFromDictation',
+            isComposing: false,
+            bubbles: true,
+          }),
+        );
+        editorEl.dispatchEvent(
+          new InputEvent('input', {
+            inputType: 'insertFromDictation',
+            isComposing: false,
+            bubbles: true,
+          }),
+        );
+      });
+
+      expect(dispatchSpy).not.toHaveBeenCalled();
+      expect(editor.state.doc.textContent).toBe('初始');
+
+      await act(async () => {
+        editor.view.dispatch(editor.state.tr.insertText('新语音'));
+      });
+      expect(editor.state.doc.textContent).toBe('初始新语音');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(editor.state.doc.textContent).toBe('初始新语音');
+    } finally {
+      if (ownDescriptor) {
+        Object.defineProperty(editor.view, 'composing', ownDescriptor);
+      } else {
+        delete editor.view.composing;
+      }
+    }
+  });
+
+  it('defers placeholder and slash command dispatches during active composition and preserves end caret on external growth', async () => {
+    let setAuxProps!: (next: {
+      placeholder?: string;
+      slashCommands?: Array<{ name: string; description: string }>;
+      value?: string;
+      bumpVersion?: boolean;
+    }) => void;
+
+    function AuxPropsHarness() {
+      const [state, setState] = useState({
+        value: '',
+        version: 0,
+        placeholder: 'Ask anything...',
+        slashCommands: [] as Array<{ name: string; description: string }>,
+      });
+      setAuxProps = (next) =>
+        setState((prev) => ({
+          value: next.value ?? prev.value,
+          version: next.bumpVersion ? prev.version + 1 : prev.version,
+          placeholder: next.placeholder ?? prev.placeholder,
+          slashCommands: next.slashCommands ?? prev.slashCommands,
+        }));
+      return (
+        <MarkdownComposer
+          value={state.value}
+          valueVersion={state.version}
+          placeholder={state.placeholder}
+          slashCommands={state.slashCommands}
+          onChange={(next) => setState((prev) => ({ ...prev, value: next }))}
+        />
+      );
+    }
+
+    await act(async () => {
+      root.render(<AuxPropsHarness />);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+    const editor = editorEl.editor;
+    editor.commands.focus('end');
+
+    const dispatchSpy = vi.spyOn(editor.view, 'dispatch');
+    await act(async () => {
+      editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+      setAuxProps({
+        placeholder: 'Queue a follow-up...',
+        slashCommands: [{ name: 'compact', description: 'Compact' }],
+      });
+    });
+
+    expect(dispatchSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: '' }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(dispatchSpy).toHaveBeenCalled();
+
+    await act(async () => {
+      editorEl.focus();
+      editor.view.dispatch(editor.state.tr.insertText('第一句'));
+    });
+    const endPosBeforeExternal = editor.state.selection.to;
+    expect(endPosBeforeExternal).toBe(4);
+    expect(editor.isFocused).toBe(true);
+
+    await act(async () => {
+      setAuxProps({ value: '第一句加上更多文字', bumpVersion: true });
+    });
+    expect(editor.state.doc.textContent).toBe('第一句加上更多文字');
+    expect(editor.state.selection.to).toBe(editor.state.doc.content.size - 1);
+
+    await act(async () => {
+      editor.commands.setTextSelection(3);
+      setAuxProps({ value: '第一句加上更多文字和后缀', bumpVersion: true });
+    });
+    expect(editor.state.selection.to).toBe(3);
+  });
+
+  it('does not yank caret in NewThreadModal on background runner list changes and preserves IME hold during suppressDraftSync', async () => {
+    mockModalDeviceConfig();
+    const scope = 'acct-voice-modal';
+    const initialRunners = [
+      {
+        deviceId: 'dev-1',
+        name: 'MacBook',
+        platform: 'darwin',
+        online: true,
+        remoteControlEnabled: true,
+        lastSeenAt: Date.now(),
+      },
+    ] as Parameters<typeof NewThreadModal>[0]['runners'];
+
+    const renderModal = async (runners: typeof initialRunners) => {
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <NewThreadModal
+              open={true}
+              accountScope={scope}
+              runners={runners}
+              sendShortcut="Enter"
+              onClose={() => undefined}
+            />
+          </I18nProvider>,
+        );
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30);
+      });
+    };
+
+    try {
+      await renderModal(initialRunners);
+      const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+      const editor = editorEl.editor;
+
+      await act(async () => {
+        editor.view.dispatch(editor.state.tr.insertText('今天天气不错'));
+        editor.commands.setTextSelection(3);
+      });
+      expect(editor.state.selection.to).toBe(3);
+
+      await renderModal([
+        ...initialRunners,
+        {
+          deviceId: 'dev-2',
+          name: 'Studio',
+          platform: 'darwin',
+          online: true,
+          remoteControlEnabled: true,
+          lastSeenAt: Date.now(),
+        } as (typeof initialRunners)[number],
+      ]);
+      expect(editor.state.selection.to).toBe(3);
+
+      const refs = {
+        open: true,
+        accountScope: scope,
+        suppressDraftSync: true,
+        isProjectLaunch: false,
+        preserveGlobalDraftDuringRestore: false,
+        activeExecutorId: 'dev-1',
+        workingDir: '/workspace/cindy',
+        modelSelection: null,
+        permissionMode: null,
+        prompt: '初始',
+      } as unknown as NewThreadSharedRefs;
+      let latestPrompt = '初始';
+      const handlers = createNewThreadPickerHandlers({
+        accountScope: scope,
+        executorId: 'dev-1',
+        submitting: false,
+        catalog: { agents: [], providers: [], allItems: [] } as any,
+        threads: [],
+        currentShownModel: null,
+        attachments: { items: [], readyAttachments: [], retryItem: vi.fn() } as any,
+        invalidatePendingSend: vi.fn(),
+        clearPendingSend: vi.fn(),
+        refs,
+        setters: {
+          setPrompt: (next) => {
+            latestPrompt = typeof next === 'function' ? next(latestPrompt) : next;
+          },
+          setExecutorId: vi.fn(),
+          setWorkingDir: vi.fn(),
+          setModelSelection: vi.fn(),
+          setPermissionMode: vi.fn(),
+          setHasExplicitDraftPermission: vi.fn(),
+        } as any,
+      });
+
+      handlers.handlePromptCompositionStart();
+      expect(newThreadDraftStore.isImeComposing(scope)).toBe(true);
+      refs.suppressDraftSync = false;
+      handlers.handlePromptChange('初始语音', { composing: true, dirty: true });
+      expect(latestPrompt).toBe('初始语音');
+      expect(handlers.handlePromptCompositionEnd({ committed: true, value: '初始语音' })).toBe(true);
+      expect(newThreadDraftStore.getDraft(scope).prompt).toBe('初始语音');
+    } finally {
+      await act(async () => {
+        newThreadDraftStore.clearScope(scope);
+      });
+    }
+  });
+
+  it('defers slash pill inline decoration during composition transactions and collapses cross-node empty doc selection', async () => {
+    const slashCommands = [{ name: 'compact', description: 'Compact' }];
+
+    await act(async () => {
+      root.render(
+        <MarkdownComposer
+          value=""
+          slashCommands={slashCommands}
+          onChange={() => undefined}
+        />,
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+    const editor = editorEl.editor;
+
+    await act(async () => {
+      editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+      editor.view.dispatch(editor.state.tr.insertText('/compact').setMeta('composition', 1));
+    });
+    expect(editorEl.querySelector('.slash-cmd-pill')).toBeNull();
+
+    await act(async () => {
+      editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: '/compact' }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(editorEl.querySelector('.slash-cmd-pill')?.textContent).toBe('/compact');
+
+    await act(async () => {
+      editor.view.dispatch(editor.state.tr.delete(1, editor.state.doc.content.size - 1));
+      editor.view.dispatch(editor.state.tr.setSelection(new AllSelection(editor.state.doc)));
+    });
+    expect(editor.state.selection.empty).toBe(true);
+    expect(editor.state.selection.from).toBe(1);
+  });
+
+  it('invalidates a deferred forced external restore when a newer non-IME local edit is accepted while view.composing settles', async () => {
+    let parentValue = 'saved';
+    let version = 0;
+
+    const renderVersioned = async () => {
+      await act(async () => {
+        root.render(
+          <MarkdownComposer
+            value={parentValue}
+            valueVersion={version}
+            onChange={(next, meta) => {
+              if (!meta?.composing) {
+                parentValue = next;
+              }
+            }}
+            onCompositionEnd={() => false}
+          />,
+        );
+      });
+    };
+
+    await renderVersioned();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+    const editor = editorEl.editor;
+    const composing = stubViewComposing(editor, true);
+    try {
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+        replaceEditorText(editor, 'rejected preedit');
+      });
+
+      parentValue = 'restored remote';
+      version += 1;
+      await renderVersioned();
+
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: 'rejected preedit' }));
+        await vi.advanceTimersByTimeAsync(1);
+      });
+
+      await act(async () => {
+        replaceEditorText(editor, 'newer local edit');
+      });
+      await renderVersioned();
+      expect(parentValue).toBe('newer local edit');
+
+      composing.set(false);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60);
+      });
+
+      expect(editor.state.doc.textContent).toBe('newer local edit');
+      expect(parentValue).toBe('newer local edit');
+    } finally {
+      composing.restore();
+    }
+  });
+
+  it('retires all queued unversioned echoes when parent catches up to latest duplicate value', async () => {
+    let currentValue = '';
+    const renderControlled = async (nextValue: string) => {
+      currentValue = nextValue;
+      await act(async () => {
+        root.render(
+          <MarkdownComposer
+            value={currentValue}
+            onChange={() => undefined}
+          />,
+        );
+      });
+    };
+
+    await renderControlled('');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+    const editor = editorEl.editor;
+
+    await act(async () => {
+      replaceEditorText(editor, 'a');
+      replaceEditorText(editor, 'ab');
+      replaceEditorText(editor, 'a');
+    });
+
+    await renderControlled('a');
+    expect(editor.state.doc.textContent).toBe('a');
+
+    await renderControlled('ab');
+    expect(editor.state.doc.textContent).toBe('ab');
+  });
+
+  it('rebuilds deferred slash decorations after view.composing clears past compositionend and on missing compositionend', async () => {
+    const slashCommands = [{ name: 'compact', description: 'Compact' }];
+
+    await act(async () => {
+      root.render(
+        <MarkdownComposer
+          value=""
+          slashCommands={slashCommands}
+          onChange={() => undefined}
+        />,
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+    const editor = editorEl.editor;
+    const composing = stubViewComposing(editor, true);
+    try {
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+        editor.view.dispatch(editor.state.tr.insertText('/compact').setMeta('composition', 1));
+      });
+      expect(editorEl.querySelector('.slash-cmd-pill')).toBeNull();
+
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: '/compact' }));
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(editorEl.querySelector('.slash-cmd-pill')).toBeNull();
+
+      composing.set(false);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60);
+      });
+      expect(editorEl.querySelector('.slash-cmd-pill')?.textContent).toBe('/compact');
+
+      await act(async () => {
+        replaceEditorText(editor, '');
+      });
+      composing.set(true);
+      await act(async () => {
+        editor.view.dispatch(editor.state.tr.insertText('/compact').setMeta('composition', 1));
+      });
+      expect(editorEl.querySelector('.slash-cmd-pill')).toBeNull();
+
+      composing.set(false);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60);
+      });
+      expect(editorEl.querySelector('.slash-cmd-pill')?.textContent).toBe('/compact');
+    } finally {
+      composing.restore();
+    }
+  });
+
+  it('preserves initial NewThreadModal composer autofocus under React StrictMode', async () => {
+    const scope = 'acct-strict-autofocus';
+    try {
+      newThreadDraftStore.clearScope(scope);
+      await act(async () => {
+        root.render(
+          <React.StrictMode>
+            <I18nProvider>
+              <NewThreadModal
+                open
+                accountScope={scope}
+                runners={[
+                  {
+                    deviceId: 'dev-1',
+                    name: 'MacBook',
+                    platform: 'darwin',
+                    online: true,
+                    remoteControlEnabled: true,
+                    lastSeenAt: Date.now(),
+                  } as any,
+                ]}
+                threads={[]}
+                onClose={() => undefined}
+                onCreateThread={async () => ({ ok: true, threadId: 't-strict' })}
+              />
+            </I18nProvider>
+          </React.StrictMode>,
+        );
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(40);
+      });
+      const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+      expect(document.activeElement).toBe(editorEl);
+    } finally {
+      await act(async () => {
+        newThreadDraftStore.clearScope(scope);
+      });
+    }
+  });
+
+  it('defers pending external replacement across omitted-compositionend native input until ProseMirror reads the new chunk', async () => {
+    let parentValue = 'base';
+    let version = 0;
+
+    const renderVersioned = async () => {
+      await act(async () => {
+        root.render(
+          <MarkdownComposer
+            value={parentValue}
+            valueVersion={version}
+            onChange={(next, meta) => {
+              if (!meta?.composing) {
+                parentValue = next;
+              }
+            }}
+            onCompositionEnd={({ committed, value }) => {
+              if (committed) {
+                parentValue = value;
+                return true;
+              }
+              return false;
+            }}
+          />,
+        );
+      });
+    };
+
+    await renderVersioned();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+    const editor = editorEl.editor;
+    const composing = stubViewComposing(editor, true);
+    try {
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+      });
+
+      parentValue = 'remote stale';
+      version += 1;
+      await renderVersioned();
+
+      composing.set(false);
+      await act(async () => {
+        editorEl.dispatchEvent(
+          new InputEvent('input', { inputType: 'insertFromDictation', isComposing: false }),
+        );
+        expect(editor.state.doc.textContent).toBe('base');
+        replaceEditorText(editor, 'base语音');
+        await vi.advanceTimersByTimeAsync(50);
+      });
+
+      expect(editor.state.doc.textContent).toBe('base语音');
+      expect(parentValue).toBe('base语音');
+    } finally {
+      composing.restore();
+    }
+  });
+
+  it('preserves first keystroke after a forced IME restore via keydown or direct edit once view.composing clears', async () => {
+    let parentValue = 'saved';
+    let version = 0;
+
+    const renderVersioned = async () => {
+      await act(async () => {
+        root.render(
+          <MarkdownComposer
+            value={parentValue}
+            valueVersion={version}
+            onChange={(next, meta) => {
+              if (!meta?.composing) {
+                parentValue = next;
+              }
+            }}
+            onCompositionEnd={() => false}
+          />,
+        );
+      });
+    };
+
+    await renderVersioned();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+    const editor = editorEl.editor;
+    const composing = stubViewComposing(editor, true);
+    try {
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+        replaceEditorText(editor, 'rejected');
+      });
+
+      parentValue = 'restored';
+      version += 1;
+      await renderVersioned();
+
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: 'rejected' }));
+        await vi.advanceTimersByTimeAsync(1);
+      });
+
+      composing.set(false);
+      await act(async () => {
+        editorEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true }));
+      });
+      expect(editor.state.doc.textContent).toBe('restored');
+
+      composing.set(true);
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+        replaceEditorText(editor, 'rejected2');
+      });
+
+      parentValue = 'restored2';
+      version += 1;
+      await renderVersioned();
+
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: 'rejected2' }));
+        await vi.advanceTimersByTimeAsync(1);
+      });
+
+      composing.set(false);
+      await act(async () => {
+        replaceEditorText(editor, 'direct voice edit');
+        await vi.advanceTimersByTimeAsync(60);
+      });
+      expect(editor.state.doc.textContent).toBe('direct voice edit');
+      expect(parentValue).toBe('direct voice edit');
+    } finally {
+      composing.restore();
+    }
+  });
+
+  it('resets empty structured documents such as an empty blockquote on external clear', async () => {
+    let val = '>';
+    let ver = 0;
+
+    const renderVersioned = async () => {
+      await act(async () => {
+        root.render(
+          <MarkdownComposer
+            value={val}
+            valueVersion={ver}
+            onChange={() => undefined}
+          />,
+        );
+      });
+    };
+
+    await renderVersioned();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+    const editor = editorEl.editor;
+    expect(editor.state.doc.firstChild?.type.name).toBe('blockquote');
+
+    val = '';
+    ver += 1;
+    await renderVersioned();
+
+    expect(editor.state.doc.firstChild?.type.name).toBe('paragraph');
+    expect(editor.state.doc.textContent).toBe('');
+  });
+
+  it('retires stale unversioned echoes when batched edits return to the unchanged current prop value', async () => {
+    let currentValue = 'a';
+    const renderControlled = async (nextValue: string) => {
+      currentValue = nextValue;
+      await act(async () => {
+        root.render(
+          <MarkdownComposer
+            value={currentValue}
+            onChange={() => undefined}
+          />,
+        );
+      });
+    };
+
+    await renderControlled('a');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+    const editor = editorEl.editor;
+
+    await act(async () => {
+      replaceEditorText(editor, 'ab');
+      replaceEditorText(editor, 'a');
+    });
+
+    await renderControlled('ab');
+    expect(editor.state.doc.textContent).toBe('ab');
+  });
+});
+
+describe('MarkdownComposer real-timer DefaultLane voice streaming', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    installProseMirrorJsdomPolyfills();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    root.unmount();
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  it('keeps caret at end across rapid DefaultLane passive effects in controlled MarkdownComposer', async () => {
+    function ControlledVoiceComposer() {
+      const [val, setVal] = useState('');
+      return (
+        <MarkdownComposer
+          value={val}
+          onChange={(next) => {
+            setVal(next);
+          }}
+        />
+      );
+    }
+
+    root.render(<ControlledVoiceComposer />);
+    await flushUi();
+
+    const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+    const editor = editorEl.editor;
+    editorEl.focus();
+
+    const chunks = ['今天', '天气', '真的', '非常', '不错', '，我们', '出去', '散步吧'];
+    for (const chunk of chunks) {
+      editor.view.dispatch(editor.state.tr.insertText(chunk));
+      await Promise.resolve();
+    }
+    await flushUi();
+
+    const expected = chunks.join('');
+    expect(editor.state.doc.textContent).toBe(expected);
+    expect(editor.state.selection.to).toBe(editor.state.doc.content.size - 1);
   });
 });

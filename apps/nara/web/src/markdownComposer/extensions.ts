@@ -20,6 +20,7 @@ import {
   ComposerItalicMark,
   ComposerStrikeMark,
 } from './marks';
+import { EmptyDocSelectionGuard } from './emptyDocSelectionGuard';
 
 export function createMarkdownComposerExtensions(
   placeholder: string | (() => string),
@@ -40,6 +41,7 @@ export function createMarkdownComposerExtensions(
     ComposerBoldMark,
     ComposerItalicMark,
     ComposerStrikeMark,
+    EmptyDocSelectionGuard,
     Placeholder.configure({
       placeholder: typeof placeholder === 'function' ? () => placeholder() : placeholder,
       emptyEditorClass: 'is-editor-empty',
