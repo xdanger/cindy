@@ -1972,7 +1972,7 @@ const de: MessageCatalog = {
   'message.startedTasks.idle': "Inaktiv",
   'thread.permissionSwitchLockedReview': 'Für Review-Threads sind die Berechtigungen festgelegt',
   'settings.general.defaultPermissionTitle': 'Standardberechtigung',
-  'settings.general.defaultPermissionDesc': 'Für neue Threads. Andere Modi zeigen ein Berechtigungsmenü im Eingabefeld.',
+  'settings.general.defaultPermissionDesc': 'Für neue Threads.',
   'permission.triggerAria': 'Berechtigung: {mode}',
   'permission.menuLabel': 'Berechtigungsmodus',
   'permission.mode.ask.label': 'Standardberechtigungen',

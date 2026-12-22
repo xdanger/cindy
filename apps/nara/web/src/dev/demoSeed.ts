@@ -665,6 +665,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
   addRecord({
     thread: {
       id: 'runner-studio::sess-stream',
+      permissionMode: 'auto',
       sessionId: 'sess-stream',
       executorId: 'runner-studio',
       executorName: 'MacBook Pro · Studio',

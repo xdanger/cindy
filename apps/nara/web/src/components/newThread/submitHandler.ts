@@ -34,7 +34,7 @@ export function createNewThreadSubmitHandler({
   modelNameGenerations,
   prompt,
   workingDir,
-  showPermissionMenu,
+  rememberPermissionMode,
   effectivePermissionMode,
   selectedRunner,
   resolveDirName,
@@ -59,7 +59,7 @@ export function createNewThreadSubmitHandler({
   modelNameGenerations: ModelNameInvalidationGenerations;
   prompt: string;
   workingDir: string;
-  showPermissionMenu: boolean;
+  rememberPermissionMode: boolean;
   effectivePermissionMode: SharedPermissionMode;
   selectedRunner: RunnerDevice | null;
   resolveDirName: (dir: string) => string | null;
@@ -207,7 +207,7 @@ export function createNewThreadSubmitHandler({
         workingDir: trimmedWorkingDir,
         model: effectiveModelSelection,
       },
-      ...(showPermissionMenu
+      ...(rememberPermissionMode
         ? {
             lastPermissionMode: effectivePermissionMode,
             lastPermissionModeForDir: {

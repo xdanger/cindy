@@ -1972,7 +1972,7 @@ const es: MessageCatalog = {
   'message.startedTasks.idle': "Inactivo",
   'thread.permissionSwitchLockedReview': 'El permiso está fijado para los hilos de revisión',
   'settings.general.defaultPermissionTitle': 'Permiso predeterminado',
-  'settings.general.defaultPermissionDesc': 'Se aplica a los nuevos hilos. Otros modos muestran un menú de permisos en el cuadro de entrada.',
+  'settings.general.defaultPermissionDesc': 'Se aplica a los nuevos hilos.',
   'permission.triggerAria': 'Permiso: {mode}',
   'permission.menuLabel': 'Modo de permisos',
   'permission.mode.ask.label': 'Permisos predeterminados',

@@ -1972,7 +1972,7 @@ const ko: MessageCatalog = {
   'message.startedTasks.idle': "대기 중",
   'thread.permissionSwitchLockedReview': '리뷰 스레드에서는 권한을 변경할 수 없습니다',
   'settings.general.defaultPermissionTitle': '기본 권한',
-  'settings.general.defaultPermissionDesc': '새 스레드에 적용됩니다. 자동 리뷰 외 모드를 선택하면 입력창에 권한 메뉴가 표시됩니다.',
+  'settings.general.defaultPermissionDesc': '새 스레드에 적용됩니다.',
   'permission.triggerAria': '권한 모드: {mode}',
   'permission.menuLabel': '권한 모드',
   'permission.mode.ask.label': '기본 권한',

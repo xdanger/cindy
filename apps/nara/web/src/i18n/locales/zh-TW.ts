@@ -1969,7 +1969,7 @@ const zhTW: MessageCatalog = {
   'message.startedTasks.idle': "閒置",
   'thread.permissionSwitchLockedReview': '審閱任務不支援切換權限',
   'settings.general.defaultPermissionTitle': '預設權限',
-  'settings.general.defaultPermissionDesc': '用於新建對話；選擇非自動審核時，輸入框會顯示權限選單。',
+  'settings.general.defaultPermissionDesc': '用於新建對話。',
   'permission.triggerAria': '權限模式：{mode}',
   'permission.menuLabel': '權限模式',
   'permission.mode.ask.label': '預設權限',

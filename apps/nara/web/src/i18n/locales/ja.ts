@@ -1972,7 +1972,7 @@ const ja: MessageCatalog = {
   'message.startedTasks.idle': "待機中",
   'thread.permissionSwitchLockedReview': 'レビュースレッドでは権限を変更できません',
   'settings.general.defaultPermissionTitle': 'デフォルト権限',
-  'settings.general.defaultPermissionDesc': '新規スレッドに適用されます。自動レビュー以外では入力欄に権限メニューを表示します。',
+  'settings.general.defaultPermissionDesc': '新規スレッドに適用されます。',
   'permission.triggerAria': '権限モード：{mode}',
   'permission.menuLabel': '権限モード',
   'permission.mode.ask.label': 'デフォルト権限',

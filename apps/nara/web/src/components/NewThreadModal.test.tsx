@@ -1490,17 +1490,20 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
 
   // Test value:
   // - Production entry & observable result: `NewThreadModal` permission menu visibility, submission `permissionMode`, and per-directory permission memory across directory switches and reopens.
-  // - Rule basis: Default `auto` hides the composer permission menu and submits `auto`; non-auto defaults reveal the compact icon menu and remember permission mode per working directory alongside model/harness/effort.
+  // - Rule basis: Default `auto` shows the compact icon menu, submits `auto` and ignores a remembered directory mode; non-auto defaults remember permission mode per working directory alongside model/harness/effort.
   // - Coverage gap: Existing NewThreadModal tests only covered model/harness/effort per directory and did not verify permission menu visibility or per-directory permission persistence.
-  // - Minimal failing input: Rendering with `defaultPermissionMode="auto"` showing the permission icon, or switching from `repo-a` (`ask`) to `repo-b` (`bypassPermissions`) losing the per-directory permission mode.
+  // - Minimal failing input: Rendering with `defaultPermissionMode="auto"` missing the permission icon or silently submitting a remembered Full access, or switching from `repo-a` (`ask`) to `repo-b` (`bypassPermissions`) losing the per-directory permission mode.
   // - Tier: unit
-  it('hides permission menu under auto default and remembers per-directory permission mode when non-auto default is active', async () => {
+  it('shows the permission menu under auto default and remembers per-directory permission mode when non-auto default is active', async () => {
     const onSubmitDraft = vi.fn();
 
-    // 1. Default `auto`: no permission icon trigger, submits `permissionMode: 'auto'`.
+    // 1. Default `auto`: icon shows auto approval, submits `permissionMode: 'auto'`.
     renderModal({ onSubmitDraft, defaultPermissionMode: 'auto' });
     await flushMicrotasks();
-    expect(container.querySelector('[data-testid="nara-permission-trigger"]')).toBeNull();
+    const autoTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="nara-permission-trigger"]',
+    );
+    expect(autoTrigger?.getAttribute('aria-label')).toContain('Auto');
     clickButton('.nara-send-circle');
     await flushMicrotasks();
     await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
@@ -1570,6 +1573,56 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
       workingDir: '/workspace/repo-b',
       permissionMode: 'acceptEdits',
     });
+  });
+
+  it('never applies or overwrites a remembered Full access directory while auto approval is the default', async () => {
+    const onSubmitDraft = vi.fn();
+    const remembered = {
+      workingDir: '/workspace/repo-a',
+      permissionMode: 'bypassPermissions',
+    };
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-a',
+      lastPermissionMode: 'bypassPermissions',
+      lastPermissionModeByDir: { [remembered.workingDir]: remembered.permissionMode },
+      updatedAt: 1,
+    });
+    const savePrefs = vi.mocked(api.saveExecutorComposerPrefs);
+    renderModal({ onSubmitDraft, defaultPermissionMode: 'auto' });
+    await flushMicrotasks();
+    const label = () =>
+      container
+        .querySelector('[data-testid="nara-permission-trigger"]')
+        ?.getAttribute('aria-label');
+    expect(label()).toContain('Auto');
+
+    savePrefs.mockClear();
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
+    expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({
+      workingDir: '/workspace/repo-a',
+      permissionMode: 'auto',
+    });
+    expect(savePrefs).toHaveBeenCalled();
+    for (const [, prefs] of savePrefs.mock.calls) {
+      expect(prefs).not.toHaveProperty('lastPermissionMode');
+      expect(prefs).not.toHaveProperty('lastPermissionModeForDir');
+    }
+
+    onSubmitDraft.mockClear();
+    renderModal({ open: false, onSubmitDraft, defaultPermissionMode: 'auto' });
+    renderModal({ open: true, onSubmitDraft, defaultPermissionMode: 'auto' });
+    await flushMicrotasks();
+    clickButton('[data-testid="nara-permission-trigger"]');
+    await flushMicrotasks();
+    clickButton('[data-permission-mode="ask"]');
+    await flushMicrotasks();
+    expect(label()).toContain('Default permissions');
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
+    expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({ permissionMode: 'ask' });
   });
 
   // Test value:

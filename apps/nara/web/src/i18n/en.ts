@@ -1972,7 +1972,7 @@ export const en = {
   'message.startedTasks.idle': "Idle",
   'thread.permissionSwitchLockedReview': 'Permission is fixed for review threads',
   'settings.general.defaultPermissionTitle': 'Default permission',
-  'settings.general.defaultPermissionDesc': 'Used for new threads. Non-auto modes show a permission menu in composers.',
+  'settings.general.defaultPermissionDesc': 'Used for new threads.',
   'permission.triggerAria': 'Permission: {mode}',
   'permission.menuLabel': 'Permission mode',
   'permission.mode.ask.label': 'Default permissions',

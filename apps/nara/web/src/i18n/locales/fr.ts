@@ -1972,7 +1972,7 @@ const fr: MessageCatalog = {
   'message.startedTasks.idle': "Inactif",
   'thread.permissionSwitchLockedReview': 'Les autorisations sont verrouillées pour les fils de revue',
   'settings.general.defaultPermissionTitle': 'Autorisation par défaut',
-  'settings.general.defaultPermissionDesc': 'Appliquée aux nouveaux fils. Les autres modes affichent un menu dans la zone de saisie.',
+  'settings.general.defaultPermissionDesc': 'Appliquée aux nouveaux fils.',
   'permission.triggerAria': 'Autorisation : {mode}',
   'permission.menuLabel': 'Mode d’autorisation',
   'permission.mode.ask.label': 'Autorisations par défaut',

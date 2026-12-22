@@ -1971,7 +1971,7 @@ const zhCN: MessageCatalog = {
   'message.startedTasks.idle': "空闲",
   'thread.permissionSwitchLockedReview': '审阅任务不支持切换权限',
   'settings.general.defaultPermissionTitle': '默认权限',
-  'settings.general.defaultPermissionDesc': '用于新建会话；选择非自动审批时，输入框会显示权限菜单。',
+  'settings.general.defaultPermissionDesc': '用于新建会话。',
   'permission.triggerAria': '权限模式：{mode}',
   'permission.menuLabel': '权限模式',
   'permission.mode.ask.label': '默认权限',

@@ -8,7 +8,6 @@ import {
   normalizeDefaultPermissionMode,
   resolveEffectivePermissionMode,
   saveDefaultPermissionMode,
-  shouldShowPermissionMenu,
 } from './permissionMode';
 import type { RunnerMetaResponse } from './types';
 
@@ -56,25 +55,15 @@ describe('permissionMode helpers', () => {
   });
 
   // Test value:
-  // - Production entry & observable result: `loadDefaultPermissionMode`, `saveDefaultPermissionMode`, `normalizeDefaultPermissionMode`, `shouldShowPermissionMenu`.
-  // - Rule basis: Personal Settings default permission defaults to `auto` (hiding composer permission menu) and reveals the menu whenever changed to any non-auto mode.
-  // - Coverage gap: New settings storage and menu visibility gate had no unit tests.
-  // - Minimal failing input: Unset storage returning non-auto, or `shouldShowPermissionMenu('auto') === true`.
+  // - Production entry & observable result: `loadDefaultPermissionMode`, `saveDefaultPermissionMode`, `normalizeDefaultPermissionMode`.
+  // - Rule basis: Personal Settings default permission defaults to `auto`.
+  // - Coverage gap: New settings storage had no unit tests.
+  // - Minimal failing input: Unset storage returning non-auto.
   // - Tier: unit
-  it('defaults to auto approval, scopes overrides per account, and gates composer menu visibility', () => {
+  it('defaults to auto approval and scopes overrides per account', () => {
     expect(loadDefaultPermissionMode('cn:user-a')).toBe(DEFAULT_PERMISSION_MODE);
     expect(loadDefaultPermissionMode('')).toBe('auto');
     expect(DEFAULT_PERMISSION_MODE).toBe('auto');
-    expect(shouldShowPermissionMenu('auto')).toBe(false);
-    expect(shouldShowPermissionMenu('auto', 'auto')).toBe(false);
-    expect(shouldShowPermissionMenu('auto', 'ask')).toBe(true);
-    expect(shouldShowPermissionMenu('auto', 'default')).toBe(true);
-    expect(shouldShowPermissionMenu('auto', 'acceptEdits')).toBe(true);
-    expect(shouldShowPermissionMenu('auto', 'plan')).toBe(true);
-    expect(shouldShowPermissionMenu('auto', 'bypassPermissions')).toBe(true);
-    expect(shouldShowPermissionMenu('ask')).toBe(true);
-    expect(shouldShowPermissionMenu('acceptEdits')).toBe(true);
-    expect(shouldShowPermissionMenu('bypassPermissions')).toBe(true);
 
     saveDefaultPermissionMode('cn:user-a', 'bypassPermissions');
     expect(globalThis.localStorage.getItem(defaultPermissionModeStorageKey('cn:user-a')!)).toBe(

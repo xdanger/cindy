@@ -26,7 +26,6 @@ import {
 import { formatBackgroundToolWaitStatus } from '../backgroundToolWait';
 import { formatModelRetryProgress } from '../modelRetry';
 import { presentPendingSends } from '../pendingSends';
-import { DEFAULT_PERMISSION_MODE } from '../permissionMode';
 import { resolvePrAttentionTone } from '../prSignal';
 import { requestPrFocus } from '../prFocus';
 import { derivePrSignal } from '../prStatus';
@@ -278,7 +277,6 @@ export function ThreadView({
   shortcuts,
   shortcutBindings,
   sendMode = DEFAULT_COMPOSER_SEND_MODE,
-  defaultPermissionMode = DEFAULT_PERMISSION_MODE,
   isMobile = false,
   embedded = false,
   urlAnchorContext,
@@ -606,7 +604,6 @@ export function ThreadView({
     creationPending,
     covered,
     isChatTabActive,
-    defaultPermissionMode,
     modelSwitchIntent,
     onSwitchModel,
     onModelSwitchSucceeded: (threadId, modelId, meta) =>
@@ -1278,9 +1275,9 @@ export function ThreadView({
   const resolvedSidebarModel = resolvedModelSelection
     ? resolvedModelSelection.item.displayName
     : (modelQueue.fallbackModelDisplay?.displayName ?? null);
-  const sidebarPermissionLabel = modelQueue.showPermissionMenu
-    ? t(permissionModeLabelKey(modelQueue.displayedPermissionMode))
-    : null;
+  const sidebarPermissionLabel = t(
+    permissionModeLabelKey(modelQueue.displayedPermissionMode),
+  );
   const visibleTokenStats = useMemo(
     () => collectVisibleTokenStats(visibleMessages),
     [visibleMessages],

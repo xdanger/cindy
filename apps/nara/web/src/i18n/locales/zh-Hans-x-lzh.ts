@@ -1969,7 +1969,7 @@ const zhHansLzh: MessageCatalog = {
   'message.startedTasks.idle': "闲",
   'thread.permissionSwitchLockedReview': '审阅差事不得易权柄',
   'settings.general.defaultPermissionTitle': '常例权柄',
-  'settings.general.defaultPermissionDesc': '用于新起会话；择非自审者，入力处显权柄之目。',
+  'settings.general.defaultPermissionDesc': '用于新起会话。',
   'permission.triggerAria': '权柄：{mode}',
   'permission.menuLabel': '权柄之制',
   'permission.mode.ask.label': '预设权柄',

@@ -12,7 +12,7 @@ import type { WebPluginAuthIdentity } from '../../net/pluginOauthClient';
 import type { ThreadSessionUsageSnapshot } from '../../net/threadLiveState';
 import type { MessageSenderHome } from '../../orca';
 import type { PendingThreadCreation } from '../../pendingThreadCreation';
-import type { DefaultPermissionMode, SharedPermissionMode } from '../../permissionMode';
+import type { SharedPermissionMode } from '../../permissionMode';
 import type { QueueMoveDirection } from '../../queueMove';
 import type { StatusTab, ThreadUrlAnchorContext } from '../../router';
 import type { ComposerSendMode, ShortcutBindings } from '../../shortcuts';
@@ -85,7 +85,6 @@ export interface ThreadViewProps {
   };
   shortcutBindings?: ShortcutBindings;
   sendMode?: ComposerSendMode;
-  defaultPermissionMode?: DefaultPermissionMode;
   isMobile?: boolean;
   embedded?: boolean;
   urlAnchorContext?: ThreadUrlAnchorContext;

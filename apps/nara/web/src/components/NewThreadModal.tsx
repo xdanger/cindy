@@ -14,7 +14,6 @@ import {
   DEFAULT_PERMISSION_MODE,
   getSupportedPermissionModes,
   resolveEffectivePermissionMode,
-  shouldShowPermissionMenu,
   type SharedPermissionMode,
 } from '../permissionMode';
 import { isMobileViewportWidth, MOBILE_MEDIA_QUERY } from '../responsive';
@@ -281,7 +280,7 @@ export function NewThreadModal({
   });
 
   const useNonAutoSelection =
-    shouldShowPermissionMenu(defaultPermissionMode) ||
+    defaultPermissionMode !== 'auto' ||
     (hasExplicitDraftPermission && permissionMode !== null && permissionMode !== 'auto');
   const supportedPermissionModes = useMemo(
     () =>
@@ -320,10 +319,10 @@ export function NewThreadModal({
       }),
     [requestedPermissionMode, supportedPermissionModes, resolvedModel?.item.defaultPermissionMode],
   );
-  const showPermissionMenu =
+  const showPermissionMenu = useNonAutoSelection || supportedPermissionModes.length > 0;
+  const rememberPermissionMode =
     useNonAutoSelection ||
-    (supportedPermissionModes.length > 0 &&
-      shouldShowPermissionMenu(defaultPermissionMode, effectivePermissionMode));
+    (supportedPermissionModes.length > 0 && effectivePermissionMode !== 'auto');
 
   const launch = useThreadLaunchOptions({
     open,
@@ -540,7 +539,7 @@ export function NewThreadModal({
     modelNameGenerations,
     prompt,
     workingDir,
-    showPermissionMenu,
+    rememberPermissionMode,
     effectivePermissionMode,
     selectedRunner,
     resolveDirName,

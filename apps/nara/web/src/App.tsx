@@ -2509,7 +2509,6 @@ export function App() {
                             }}
                             shortcutBindings={prefs.shortcutBindings}
                             sendMode={prefs.sendMode}
-                            defaultPermissionMode={prefs.defaultPermissionMode}
                             onSetPermissionMode={commands.handleSetPermissionMode}
                             onSelectTab={routeActions.handleSelectThreadTab}
                             onCloseTab={routeActions.handleCloseFeatureTab}

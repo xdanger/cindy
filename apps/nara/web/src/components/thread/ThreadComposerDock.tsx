@@ -405,7 +405,6 @@ export function ThreadComposerDock({
     handleRemoveQueuedItem: onRemoveQueuedItem,
   } = queueEditor;
   const {
-    showPermissionMenu,
     supportedPermissionModes,
     displayedPermissionMode,
     switchingPermission,
@@ -995,23 +994,21 @@ export function ThreadComposerDock({
                   onToggle={session.plan.toggle}
                 />
               )}
-              {showPermissionMenu && (
-                <PermissionPicker
-                  modes={supportedPermissionModes}
-                  value={displayedPermissionMode}
-                  switching={switchingPermission}
-                  disabled={!canSwitchPermission}
-                  disabledTitle={
-                    isReviewThread ? t('thread.permissionSwitchLockedReview') : null
-                  }
-                  open={permissionPickerOpen}
-                  onOpenChange={(next) => {
-                    setPermissionPickerOpen(next);
-                    if (next) setModelPickerOpen(false);
-                  }}
-                  onSelect={onSelectPermissionMode}
-                />
-              )}
+              <PermissionPicker
+                modes={supportedPermissionModes}
+                value={displayedPermissionMode}
+                switching={switchingPermission}
+                disabled={!canSwitchPermission}
+                disabledTitle={
+                  isReviewThread ? t('thread.permissionSwitchLockedReview') : null
+                }
+                open={permissionPickerOpen}
+                onOpenChange={(next) => {
+                  setPermissionPickerOpen(next);
+                  if (next) setModelPickerOpen(false);
+                }}
+                onSelect={onSelectPermissionMode}
+              />
               <ModelPicker
                 catalog={modelCatalog}
                 selection={displayedModelSelection}

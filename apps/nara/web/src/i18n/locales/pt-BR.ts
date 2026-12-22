@@ -1972,7 +1972,7 @@ const ptBR: MessageCatalog = {
   'message.startedTasks.idle': "Inativo",
   'thread.permissionSwitchLockedReview': 'As permissões são fixas para conversas de revisão',
   'settings.general.defaultPermissionTitle': 'Permissão padrão',
-  'settings.general.defaultPermissionDesc': 'Usada em novas conversas. Outros modos mostram um menu de permissões no campo de entrada.',
+  'settings.general.defaultPermissionDesc': 'Usada em novas conversas.',
   'permission.triggerAria': 'Permissão: {mode}',
   'permission.menuLabel': 'Modo de permissão',
   'permission.mode.ask.label': 'Permissões padrão',
