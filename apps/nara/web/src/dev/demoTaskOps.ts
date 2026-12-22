@@ -105,6 +105,7 @@ export function createDemoTaskOps(host: DemoTaskOpsHost) {
           thread.executorId === deviceId &&
           thread.status === 'active' &&
           !thread.isBuddyThread &&
+          thread.orcaRole !== 'worker' &&
           (thread.projectDir === directory || thread.workingDir === directory),
       );
   const blockOf = (thread: UnifiedThread) =>

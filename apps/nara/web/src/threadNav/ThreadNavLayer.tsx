@@ -6,8 +6,10 @@ import {
   useState,
   type RefObject,
 } from 'react';
-import { ListTree, Paperclip, Search } from 'lucide-react';
+import { Paperclip, Search } from 'lucide-react';
+import { useBackLayer } from '../app/useBackLayer';
 import { useDismissableLayer } from '../components/useDismissableLayer';
+import { isFocusableVisible } from '../components/useModalFocusScope';
 import { useI18n } from '../i18n';
 import {
   detectIsMac,
@@ -18,6 +20,7 @@ import {
 import type { TranscriptItem } from '../transcriptModel';
 import type { RawMessage } from '../types';
 import { ThreadFindBar } from './ThreadFindBar';
+import { onThreadNavRequest } from './navRequest';
 import type { PromptEntry } from './promptIndex';
 import { usePromptIndex } from './usePromptIndex';
 
@@ -167,7 +170,6 @@ export function ThreadNavLayer({
   messages,
   scrollRef,
   nearBottomRef,
-  scrolledUp,
   active,
   online,
   hasMoreOlder,
@@ -181,7 +183,6 @@ export function ThreadNavLayer({
   messages: readonly RawMessage[];
   scrollRef: RefObject<HTMLDivElement | null>;
   nearBottomRef: RefObject<boolean>;
-  scrolledUp: boolean;
   active: boolean;
   online: boolean;
   hasMoreOlder: boolean;
@@ -219,11 +220,46 @@ export function ThreadNavLayer({
   }, [active]);
   useEffect(() => () => window.clearTimeout(closeTimerRef.current), []);
 
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const rememberFocus = useCallback(() => {
+    const focused = document.activeElement;
+    if (
+      focused instanceof HTMLElement &&
+      focused !== document.body &&
+      !layerRef.current?.contains(focused)
+    ) {
+      returnFocusRef.current = focused;
+    }
+  }, []);
   const openFind = useCallback(() => {
+    rememberFocus();
     setOpen(false);
     setFinding(true);
     setFindSeq((seq) => seq + 1);
   }, []);
+
+  const restoreFocus = useCallback(() => {
+    const target = returnFocusRef.current;
+    returnFocusRef.current = null;
+    if (target && isFocusableVisible(target)) target.focus({ preventScroll: true });
+    else if (mode === 'rail') scrollRef.current?.focus({ preventScroll: true });
+  }, [mode, scrollRef]);
+  const closeFind = useCallback(() => {
+    setFinding(false);
+    restoreFocus();
+  }, [restoreFocus]);
+
+  useBackLayer(finding && active, closeFind);
+
+  useEffect(() => {
+    if (!active) return;
+    return onThreadNavRequest(threadId, (target) => {
+      if (target === 'find') return openFind();
+      rememberFocus();
+      setFinding(false);
+      setOpen(true);
+    });
+  }, [active, threadId, openFind, rememberFocus]);
 
   useEffect(() => {
     if (!active || !findCombo) return;
@@ -244,7 +280,8 @@ export function ThreadNavLayer({
     onFocusOutside: () => setOpen(false),
     onEscapeKeyDown: () => {
       setOpen(false);
-      triggerRef.current?.focus();
+      if (triggerRef.current) triggerRef.current.focus();
+      else restoreFocus();
     },
   });
 
@@ -281,36 +318,33 @@ export function ThreadNavLayer({
           loadingOlder={loadingOlder}
           focusSeq={findSeq}
           onLoadOlder={onLoadOlder}
-          onClose={() => setFinding(false)}
+          onClose={closeFind}
         />
       )}
-      {available && (mode === 'rail' || scrolledUp || open) && (
+      {(open || (available && mode === 'rail')) && (
         <div
           ref={navRef}
           className={`nara-prompts is-${mode}${open ? ' is-open' : ''}`}
           {...hover}
         >
-          <button
-            ref={triggerRef}
-            type="button"
-            className={mode === 'rail' ? 'nara-prompts-rail' : 'nara-prompts-btn nara-m-pop'}
-            aria-label={t('promptNav.title')}
-            title={mode === 'button' ? t('promptNav.title') : undefined}
-            aria-haspopup="dialog"
-            aria-expanded={open}
-            onClick={() => setOpen((value) => (mode === 'rail' ? true : !value))}
-          >
-            {mode === 'rail' ? (
-              ticks.map((prompt) => (
+          {mode === 'rail' && (
+            <button
+              ref={triggerRef}
+              type="button"
+              className="nara-prompts-rail"
+              aria-label={t('promptNav.title')}
+              aria-haspopup="dialog"
+              aria-expanded={open}
+              onClick={() => setOpen(true)}
+            >
+              {ticks.map((prompt) => (
                 <span
                   key={prompt.clientId}
                   className={`nara-prompts-tick${prompt.clientId === current ? ' is-current' : ''}`}
                 />
-              ))
-            ) : (
-              <ListTree size={15} aria-hidden="true" />
-            )}
-          </button>
+              ))}
+            </button>
+          )}
           {open && mode === 'button' && (
             <div
               className="nara-prompts-scrim"

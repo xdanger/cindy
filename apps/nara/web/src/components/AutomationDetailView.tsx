@@ -41,6 +41,7 @@ import {
 } from '../scheduleFailureReason';
 import { AutomationsOverview } from './AutomationsOverview';
 import { AutomationTitle } from './automation/AutomationTitle';
+import { DeleteAutomationDialog } from './automation/DeleteAutomationDialog';
 import { DeleteRunDialog } from './automation/DeleteRunDialog';
 import { useScheduleHold } from './automation/useScheduleHold';
 import { MarkdownProse } from './MarkdownProse';
@@ -168,7 +169,7 @@ export function AutomationDetailView({
     items: [],
     loading: false,
   });
-  const [busyAction, setBusyAction] = useState<'toggle' | 'run' | 'delete' | null>(null);
+  const [busyAction, setBusyAction] = useState<'toggle' | 'run' | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmPauseInflight, setConfirmPauseInflight] = useState<number | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -611,19 +612,6 @@ export function AutomationDetailView({
     }
   };
 
-  const handleConfirmDelete = async () => {
-    setBusyAction('delete');
-    setActionError(null);
-    try {
-      await onDelete(schedule);
-      setConfirmDelete(false);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
   const renderControls = () => (
     <div className="nara-auto-header-controls">
       {isToggleable && (
@@ -696,41 +684,16 @@ export function AutomationDetailView({
         </button>
       )}
 
-      {confirmDelete ? (
-        <div className="nara-sched-confirm-group">
-          <button
-            type="button"
-            className="nara-sched-confirm-danger"
-            disabled={!canControl}
-            onClick={() => void handleConfirmDelete()}
-          >
-            {busyAction === 'delete' ? (
-              <Spinner size={11} />
-            ) : (
-              t('automations.action.confirmDelete')
-            )}
-          </button>
-          <button
-            type="button"
-            className="nara-sched-confirm-cancel"
-            disabled={busyAction !== null}
-            onClick={() => setConfirmDelete(false)}
-          >
-            {t('automations.action.cancel')}
-          </button>
-        </div>
-      ) : (
-        <button
-          type="button"
-          className="nara-icon-btn nara-sched-icon-btn danger"
-          disabled={!canControl}
-          onClick={() => setConfirmDelete(true)}
-          title={t('automations.action.delete')}
-          aria-label={t('automations.action.delete')}
-        >
-          <Trash2 size={14} />
-        </button>
-      )}
+      <button
+        type="button"
+        className="nara-icon-btn nara-sched-icon-btn danger"
+        disabled={!canControl}
+        onClick={() => setConfirmDelete(true)}
+        title={t('automations.action.delete')}
+        aria-label={t('automations.action.delete')}
+      >
+        <Trash2 size={14} />
+      </button>
     </div>
   );
 
@@ -1157,6 +1120,13 @@ export function AutomationDetailView({
           )}
         </div>
       </div>
+      {confirmDelete && (
+        <DeleteAutomationDialog
+          name={schedule.name}
+          onClose={() => setConfirmDelete(false)}
+          onDelete={() => onDelete(schedule)}
+        />
+      )}
       {runToDelete && (
         <DeleteRunDialog
           executorId={schedule.executorId}

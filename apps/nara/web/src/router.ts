@@ -5,6 +5,7 @@
  * to a clean, shareable pathname so browser reload, Back/Forward, and pasted links
  * all land on the exact screen and conversation.
  */
+import { backLayers } from './app/backLayers';
 import { makeThreadKey, parseThreadKey } from './threadKey';
 import {
   BUILTIN_CINDY_BUDDY_ID,
@@ -985,6 +986,14 @@ export function writeRouteToHistory(
   opts?: { preserveHash?: boolean; hash?: string },
 ): void {
   if (typeof window === 'undefined') return;
+  const layers = backLayers();
+  if (
+    layers.defer(replace ? 'replace' : 'push', () =>
+      writeRouteToHistory(route, replace, state, opts),
+    )
+  ) {
+    return;
+  }
   const baseTarget = formatNaraUrl(route, window.location.search);
   const prevHash = window.location.hash;
   const hasExplicitHash = opts?.hash !== undefined;
@@ -1000,18 +1009,14 @@ export function writeRouteToHistory(
   const nextState = state ?? null;
   if (target === current) {
     if (state !== undefined) {
-      window.history.replaceState(nextState, '', target);
+      layers.write('replace', nextState, target);
     }
     if (hasExplicitHash && hash !== '') {
       window.dispatchEvent(new Event(NARA_HASH_ANCHOR_JUMP_EVENT));
     }
     return;
   }
-  if (replace) {
-    window.history.replaceState(nextState, '', target);
-  } else {
-    window.history.pushState(nextState, '', target);
-  }
+  layers.write(replace ? 'replace' : 'push', nextState, target);
   if (hasExplicitHash) {
     if (prevHash !== hash) {
       window.dispatchEvent(new Event('hashchange'));

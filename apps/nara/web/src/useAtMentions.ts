@@ -18,6 +18,7 @@ const NO_ITEMS: readonly AtResource[] = [];
 
 export interface UseAtMentionsResult {
   open: boolean;
+  noMatch: boolean;
   items: readonly AtResource[];
   focusedIndex: number;
   listboxId: string;
@@ -51,9 +52,14 @@ export function useAtMentions({
   const scope = enabled && executorId && harness && root ? `${executorId}\u0000${harness}\u0000${root}` : '';
   const [trigger, setTrigger] = useState<AtTriggerState>(NO_AT_TRIGGER);
   const [closedAt, setClosedAt] = useState<number | null>(null);
-  const [scan, setScan] = useState<{ scope: string; items: readonly AtResource[] }>({
+  const [scan, setScan] = useState<{
+    scope: string;
+    items: readonly AtResource[];
+    query: string;
+  }>({
     scope: '',
     items: NO_ITEMS,
+    query: '',
   });
   const [refusedScope, setRefusedScope] = useState('');
   const [focus, setFocus] = useState<{ query: string; index: number }>({ query: '', index: 0 });
@@ -99,7 +105,7 @@ export function useAtMentions({
         ).then((found) => {
           if (requestRef.current !== request) return;
           if (found === null) setRefusedScope(scope);
-          else setScan({ scope, items: found });
+          else setScan({ scope, items: found, query });
         });
       },
       query ? SCAN_DEBOUNCE_MS : 0,
@@ -118,6 +124,13 @@ export function useAtMentions({
     [query, scan, scope, wanted],
   );
   const open = items.length > 0;
+  const noMatch =
+    wanted &&
+    !open &&
+    Boolean(query) &&
+    scan.scope === scope &&
+    query!.startsWith(scan.query) &&
+    filterAtResources(scan.items, scan.query, 1).length === 0;
   const focusedIndex = focus.query === query ? Math.min(focus.index, items.length - 1) : 0;
 
   const setFocusedIndex = useCallback(
@@ -135,7 +148,8 @@ export function useAtMentions({
 
   const onKeyDownIntercept = useCallback(
     (event: KeyboardEvent): boolean => {
-      if (!open || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+      if (!open && !(noMatch && event.key === 'Escape')) return false;
       const consume = () => {
         event.preventDefault();
         event.stopPropagation();
@@ -159,11 +173,12 @@ export function useAtMentions({
           return false;
       }
     },
-    [focusedIndex, items, onClose, onSelect, open, setFocusedIndex],
+    [focusedIndex, items, noMatch, onClose, onSelect, open, setFocusedIndex],
   );
 
   return {
     open,
+    noMatch,
     items,
     focusedIndex,
     listboxId,

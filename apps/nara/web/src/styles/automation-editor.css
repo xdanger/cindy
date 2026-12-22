@@ -141,7 +141,7 @@
 
 .nara-auto-editor-row {
   display: grid;
-  grid-template-columns: 84px minmax(0, 1fr);
+  grid-template-columns: max(84px, 5.25rem) minmax(0, 1fr);
   gap: 0 12px;
   padding: 16px 20px;
 }
@@ -152,7 +152,7 @@
 
 .nara-auto-editor-row > h2 {
   margin: 0;
-  line-height: 34px;
+  line-height: 2.125rem;
   font-size: 0.8125rem;
   font-weight: 500;
   color: var(--nara-fg-muted);
@@ -392,7 +392,7 @@
 .nara-fire-preview {
   position: relative;
   width: 100%;
-  height: 84px;
+  min-height: 84px;
   padding: 8px 14px;
   border-radius: 12px;
   background: var(--nara-well);
@@ -410,7 +410,14 @@
 
 .nara-fire-axis {
   position: relative;
-  height: 16px;
+  height: max(16px, 1.45em);
+  container: fire-axis / inline-size;
+}
+
+@container fire-axis (max-width: 19em) {
+  .nara-fire-tick:nth-child(even) {
+    display: none;
+  }
 }
 
 .nara-fire-now {
@@ -441,8 +448,9 @@
 
 .nara-fire-next {
   display: flex;
-  gap: 8px;
-  height: 24px;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  min-height: 24px;
   align-items: center;
   font-size: 0.78125rem;
   color: var(--nara-fg);
@@ -487,8 +495,8 @@
   grid-template-columns: 34px minmax(0, 1fr);
   align-items: center;
   column-gap: 12px;
-  height: 64px;
-  padding: 0 14px;
+  min-height: 64px;
+  padding: 8px 14px;
   border-radius: 14px;
   background: var(--nara-raised);
   box-shadow: var(--nara-shadow-control);
@@ -844,7 +852,7 @@
   }
 
   .nara-auto-editor-row > h2 {
-    line-height: 28px;
+    line-height: 1.75rem;
   }
 
   .nara-when,

@@ -230,7 +230,7 @@
 
 .nara-desk-card {
   --card-tone: var(--nara-border-strong);
-  height: 116px;
+  height: max(116px, 7.25rem);
   padding: 12px 14px 11px;
   border-radius: 14px;
   display: flex;
@@ -334,7 +334,7 @@
 }
 
 .nara-desk-card-preview {
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 0;
   font-size: 0.78125rem;
   line-height: 1.45;
@@ -347,6 +347,7 @@
 }
 
 .nara-desk-card-foot {
+  margin-top: auto;
   display: flex;
   align-items: center;
   gap: 8px;

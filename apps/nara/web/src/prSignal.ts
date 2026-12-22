@@ -132,6 +132,19 @@ export function mostUrgentPrEntry(entries: readonly ThreadPrEntry[]): ThreadPrEn
   return best;
 }
 
+export function unreadBesidePrEntry(
+  entries: readonly ThreadPrEntry[],
+  lead: ThreadPrEntry,
+): number {
+  if (!lead.status?.ok) return 0;
+  const { tone } = resolvePrSignal(lead.status);
+  if (tone === 'bad' || tone === 'act') return 0;
+  return entries.filter((entry) => {
+    const { status } = entry;
+    return !status || (!status.ok && status.reason !== 'not-found');
+  }).length;
+}
+
 export type PrMarkKey = 'changesRequested' | 'approved' | 'threads' | 'failed';
 
 export interface PrMark {

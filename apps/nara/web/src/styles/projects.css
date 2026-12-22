@@ -98,6 +98,7 @@
 }
 
 .nara-projects-table-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -110,8 +111,13 @@
   transition: background 100ms ease;
 }
 
-.nara-projects-table-row + .nara-projects-table-row {
-  box-shadow: 0 -1px 0 var(--nara-border);
+.nara-projects-table-row + .nara-projects-table-row::before {
+  content: '';
+  position: absolute;
+  inset: 0 10px auto;
+  height: 1px;
+  background: var(--nara-border);
+  pointer-events: none;
 }
 
 .nara-projects-table-row:hover {
@@ -157,6 +163,11 @@
   gap: 6px;
   font-size: 0.75rem;
   color: var(--nara-fg-muted);
+  min-width: 0;
+}
+
+.nara-projects-table-sub > span:last-child {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -166,7 +177,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  width: 44px;
+  min-width: 44px;
   flex-shrink: 0;
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
@@ -182,7 +193,7 @@
 }
 
 .nara-projects-table-time {
-  width: 64px;
+  min-width: 64px;
   text-align: right;
 }
 

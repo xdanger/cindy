@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { readActiveScheduleTargets } from '../archiveBoundSchedules';
 import type { MessageKey } from '../i18n';
+import { readRemotePush } from '../net/remoteEvents';
 import type { ProjectArchiveCandidate } from '../projectArchive';
 import {
   readArchiveBlock,
@@ -15,9 +16,12 @@ import {
   type BulkTaskReason,
   type BulkTaskReport,
 } from '../taskOps/bulkTasks';
+import { noteThreadGoal, readTaskActivity } from '../taskOps/taskActivity';
 import { taskSelection } from '../taskOps/taskSelection';
+import { formatTaskTitle } from '../taskOps/taskTitle';
 import { makeThreadKey, parseThreadKey } from '../threadKey';
 import type { UnifiedThread } from '../types';
+import { archivedTaskOf, type ArchivedTask } from './archiveUndo';
 import type { AppSharedState } from './types';
 import type { useThreadActions } from './useThreadActions';
 
@@ -31,6 +35,8 @@ export interface ProjectArchiveRow {
   id: string;
   title: string | null;
   state: 'ready' | 'done' | 'kept';
+  hasWorktree: boolean;
+  skipped?: boolean;
   reason?: BulkTaskReason;
   detail?: string;
 }
@@ -86,6 +92,7 @@ export function useBulkTaskActions({
     | 'findLatestThread'
     | 'handleMarkThreadRead'
     | 'inspectThreadArchive'
+    | 'offerArchiveUndo'
     | 'setThreadPinned'
     | 'showToast'
   >;
@@ -129,7 +136,10 @@ export function useBulkTaskActions({
       if (before) return { reason: before };
       const inspection = await act.inspectThreadArchive(read());
       if (!isCurrent()) return { reason: 'changed' };
+      const activity = await readTaskActivity(thread.id, read(), api);
+      if (!isCurrent()) return { reason: 'changed' };
       const blocked =
+        activity ??
         readInspectionBlock({
           preflight: inspection.preflight,
           boundScheduleCount: inspection.boundSchedules.length,
@@ -179,6 +189,7 @@ export function useBulkTaskActions({
         (a, b) => Number(a.id === activeId) - Number(b.id === activeId),
       );
       setProgress({ done: 0, total: items.length });
+      const before = new Map(items.map((item) => [item.id, findThread(item.id) ?? item]));
       try {
         const result = await runBulkTasks({
           action,
@@ -188,22 +199,38 @@ export function useBulkTaskActions({
           onProgress: setProgress,
         });
         if (!result) return;
+        const [one, many] = DONE_KEYS[action];
+        const count = result.done.length;
+        const message = latest.current.tp(count, one, many, { count });
+        if (action === 'archive' && count > 0) {
+          latest.current.actions.offerArchiveUndo(
+            result.done.flatMap((id) => {
+              const thread = before.get(id);
+              return thread ? [archivedTaskOf(thread)] : [];
+            }),
+            message,
+          );
+        }
         if (result.issues.length > 0) {
           taskSelection.replace(result.issues.map((issue) => issue.id));
-          setReport(result);
+          setReport({
+            ...result,
+            issues: result.issues.map((issue) => {
+              const thread = before.get(issue.id);
+              const { sidebarThreads: listed, t: translate } = latest.current;
+              return thread ? { ...issue, title: formatTaskTitle(thread, listed, translate) } : issue;
+            }),
+          });
           return;
         }
         taskSelection.stop();
-        const [one, many] = DONE_KEYS[action];
-        latest.current.actions.showToast(
-          latest.current.tp(result.done.length, one, many, { count: result.done.length }),
-        );
+        if (action !== 'archive') latest.current.actions.showToast(message);
       } finally {
         busyRef.current = false;
         setProgress(null);
       }
     },
-    [guardAccount, runStep],
+    [findThread, guardAccount, runStep],
   );
 
   const inspectCandidate = useCallback(
@@ -215,7 +242,11 @@ export function useBulkTaskActions({
       const { actions: act, isPendingCreation: pending } = latest.current;
       const id = makeThreadKey(deviceId, candidate.sessionId);
       const known = findThread(id);
-      const base = { id, title: known?.title ?? null };
+      const base = {
+        id,
+        title: known ? formatTaskTitle(known, latest.current.sidebarThreads, latest.current.t) : null,
+        hasWorktree: candidate.hasWorktree,
+      };
       if (candidate.blocked) return { ...base, state: 'kept', reason: candidate.blocked };
       if (known) {
         const block =
@@ -227,15 +258,18 @@ export function useBulkTaskActions({
                 boundScheduleCount: inspection.boundSchedules.length,
               }),
             () => 'unchecked' as const,
-          ));
+          )) ??
+          (await readTaskActivity(id, known, api));
         return block ? { ...base, state: 'kept', reason: block } : { ...base, state: 'ready' };
       }
       const unattended = readUnlistedBlock(id, await readTargets());
       if (unattended) return { ...base, state: 'kept', reason: unattended };
-      if (!candidate.hasWorktree) return { ...base, state: 'ready' };
-      const block = readWorktreeBlock(
-        await api.getWorktreeRemovalPreview(id).catch(() => 'unknown' as const),
-      );
+      const block =
+        (candidate.hasWorktree
+          ? readWorktreeBlock(
+              await api.getWorktreeRemovalPreview(id).catch(() => 'unknown' as const),
+            )
+          : null) ?? (await readTaskActivity(id, null, api));
       return block ? { ...base, state: 'kept', reason: block } : { ...base, state: 'ready' };
     },
     [findThread],
@@ -271,6 +305,7 @@ export function useBulkTaskActions({
       const isAccount = guardAccount();
       const isCurrent = () => projectRunRef.current === seq && isAccount();
       const { target } = current;
+      const before = new Map(current.rows.map((row) => [row.id, findThread(row.id) ?? null]));
       setProjectArchive({ ...current, phase: 'working' });
       const settle = (id: string, result: BulkStepResult) =>
         setProjectArchive((prev) =>
@@ -290,7 +325,7 @@ export function useBulkTaskActions({
       const result = await runBulkTasks({
         action: 'archive',
         items: current.rows
-          .filter((row) => row.state === 'ready')
+          .filter((row) => row.state === 'ready' && !row.skipped)
           .map((row) => ({ id: row.id, title: row.title ?? '' })),
         isCurrent,
         onProgress: (_progress, settled) => settle(settled.id, settled.result),
@@ -301,7 +336,8 @@ export function useBulkTaskActions({
           if (!sessionId) return { reason: 'failed' };
           const block =
             readUnlistedBlock(id, await readActiveScheduleTargets(target.deviceId, api.listSchedules)) ??
-            readWorktreeBlock(await api.getWorktreeRemovalPreview(id));
+            readWorktreeBlock(await api.getWorktreeRemovalPreview(id)) ??
+            (await readTaskActivity(id, null, api));
           if (block) return { reason: block };
           const outcome = await api.applyProjectArchive(
             target.deviceId,
@@ -313,19 +349,38 @@ export function useBulkTaskActions({
       });
       onChanged?.();
       if (!result) return;
+      const count = result.done.length;
+      if (count > 0) {
+        latest.current.actions.offerArchiveUndo(
+          result.done.map((id): ArchivedTask => {
+            const thread = before.get(id) ?? null;
+            const row = current.rows.find((item) => item.id === id);
+            return { id, thread, hasWorktree: row?.hasWorktree ?? false };
+          }),
+          latest.current.tp(count, 'taskBulk.archivedOne', 'taskBulk.archived', { count }),
+        );
+      }
       if (result.issues.length > 0) {
         setProjectArchive((prev) => (prev && isCurrent() ? { ...prev, phase: 'settled' } : prev));
         return;
       }
       setProjectArchive(null);
-      latest.current.actions.showToast(
-        latest.current.tp(result.done.length, 'taskBulk.archivedOne', 'taskBulk.archived', {
-          count: result.done.length,
-        }),
-      );
     },
     [archiveOne, findThread, guardAccount, projectArchive],
   );
+
+  const toggleProjectRows = useCallback((ids: readonly string[], included: boolean) => {
+    setProjectArchive((prev) =>
+      prev?.phase === 'ready'
+        ? {
+            ...prev,
+            rows: prev.rows.map((row) =>
+              row.state === 'ready' && ids.includes(row.id) ? { ...row, skipped: !included } : row,
+            ),
+          }
+        : prev,
+    );
+  }, []);
 
   const closeProjectArchive = useCallback(() => {
     projectRunRef.current += 1;
@@ -334,6 +389,15 @@ export function useBulkTaskActions({
   const closeReport = useCallback(() => setReport(null), []);
 
   useEffect(() => () => taskSelection.stop(), []);
+  useEffect(
+    () =>
+      api.subscribeEvents((event) => {
+        if (event.type !== 'remote-push') return;
+        const push = readRemotePush(event.data);
+        if (push?.kind === 'goal-status-changed') noteThreadGoal(push.threadId, push.goal);
+      }),
+    [],
+  );
 
   return {
     progress,
@@ -343,6 +407,7 @@ export function useBulkTaskActions({
     projectArchive,
     openProjectArchive,
     applyProjectArchive,
+    toggleProjectRows,
     closeProjectArchive,
   };
 }

@@ -9,25 +9,28 @@ import {
   type HTMLAttributes,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { ArrowUpRight, ChevronRight, Clock } from 'lucide-react';
+import { ArrowDown, ArrowUpRight, ChevronRight, Clock } from 'lucide-react';
 import { prNumberLabel, prStatusKey, sessionPrUrl } from '@cindy/maker-shared';
 import { prefersReducedMotion } from '../frameClock';
 import { useI18n, type MessageKey } from '../i18n';
 import { animateOnce } from '../motionTokens';
+import { arrangePrEntries, keepPrCardLayout, layOutPrCards, type PrCardLayout } from '../prCardOrder';
 import { subscribePrFocus, takePrFocus } from '../prFocus';
 import {
+  mostUrgentPrEntry,
   prSecondaryMarks,
   resolvePrSignal,
-  splitSettledPrEntries,
   stalePrObservedAt,
   summarizePrTones,
   type PrToneCount,
 } from '../prSignal';
 import { prCardTitle, type ThreadPrEntry } from '../prStatus';
+import { useAttending } from '../useAttending';
 import { useMinuteClock } from '../useMinuteClock';
 import { formatRelativeMessageTime } from './MessageActionBar';
 import { edgeOrbitLapFractionNearest, startEdgeOrbitAt } from './prEdgeLight';
 import { PrDetailSections } from './PrDetailSections';
+import { PrFigure, usePrSentence } from './PrMarks';
 import {
   ChecksMeter,
   PrMarkIcon,
@@ -292,6 +295,29 @@ function PrSectionSummary({
   );
 }
 
+function PrLead({ entry, onShow }: { entry: ThreadPrEntry; onShow: (prKey: string) => void }) {
+  const { t, locale } = useI18n();
+  const signal = resolvePrSignal(entry.status);
+  const label = usePrSentence()(entry);
+  return (
+    <button
+      type="button"
+      className="nara-pr-lead"
+      title={label}
+      aria-label={label}
+      onClick={() => onShow(prStatusKey(entry.ref))}
+    >
+      <PrFigure entry={entry} size={14} />
+      <span className="nara-pr-lead-number">{prNumberLabel(entry.ref)}</span>
+      <span className="nara-pr-signal" data-tone={signal.tone}>
+        <PrSignalIcon signal={signal} size={12} />
+        <span className="nara-pr-signal-text">{prSignalText(signal, entry.ref, locale, t)}</span>
+      </span>
+      <ArrowDown className="nara-pr-lead-go" size={12} strokeWidth={2.1} aria-hidden="true" />
+    </button>
+  );
+}
+
 function repoPrefixes(entries: readonly ThreadPrEntry[]): (entry: ThreadPrEntry) => string {
   const owners = new Map<string, Set<string>>();
   for (const { ref } of entries) {
@@ -337,9 +363,31 @@ export function ThreadPrSection({
     });
   }, []);
 
-  const { shown, folded } = useMemo(() => splitSettledPrEntries(entries), [entries]);
+  const [attending, attentionHandlers] = useAttending(!collapsed && entries.length > 0);
+  const layoutRef = useRef<{ threadId: string; layout: PrCardLayout } | null>(null);
+  const applied = layoutRef.current;
+  const isHeld =
+    applied !== null &&
+    applied.threadId === threadId &&
+    applied.layout.order.length > 0 &&
+    (attending || (!collapsed && expandedKeys.size > 0));
+  const layout = useMemo(
+    () => (isHeld && applied ? keepPrCardLayout(applied.layout, entries) : layOutPrCards(entries)),
+    [applied, entries, isHeld],
+  );
+  useLayoutEffect(() => {
+    layoutRef.current = { threadId, layout };
+  }, [threadId, layout]);
   const settledOpen = settledOpenFor === threadId;
-  const visible = settledOpen ? entries : shown;
+  const { visible, folded } = useMemo(() => {
+    const arranged = arrangePrEntries(entries, layout);
+    const isFolded = (entry: ThreadPrEntry) => layout.folded.has(prStatusKey(entry.ref));
+    return {
+      visible: settledOpen ? arranged : arranged.filter((entry) => !isFolded(entry)),
+      folded: arranged.filter(isFolded),
+    };
+  }, [entries, layout, settledOpen]);
+  const lead = layout.showsLead ? mostUrgentPrEntry(entries) : null;
   const idPrefixFor = useMemo(() => repoPrefixes(entries), [entries]);
 
   const hasEntries = entries.length > 0;
@@ -414,7 +462,8 @@ export function ThreadPrSection({
   if (!hasEntries) return null;
 
   const list = (
-    <>
+    <div className="nara-pr-cards" {...attentionHandlers}>
+      {lead && <PrLead entry={lead} onShow={setFocusKey} />}
       <ul key={threadId} ref={listRef} className="nara-pr-list">
         {visible.map((entry) => {
           const key = prStatusKey(entry.ref);
@@ -450,7 +499,7 @@ export function ThreadPrSection({
           </span>
         </button>
       )}
-    </>
+    </div>
   );
 
   if (!onToggle) {

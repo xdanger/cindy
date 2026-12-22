@@ -438,6 +438,9 @@ export function useQueuedItemEditor({
               uncertainWithdrawalsRef.current.set(lockKey, priorPending);
               reconciledQueueStateRef.current.delete(lockKey);
             }
+            if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
+              setSendError(t('queueEdit.taken'));
+            }
             return;
           }
           throw lockErr;
@@ -468,6 +471,8 @@ export function useQueuedItemEditor({
             uncertainWithdrawalsRef.current.set(lockKey, priorPending);
             reconciledQueueStateRef.current.delete(lockKey);
           }
+          const alreadySent = lockedProjection !== null && (!lockedRow || isSteeringNow);
+          setSendError(t(alreadySent ? 'queueEdit.sent' : 'queueEdit.failed'));
           return;
         }
         acknowledgedLockId = lockedProjection?.editLockId === pendingToken.editLockId ? pendingToken.editLockId : undefined;
@@ -522,6 +527,9 @@ export function useQueuedItemEditor({
       reconciledQueueStateRef.current.delete(lockKey);
       if (!removed) {
         clearPendingWithdrawal(editScope, targetThreadId, sourceItem.clientId);
+        if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
+          setSendError(t('queueEdit.sent'));
+        }
         return;
       }
       retireRemovedSend(editScope, targetThreadId, sourceItem.clientId);
@@ -539,6 +547,9 @@ export function useQueuedItemEditor({
           pendingRecord.withdrawalId,
         )
       ) {
+        if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
+          setSendError(t('queueEdit.taken'));
+        }
         return;
       }
 
@@ -784,6 +795,9 @@ export function useQueuedItemEditor({
       const stillKept = inputProjectionRef.current?.unsentInputs?.some(
         (entry) => entry.item.clientId === item.clientId && entry.generation === generation,
       );
+      if (!stillKept && mountedRef.current && activeThreadIdRef.current === threadId) {
+        setSendError(t('queueEdit.sent'));
+      }
       if (
         !prepared ||
         !stillKept ||
@@ -816,6 +830,9 @@ export function useQueuedItemEditor({
       });
       if (removal === 'rejected') {
         dropBackup();
+        if (mountedRef.current && activeThreadIdRef.current === threadId) {
+          setSendError((current) => current ?? t('queueEdit.failed'));
+        }
         return;
       }
       uploadsKept = removal === 'applied' || endBackup !== null;

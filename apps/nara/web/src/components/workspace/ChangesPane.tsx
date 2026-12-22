@@ -40,6 +40,7 @@ import {
 import { joinWorkdir } from '../../workspace/files';
 import { useSilentResource } from '../../workspace/useSilentResource';
 import { Reveal } from '../Reveal';
+import { BasePicker } from './BasePicker';
 import { ChangeStats, ChangeStatusMark, SplitPath } from './ChangeMarks';
 import { FileDiffBody } from './DiffLines';
 import { WorkspaceLoading, WorkspaceNotice } from './WorkspaceNotice';
@@ -457,24 +458,7 @@ export function ChangesPane({
           )}
           {branchInfo && <BranchChip branch={branchInfo} />}
           {view === 'branch' && candidates.length > 1 && (
-            <label className="nara-ws-base">
-              <span aria-hidden="true">←</span>
-              <select
-                value={selectedBase}
-                aria-label={t('workspace.changes.compareWith')}
-                title={t('workspace.changes.compareWith')}
-                onChange={(event) => setBaseRef(event.target.value)}
-              >
-                {!candidates.some((candidate) => candidate.refName === selectedBase) && (
-                  <option value={selectedBase}>{selectedBase}</option>
-                )}
-                {candidates.map((candidate) => (
-                  <option key={candidate.refName} value={candidate.refName}>
-                    {candidate.shortName}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <BasePicker value={selectedBase} candidates={candidates} onSelect={setBaseRef} />
           )}
           {files && files.length > 0 && (
             <>

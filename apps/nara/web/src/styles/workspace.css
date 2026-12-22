@@ -263,15 +263,54 @@
   gap: 5px;
 }
 
-.nara-ws-base select {
+.nara-ws-base-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   max-width: 140px;
-  height: 26px;
-  padding: 0 4px;
-  border: 0;
-  border-radius: 6px;
-  background: var(--nara-hover);
+  min-height: 26px;
+  padding: 0 6px 0 8px;
+  border-radius: 7px;
   color: var(--nara-fg);
-  font: inherit;
+  transition: background var(--nara-t-press) linear;
+}
+
+.nara-ws-base-trigger > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-ws-base-trigger > svg {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-ws-base-trigger:hover,
+.nara-ws-base-trigger[aria-expanded='true'] {
+  background: var(--nara-hover);
+}
+
+.nara-ws-base-trigger:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
+}
+
+.nara-ws-base-menu {
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: min(320px, 60vh);
+  overflow-y: auto;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .nara-ws-base-trigger {
+    min-height: 36px;
+  }
+
+  .nara-ws-base-menu .nara-ctx-item {
+    min-height: 42px;
+  }
 }
 
 .nara-ws-split {

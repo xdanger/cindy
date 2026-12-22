@@ -1,4 +1,5 @@
-import { createContext, memo, useContext, useMemo, type ReactNode } from 'react';
+import { createContext, memo, useContext, useMemo, useRef, type ReactNode } from 'react';
+import { CircleHelp, Clock } from 'lucide-react';
 import {
   parseSessionPrUrl,
   prNumberLabel,
@@ -7,12 +8,20 @@ import {
 import { useI18n } from '../i18n';
 import {
   mostUrgentPrEntry,
-  prSignalUrgency,
   resolvePrSignal,
+  stalePrObservedAt,
+  unreadBesidePrEntry,
   type PrSignal,
 } from '../prSignal';
 import { prCardTitle, type ThreadPrEntry } from '../prStatus';
-import { useKnownThreadPrs, usePrimedThreadPrs } from '../usePrMarks';
+import { useMinuteClock } from '../useMinuteClock';
+import {
+  arePrsKnown,
+  useKnownThreadPrs,
+  usePrimedThreadPrs,
+  useRowPrReads,
+  useThreadPrsUnanswered,
+} from '../usePrMarks';
 import {
   PrSignalIcon,
   PrStateFigure,
@@ -28,16 +37,20 @@ function speaksUp(signal: PrSignal): boolean {
   return signal.tone === 'bad' || signal.tone === 'act' || signal.tone === 'busy' || signal.tone === 'good';
 }
 
-function PrFigure({ entry, size }: { entry: ThreadPrEntry; size: number }) {
+export function PrFigure({ entry, size }: { entry: ThreadPrEntry; size: number }) {
   const status = entry.status?.ok ? entry.status : null;
   return (
     <span className="nara-pr-figure" data-state={status?.status ?? 'unknown'} aria-hidden="true">
-      <PrStateFigure status={status} size={size} working={isPrWorking(status)} />
+      {status ? (
+        <PrStateFigure status={status} size={size} working={isPrWorking(status)} />
+      ) : (
+        <PrSignalIcon signal={resolvePrSignal(entry.status)} size={size - 1} />
+      )}
     </span>
   );
 }
 
-function usePrSentence(): (entry: ThreadPrEntry) => string {
+export function usePrSentence(): (entry: ThreadPrEntry) => string {
   const { t, locale } = useI18n();
   return (entry) =>
     `${prFullName(entry.ref)} · ${prSignalText(resolvePrSignal(entry.status), entry.ref, locale, t)} · ${prEntryTitle(entry)}`;
@@ -45,29 +58,56 @@ function usePrSentence(): (entry: ThreadPrEntry) => string {
 
 export const ThreadPrMark = memo(function ThreadPrMark({
   threadId,
-  words = false,
+  online = false,
 }: {
   threadId: string;
-  words?: boolean;
+  online?: boolean;
 }) {
-  const { t, tp, locale } = useI18n();
+  const { t, tp } = useI18n();
+  const spotRef = useRef<HTMLSpanElement>(null);
+  useRowPrReads(spotRef, threadId, online);
   const entries = useKnownThreadPrs(threadId);
+  const unanswered = useThreadPrsUnanswered(threadId);
+  const now = useMinuteClock();
   const sentence = usePrSentence();
   const entry = mostUrgentPrEntry(entries);
-  if (!entry) return null;
+  const spot = <span ref={spotRef} className="nara-pr-spot" aria-hidden="true" />;
+  if (!entry) {
+    return (
+      <>
+        {spot}
+        {unanswered && (
+          <span className="nara-pr-mark" data-tone="neutral" title={t('pr.notReadYet')}>
+            <CircleHelp size={13} strokeWidth={2} aria-hidden="true" />
+            <span className="nara-sr-only">{t('pr.notReadYet')}</span>
+          </span>
+        )}
+      </>
+    );
+  }
   const signal = resolvePrSignal(entry.status);
   const others = entries.length - 1;
-  const label = `${sentence(entry)}${others > 0 ? ` · ${tp(others, 'pr.othersOne', 'pr.othersMany')}` : ''}`;
+  const unread = unreadBesidePrEntry(entries, entry);
+  const stale = stalePrObservedAt(entry, now) !== null;
+  const label = [
+    sentence(entry),
+    others > 0 && tp(others, 'pr.othersOne', 'pr.othersMany'),
+    unread > 0 && `${t('pr.signal.unread')} ${unread}`,
+    stale && t('pr.stale'),
+  ]
+    .filter(Boolean)
+    .join(' · ');
   return (
-    <span className="nara-pr-mark" data-tone={signal.tone} title={label}>
-      <PrFigure entry={entry} size={14} />
-      {speaksUp(signal) && <PrSignalIcon signal={signal} size={11} />}
-      {words ? (
-        <span className="nara-pr-mark-words">{prSignalText(signal, entry.ref, locale, t)}</span>
-      ) : (
+    <>
+      {spot}
+      <span className="nara-pr-mark" data-tone={signal.tone} title={label}>
+        <PrFigure entry={entry} size={14} />
+        {speaksUp(signal) && <PrSignalIcon signal={signal} size={11} />}
+        {unread > 0 && <CircleHelp className="nara-pr-mark-doubt" size={11} strokeWidth={2.2} aria-hidden="true" />}
+        {stale && <Clock className="nara-pr-mark-doubt" size={11} strokeWidth={2.2} aria-hidden="true" />}
         <span className="nara-sr-only">{label}</span>
-      )}
-    </span>
+      </span>
+    </>
   );
 });
 
@@ -92,7 +132,7 @@ export function PrHeaderChip({
       <PrFigure entry={entry} size={compact ? 13 : 15} />
       <span className="nara-pr-chip-number">{prNumberLabel(entry.ref)}</span>
       <span className="nara-pr-chip-signal" data-tone={signal.tone}>
-        <PrSignalIcon signal={signal} size={compact ? 11 : 12} />
+        {entry.status?.ok && <PrSignalIcon signal={signal} size={compact ? 11 : 12} />}
         {signal.count !== undefined && <span>{signal.count}</span>}
         {!compact && (
           <span className="nara-pr-chip-words">{prSignalText(signal, entry.ref, locale, t)}</span>
@@ -121,16 +161,17 @@ export function PrHeaderChip({
 export function PrHoverLines({ threadId, online }: { threadId: string; online: boolean }) {
   const { t, tp, locale } = useI18n();
   const entries = useKnownThreadPrs(threadId);
+  const unanswered = useThreadPrsUnanswered(threadId);
   usePrimedThreadPrs(online ? [threadId] : []);
-  const ranked = useMemo(
-    () =>
-      [...entries].sort(
-        (a, b) =>
-          prSignalUrgency(resolvePrSignal(a.status)) - prSignalUrgency(resolvePrSignal(b.status)),
-      ),
-    [entries],
-  );
-  if (ranked.length === 0) return null;
+  const ranked = useMemo(() => {
+    const lead = mostUrgentPrEntry(entries);
+    return lead ? [lead, ...entries.filter((entry) => entry !== lead)] : [];
+  }, [entries]);
+  if (ranked.length === 0) {
+    return unanswered || (!online && !arePrsKnown(threadId)) ? (
+      <p className="nara-pr-hover-unread">{t('pr.notReadYet')}</p>
+    ) : null;
+  }
   const others = ranked.length - HOVER_LINES;
   return (
     <ul className="nara-pr-hover" aria-label={t('thread.pr.panelLabel')}>
@@ -144,7 +185,7 @@ export function PrHoverLines({ threadId, online }: { threadId: string; online: b
             </span>
             <span className="nara-pr-hover-number">{prNumberLabel(entry.ref)}</span>
             <span className="nara-pr-signal" data-tone={signal.tone}>
-              <PrSignalIcon signal={signal} size={11} />
+              {entry.status?.ok && <PrSignalIcon signal={signal} size={11} />}
               <span className="nara-pr-signal-text">
                 {prSignalText(signal, entry.ref, locale, t)}
               </span>

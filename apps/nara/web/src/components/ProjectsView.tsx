@@ -13,7 +13,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
-import { formatThreadDisplayTitle, useI18n } from '../i18n';
+import { useI18n } from '../i18n';
+import { formatTaskTitle } from '../taskOps/taskTitle';
 import { filterProjects, type ProjectSummary } from '../projects';
 import { formatRelativeScheduleTime } from '../schedules';
 import { getThreadRecencyTimestamp } from '../threadFilters';
@@ -208,7 +209,7 @@ function ProjectDetail({
   );
 
   const controls = (
-    <div className="nara-auto-header-controls">
+    <div className="nara-auto-header-controls nara-project-controls">
       {project.canRename && !renaming && (
         <button
           type="button"
@@ -370,7 +371,7 @@ function ProjectDetail({
                     </span>
                     <span className="nara-project-thread-body">
                       <span className="nara-project-thread-title">
-                        {formatThreadDisplayTitle(thread.title, t)}
+                        {formatTaskTitle(thread, project.threads, t)}
                       </span>
                       {thread.preview && <span className="nara-project-thread-preview">{thread.preview}</span>}
                     </span>
@@ -584,7 +585,9 @@ export function ProjectsView({
                           </span>
                           <span className="nara-projects-table-sub" title={project.dir}>
                             <span className={`nara-dot ${project.deviceOnline ? 'online' : ''}`} />
-                            {project.deviceName} · {formatWorkdirDisplay(project.dir).shortPath}
+                            <span>
+                              {project.deviceName} · {formatWorkdirDisplay(project.dir).shortPath}
+                            </span>
                           </span>
                         </span>
                         <span

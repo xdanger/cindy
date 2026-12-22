@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
+import { useBackLayer } from '../app/useBackLayer';
 import { isImeComposing } from '../ime';
 
 export const FOCUSABLE_SELECTOR =
@@ -44,6 +45,7 @@ export interface UseModalFocusScopeOptions {
   ignoreDefaultPrevented?: boolean;
   stopEscapePropagation?: boolean;
   selector?: string;
+  closeOnBack?: boolean;
 }
 
 const activeModalScopes: symbol[] = [];
@@ -66,9 +68,11 @@ export function useModalFocusScope(
     ignoreDefaultPrevented = false,
     stopEscapePropagation = true,
     selector = FOCUSABLE_SELECTOR,
+    closeOnBack = true,
   } = options;
   const onEscapeRef = useRef(onEscape);
   onEscapeRef.current = onEscape;
+  useBackLayer(enabled && closeOnBack, onEscape);
 
   useEffect(() => {
     if (!enabled) return;

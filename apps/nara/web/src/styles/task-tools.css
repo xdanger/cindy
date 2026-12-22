@@ -48,19 +48,6 @@
     max-width: 132px;
   }
 
-  .nara-command-pills [data-picker='branch']:has(.is-muted) {
-    flex-shrink: 0;
-  }
-
-  .nara-branch-pill:not(.is-worktree) {
-    width: 32px;
-    padding: 0;
-    justify-content: center;
-  }
-
-  .nara-branch-pill:not(.is-worktree) .nara-composer-pill-label {
-    display: none;
-  }
 }
 
 .nara-bulk-bar {

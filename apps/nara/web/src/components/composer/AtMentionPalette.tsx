@@ -32,6 +32,16 @@ export function AtMentionPalette({
     focusedRef.current?.scrollIntoView({ block: 'nearest' });
   }, [focusedIndex, items]);
 
+  if (mentions.noMatch) {
+    return (
+      <div ref={rootRef} className="nara-slash-palette-root">
+        <div role="status" className="nara-slash-palette-panel nara-at-none">
+          {t('threadFind.none')}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div ref={rootRef} className="nara-slash-palette-root">
       <div

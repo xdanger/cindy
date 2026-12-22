@@ -23,6 +23,7 @@ import { translatePlural, type MessageKey, type SupportedLocale } from '../i18n'
 import { animateOnce } from '../motionTokens';
 import type { OkPrStatus, ThreadPrEntry } from '../prStatus';
 import type { PrMark, PrMarkKey, PrSignal, PrSignalKey } from '../prSignal';
+import { PrFlatGlyph } from './PrFlatGlyph';
 import { PrGlyph } from './PrGlyph';
 
 type Translate = (key: MessageKey, params?: Record<string, string | number>) => string;
@@ -208,6 +209,8 @@ export function PrMarkIcon({ mark }: { mark: PrMark }) {
   );
 }
 
+const FLAT_BELOW_PX = 18;
+
 export function PrStateFigure({
   status,
   size,
@@ -217,6 +220,7 @@ export function PrStateFigure({
   size: number;
   working: boolean;
 }) {
+  if (status && size < FLAT_BELOW_PX) return <PrFlatGlyph state={status.status} size={size} />;
   return status ? (
     <PrGlyph state={status.status} working={working} size={size} />
   ) : (

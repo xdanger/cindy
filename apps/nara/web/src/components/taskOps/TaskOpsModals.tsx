@@ -95,9 +95,12 @@ function ProjectArchiveModal({
   const { t, tp } = useI18n();
   const titleId = useId();
   const { target, phase, rows } = bulk.projectArchive!;
-  const going = rows.filter((row) => row.state !== 'kept');
+  const going = rows.filter(
+    (row) => row.state !== 'kept' && (phase === 'ready' || phase === 'working' || !row.skipped),
+  );
+  const choosable = going.some((row) => row.state === 'ready');
   const kept = rows.filter((row) => row.state === 'kept');
-  const ready = rows.filter((row) => row.state === 'ready');
+  const ready = rows.filter((row) => row.state === 'ready' && !row.skipped);
   const done = rows.filter((row) => row.state === 'done').length;
   const working = phase === 'working';
   const total = phase === 'working' ? done + ready.length : 0;
@@ -111,7 +114,7 @@ function ProjectArchiveModal({
       closeLabel={t('taskBulk.close')}
       closeOnBackdrop={!working}
       footer={
-        phase === 'ready' && ready.length > 0 ? (
+        phase === 'ready' && choosable ? (
           <>
             <button type="button" className="nara-btn-ghost" onClick={bulk.closeProjectArchive}>
               {t('common.cancel')}
@@ -119,6 +122,7 @@ function ProjectArchiveModal({
             <button
               type="button"
               className="nara-btn-primary"
+              disabled={ready.length === 0}
               onClick={() =>
                 void bulk.applyProjectArchive(() => onChanged(target.deviceId))
               }
@@ -151,7 +155,11 @@ function ProjectArchiveModal({
         <p className="nara-bulk-empty">{t('taskBulk.projectEmpty')}</p>
       ) : (
         <div className="nara-bulk-scroll">
-          <ProjectRows rows={going} untitled={(count) => tp(count, 'taskBulk.olderOne', 'taskBulk.older', { count })} />
+          <ProjectRows
+            rows={going}
+            untitled={(count) => tp(count, 'taskBulk.olderOne', 'taskBulk.older', { count })}
+            onChoose={phase === 'ready' ? bulk.toggleProjectRows : undefined}
+          />
           {kept.length > 0 && (
             <>
               <h4 className="nara-bulk-head">{t('taskBulk.stays')}</h4>
@@ -167,9 +175,11 @@ function ProjectArchiveModal({
 function ProjectRows({
   rows,
   untitled,
+  onChoose,
 }: {
   rows: readonly ProjectArchiveRow[];
   untitled: (count: number) => string;
+  onChoose?: (ids: readonly string[], included: boolean) => void;
 }) {
   const { t } = useI18n();
   const named = rows.filter((row) => row.title !== null);
@@ -182,24 +192,66 @@ function ProjectRows({
   return (
     <ul className="nara-bulk-rows">
       {named.map((row, index) => (
-        <li
-          key={row.id}
-          className={`nara-bulk-row nara-m-rise is-${row.state}`}
-          style={{ '--nara-i': index } as CSSProperties}
-        >
-          <RowMark row={row} />
-          <span className="nara-bulk-title">{formatThreadDisplayTitle(row.title ?? '', t)}</span>
-          {row.reason && <TaskReason reason={row.reason} detail={row.detail} />}
+        <li key={row.id} className="nara-m-rise" style={{ '--nara-i': index } as CSSProperties}>
+          <ProjectRow
+            rows={[row]}
+            title={formatThreadDisplayTitle(row.title ?? '', t)}
+            onChoose={onChoose}
+          />
         </li>
       ))}
       {[...groups.entries()].map(([key, group]) => (
-        <li key={key} className={`nara-bulk-row is-older is-${group[0]!.state}`}>
-          <RowMark row={group[0]!} />
-          <span className="nara-bulk-title">{untitled(group.length)}</span>
-          {group[0]!.reason && <TaskReason reason={group[0]!.reason} detail={group[0]!.detail} />}
+        <li key={key}>
+          <ProjectRow rows={group} title={untitled(group.length)} onChoose={onChoose} older />
         </li>
       ))}
     </ul>
+  );
+}
+
+function ProjectRow({
+  rows,
+  title,
+  onChoose,
+  older = false,
+}: {
+  rows: readonly ProjectArchiveRow[];
+  title: string;
+  onChoose?: (ids: readonly string[], included: boolean) => void;
+  older?: boolean;
+}) {
+  const row = rows[0]!;
+  const included = !row.skipped;
+  const className = `nara-bulk-row${older ? ' is-older' : ''} is-${row.state}`;
+  if (onChoose && row.state === 'ready') {
+    return (
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={included}
+        className={`${className} is-choice`}
+        onClick={() =>
+          onChoose(
+            rows.map((item) => item.id),
+            !included,
+          )
+        }
+      >
+        <span className="nara-bulk-mark">
+          <span className={`nara-pick-box${included ? ' is-on' : ''}`} aria-hidden="true">
+            {included && <Check size={11} strokeWidth={2.8} />}
+          </span>
+        </span>
+        <span className="nara-bulk-title">{title}</span>
+      </button>
+    );
+  }
+  return (
+    <div className={className}>
+      <RowMark row={row} />
+      <span className="nara-bulk-title">{title}</span>
+      {row.reason && <TaskReason reason={row.reason} detail={row.detail} />}
+    </div>
   );
 }
 

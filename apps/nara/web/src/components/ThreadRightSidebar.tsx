@@ -31,7 +31,9 @@ import { SidebarSection } from './SidebarSection';
 import { ThreadPrSection } from './ThreadPrSection';
 import { ThreadUsageSection, type ThreadSidebarUsageInput } from './ThreadUsageSection';
 import { tagSwatchColor } from './threadMenu/ThreadTagDots';
+import { useBackLayer } from '../app/useBackLayer';
 import { useDismissableLayer } from './useDismissableLayer';
+import { useSidePanelFocus } from './useSidePanelFocus';
 import { WorkspaceEntrances } from './workspace/WorkspaceEntrances';
 
 export interface ThreadRightSidebarController {
@@ -469,6 +471,7 @@ export function ThreadRightSidebar({
 }: ThreadRightSidebarProps) {
   const { t } = useI18n();
   const drawerRef = useRef<HTMLElement | null>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const [collapsedSections, setCollapsedSections] = useState<ReadonlySet<RightSidebarSectionId>>(
     () => readCollapsedSidebarSections(),
@@ -492,7 +495,9 @@ export function ThreadRightSidebar({
     enabled: isMobile && open && !modalOpen,
     refs: [drawerRef],
     onDismiss: onClose,
+    closeOnBack: false,
   });
+  useBackLayer(isMobile && open, onClose);
 
   useEffect(() => {
     const prev = wasOpenRef.current;
@@ -504,6 +509,8 @@ export function ThreadRightSidebar({
       triggerRef.current?.focus({ preventScroll: true });
     }
   }, [isMobile, open, triggerRef]);
+
+  useSidePanelFocus(panelRef, !isMobile && open, triggerRef);
 
   if (isMobile) {
     if (typeof document === 'undefined') return null;
@@ -574,7 +581,9 @@ export function ThreadRightSidebar({
 
   return (
     <aside
+      ref={panelRef}
       id={id}
+      tabIndex={-1}
       className="nara-right-sidebar"
       aria-label={t('thread.sidebar.label')}
       style={{ '--nara-right-sidebar-width': `${width}px` } as CSSProperties}

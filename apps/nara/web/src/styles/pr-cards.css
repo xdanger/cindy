@@ -591,11 +591,6 @@
   opacity: 0.6;
 }
 
-.nara-pr-detail-note {
-  color: var(--nara-fg-secondary);
-  font-size: 0.71875rem;
-}
-
 .nara-pr-detail-list,
 .nara-pr-detail-reviewers {
   margin: 0;

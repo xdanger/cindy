@@ -176,7 +176,10 @@ describe('ProjectImports', () => {
         agentKind: null,
         model: null,
         command,
-        other: [['useWorktree', 'true']],
+        other: [
+          ['useWorktree', 'true'],
+          ['futureField', 'x'],
+        ],
       },
     ],
   });
@@ -190,14 +193,29 @@ describe('ProjectImports', () => {
     await render(<ProjectImports runners={[runner]} />);
     expect(host.textContent).not.toContain('make check');
     await click('.nara-import-head');
-    for (const shown of ['make check', 'Draft the notes', 'useWorktree', 'Old check']) {
+    for (const shown of ['make check', 'Draft the notes', 'Worktree', 'futureField', 'Old check']) {
       expect(host.textContent).toContain(shown);
     }
-    await click('.nara-import-actions button');
+    await click('.nara-import-actions .nara-btn-primary');
     expect(approve).toHaveBeenLastCalledWith('dev-1', { workingDir: '/work/cindy', approvedHash: 'h1' });
     expect(host.textContent).toContain('curl example.test');
     expect(host.textContent).toContain('Review again');
-    await click('.nara-import-actions button');
+    await click('.nara-import-actions .nara-btn-primary');
     expect(approve).toHaveBeenLastCalledWith('dev-1', { workingDir: '/work/cindy', approvedHash: 'h2' });
+  });
+
+  it('stays hidden after "not now" until the project file changes', async () => {
+    localStorage.clear();
+    const list = vi.spyOn(api, 'listPendingAutomationImports').mockResolvedValue([pending('h1', 'make')]);
+    await render(<ProjectImports runners={[runner]} />);
+    await click('.nara-import-head');
+    await click('.nara-import-actions .nara-btn-ghost');
+    expect(host.querySelector('.nara-import')).toBeNull();
+    await render(<ProjectImports key="again" runners={[runner]} />);
+    expect(host.querySelector('.nara-import')).toBeNull();
+    list.mockResolvedValue([pending('h2', 'make')]);
+    await render(<ProjectImports key="changed" runners={[runner]} />);
+    expect(host.querySelector('.nara-import')).not.toBeNull();
+    localStorage.clear();
   });
 });

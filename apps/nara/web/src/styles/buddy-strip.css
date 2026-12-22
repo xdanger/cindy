@@ -113,7 +113,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 10.5px;
-  line-height: 13px;
+  line-height: 0.8125rem;
 }
 .nara-strip-item.offline .nara-strip-face > span,
 .nara-strip-item.offline .nara-strip-name {
@@ -127,7 +127,7 @@
   background: var(--nara-red);
   color: var(--nara-shell);
   font-size: 11px;
-  line-height: 14px;
+  line-height: 0.875rem;
   width: 14px;
   border-radius: 50%;
   text-align: center;

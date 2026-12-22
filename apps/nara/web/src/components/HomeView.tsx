@@ -27,11 +27,9 @@ import { AutomationTimeline } from './AutomationTimeline';
 import { BuddyAvatar } from './BuddyAvatar';
 import { DevicePlatformGlyph, LatencyBars, RUNNER_STATE_LABEL_KEY, runnerStateKind } from './deviceVisuals';
 import { DeviceVitalsGlyph } from './DeviceVitals';
-import { usePrimedThreadPrs } from '../usePrMarks';
 import { ThreadPrMark } from './PrMarks';
 import { ThreadCrystal } from './ThreadCrystal';
 
-const HOME_PR_READS = 8;
 const HOME_TIMELINE_LANES = 4;
 const HOME_TIMELINE_PAST_HOURS = 6;
 
@@ -141,7 +139,7 @@ function ThreadCardRow({
                     <span className="nara-desk-card-state">{t(`buddy.tasks.status.${waiting}`)}</span>
                   )}
                   <span className="nara-desk-card-place">{place}</span>
-                  <ThreadPrMark threadId={thread.id} />
+                  <ThreadPrMark threadId={thread.id} online={thread.executorOnline} />
                 </span>
               </a>
             </div>
@@ -220,12 +218,6 @@ export function HomeView({
   const vitals = useDeviceVitals(devices, { active: true });
   const history = useTimelineRunHistory(upcoming, HOME_TIMELINE_PAST_HOURS * 3_600_000);
   const quiet = desk.attention.length === 0 && desk.running.length === 0;
-  usePrimedThreadPrs(
-    [...desk.attention, ...desk.running, ...(quiet ? desk.recent : [])]
-      .filter((thread) => thread.executorOnline)
-      .slice(0, HOME_PR_READS)
-      .map((thread) => thread.id),
-  );
   const buddyOwners = useMemo(() => createBuddyOwnerResolver(buddies), [buddies]);
   const resolveBuddy = buddyOwners.resolveCreatorBuddy;
   const cardProps = { now, resolveBuddy, onOpenThread };

@@ -89,6 +89,36 @@ body {
   color: var(--pr-tone);
 }
 
+.nara-pr-mark-doubt {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-pr-spot {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+:is(.nara-thread-title-row, .nara-desk-card-foot):has(> .nara-pr-spot) {
+  position: relative;
+}
+
+.nara-pr-flat {
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.nara-pr-flat-solid {
+  fill: currentColor;
+  stroke: none;
+}
+
 .nara-pr-chip {
   display: inline-flex;
   flex-shrink: 0;
@@ -162,6 +192,16 @@ button.nara-pr-chip:focus-visible {
   font-size: inherit;
 }
 
+button.nara-pr-chip.is-compact {
+  position: relative;
+}
+
+button.nara-pr-chip.is-compact::after {
+  content: '';
+  position: absolute;
+  inset: -24px -8px -12px;
+}
+
 .nara-pr-chip.is-compact::before {
   content: '·';
   margin-right: 2px;
@@ -193,6 +233,14 @@ button.nara-pr-chip:focus-visible {
 
 .nara-pr-hover .nara-pr-figure {
   color: var(--nara-fg-muted);
+}
+
+.nara-pr-hover-unread {
+  margin: 8px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--nara-border);
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
 }
 
 .nara-pr-hover-title {
@@ -260,6 +308,72 @@ a.nara-pr-inline:focus-visible {
 
 .nara-desk-card-foot > .nara-pr-mark {
   margin-left: auto;
+}
+
+.nara-pr-lead {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  margin-bottom: 6px;
+  padding: 0 4px 0 2px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--nara-fg-secondary);
+  font: inherit;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+  cursor: pointer;
+  transition: color var(--nara-t-state) ease;
+}
+
+.nara-pr-lead > .nara-pr-signal {
+  flex: 1 1 auto;
+}
+
+.nara-pr-lead-go {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-pr-lead:hover,
+.nara-pr-lead:hover > .nara-pr-lead-go {
+  color: var(--nara-fg);
+}
+
+.nara-pr-lead:focus-visible {
+  outline: 1.5px solid var(--nara-ring);
+}
+
+@media (pointer: coarse) {
+  .nara-pr-lead {
+    min-height: 40px;
+  }
+
+  a.nara-pr-inline,
+  .nara-prose a.nara-pr-inline {
+    position: relative;
+  }
+
+  a.nara-pr-inline::after {
+    content: '';
+    position: absolute;
+    inset: -11px -4px;
+  }
+
+  .nara-pr-card-link::before {
+    inset: -13px -10px;
+  }
+
+  .nara-pr-detail-branch > button {
+    position: relative;
+    padding-block: 13px;
+    margin-block: -13px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

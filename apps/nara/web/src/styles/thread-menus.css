@@ -262,7 +262,7 @@
   background: transparent;
   outline: none;
   font-size: 0.8125rem;
-  line-height: 20px;
+  line-height: 1.25rem;
   font-weight: 400;
   color: var(--nara-fg);
 }

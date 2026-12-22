@@ -95,8 +95,10 @@ import type {
   TaskMoveNoticeEntry,
   ThreadContextMenuState,
   ThreadModalState,
+  ToastAction,
   ToastNoticeState,
 } from './types';
+import { archivedTaskOf, canUndoArchive, undoArchive, type ArchivedTask } from './archiveUndo';
 import type { useActiveThreadSession } from './useActiveThreadSession';
 import type { useAppNotifications } from './useAppNotifications';
 import type { useAppPreferences } from './useAppPreferences';
@@ -160,6 +162,9 @@ export interface UseThreadActionsParams {
   ) => string;
 }
 
+const TOAST_MS = 2_800;
+const ACTION_TOAST_MS = 8_000;
+
 export function useThreadActions({
   shared,
   store,
@@ -209,19 +214,33 @@ export function useThreadActions({
   const [forkingMessageClientId, setForkingMessageClientId] = useState<string | null>(null);
   const [toastNotice, setToastNotice] = useState<ToastNoticeState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const toastMsRef = useRef(TOAST_MS);
 
-  const showToast = useCallback((message: string, kind: 'info' | 'error' = 'info') => {
+  const holdToast = useCallback((held: boolean) => {
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
       toastTimerRef.current = null;
     }
-    const id = Date.now() + Math.random();
-    setToastNotice({ id, message, kind });
+    if (held) return;
     toastTimerRef.current = window.setTimeout(() => {
-      setToastNotice((cur) => (cur?.id === id ? null : cur));
+      setToastNotice(null);
       toastTimerRef.current = null;
-    }, 2800);
+    }, toastMsRef.current);
   }, []);
+
+  const closeToast = useCallback(() => {
+    holdToast(true);
+    setToastNotice(null);
+  }, [holdToast]);
+
+  const showToast = useCallback(
+    (message: string, kind: 'info' | 'error' = 'info', action?: ToastAction) => {
+      setToastNotice({ id: Date.now() + Math.random(), message, kind, ...(action ? { action } : {}) });
+      toastMsRef.current = action ? ACTION_TOAST_MS : TOAST_MS;
+      holdToast(false);
+    },
+    [holdToast],
+  );
 
   useEffect(() => {
     return () => {
@@ -1669,16 +1688,25 @@ export function useThreadActions({
     [openOrcaWorker, openThread, routeRef],
   );
 
+  const offerArchiveUndoRef = useRef<
+    (
+      tasks: readonly ArchivedTask[],
+      message: string,
+      view?: { reopen: string; from: string | null },
+    ) => void
+  >(() => undefined);
+
   const executeArchiveThread = useCallback(
     async (
       thread: UnifiedThread,
       nextStatus: 'active' | 'archived',
-      opts?: { discardWorktreeChanges?: true; quiet?: boolean },
+      opts?: { discardWorktreeChanges?: true; quiet?: boolean; final?: boolean },
     ) => {
       const archiveOpts = opts?.discardWorktreeChanges
         ? ({ discardWorktreeChanges: true } as const)
         : undefined;
       const targetId = thread.id;
+      const wasOpen = store.getTargetThreadId() === targetId;
       const orderBefore = sidebarThreadOrderRef.current;
       const scope = shared.authScopeKeyRef.current;
       const sessionGen = shared.authSessionGenRef.current;
@@ -1730,9 +1758,22 @@ export function useThreadActions({
         leaveActiveThread(targetId, buddyFallback);
       }
       if (!opts?.quiet) {
-        showToast(
-          t(nextStatus === 'archived' ? 'threadMenu.toast.archived' : 'threadMenu.toast.restored'),
-        );
+        const undoable =
+          nextStatus === 'archived' &&
+          !opts?.discardWorktreeChanges &&
+          !opts?.final &&
+          canUndoArchive(thread);
+        if (undoable) {
+          offerArchiveUndoRef.current(
+            [archivedTaskOf(thread)],
+            t('threadMenu.toast.archived'),
+            wasOpen ? { reopen: targetId, from: store.getTargetThreadId() } : undefined,
+          );
+        } else {
+          showToast(
+            t(nextStatus === 'archived' ? 'threadMenu.toast.archived' : 'threadMenu.toast.restored'),
+          );
+        }
       }
       scheduleThreadsSync('archive-toggle', true, [thread.executorId]);
       return true;
@@ -1751,6 +1792,56 @@ export function useThreadActions({
       unarchiveAfterSend,
     ],
   );
+
+  const offerArchiveUndo = useCallback(
+    (
+      tasks: readonly ArchivedTask[],
+      message: string,
+      view?: { reopen: string; from: string | null },
+    ) => {
+      const scope = shared.authScopeKeyRef.current;
+      const sessionGen = shared.authSessionGenRef.current;
+      const isCurrent = () =>
+        shared.authScopeKeyRef.current === scope && shared.authSessionGenRef.current === sessionGen;
+      const run = async () => {
+        const report = await undoArchive(tasks, {
+          isCurrent,
+          restoreWorktree: api.restoreThreadWorktree,
+          readWorktree: api.getWorktreeRestoreState,
+          unarchive: async ({ id, thread }) => {
+            if (!thread) {
+              await api.archiveThread(id, 'active');
+              return true;
+            }
+            const restored = await executeArchiveThread({ ...thread, status: 'archived' }, 'active', {
+              quiet: true,
+            });
+            if (restored && shared.statusModeRef.current === 'active') {
+              shared.setThreads((prev) => {
+                if (prev.some((item) => item.id === id)) return prev;
+                const next = [...prev, { ...thread, status: 'active' as const, archivedAt: null }];
+                shared.threadsRef.current = next;
+                return next;
+              });
+            }
+            return restored;
+          },
+        });
+        if (!report) return;
+        const count = report.restored.length;
+        if (report.failed.length > 0) showToast(t('threadMenu.toast.archiveFailed'), 'error');
+        else if (report.withoutWorktree.length > 0) showToast(t('worktreeRestore.failed'), 'error');
+        else showToast(tp(count, 'taskBulk.restoredOne', 'taskBulk.restored', { count }));
+        const back = view && tasks.find((task) => task.id === view.reopen)?.thread;
+        if (back && report.restored.includes(back.id) && store.getTargetThreadId() === view.from) {
+          void openThread({ ...back, status: 'active', archivedAt: null }, 'threads');
+        }
+      };
+      showToast(message, 'info', { label: t('taskBulk.undo'), run: () => void run() });
+    },
+    [executeArchiveThread, openThread, shared, showToast, store, t, tp],
+  );
+  offerArchiveUndoRef.current = offerArchiveUndo;
 
   const scheduleIndexRef = useRef(scheduleIndex);
   scheduleIndexRef.current = scheduleIndex;
@@ -1962,6 +2053,9 @@ export function useThreadActions({
     verifyingInternalLink,
     toastNotice,
     showToast,
+    holdToast,
+    closeToast,
+    offerArchiveUndo,
     handleToggleSchedulePause,
     handleRunScheduleNow,
     handleDeleteSchedule,

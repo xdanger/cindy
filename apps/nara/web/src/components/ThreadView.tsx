@@ -861,7 +861,32 @@ export function ThreadView({
     hasFailedAttachments: attachments.hasFailed,
   });
 
+  const stopButton = isStreaming
+    ? resolveComposerActionButton({
+        executorOnline: acceptsInput,
+        canAbort: activeThread.executorOnline && !taskMoveFence && !isPluginPage,
+        creationPending: false,
+        sending: false,
+        aborting,
+        awaitingTurnStart: false,
+        isStreaming,
+        withdrawingEdit: false,
+        hasText: false,
+        readyAttachmentCount: 0,
+        hasUploadingAttachments: false,
+        hasFailedAttachments: false,
+      })
+    : null;
+
   const useModEnterShortcut = !plainEnterSends || isTouchOnly;
+  const findCombo = shortcutBindings?.findInThread;
+  const headerShortcuts = useMemo(
+    () => ({
+      ...shortcuts,
+      find: findCombo ? formatShortcutForDisplay(findCombo, detectIsMac()) : undefined,
+    }),
+    [shortcuts, findCombo],
+  );
   const activeSendShortcut = useModEnterShortcut ? shortcuts.sendMessage : 'Enter';
   const activeSendAriaShortcut = useModEnterShortcut
     ? formatShortcutForAria('Mod+Enter', detectIsMac())
@@ -1935,7 +1960,7 @@ export function ThreadView({
         onNewThread={onNewThread}
         onArchiveToggle={onArchiveToggle}
         archiveDisabled={archiveDisabled}
-        shortcuts={shortcuts}
+        shortcuts={headerShortcuts}
         threadSchedules={threadSchedules}
         onToggleSchedulePause={onToggleSchedulePause}
         onRunScheduleNow={onRunScheduleNow}
@@ -2136,7 +2161,6 @@ export function ThreadView({
               messages={messages}
               scrollRef={scroll.scrollRef}
               nearBottomRef={scroll.nearBottomRef}
-              scrolledUp={scroll.showScrollToBottom}
               active={chatSurfaceVisible}
               online={activeThread.executorOnline}
               hasMoreOlder={hasMoreOlder}
@@ -2304,6 +2328,7 @@ export function ThreadView({
           telemetrySource={telemetrySource}
           recoveryProgress={recoveryProgress}
           actionButton={actionButton}
+          stopButton={stopButton}
           sendTooltipId={sendTooltipId}
           sendTooltip={sendTooltip}
           onSubmit={submitDraft}

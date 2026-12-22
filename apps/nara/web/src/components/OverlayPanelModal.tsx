@@ -76,6 +76,7 @@ export function OverlayPanelModal<T extends string = string>({
   const backdropPointerDownRef = useRef(false);
 
   useModalFocusScope(panelRef, onClose, undefined, {
+    closeOnBack: false,
     initialFocus: 'container',
     deferInitialFocus: true,
     restoreFallbackSelector: SHELL_FOCUS_FALLBACK_SELECTOR,

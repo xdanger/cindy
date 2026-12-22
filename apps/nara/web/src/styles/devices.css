@@ -60,7 +60,7 @@
   border: 1px solid var(--nara-border);
   border-radius: 999px;
   padding: 0 7px;
-  line-height: 18px;
+  line-height: 1.125rem;
 }
 
 .nara-device-card-grid {
@@ -229,7 +229,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 0.6875rem;
-  line-height: 18px;
+  line-height: 1.125rem;
   color: var(--nara-fg-secondary);
 }
 

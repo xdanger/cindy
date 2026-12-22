@@ -42,8 +42,10 @@ import {
   ThreadTagManagerModal,
   UsageSettings,
 } from './lazyViews';
+import { ToastNotice } from '../components/ToastNotice';
 import { TaskOpsModals } from '../components/taskOps/TaskOpsModals';
 import { taskSelection } from '../taskOps/taskSelection';
+import { formatTaskTitle } from '../taskOps/taskTitle';
 import type { BulkTaskActions } from './useBulkTaskActions';
 import type { AppSharedState } from './types';
 import type { useAppLifecycle } from './useAppLifecycle';
@@ -152,6 +154,8 @@ export function AppModals(props: AppModalsProps) {
     taskMoveNotices,
     verifyingInternalLink,
     toastNotice,
+    holdToast,
+    closeToast,
     showToast,
   } = actions;
 
@@ -480,6 +484,7 @@ export function AppModals(props: AppModalsProps) {
       {threadModal && modalTarget && threadModal.kind === 'delete' && (
         <ThreadDeleteConfirmModal
           thread={modalTarget}
+          title={formatTaskTitle(modalTarget, orca.sidebarThreads, t)}
           preflight={threadModal.preflight}
           onClose={() => setThreadModal(null)}
           onConfirm={() => actions.executeDeleteThread(modalTarget)}
@@ -489,6 +494,7 @@ export function AppModals(props: AppModalsProps) {
       {threadModal && modalTarget && threadModal.kind === 'archive' && (
         <ThreadArchiveConfirmModal
           thread={modalTarget}
+          title={formatTaskTitle(modalTarget, orca.sidebarThreads, t)}
           preflight={threadModal.preflight}
           schedules={threadModal.schedules}
           onClose={() => setThreadModal((prev) => (prev === threadModal ? null : prev))}
@@ -510,7 +516,10 @@ export function AppModals(props: AppModalsProps) {
               .executeArchiveThread(
                 modalTarget,
                 'archived',
-                opts?.discardWorktreeChanges ? { discardWorktreeChanges: true } : undefined,
+                {
+                  ...(opts?.discardWorktreeChanges ? { discardWorktreeChanges: true as const } : {}),
+                  final: Boolean(opts?.deleteSchedules?.length),
+                },
               )
               .catch((err: unknown) => {
                 throw err instanceof OrcaWorkerArchiveKeptError
@@ -713,17 +722,13 @@ export function AppModals(props: AppModalsProps) {
       />
 
       {toastNotice?.kind === 'error' ? (
-        <div key={toastNotice.id} className="nara-toast error" role="status" aria-live="polite">
-          {toastNotice.message}
-        </div>
+        <ToastNotice key={toastNotice.id} notice={toastNotice} onHold={holdToast} onClose={closeToast} />
       ) : verifyingInternalLink ? (
         <div className="nara-toast pending" role="status" aria-live="polite">
           {t('route.loadingTarget')}
         </div>
       ) : toastNotice ? (
-        <div key={toastNotice.id} className="nara-toast" role="status" aria-live="polite">
-          {toastNotice.message}
-        </div>
+        <ToastNotice key={toastNotice.id} notice={toastNotice} onHold={holdToast} onClose={closeToast} />
       ) : null}
     </>
   );

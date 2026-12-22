@@ -82,6 +82,7 @@ import {
 import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
+  shouldAutoOpenMobileDrawer,
 } from './responsive';
 import {
   isOverlayRoute,
@@ -151,6 +152,7 @@ import {
 } from './app/useAppNotifications';
 import { useAppPreferences } from './app/useAppPreferences';
 import { useAppRouting, useRouteThreadReconciliation } from './app/useAppRouting';
+import { useBackLayer } from './app/useBackLayer';
 import { useOrcaCollab } from './app/useOrcaCollab';
 import {
   usePendingCreationsState,
@@ -323,6 +325,7 @@ export function App() {
   const accountTriggerRef = useRef<HTMLButtonElement | null>(null);
   const mobileAccountTriggerRef = useRef<HTMLButtonElement | null>(null);
   const mobileDrawerRef = useRef<HTMLDivElement | null>(null);
+  const mainSurfaceRef = useRef<HTMLElement | null>(null);
   const lastFocusedBeforeDrawerRef = useRef<HTMLElement | null>(null);
   const prevAccountOpenRef = useRef<boolean>(false);
   const shellSwipeBlockedRef = useRef<boolean>(false);
@@ -1246,6 +1249,7 @@ export function App() {
 
   useDismissableLayer({
     enabled: accountOpen,
+    closeOnBack: !routing.isOverlayOpen,
     refs: [accountMenuRef, accountTriggerRef, mobileAccountTriggerRef],
     escapeTarget: 'document',
     ignoreDefaultPrevented: true,
@@ -1301,6 +1305,11 @@ export function App() {
       return () => window.cancelAnimationFrame(raf);
     }
   }, [accountOpen, prefs.isMobile, prefs.mobileDrawerOpen]);
+
+  useBackLayer(
+    prefs.isMobile && prefs.mobileDrawerOpen && !shouldAutoOpenMobileDrawer(routing.route),
+    () => prefs.setMobileDrawerOpen(false),
+  );
 
   useEffect(() => {
     if (!prefs.isMobile || !prefs.mobileDrawerOpen) return;
@@ -2070,6 +2079,15 @@ export function App() {
                 onTouchStart={prefs.handleShellTouchStart}
                 onTouchEnd={prefs.handleShellTouchEnd}
               >
+                {!prefs.isMobile && !routing.isOverlayOpen && (
+                  <button
+                    type="button"
+                    className="nara-skip-link"
+                    onClick={() => mainSurfaceRef.current?.focus({ preventScroll: true })}
+                  >
+                    {t('threadBar.skip')}
+                  </button>
+                )}
                 {!prefs.isMobile && !prefs.desktopSidebarOpen && (
                   <AppIconRail
                     routing={routing}
@@ -2161,7 +2179,7 @@ export function App() {
                     routing.isOverlayOpen
                   }
                 >
-                  <main className="nara-main-surface">
+                  <main ref={mainSurfaceRef} tabIndex={-1} className="nara-main-surface">
                     {controller?.issue?.kind === 'device-removed' && (
                       <div
                         className={`nara-device-removed-banner is-global${

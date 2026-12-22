@@ -1,5 +1,7 @@
 import {
+  useEffect,
   useMemo,
+  useRef,
   type Dispatch,
   type MutableRefObject,
   type PointerEvent as ReactPointerEvent,
@@ -171,6 +173,7 @@ export interface ThreadComposerDockProps {
   telemetrySource?: ThreadLiveTelemetrySource | null;
   recoveryProgress: ModelRetryProgress | null;
   actionButton: ComposerActionButtonState;
+  stopButton: ComposerActionButtonState | null;
   sendTooltipId: string;
   sendTooltip: { label: string; shortcut: string | null; ariaShortcut: string | null };
   onSubmit: () => Promise<void>;
@@ -295,6 +298,8 @@ export function ThreadInteractionDock({
   );
 }
 
+const STOP_TO_SEND_GUARD_MS = 500;
+
 export function ThreadComposerDock({
   activeThread,
   acceptsInput,
@@ -366,6 +371,7 @@ export function ThreadComposerDock({
   telemetrySource = null,
   recoveryProgress,
   actionButton,
+  stopButton,
   sendTooltipId,
   sendTooltip,
   onSubmit,
@@ -425,6 +431,15 @@ export function ThreadComposerDock({
     handleSelectModel: onSelectModel,
   } = modelQueue;
   const { locale, t, tp } = useI18n();
+  const queueIdle = stopButton !== null && actionButton.kind === 'stop';
+  const stopping = stopButton !== null;
+  const stopGoneAtRef = useRef(0);
+  useEffect(() => {
+    if (!stopping) return;
+    return () => {
+      stopGoneAtRef.current = Date.now();
+    };
+  }, [stopping]);
 
   const hasSelectableModel = modelCatalog.allItems.some((item) => !item.offline);
   const canOpenModelPicker =
@@ -891,7 +906,7 @@ export function ThreadComposerDock({
               composerContainerRef={composerBoxRef}
             />
           )}
-          {!slash.open && mentions.open && (
+          {!slash.open && (mentions.open || mentions.noMatch) && (
             <AtMentionPalette mentions={mentions} composerContainerRef={composerBoxRef} />
           )}
           {isDragOver && (
@@ -1044,7 +1059,9 @@ export function ThreadComposerDock({
 
             <div
               className={`nara-dock-action ${
-                actionButton.kind === 'send' &&
+                stopButton ? 'is-running ' : ''
+              }${
+                !stopButton &&
                 !actionButton.loading &&
                 !awaitingTurnStart &&
                 !composerHasInput
@@ -1067,45 +1084,50 @@ export function ThreadComposerDock({
                   <CornerDownRight size={15} />
                 </button>
               )}
-              {actionButton.kind === 'stop' ? (
+              <div
+                className={`nara-send-tooltip-wrap${stopButton ? ' is-aside' : ''}${queueIdle ? ' is-idle' : ''}`}
+                aria-hidden={queueIdle || undefined}
+              >
+                <button
+                  type="button"
+                  className="nara-send-circle"
+                  onClick={() => {
+                    if (!stopButton && Date.now() - stopGoneAtRef.current < STOP_TO_SEND_GUARD_MS) return;
+                    void onSubmit();
+                  }}
+                  disabled={queueIdle || actionButton.disabled}
+                  aria-label={
+                    actionButton.mode === 'enqueue' ? t('thread.queueSend') : t('thread.send')
+                  }
+                  aria-describedby={sendTooltipId}
+                  aria-keyshortcuts={sendTooltip.ariaShortcut ?? undefined}
+                >
+                  {actionButton.loading ? <Spinner size={14} /> : <ArrowUp size={15} />}
+                </button>
+                <div id={sendTooltipId} className="nara-send-tooltip" role="tooltip">
+                  <span>{sendTooltip.label}</span>
+                  {sendTooltip.shortcut && (
+                    <kbd className="nara-update-kbd" aria-hidden="true">
+                      {sendTooltip.shortcut}
+                    </kbd>
+                  )}
+                </div>
+              </div>
+              {stopButton && (
                 <button
                   type="button"
                   className="nara-stop-circle"
                   onClick={() => void onAbort()}
-                  disabled={actionButton.disabled}
-                  title={actionButton.loading ? t('thread.stoppingTitle') : t('thread.stopTitle')}
+                  disabled={stopButton.disabled}
+                  title={stopButton.loading ? t('thread.stoppingTitle') : t('thread.stopTitle')}
                   aria-label={t('thread.stop')}
                 >
-                  {actionButton.loading ? (
+                  {stopButton.loading ? (
                     <Spinner size={14} />
                   ) : (
                     <Square size={9} fill="currentColor" />
                   )}
                 </button>
-              ) : (
-                <div className="nara-send-tooltip-wrap">
-                  <button
-                    type="button"
-                    className="nara-send-circle"
-                    onClick={() => void onSubmit()}
-                    disabled={actionButton.disabled}
-                    aria-label={
-                      actionButton.mode === 'enqueue' ? t('thread.queueSend') : t('thread.send')
-                    }
-                    aria-describedby={sendTooltipId}
-                    aria-keyshortcuts={sendTooltip.ariaShortcut ?? undefined}
-                  >
-                    {actionButton.loading ? <Spinner size={14} /> : <ArrowUp size={15} />}
-                  </button>
-                  <div id={sendTooltipId} className="nara-send-tooltip" role="tooltip">
-                    <span>{sendTooltip.label}</span>
-                    {sendTooltip.shortcut && (
-                      <kbd className="nara-update-kbd" aria-hidden="true">
-                        {sendTooltip.shortcut}
-                      </kbd>
-                    )}
-                  </div>
-                </div>
               )}
             </div>
           </div>

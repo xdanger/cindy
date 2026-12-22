@@ -1,12 +1,23 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
-import { ChevronRight, FolderClosed, Terminal } from 'lucide-react';
+import {
+  BellOff,
+  BellRing,
+  ChevronRight,
+  FolderClosed,
+  GitBranch,
+  RefreshCw,
+  Terminal,
+  type LucideIcon,
+} from 'lucide-react';
 import { api } from '../../api';
 import type { PendingAutomation, PendingAutomationImport } from '../../automationHost';
-import { useI18n } from '../../i18n';
+import { useI18n, type MessageKey } from '../../i18n';
 import { formatScheduleCadence } from '../../schedules';
 import type { RunnerDevice } from '../../types';
 import { Reveal } from '../Reveal';
 import { Spinner } from '../Spinner';
+import { importVersionKey, useHiddenImports } from './hiddenImports';
+import { readImportSettings, type ImportChip } from './importSettings';
 import { isRunnerReady } from './useAutomationDevice';
 
 interface DeviceImport {
@@ -48,20 +59,20 @@ function usePendingImports(deviceIds: readonly string[]) {
   return imports;
 }
 
+const CHIPS: Readonly<Record<ImportChip, readonly [LucideIcon, MessageKey]>> = {
+  worktree: [GitBranch, 'automationEditor.worktree'],
+  quiet: [BellOff, 'automationEditor.quiet'],
+  notify: [BellRing, 'automationEditor.notify'],
+  keepOne: [RefreshCw, 'automationEditor.mode.persistent'],
+};
+
 function PendingDetails({ item }: { item: PendingAutomation }) {
   const { t } = useI18n();
   const cadence = formatScheduleCadence(
     { ...item, hasWebhook: false },
     t as (key: string, params?: Record<string, string | number>) => string,
   );
-  const settings: [string, string][] = [
-    ...(item.manual ? [] : ([['cronExpr', item.cronExpr]] as [string, string][])),
-    ...(item.timezone ? ([['timezone', item.timezone]] as [string, string][]) : []),
-    ...(item.intervalMs === null ? [] : ([['intervalMs', String(item.intervalMs)]] as [string, string][])),
-    ...(item.agentKind ? ([['agentKind', item.agentKind]] as [string, string][]) : []),
-    ...(item.model ? ([['model', item.model]] as [string, string][]) : []),
-    ...item.other,
-  ];
+  const settings = readImportSettings(item);
   return (
     <article className="nara-import-item">
       <h3>
@@ -73,14 +84,33 @@ function PendingDetails({ item }: { item: PendingAutomation }) {
           <span>
             <Terminal size={13} aria-hidden="true" />
             {t('automationImport.command')}
+            {settings.timeoutMs !== null && (
+              <em>{t('automationImport.timeout', { seconds: settings.timeoutMs / 1_000 })}</em>
+            )}
           </span>
           <code>{item.command}</code>
         </div>
       )}
       <p>{item.prompt}</p>
-      {settings.length > 0 && (
+      {settings.chips.length + settings.labels.length > 0 && (
+        <div className="nara-import-chips">
+          {settings.labels.map((label) => (
+            <span key={label}>{label}</span>
+          ))}
+          {settings.chips.map((chip) => {
+            const [Icon, key] = CHIPS[chip];
+            return (
+              <span key={chip}>
+                <Icon size={12} aria-hidden="true" />
+                {t(key)}
+              </span>
+            );
+          })}
+        </div>
+      )}
+      {settings.raw.length > 0 && (
         <dl aria-label={t('automationImport.settings')}>
-          {settings.map(([name, value]) => (
+          {settings.raw.map(([name, value]) => (
             <div key={name}>
               <dt>{name}</dt>
               <dd>{value}</dd>
@@ -92,7 +122,12 @@ function PendingDetails({ item }: { item: PendingAutomation }) {
   );
 }
 
-function ImportCard({ deviceId, request, deviceName }: DeviceImport & { deviceName: string }) {
+function ImportCard({
+  deviceId,
+  request,
+  deviceName,
+  onHide,
+}: DeviceImport & { deviceName: string; onHide: (configHash: string) => void }) {
   const { t } = useI18n();
   const [current, setCurrent] = useState(request);
   const [open, setOpen] = useState(false);
@@ -184,6 +219,14 @@ function ImportCard({ deviceId, request, deviceName }: DeviceImport & { deviceNa
             {notice && <span role="alert">{notice}</span>}
             <button
               type="button"
+              className="nara-btn-ghost"
+              disabled={busy}
+              onClick={() => onHide(current.configHash)}
+            >
+              {t('automationImport.later')}
+            </button>
+            <button
+              type="button"
               className="nara-btn-primary nara-auto-editor-save"
               disabled={busy}
               aria-busy={busy}
@@ -201,7 +244,11 @@ function ImportCard({ deviceId, request, deviceName }: DeviceImport & { deviceNa
 
 export function ProjectImports({ runners }: { runners: readonly RunnerDevice[] }) {
   const devices = useMemo(() => runners.filter(isRunnerReady).map((runner) => runner.deviceId), [runners]);
-  const imports = usePendingImports(devices);
+  const { hidden, hide } = useHiddenImports();
+  const imports = usePendingImports(devices).filter(
+    ({ deviceId, request }) =>
+      !hidden.has(importVersionKey(deviceId, request.workingDir, request.configHash)),
+  );
   if (imports.length === 0) return null;
   return (
     <section className="nara-imports">
@@ -209,6 +256,9 @@ export function ProjectImports({ runners }: { runners: readonly RunnerDevice[] }
         <ImportCard
           key={`${item.deviceId}\n${item.request.workingDir}`}
           {...item}
+          onHide={(configHash) =>
+            hide(importVersionKey(item.deviceId, item.request.workingDir, configHash))
+          }
           deviceName={runners.find((runner) => runner.deviceId === item.deviceId)?.name ?? item.deviceId}
         />
       ))}

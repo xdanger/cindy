@@ -291,23 +291,6 @@
   bottom: 12px;
 }
 
-.nara-prompts-btn {
-  width: 34px;
-  height: 34px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--nara-elevated);
-  color: var(--nara-fg);
-  border: 1px solid var(--nara-border-strong);
-  box-shadow: var(--nara-shadow-popover);
-}
-
-.nara-prompts-btn:active {
-  background: var(--nara-subtle);
-}
-
 .nara-prompts-scrim {
   display: none;
 }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
+import { useBackLayer } from '../app/useBackLayer';
 import { isImeComposing } from '../ime';
 
 type ListenerTargetKind = 'window' | 'document';
@@ -20,6 +21,7 @@ export interface UseDismissableLayerOptions {
   preventEscapeDefault?: boolean;
   stopEscapePropagation?: boolean;
   requireFocusWithinForEscape?: boolean;
+  closeOnBack?: boolean;
 }
 
 function resolveTarget(kind: ListenerTargetKind): Window | Document {
@@ -41,6 +43,12 @@ export function useDismissableLayer(options: UseDismissableLayerOptions): void {
 
   const optionsRef = useRef(options);
   optionsRef.current = options;
+
+  useBackLayer(enabled && (options.closeOnBack ?? (hasPointer && hasEscape)), () => {
+    const { onEscapeKeyDown, onDismiss } = optionsRef.current;
+    if (onEscapeKeyDown) onEscapeKeyDown(new KeyboardEvent('keydown', { key: 'Escape' }));
+    else onDismiss?.();
+  });
 
   useEffect(() => {
     if (!enabled || (!hasPointer && !hasEscape && !hasFocusOutside)) return;

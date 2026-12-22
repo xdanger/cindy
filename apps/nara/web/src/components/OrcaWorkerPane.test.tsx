@@ -121,7 +121,14 @@ describe('OrcaWorkerPane', () => {
     const header = container.querySelector(isMobile ? '.nara-mobile-topbar-title' : '.nara-tab-title');
     expect(header?.textContent).toBe('Review #backend');
 
-    const archive = container.querySelector<HTMLButtonElement>('button[aria-label="Archive thread"]')!;
+    if (!isMobile) {
+      act(() => container.querySelector<HTMLButtonElement>('.nara-header-more')!.click());
+    }
+    const archive = isMobile
+      ? container.querySelector<HTMLButtonElement>('button[aria-label="Archive thread"]')!
+      : Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+          (item) => item.textContent === 'Archive thread',
+        )!;
     await act(async () => archive.click());
     const dialog = document.body.querySelector('.nara-orca-confirm-modal')!;
     expect(dialog.textContent).toContain('Review #backend');

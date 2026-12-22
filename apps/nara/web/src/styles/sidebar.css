@@ -856,7 +856,7 @@ a.nara-thread-row {
 .nara-thread-icon-wrap {
   position: relative;
   width: 16px;
-  height: 20px;
+  height: 1.25rem;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -998,7 +998,7 @@ a.nara-thread-row {
 
 .nara-thread-title {
   font-size: 0.8125rem;
-  line-height: 20px;
+  line-height: 1.25rem;
   font-weight: 400;
   color: var(--nara-fg);
   overflow: hidden;
@@ -1013,7 +1013,7 @@ a.nara-thread-row {
   flex-shrink: 0;
   text-align: right;
   font-size: 0.6875rem;
-  line-height: 20px;
+  line-height: 1.25rem;
   font-variant-numeric: tabular-nums;
   color: var(--nara-fg-muted);
   transition: opacity 0.12s ease;
@@ -1082,7 +1082,7 @@ a.nara-thread-row {
 
 .nara-thread-preview {
   font-size: 0.71875rem;
-  line-height: 16px;
+  line-height: 1rem;
   color: var(--nara-fg-muted);
   overflow: hidden;
   text-overflow: ellipsis;

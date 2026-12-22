@@ -221,6 +221,7 @@ function StatusSections({
   const rows = details?.checks ?? null;
   const now = useNow(rows?.some((check) => check.state === 'running') === true);
   const checksLabel = prChecksLabel(checks, t);
+  const allPassed = checks !== null && checks.passed === checks.total;
   const unresolved = status.unresolvedCount;
   const comments = prCommentCount(status);
   const reviewers = details?.reviewers ?? null;
@@ -238,8 +239,12 @@ function StatusSections({
         <div className="nara-pr-detail-row-head">
           <span className="nara-pr-detail-label">{t('thread.pr.detail.checks')}</span>
           {checks && checks.total > 0 ? (
-            <span className="nara-pr-detail-value" title={checksLabel}>
-              {`${checks.total - checks.pending}/${checks.total}`}
+            <span
+              className="nara-pr-detail-value"
+              data-tone={checks.failed > 0 ? 'bad' : undefined}
+              title={checksLabel}
+            >
+              {allPassed ? `${checks.passed}/${checks.total}` : checksLabel}
             </span>
           ) : (
             none
@@ -261,9 +266,7 @@ function StatusSections({
               />
             ))}
           </div>
-        ) : (
-          checksLabel && <div className="nara-pr-detail-note">{checksLabel}</div>
-        )}
+        ) : null}
       </section>
 
       <section className="nara-pr-detail-section">

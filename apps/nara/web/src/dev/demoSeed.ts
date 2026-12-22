@@ -598,7 +598,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
     executorName: 'MacBook Pro · Studio',
     executorOnline: !allOffline,
     title: 'Rework the checkout flow',
-    preview: 'Two reviewers are reading the new payment form.',
+    preview: 'Both reviewers signed off on the new payment form.',
     workingDir: '/workspace/cindy',
     projectDir: '/workspace/cindy',
     projectName: 'cindy',
@@ -620,8 +620,8 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
   const checkoutTeam = [
     { role: 'developer', label: 'developer', preview: 'Payment form moved to the new layout.' },
     { role: 'developer', label: 'developer-2', preview: 'Order summary now updates as you type.' },
-    { role: 'reviewer', label: 'frontend', preview: 'Reading the form validation.' },
-    { role: 'reviewer', label: 'backend', preview: 'Reading the payment webhook.' },
+    { role: 'reviewer', label: 'frontend', preview: 'Form validation reads well.' },
+    { role: 'reviewer', label: 'backend', preview: 'Payment webhook reads well.' },
     { role: 'tester', label: 'tester', buddyName: 'Clara', preview: 'Checked three declined cards.' },
   ];
   const checkoutThreads: UnifiedThread[] = checkoutTeam.map(({ role, label, preview }, index) => ({

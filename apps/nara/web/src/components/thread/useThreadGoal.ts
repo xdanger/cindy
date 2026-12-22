@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { readRemotePush } from '../../net/remoteEvents';
 import type { ThreadGoal } from '../../sessionControl';
+import { noteThreadGoal } from '../../taskOps/taskActivity';
 import { formatErrorMessage } from './types';
 
 export type GoalCommandKind = 'pause' | 'resume' | 'clear';
@@ -51,6 +52,7 @@ export function useThreadGoal({
         const push = readRemotePush(event.data);
         if (push?.kind !== 'goal-status-changed' || push.threadId !== threadId) return;
         pushRevisionRef.current += 1;
+        noteThreadGoal(threadId, push.goal);
         setState({ threadId, supported: true, goal: push.goal });
       }),
     [threadId],
@@ -67,6 +69,7 @@ export function useThreadGoal({
           if (disposed) return;
           readThreadRef.current = threadId;
           if (pushRevisionRef.current !== revision) return;
+          noteThreadGoal(threadId, result.goal);
           setState({ threadId, ...result });
         },
         () => undefined,

@@ -93,6 +93,7 @@ import { threadRowHref, threadRowLinkProps } from '../threadRowLink';
 import { workerRowKey } from '../threadRemovalNavigation';
 import { listDisplayedTopLevelThreads, publishNumberTargets } from '../numberShortcutTargets';
 import { BulkTaskBar } from './taskOps/BulkTaskBar';
+import { usePointerRow } from './taskOps/usePointerRow';
 import { useSidebarTaskSelection } from './taskOps/useSidebarTaskSelection';
 import { taskSelection } from '../taskOps/taskSelection';
 import type { BulkTaskActions } from '../app/useBulkTaskActions';
@@ -761,6 +762,7 @@ export function ThreadSidebar({
     const caps = resolveThreadMenuCapabilities(thread);
     return caps.canArchive || caps.canUnarchive;
   }, []);
+  const pointerRow = usePointerRow();
   const selection = useSidebarTaskSelection({
     listed: displayedTopLevelThreads,
     isSelectable: isTaskSelectable,
@@ -1098,6 +1100,7 @@ export function ThreadSidebar({
           prefetchIntent.cancel();
         }}
         onPointerDown={dismissHover}
+        onPointerMove={(e) => pointerRow.note(e, thread.id)}
         onContextMenu={(e) => {
           if (!onThreadContextMenu) return;
           e.preventDefault();
@@ -1155,7 +1158,10 @@ export function ThreadSidebar({
                 <Clock size={11} strokeWidth={1.85} />
               </span>
             )}
-            <ThreadPrMark threadId={thread.id} />
+            <ThreadPrMark
+              threadId={thread.id}
+              online={thread.executorOnline && !isThreadPendingCreation?.(thread.id)}
+            />
             {!hasTree && <ThreadAge at={getThreadRecencyTimestamp(thread)} />}
           </div>
           {showPreviews && thread.preview && <div className="nara-thread-preview">{thread.preview}</div>}
@@ -1169,8 +1175,9 @@ export function ThreadSidebar({
           disabled={archiveBlocked}
           title={archiveLabel}
           aria-label={archiveLabel}
-          onClick={() => {
+          onClick={(event) => {
             dismissHover();
+            if (pointerRow.slidUnder(event, thread.id)) return;
             onArchiveToggleThread?.(thread);
           }}
         >

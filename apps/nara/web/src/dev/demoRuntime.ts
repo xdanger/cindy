@@ -143,6 +143,7 @@ import { createDemoPluginOauthHost } from './demoPluginOauth';
 import { DEMO_USAGE_PROVIDERS, createDemoUsageInvoke } from './demoProviderUsage';
 import { buildDemoProviders } from './demoProviders';
 import { applyDemoQueueMove, applyDemoTailRecovery, applyDemoUnsentMutation } from './demoQueue';
+import { removeDemoQueuedInput, setDemoQueueEditLock } from './demoQueueEdit';
 import { buildDemoSchedules } from './demoSchedules';
 import { DEMO_SCHEDULE_CHANNELS, createDemoScheduleEditing } from './demoScheduleEditing';
 import { DEMO_SESSION_CONTROL_CHANNELS, createDemoSessionControl } from './demoSessionControl';
@@ -2198,7 +2199,24 @@ function createDemoController(
           rec.inputProjection = applyDemoUnsentMutation(rec.inputProjection, opts.unsentInput);
           return rec.inputProjection;
         }
-        return opts?.durableDelivery ? { inputDeliveryCancelled: false } : null;
+        const rec = recOf(args[0]);
+        if (!rec?.inputProjection) return opts?.durableDelivery ? { inputDeliveryCancelled: false } : null;
+        const taken = removeDemoQueuedInput(rec.inputProjection, String(args[1] ?? ''));
+        rec.inputProjection = taken.projection;
+        return opts?.durableDelivery
+          ? { ...rec.inputProjection, inputDeliveryCancelled: taken.removed }
+          : rec.inputProjection;
+      }
+      case 'maker:input:set-edit-lock': {
+        const rec = recOf(args[0]);
+        if (!rec?.inputProjection) return null;
+        rec.inputProjection = setDemoQueueEditLock(
+          rec.inputProjection,
+          String(args[1] ?? ''),
+          args[2] === true,
+        );
+        const { editLockId } = (args[3] ?? {}) as { editLockId?: string };
+        return { ...rec.inputProjection, ...(editLockId ? { editLockId } : {}) };
       }
       case 'maker:input:retry-last-error':
       case 'maker:input:clear-error': {
@@ -2230,7 +2248,6 @@ function createDemoController(
       }
       case 'maker:input:resume':
       case 'maker:input:cancel-usage-limit-wait':
-      case 'maker:input:set-edit-lock':
       case 'sidebar-settings:get-project-icon-image':
       case 'maker:refresh-plugin-engines':
         return null;
