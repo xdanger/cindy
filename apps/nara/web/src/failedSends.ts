@@ -97,6 +97,8 @@ const localFiles = new Map<
   { scope: string | null; files: readonly StashedDraftAttachment[] }
 >();
 
+const withdrawing = new Set<string>();
+
 const store = createScopedStore<readonly FailedSend[], Conversation>({
   key: ({ scope, id }) => (scope && id ? encodeScopedStorageKey(STORAGE_PREFIX, scope, id) : null),
   prefix: STORAGE_PREFIX,
@@ -181,6 +183,14 @@ export function useStoredFailedSends(scope: string, id: string): readonly Failed
   return useSyncExternalStore(subscribe, read, read);
 }
 
+export function backUpWithdrawal(scope: string, id: string, send: FailedSend): () => void {
+  withdrawing.add(send.clientId);
+  putFailedSend(scope, id, send);
+  return () => void withdrawing.delete(send.clientId);
+}
+
+export const isWithdrawing = (clientId: string): boolean => withdrawing.has(clientId);
+
 export function deliveredFailedSends(
   sends: readonly FailedSend[],
   projection: ThreadInputProjection | null,
@@ -192,7 +202,8 @@ export function deliveredFailedSends(
       projection?.queueSnapshot?.dispatchClientId === clientId ||
       projection?.pendingQueue.some((item) => item.clientId === clientId) ||
       projection?.steeringQueueClientIds?.includes(clientId) ||
-      projection?.unsentInputs?.some((entry) => entry.item.clientId === clientId)
+      (!withdrawing.has(clientId) &&
+        projection?.unsentInputs?.some((entry) => entry.item.clientId === clientId))
         ? [clientId]
         : [],
     ),

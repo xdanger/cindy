@@ -117,7 +117,7 @@ export function useThreadSubmit({
     applyWithdrawnPromptToDraft,
     restoreTopStashedOrClear,
   } = draftBridge;
-  const { uncertainUnsentErrorRef, wasKeptByHost } = queueEditor;
+  const { uncertainUnsentErrorRef, wasKeptByHost, wasDiscarded } = queueEditor;
 
   const sendBlocked = () =>
     switchingModel ||
@@ -199,6 +199,7 @@ export function useThreadSubmit({
       dropPending();
       if (
         historyConfirmedSendsRef.current.has(`${pendingKey}\u0000${clientId}`) ||
+        wasDiscarded(threadId, clientId) ||
         (isViewing() && messagesRef.current.some((m) => Boolean(m.id) && m.clientId === clientId))
       ) {
         return settle();

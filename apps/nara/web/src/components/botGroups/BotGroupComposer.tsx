@@ -116,6 +116,7 @@ export const BotGroupComposer = forwardRef<
     onRestoreQuote: (quote: BotGroupMessageView) => void;
     onSend: (params: SendBotGroupMessageParams) => Promise<SendBotGroupMessageResult>;
     onStop: () => void;
+    onSendHeldChange: (held: boolean) => void;
   }
 >(function BotGroupComposer(
   {
@@ -129,6 +130,7 @@ export const BotGroupComposer = forwardRef<
     onRestoreQuote,
     onSend,
     onStop,
+    onSendHeldChange,
   },
   ref,
 ) {
@@ -342,6 +344,11 @@ export const BotGroupComposer = forwardRef<
         })
       : 0;
   const cooldownSeconds = cooldownMs > 0 ? Math.ceil(cooldownMs / 1000) : 0;
+
+  const sendHeld = sending || cooldownSeconds > 0;
+  useEffect(() => {
+    onSendHeldChange(sendHeld);
+  }, [sendHeld, onSendHeldChange]);
 
   useEffect(() => {
     if (cooldownMs <= 0) return undefined;

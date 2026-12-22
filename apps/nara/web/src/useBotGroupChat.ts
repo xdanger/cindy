@@ -657,7 +657,7 @@ export function useBotGroupChat({
         mentions: send.group?.mentions ?? { all: false, botIds: [] },
         trackedMentions: send.group?.trackedMentions,
         quote: send.group?.quote,
-        afterSequence: send.group?.afterSequence,
+        afterSequence: send.uncertain ? send.group?.afterSequence : undefined,
       }),
     [sendMessage],
   );

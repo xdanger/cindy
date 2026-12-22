@@ -572,6 +572,54 @@ describe('ThreadView unsent inputs', () => {
     expect(badge()).not.toBeNull();
   });
 
+  it('keeps a backup of the words until an edited input is safely in the composer', async () => {
+    threadDraftSync.updateDraft('user-1', 'dev-1::s-1', { text: '', attachments: [], stashedDrafts: [] }, { immediatePersist: true });
+    let finish!: () => void;
+    const onMutateUnsentInput = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    renderView({ onMutateUnsentInput });
+    await flushMicrotasks();
+    await choose('Edit');
+    await flushMicrotasks();
+    expect(composerText()).toBe('');
+    expect(listFailedSends('user-1', 'dev-1::s-1').map((send) => send.text)).toEqual(['lost follow-up']);
+    expect(container.querySelectorAll('[data-unsent-client-id="u-1"]')).toHaveLength(1);
+    await act(async () => {
+      finish();
+    });
+    await flushMicrotasks();
+    expect(composerText()).toBe('lost follow-up');
+    expect(listFailedSends('user-1', 'dev-1::s-1')).toEqual([]);
+  });
+
+  it('does not bring back a kept message that was deleted before its send timed out', async () => {
+    threadDraftSync.updateDraft('user-1', 'dev-1::s-1', { text: 'slow prompt', attachments: [], stashedDrafts: [] }, { immediatePersist: true });
+    let rejectSend!: (err: unknown) => void;
+    const onSend = vi.fn((..._args: unknown[]) => new Promise<void>((_resolve, reject) => { rejectSend = reject; }));
+    const onMutateUnsentInput = vi.fn(async () => undefined);
+    renderView({ onMutateUnsentInput, onSend, inputProjection: projection({ unsentInputs: [] }) });
+    await flushMicrotasks();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.nara-send-circle')!.click();
+    });
+    const clientId = (onSend.mock.calls[0]![3] as { clientId: string }).clientId;
+    renderView({
+      onMutateUnsentInput,
+      onSend,
+      inputProjection: projection({
+        unsentInputs: [{ generation: 'gen-s', receivedAt: T0 + 5_000, item: { clientId, text: 'slow prompt' } }],
+      }),
+    });
+    await flushMicrotasks();
+    await choose('Delete', clientId);
+    renderView({ onMutateUnsentInput, onSend, inputProjection: projection({ unsentInputs: [] }) });
+    await act(async () => {
+      rejectSend(Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true }));
+    });
+    await flushMicrotasks();
+    expect(badge(clientId)).toBeNull();
+    expect(composerText()).toBe('');
+  });
+
   it('keeps the words when the reply to an edit removal is lost', async () => {
     const onMutateUnsentInput = vi.fn(async () => {
       throw Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true });

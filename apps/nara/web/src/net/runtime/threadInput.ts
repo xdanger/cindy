@@ -26,6 +26,7 @@ import { isMaintenanceRetryError, toMaintenanceRetryWireMessage } from '../../co
 import {
   INPUT_RETAINED_UNSENT_ERROR_CODE,
   MAINTENANCE_RETRY_ERROR_CODE,
+  UNSENT_INPUT_GONE_ERROR_CODE,
 } from '../../runtimeErrorCodes';
 import { randomUuid } from '../browserCrypto';
 import { isDeviceMissingChannelError as deviceLacksChannel } from '../channelErrors';
@@ -822,7 +823,16 @@ export async function mutateUnsentInput(runtime: BrowserRuntimeContext, threadId
         throw mapMaintenanceRetryError(err);
       });
     if (runtime.scopeGeneration !== startScopeGen) return null;
-    return commitInputProjection(runtime, threadId, raw);
+    const projection = commitInputProjection(runtime, threadId, raw);
+    if (
+      mutation.action === 'delete' &&
+      (raw as { inputDeliveryCancelled?: unknown } | null)?.inputDeliveryCancelled === false
+    ) {
+      throw createRuntimeError('Unsent input is no longer available', {
+        code: UNSENT_INPUT_GONE_ERROR_CODE,
+      });
+    }
+    return projection;
   });
 }
 

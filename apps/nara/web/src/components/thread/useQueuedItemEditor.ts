@@ -23,6 +23,8 @@ import type {
   UnifiedThread,
   UnsentQueuedInput,
 } from '../../types';
+import { backUpWithdrawal, removeFailedSends } from '../../failedSends';
+import { UNSENT_INPUT_GONE_ERROR_CODE } from '../../runtimeErrorCodes';
 import { useDismissableLayer } from '../useDismissableLayer';
 import {
   formatErrorMessage,
@@ -245,6 +247,10 @@ export function useQueuedItemEditor({
 
   const wasKeptByHost = (threadId: string, clientId: string) =>
     retainedSeenAtRef.current.has(`${threadId}::${clientId}`);
+
+  const discardedUnsentRef = useRef(new Set<string>());
+  const wasDiscarded = (threadId: string, clientId: string) =>
+    discardedUnsentRef.current.has(`${threadId}::${clientId}`);
 
   useEffect(() => {
     if (!activeThread.executorOnline) {
@@ -701,9 +707,13 @@ export function useQueuedItemEditor({
     try {
       const scope = accountScopeRef.current;
       await onMutateUnsentInput(mutation);
-      if (mutation.action === 'delete') retireRemovedSend(scope, targetThreadId, mutation.clientId);
+      if (mutation.action === 'delete') {
+        discardedUnsentRef.current.add(`${targetThreadId}::${mutation.clientId}`);
+        retireRemovedSend(scope, targetThreadId, mutation.clientId);
+      }
       return 'applied';
     } catch (err) {
+      if ((err as { code?: unknown } | null)?.code === UNSENT_INPUT_GONE_ERROR_CODE) return 'rejected';
       const latestProjection = inputProjectionRef.current;
       const settledElsewhere =
         isUncertainDeliveryError(err) &&
@@ -758,6 +768,7 @@ export function useQueuedItemEditor({
     editAbortControllerRef.current = abortController;
     const freshlyUploaded: NaraSerializedAttachment[] = [];
     let applied = false;
+    let endBackup: (() => void) | null = null;
     setWithdrawingEditClientId(item.clientId);
     setSendError(null);
     try {
@@ -780,6 +791,20 @@ export function useQueuedItemEditor({
       ) {
         return;
       }
+      if (scope) {
+        endBackup = backUpWithdrawal(scope, threadId, {
+          clientId: item.clientId,
+          createdAt: Date.now(),
+          text: item.text,
+          attachments: prepared.map(({ uploaded }) => uploaded),
+          deviceId: executorId,
+          reason: '',
+          hostKept: true,
+        });
+      }
+      const dropBackup = () => {
+        if (scope) removeFailedSends(scope, threadId, new Set([item.clientId]));
+      };
       const removal = await handleMutateUnsent({
         action: 'delete',
         clientId: item.clientId,
@@ -788,10 +813,12 @@ export function useQueuedItemEditor({
       const requeued = inputProjectionRef.current?.pendingQueue.some(
         (entry) => entry.clientId === item.clientId,
       );
-      if (removal === 'rejected' || (removal === 'unknown' && requeued) || accountScopeRef.current !== scope) {
+      if (removal === 'rejected' || (removal === 'unknown' && requeued)) {
+        dropBackup();
         return;
       }
       applied = true;
+      if (accountScopeRef.current !== scope) return;
       applyWithdrawnPromptToDraft({
         threadId,
         executorId,
@@ -799,11 +826,13 @@ export function useQueuedItemEditor({
         text: item.text,
         attachments: prepared,
       });
-    } catch (err) {
+      dropBackup();
+    } catch {
       if (!abortController.signal.aborted && mountedRef.current && activeThreadIdRef.current === threadId) {
-        setSendError(formatErrorMessage(err));
+        setSendError(t('composer.attachDownloadFailed'));
       }
     } finally {
+      endBackup?.();
       if (editAbortControllerRef.current === abortController) editAbortControllerRef.current = null;
       if (!applied) {
         for (const attachment of freshlyUploaded) void api.discardUploadedAttachment(attachment);
@@ -939,6 +968,7 @@ export function useQueuedItemEditor({
     handleEditUnsent,
     composerReadyForEdit,
     wasKeptByHost,
+    wasDiscarded,
     handleSteerQueuedItem,
   };
 }

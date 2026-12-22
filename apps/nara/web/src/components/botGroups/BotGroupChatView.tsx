@@ -152,6 +152,7 @@ export function BotGroupChatView({
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [lightboxTarget, setLightboxTarget] = useState<LightboxImageTarget | null>(null);
   const [filePreviewTarget, setFilePreviewTarget] = useState<FilePreviewTarget | null>(null);
+  const [sendHeld, setSendHeld] = useState(false);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [initialReadSeq, setInitialReadSeq] = useState<string | null>(null);
   const quoteTarget = quoteState?.groupId === groupId ? quoteState.message : null;
@@ -439,7 +440,7 @@ export function BotGroupChatView({
     return (
       <SendFailureButton
         reason={send.reason ? t(send.reason as BotGroupUserErrorKey) : undefined}
-        retryDisabled={blocked}
+        retryDisabled={blocked || sendHeld}
         editDisabled={blocked}
         onRetry={() => void retryFailedSend(send)}
         onEdit={() => {
@@ -656,6 +657,7 @@ export function BotGroupChatView({
           return sendMessage(params);
         }}
         onStop={() => void stopRound()}
+        onSendHeldChange={setSendHeld}
       />
 
       <ImageLightbox target={lightboxTarget} onClose={() => setLightboxTarget(null)} />

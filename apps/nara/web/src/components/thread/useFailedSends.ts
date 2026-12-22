@@ -5,6 +5,7 @@ import {
   deliveredFailedSends,
   failedSendFiles,
   failedSendTimelineRow,
+  isWithdrawing,
   putFailedSend,
   removeFailedSends,
   type FailedSend,
@@ -21,7 +22,7 @@ import type { useThreadSubmit } from './useThreadSubmit';
 export function discardFailedAttachments(send: FailedSend): void {
   if (send.uncertain || send.hostKept) return;
   for (const attachment of send.attachments) {
-    if (attachment.pathOrigin === 'desktop-host') continue;
+    if (attachment.pathOrigin === 'desktop-host' && !send.group) continue;
     if (threadDraftSync.isAttachmentInFlight(attachment.path)) continue;
     void api.discardUploadedAttachment(attachment).catch(() => undefined);
   }
@@ -57,18 +58,23 @@ export function useFailedSends({
   attachments: ReturnType<typeof useComposerAttachments>;
 }) {
   const threadId = activeThread.id;
+  const { endSubmission } = attachments;
   const delivered = useMemo(
     () => deliveredFailedSends(stored, inputProjection, historyClientIds),
     [stored, inputProjection, historyClientIds],
   );
   useEffect(() => {
-    if (delivered.size > 0) removeFailedSends(accountScope, threadId, delivered);
-  }, [accountScope, threadId, delivered]);
+    if (delivered.size === 0) return;
+    for (const send of stored) {
+      if (delivered.has(send.clientId)) endSubmission(send.attachments, { accepted: true });
+    }
+    removeFailedSends(accountScope, threadId, delivered);
+  }, [accountScope, threadId, delivered, stored, endSubmission]);
 
   const rows = useMemo(() => {
     const sending = new Set(pendingSends?.map((entry) => entry.clientId));
     return stored
-      .filter(({ clientId }) => !delivered.has(clientId) && !sending.has(clientId))
+      .filter(({ clientId }) => !delivered.has(clientId) && !sending.has(clientId) && !isWithdrawing(clientId))
       .map(failedSendTimelineRow);
   }, [stored, delivered, pendingSends]);
 

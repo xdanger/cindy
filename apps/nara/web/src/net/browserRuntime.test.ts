@@ -8360,6 +8360,22 @@ describe('normalizeInputProjection hidden and unsent inputs', () => {
 });
 
 describe('mutateUnsentInput', () => {
+  it('reports a delete the computer did not apply', async () => {
+    const runtime = new BrowserNaraRuntime();
+    vi.spyOn(runtime.controller, 'invoke').mockResolvedValue({
+      pendingQueue: [{ clientId: 'u-1', text: 'retried elsewhere' }],
+      queuePaused: false,
+      inputDeliveryCancelled: false,
+    });
+    try {
+      await expect(
+        runtime.mutateUnsentInput('dev-1::s-1', { action: 'delete', clientId: 'u-1', generation: 'gen-1' }),
+      ).rejects.toMatchObject({ code: 'UNSENT_INPUT_GONE' });
+    } finally {
+      runtime.dispose();
+    }
+  });
+
   it('sends the retained generation on the remove channel without a positional client id', async () => {
     const runtime = new BrowserNaraRuntime();
     const calls: Array<{ deviceId: string; channel: string; args: unknown }> = [];
