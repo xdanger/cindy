@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthApiError } from '@cindy/auth-client';
 import { loadLocaleCatalog, setActiveLocaleForTests } from '../i18n';
-import { AUTH_REQUEST_TIMEOUT_MS, BrowserAuth } from './browserAuth';
+import { AUTH_REQUEST_TIMEOUT_MS, BrowserAuth, detectBrowserDeviceName } from './browserAuth';
 
 function createMemoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -1011,5 +1011,60 @@ describe('BrowserAuth social login & multi-region flows', () => {
     await restored.restoreSession();
     expect(restored.getState().user?.avatarUrl).toBeNull();
     expect(JSON.parse(localStorage.getItem(storageKey) ?? '{}').membership?.avatarUrl).toBeNull();
+  });
+
+  it('detects iOS browsers as iOS instead of macOS despite like Mac OS X in the user agent', () => {
+    expect(
+      detectBrowserDeviceName(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3.1 Mobile/15E148 Safari/604.1',
+      ),
+    ).toBe('Cindy Web (Safari · iOS)');
+    expect(
+      detectBrowserDeviceName(
+        'Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.7 Mobile/15E148 Safari/604.1',
+      ),
+    ).toBe('Cindy Web (Safari · iOS)');
+    expect(
+      detectBrowserDeviceName(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1',
+      ),
+    ).toBe('Cindy Web (Chrome · iOS)');
+    expect(
+      detectBrowserDeviceName(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/133.0 Mobile/15E148 Safari/605.1.15',
+      ),
+    ).toBe('Cindy Web (Firefox · iOS)');
+    expect(
+      detectBrowserDeviceName(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 EdgiOS/131.0.2903.51 Mobile/15E148 Safari/605.1.15',
+      ),
+    ).toBe('Cindy Web (Edge · iOS)');
+    expect(
+      detectBrowserDeviceName(
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15',
+      ),
+    ).toBe('Cindy Web (Safari · macOS)');
+    expect(
+      detectBrowserDeviceName(
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+      ),
+    ).toBe('Cindy Web (Chrome · Android)');
+    expect(
+      detectBrowserDeviceName(
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 EdgA/131.0.0.0',
+      ),
+    ).toBe('Cindy Web (Edge · Android)');
+    expect(
+      detectBrowserDeviceName(
+        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chromium/131.0.0.0 Safari/537.36',
+      ),
+    ).toBe('Cindy Web (Browser · Linux)');
+
+    vi.stubGlobal('navigator', {
+      language: 'zh-CN',
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3.1 Mobile/15E148 Safari/604.1',
+    });
+    expect(new BrowserAuth().deviceName).toBe('Cindy Web (Safari · iOS)');
   });
 });
