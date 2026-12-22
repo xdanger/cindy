@@ -1,0 +1,680 @@
+/* Home desk and the overview pages that share its rhythm. */
+.nara-desk {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 26px;
+  padding: clamp(24px, 7vh, 72px) clamp(16px, 4vw, 48px) 40px;
+}
+
+.nara-desk > * {
+  width: 100%;
+  max-width: 880px;
+  flex-shrink: 0;
+}
+
+.nara-desk-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+}
+
+.nara-desk-crystal {
+  color: var(--nara-fg);
+}
+
+.nara-desk-composer {
+  width: 100%;
+  max-width: 720px;
+  min-height: 138px;
+}
+
+.nara-desk-composer.is-offline {
+  min-height: 0;
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.nara-desk-composer .nara-command-card {
+  max-width: none;
+  background: var(--nara-raised);
+  box-shadow: var(--nara-shadow-card);
+  transition: box-shadow 0.22s ease;
+  animation: nara-desk-in 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nara-desk-composer .nara-command-card:focus-within {
+  box-shadow: var(--nara-shadow-card-focus);
+}
+
+.nara-desk-composer .nara-command-body {
+  padding-top: 14px;
+}
+
+.nara-desk-composer .nara-command-textarea {
+  min-height: 60px;
+  font-size: 1rem;
+}
+
+.nara-desk-composer .nara-command-footer {
+  border-top-color: transparent;
+  padding-top: 2px;
+}
+
+.nara-desk-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.nara-desk-section-head {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.8125rem;
+  font-weight: 550;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-desk-section-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font: inherit;
+  color: inherit;
+  border-radius: 6px;
+}
+
+.nara-desk-section-link svg {
+  color: var(--nara-fg-muted);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nara-desk-section-link:hover svg {
+  transform: translate(1.5px, -1.5px);
+}
+
+.nara-desk-count {
+  font-size: 0.75rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+}
+
+.nara-desk-section.needs .nara-desk-count {
+  color: var(--nara-blue);
+}
+
+.nara-desk-section.running .nara-desk-count {
+  color: var(--nara-green);
+}
+
+.nara-desk-cards {
+  --fade-left: 0px;
+  --fade-right: 0px;
+  display: flex;
+  gap: 12px;
+  margin: -6px -16px -18px;
+  padding: 6px 16px 18px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: 16px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--fade-left),
+    #000 calc(100% - var(--fade-right)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--fade-left),
+    #000 calc(100% - var(--fade-right)),
+    transparent
+  );
+}
+
+.nara-desk-cards::-webkit-scrollbar {
+  display: none;
+}
+
+.nara-desk-cards.can-scroll-left {
+  --fade-left: 36px;
+}
+
+.nara-desk-cards.can-scroll-right {
+  --fade-right: 36px;
+}
+
+.nara-desk-card-slot {
+  flex: 0 0 auto;
+  width: min(282px, 78vw);
+  min-width: 0;
+  scroll-snap-align: start;
+}
+
+.nara-desk-card {
+  --card-tone: var(--nara-border-strong);
+  height: 116px;
+  padding: 12px 14px 11px;
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: inherit;
+  text-decoration: none;
+  background: var(--nara-raised);
+  border: 1px solid color-mix(in srgb, var(--card-tone) 45%, var(--nara-border));
+  box-shadow: var(--nara-shadow-control);
+  transition: border-color 0.18s ease, box-shadow 0.22s ease;
+}
+
+.nara-desk-card.is-awaiting {
+  --card-tone: var(--nara-blue);
+}
+
+.nara-desk-card.is-error {
+  --card-tone: var(--nara-red);
+}
+
+.nara-desk-card.is-unreadDone {
+  --card-tone: var(--nara-green);
+}
+
+.nara-desk-card.is-running {
+  --card-tone: var(--nara-green);
+}
+
+.nara-desk-card:hover {
+  border-color: color-mix(in srgb, var(--card-tone) 85%, var(--nara-border));
+  box-shadow: var(--nara-shadow-card);
+}
+
+.nara-desk-card:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: 2px;
+}
+
+.nara-desk-card.is-offline {
+  opacity: 0.6;
+}
+
+.nara-desk-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nara-desk-card-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-desk-card-icon.running {
+  color: var(--nara-green);
+}
+
+.nara-desk-card-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.84375rem;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-desk-card-age {
+  flex-shrink: 0;
+  font-size: 0.71875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+}
+
+.nara-desk-card-preview {
+  flex: 1;
+  min-height: 0;
+  font-size: 0.78125rem;
+  line-height: 1.45;
+  color: var(--nara-fg-muted);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.nara-desk-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 0.71875rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-desk-card-state {
+  flex-shrink: 0;
+  font-weight: 550;
+  color: var(--card-tone);
+}
+
+.nara-desk-card-place {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-desk-lower {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 24px;
+  align-items: stretch;
+}
+
+.nara-desk-lower > :only-child {
+  grid-column: 1 / -1;
+}
+
+.nara-desk-panel {
+  flex: 1;
+  width: 100%;
+  border-radius: 14px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-raised);
+  box-shadow: var(--nara-shadow-control);
+  text-align: left;
+}
+
+.nara-desk-devices {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  padding: 8px 14px;
+  transition: border-color 0.18s ease, box-shadow 0.22s ease;
+}
+
+.nara-desk-devices:hover {
+  border-color: var(--nara-border-strong);
+  box-shadow: var(--nara-shadow-card);
+}
+
+.nara-desk-device {
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 0.8125rem;
+  color: var(--nara-fg);
+}
+
+.nara-desk-device > svg {
+  flex-shrink: 0;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-desk-device-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-desk-device-state {
+  flex-shrink: 0;
+  font-size: 0.71875rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-desk-device.busy .nara-desk-device-state {
+  color: var(--nara-green);
+}
+
+.nara-desk-device.offline {
+  color: var(--nara-fg-muted);
+  opacity: 0.7;
+}
+
+.nara-desk.is-overview {
+  gap: 20px;
+  padding-top: 44px;
+}
+
+.nara-desk.is-overview > * {
+  max-width: 960px;
+}
+
+.nara-desk-title-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.nara-desk-title {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.nara-desk-stats {
+  margin: 0;
+  display: flex;
+  gap: 22px;
+}
+
+.nara-desk-stat {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.nara-desk-stat dd {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg);
+}
+
+.nara-desk-stat dt {
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-desk-stat.failed:not([data-zero='true']) dd {
+  color: var(--nara-red);
+}
+
+.nara-desk-stat[data-zero='true'] dd {
+  color: var(--nara-fg-muted);
+}
+
+@keyframes nara-desk-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* Automation timeline: one shared time axis, a lane per automation. */
+.nara-timeline {
+  --gutter: 236px;
+  --inset: 16px;
+  position: relative;
+  border-radius: 14px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-raised);
+  box-shadow: var(--nara-shadow-control);
+  padding: 0 var(--inset) 8px;
+}
+
+.nara-timeline.is-compact {
+  --gutter: 204px;
+  --inset: 14px;
+  border: none;
+  background: none;
+  box-shadow: none;
+  padding: 0 var(--inset) 6px;
+}
+
+.nara-timeline::after {
+  content: '';
+  position: absolute;
+  top: 30px;
+  bottom: 10px;
+  left: calc(var(--inset) + var(--gutter) + (100% - 2 * var(--inset) - var(--gutter)) * var(--now) / 100);
+  width: 1px;
+  background: var(--nara-fg);
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.nara-timeline-axis {
+  display: flex;
+  height: 32px;
+  align-items: center;
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+}
+
+.nara-timeline-gutter {
+  flex: 0 0 var(--gutter);
+  min-width: 0;
+  padding-right: 16px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.nara-timeline-scale,
+.nara-timeline-track {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.nara-timeline-scale {
+  height: 100%;
+}
+
+.nara-timeline-tick,
+.nara-timeline-now-label {
+  position: absolute;
+  top: 50%;
+  left: var(--at);
+  transform: translate(-50%, -50%);
+  white-space: nowrap;
+}
+
+.nara-timeline-now-label {
+  font-weight: 600;
+  color: var(--nara-fg);
+}
+
+.nara-timeline-lanes {
+  display: flex;
+  flex-direction: column;
+}
+
+.nara-timeline-lane {
+  width: 100%;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  color: inherit;
+  border-top: 1px solid var(--nara-border);
+}
+
+.nara-timeline.is-compact .nara-timeline-lane {
+  min-height: 42px;
+}
+
+.nara-timeline-lane:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+
+.nara-timeline-mark {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-timeline-mark.running {
+  color: var(--nara-green);
+}
+
+.nara-timeline-lane.is-failed .nara-timeline-mark {
+  color: var(--nara-red);
+}
+
+.nara-timeline-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nara-timeline-name {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-timeline-sub {
+  font-size: 0.71875rem;
+  color: var(--nara-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-timeline-lane:hover .nara-timeline-name {
+  text-decoration: underline;
+  text-decoration-color: var(--nara-border-strong);
+  text-underline-offset: 3px;
+}
+
+.nara-timeline-lane.is-idle,
+.nara-timeline-lane.is-offline {
+  opacity: 0.58;
+}
+
+.nara-timeline-track {
+  height: 20px;
+}
+
+.nara-timeline-track::before {
+  content: '';
+  position: absolute;
+  inset: 50% 0 auto;
+  height: 1px;
+  background: var(--nara-border);
+}
+
+.nara-timeline-run,
+.nara-timeline-fire {
+  position: absolute;
+  top: 50%;
+  left: var(--at);
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 2px var(--nara-raised);
+}
+
+.nara-timeline-run {
+  background: var(--nara-fg-muted);
+}
+
+.nara-timeline-run.success {
+  background: var(--nara-green);
+}
+
+.nara-timeline-run.failed,
+.nara-timeline-run.interrupted {
+  background: var(--nara-red);
+  border-radius: 2px;
+}
+
+.nara-timeline-run.running {
+  background: var(--nara-green);
+  animation: nara-timeline-breathe 2.4s ease-in-out infinite;
+}
+
+.nara-timeline-run.skipped,
+.nara-timeline-run.aborted {
+  width: 5px;
+  height: 5px;
+}
+
+.nara-timeline-fire {
+  background: var(--nara-raised);
+  border: 1.5px solid var(--nara-fg-secondary);
+}
+
+.nara-timeline-dense {
+  position: absolute;
+  top: 50%;
+  left: var(--at);
+  right: 0;
+  height: 7px;
+  transform: translateY(-50%);
+  background: repeating-linear-gradient(
+    to right,
+    var(--nara-fg-muted) 0 1.5px,
+    transparent 1.5px 7px
+  );
+  opacity: 0.6;
+}
+
+@keyframes nara-timeline-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (max-width: 1080px) {
+  .nara-desk-lower {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 767px) {
+  .nara-desk {
+    gap: 24px;
+    padding: calc(56px + var(--nara-safe-top)) 16px calc(28px + var(--nara-safe-bottom));
+  }
+  .nara-desk-hero {
+    gap: 14px;
+  }
+  .nara-desk-crystal {
+    display: none;
+  }
+  .nara-desk.is-overview {
+    padding-top: calc(60px + var(--nara-safe-top));
+  }
+  .nara-timeline {
+    --gutter: 148px;
+    --inset: 12px;
+  }
+  .nara-timeline.is-compact {
+    --gutter: 142px;
+    --inset: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-desk-composer .nara-command-card,
+  .nara-timeline-run.running {
+    animation: none;
+  }
+}

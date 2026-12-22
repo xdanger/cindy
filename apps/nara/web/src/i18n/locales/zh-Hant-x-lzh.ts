@@ -24,6 +24,7 @@ const zhHantLzh: MessageCatalog = {
   'nav.showSidebarUnread': '展側欄（{count} 樁待示）',
   'nav.hideSidebar': '收側欄（{shortcut}）',
   'nav.closeDrawer': '闔導覽',
+  'nav.moreActions': '餘務',
   'overlay.close': '闔',
   'sidebar.resize': '曳之以調側欄寬窄（連按復常）',
 
@@ -201,6 +202,7 @@ const zhHantLzh: MessageCatalog = {
   'threads.filter.project': '案',
   'threads.filter.waitingOn': '所候',
   'threads.filter.groupByProject': '按案分列',
+  'threads.filter.showPreviews': '並示摘要',
   'threads.filter.clearFilters': '除篩',
   'threads.filter.allProjects': '諸案',
   'threads.filter.noProject': '未歸案',
@@ -233,7 +235,8 @@ const zhHantLzh: MessageCatalog = {
   // Home & Deep Link States
   'home.newThread': '新開差事',
   'home.onlineCount': '{count} 機在線',
-  'home.hint': '按 {shortcut} 新開差事，或自左欄擇一續行。',
+  'home.title': '案頭',
+  'home.recent': '近事',
   'route.loadingTarget': '方啟連結…',
   'route.threadUnavailableTitle': '此差事不可啟',
   'route.threadUnavailableDesc': '此差事未能開啟，所在之機或已離線，或君無存取之權。',
@@ -1757,6 +1760,7 @@ const zhHantLzh: MessageCatalog = {
   'projects.browse.folders': '卷匣',
   'projects.browse.empty': '此處無卷匣',
   'automations.title': '自運',
+  'automations.now': '今',
   'automations.untitled': '無題自運',
   'automations.searchPlaceholder': '尋自運…',
   'automations.filter.active': '活躍',

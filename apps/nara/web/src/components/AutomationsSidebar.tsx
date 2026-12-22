@@ -14,6 +14,11 @@ import {
 } from '../schedules';
 import { isImeComposing } from '../ime';
 import {
+  DesktopSidebarFooter,
+  DesktopSidebarHeader,
+  type DesktopSidebarChromeProps,
+} from './DesktopSidebarChrome';
+import {
   MobileDrawerDock,
   MobileDrawerHeader,
   type MobileDrawerChromeProps,
@@ -32,6 +37,7 @@ export function AutomationsSidebar({
   shortcuts,
   isMobile = false,
   mobileChrome,
+  desktopChrome,
   sidebarBottomSlot,
   onToggleSidebar,
   onSelectSchedule,
@@ -44,6 +50,7 @@ export function AutomationsSidebar({
   };
   isMobile?: boolean;
   mobileChrome?: MobileDrawerChromeProps;
+  desktopChrome?: DesktopSidebarChromeProps;
   sidebarBottomSlot?: ReactNode;
   onToggleSidebar: () => void;
   onSelectSchedule: (schedule: UnifiedSchedule) => void;
@@ -98,6 +105,11 @@ export function AutomationsSidebar({
     `${counts.active}:${counts.paused}:${counts.failed}:${activeLabel}:${pausedLabel}:${failedLabel}:${isMobile}`,
   );
 
+  const toggleSearch = () =>
+    setSearchOpen((v) => {
+      if (v) setSearchQuery('');
+      return !v;
+    });
   const hideSidebarLabel = t('nav.hideSidebar', { shortcut: shortcuts.toggleSidebar });
   const translateFn = t as (k: string, p?: Record<string, string | number>) => string;
   // Schedule times can be in the future, so format against the live wall time; the clock only re-renders.
@@ -107,6 +119,13 @@ export function AutomationsSidebar({
     <aside className={`nara-sidebar ${isMobile ? 'is-mobile' : ''}`} aria-label={t('automations.title')}>
       {isMobile && mobileChrome ? (
         <MobileDrawerHeader {...mobileChrome} title={t('automations.title')} />
+      ) : desktopChrome ? (
+        <DesktopSidebarHeader
+          chrome={desktopChrome}
+          searchOpen={searchOpen}
+          searchLabel={t('threads.searchShort')}
+          onToggleSearch={toggleSearch}
+        />
       ) : (
         <div className="nara-sidebar-top">
           <button
@@ -123,12 +142,7 @@ export function AutomationsSidebar({
             <button
               type="button"
               className={`nara-icon-btn ${searchOpen ? 'active' : ''}`}
-              onClick={() => {
-                setSearchOpen((v) => {
-                  if (v) setSearchQuery('');
-                  return !v;
-                });
-              }}
+              onClick={toggleSearch}
               title={t('threads.searchShort')}
               aria-label={t('threads.searchShort')}
             >
@@ -350,6 +364,7 @@ export function AutomationsSidebar({
       </div>
 
       {sidebarBottomSlot}
+      {!isMobile && desktopChrome && <DesktopSidebarFooter chrome={desktopChrome} />}
 
       {isMobile && mobileChrome && (
         <MobileDrawerDock

@@ -2,6 +2,7 @@ import type { RefObject } from 'react';
 import { Paperclip, X } from 'lucide-react';
 import { localizeCodedError } from '../../codedError';
 import { useI18n } from '../../i18n';
+import { isImeComposing } from '../../ime';
 import type { ComposerSendMode } from '../../shortcuts';
 import type { UseSlashCommandsResult } from '../../useSlashCommands';
 import { ComposerAttachmentTray, type LightboxImageTarget } from '../ComposerAttachments';
@@ -12,6 +13,29 @@ import {
   type MarkdownComposerHandle,
 } from '../MarkdownComposer';
 import type { ComposerAttachmentsController, TranslateFn } from './types';
+
+export function NewThreadAttachButton({
+  t,
+  disabled,
+  onClick,
+}: {
+  t: TranslateFn;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="nara-attach-btn nara-command-attach-btn"
+      disabled={disabled}
+      onClick={onClick}
+      title={t('composer.attach')}
+      aria-label={t('composer.attach')}
+    >
+      <Paperclip size={16} />
+    </button>
+  );
+}
 
 export function NewThreadModalBody({
   t,
@@ -54,7 +78,7 @@ export function NewThreadModalBody({
   slash: UseSlashCommandsResult;
   fileInputRef: RefObject<HTMLInputElement | null>;
   composerRef: RefObject<MarkdownComposerHandle | null>;
-  onClose: () => void;
+  onClose?: () => void;
   onAddFiles: (files: FileList | File[]) => void;
   onPromptChange: (nextValue: string, meta?: MarkdownComposerChangeMeta) => void;
   onPromptCompositionStart?: () => void;
@@ -69,19 +93,21 @@ export function NewThreadModalBody({
   const { locale } = useI18n();
   return (
     <div className="nara-command-body">
-      <div className="nara-command-head">
-        <button
-          type="button"
-          className="nara-command-close"
-          onClick={onClose}
-        >
-          <X size={14} aria-hidden="true" />
-          <span>{t('newThread.close')}</span>
-        </button>
-        <span className="nara-command-shortcut">
-          <span className="nara-kbd">{activeSendShortcut}</span> {t('newThread.submitHint')}
-        </span>
-      </div>
+      {onClose && (
+        <div className="nara-command-head">
+          <button
+            type="button"
+            className="nara-command-close"
+            onClick={onClose}
+          >
+            <X size={14} aria-hidden="true" />
+            <span>{t('newThread.close')}</span>
+          </button>
+          <span className="nara-command-shortcut">
+            <span className="nara-kbd">{activeSendShortcut}</span> {t('newThread.submitHint')}
+          </span>
+        </div>
+      )}
 
       <input
         ref={fileInputRef}
@@ -113,7 +139,12 @@ export function NewThreadModalBody({
         ariaActiveDescendant={slash.activeOptionId}
         slashCommands={slash.availableCommands}
         onSlashTriggerChange={slash.onTriggerChange}
-        onKeyDownIntercept={slash.onKeyDownIntercept}
+        onKeyDownIntercept={(event) => {
+          if (slash.onKeyDownIntercept(event)) return true;
+          if (event.key !== 'Escape' || !onClose || isImeComposing(event)) return false;
+          onClose();
+          return true;
+        }}
         onChange={onPromptChange}
         onCompositionStart={onPromptCompositionStart}
         onCompositionEnd={onPromptCompositionEnd}
@@ -133,18 +164,15 @@ export function NewThreadModalBody({
         onPreviewImage={onPreviewImage}
       />
 
-      <div className="nara-command-body-tools">
-        <button
-          type="button"
-          className="nara-attach-btn nara-command-attach-btn"
-          disabled={!executorId || submitting}
-          onClick={() => fileInputRef.current?.click()}
-          title={t('composer.attach')}
-          aria-label={t('composer.attach')}
-        >
-          <Paperclip size={16} />
-        </button>
-      </div>
+      {onClose && (
+        <div className="nara-command-body-tools">
+          <NewThreadAttachButton
+            t={t}
+            disabled={!executorId || submitting}
+            onClick={() => fileInputRef.current?.click()}
+          />
+        </div>
+      )}
 
       {rosterLoadError && (
         <div

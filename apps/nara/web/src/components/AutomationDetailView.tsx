@@ -37,6 +37,7 @@ import {
   describeScheduleRunSkip,
   latestUnrecoveredFailedRun,
 } from '../scheduleFailureReason';
+import { AutomationsOverview } from './AutomationsOverview';
 import { MarkdownProse } from './MarkdownProse';
 import { Spinner } from './Spinner';
 
@@ -106,11 +107,13 @@ function isPermanentScheduleReadError(error: unknown): boolean {
 
 export function AutomationDetailView({
   schedule,
+  schedules = [],
   scheduleNotFound = false,
   loading = false,
   allowMarkRead = false,
   isMobile = false,
   leadingControl,
+  onSelectSchedule,
   onTogglePause,
   onRunNow,
   onDelete,
@@ -121,11 +124,13 @@ export function AutomationDetailView({
   onBackToList,
 }: {
   schedule: UnifiedSchedule | null;
+  schedules?: readonly UnifiedSchedule[];
   scheduleNotFound?: boolean;
   loading?: boolean;
   allowMarkRead?: boolean;
   isMobile?: boolean;
   leadingControl?: ReactNode;
+  onSelectSchedule?: (schedule: UnifiedSchedule) => void;
   onTogglePause: (schedule: UnifiedSchedule) => Promise<void>;
   onRunNow: (schedule: UnifiedSchedule) => Promise<RunScheduleNowResult>;
   onDelete: (schedule: UnifiedSchedule) => Promise<void>;
@@ -405,6 +410,17 @@ export function AutomationDetailView({
     [scheduleId, runsState.scheduleId, runsState.items],
   );
   const runsSummary = useMemo(() => summarizeScheduleRuns(scopedRuns), [scopedRuns]);
+
+  if (!schedule && !loading && !scheduleNotFound && onSelectSchedule && schedules.length > 0) {
+    return (
+      <AutomationsOverview
+        schedules={schedules}
+        isMobile={isMobile}
+        leadingControl={leadingControl}
+        onSelect={onSelectSchedule}
+      />
+    );
+  }
 
   if (!schedule) {
     return (

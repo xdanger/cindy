@@ -24,6 +24,7 @@ const ptPT: MessageCatalog = {
   'nav.showSidebarUnread': 'Mostrar barra lateral ({count} aguardam por si)',
   'nav.hideSidebar': 'Ocultar barra lateral ({shortcut})',
   'nav.closeDrawer': 'Fechar navegação',
+  'nav.moreActions': 'Mais ações',
   'overlay.close': 'Fechar',
   'sidebar.resize': 'Arraste para redimensionar a barra lateral (duplo clique para repor)',
 
@@ -201,6 +202,7 @@ const ptPT: MessageCatalog = {
   'threads.filter.project': 'Projeto',
   'threads.filter.waitingOn': 'À espera de',
   'threads.filter.groupByProject': 'Agrupar por projeto',
+  'threads.filter.showPreviews': 'Mostrar pré-visualizações',
   'threads.filter.clearFilters': 'Limpar filtros',
   'threads.filter.allProjects': 'Todos os projetos',
   'threads.filter.noProject': 'Sem projeto',
@@ -233,7 +235,8 @@ const ptPT: MessageCatalog = {
   // Home & Deep Link States
   'home.newThread': 'Novo tópico',
   'home.onlineCount': '{count} online',
-  'home.hint': 'Prima {shortcut} para iniciar um novo tópico ou escolha um na barra lateral.',
+  'home.title': 'Início',
+  'home.recent': 'Recentes',
   'route.loadingTarget': 'A abrir ligação…',
   'route.threadUnavailableTitle': 'Tópico indisponível',
   'route.threadUnavailableDesc': 'Não foi possível abrir este tópico. O dispositivo pode estar offline ou pode não ter acesso.',
@@ -1760,6 +1763,7 @@ const ptPT: MessageCatalog = {
   'projects.browse.folders': 'Pastas',
   'projects.browse.empty': 'Não há pastas aqui',
   'automations.title': 'Automatizações',
+  'automations.now': 'Agora',
   'automations.untitled': 'Automatização sem título',
   'automations.searchPlaceholder': 'Pesquisar automatizações…',
   'automations.filter.active': 'Ativas',

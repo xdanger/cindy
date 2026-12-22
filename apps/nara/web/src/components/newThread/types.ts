@@ -109,6 +109,8 @@ export interface CreatedThreadResult {
 
 export interface NewThreadModalProps {
   open: boolean;
+  inlineHost?: HTMLElement | null;
+  focusRequest?: number;
   accountScope?: string;
   runners: RunnerDevice[];
   threads?: readonly UnifiedThread[];

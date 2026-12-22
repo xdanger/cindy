@@ -4,6 +4,7 @@ import { useI18n } from '../i18n';
 import { resolveHorizontalScrollEdges, type HorizontalScrollEdges } from '../responsive';
 import type { BuddyProfile } from '../types';
 import { AccountAvatarButton, type ServerConnectionState } from './AccountAvatarButton';
+import { ThreadCrystal } from './ThreadCrystal';
 import { isImeComposing } from '../ime';
 
 export function SidebarToggleButton({
@@ -61,6 +62,8 @@ export interface MobileDrawerChromeProps {
   onSelectProjects: () => void;
   onToggleAccount: () => void;
   onCloseDrawer: () => void;
+  onHome?: () => void;
+  hasPageBeneath?: boolean;
   onToggleSearch: () => void;
   onSearchChange: (q: string) => void;
   onCloseSearch: () => void;
@@ -80,6 +83,8 @@ export function MobileDrawerHeader({
   newsSlot,
   onToggleAccount,
   onCloseDrawer,
+  onHome,
+  hasPageBeneath = true,
 }: Pick<
   MobileDrawerChromeProps,
   | 'title'
@@ -94,11 +99,24 @@ export function MobileDrawerHeader({
   | 'newsSlot'
   | 'onToggleAccount'
   | 'onCloseDrawer'
+  | 'onHome'
+  | 'hasPageBeneath'
 >) {
   const { t } = useI18n();
 
   return (
     <div className="nara-mobile-drawer-head">
+      {onHome && (
+        <button
+          type="button"
+          className="nara-mobile-home-btn"
+          onClick={onHome}
+          title={t('home.title')}
+          aria-label={t('home.title')}
+        >
+          <ThreadCrystal running={false} size={24} />
+        </button>
+      )}
       <div className="nara-mobile-drawer-title">{title}</div>
       <div className="nara-mobile-drawer-actions">
         {newsSlot}
@@ -116,15 +134,17 @@ export function MobileDrawerHeader({
           onClick={onToggleAccount}
         />
 
-        <button
-          type="button"
-          className="nara-icon-btn nara-mobile-drawer-close"
-          onClick={onCloseDrawer}
-          title={t('nav.closeDrawer')}
-          aria-label={t('nav.closeDrawer')}
-        >
-          <X size={16} />
-        </button>
+        {hasPageBeneath && (
+          <button
+            type="button"
+            className="nara-icon-btn nara-mobile-drawer-close"
+            onClick={onCloseDrawer}
+            title={t('nav.closeDrawer')}
+            aria-label={t('nav.closeDrawer')}
+          >
+            <X size={18} />
+          </button>
+        )}
       </div>
     </div>
   );

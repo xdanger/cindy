@@ -24,6 +24,7 @@ const zhTW: MessageCatalog = {
   'nav.showSidebarUnread': '展開側邊欄（{count} 項待處理）',
   'nav.hideSidebar': '收起側邊欄（{shortcut}）',
   'nav.closeDrawer': '關閉導覽',
+  'nav.moreActions': '更多操作',
   'overlay.close': '關閉',
   'sidebar.resize': '拖曳調整側邊欄寬度（連按兩下重設）',
 
@@ -201,6 +202,7 @@ const zhTW: MessageCatalog = {
   'threads.filter.project': '專案',
   'threads.filter.waitingOn': '等待狀態',
   'threads.filter.groupByProject': '依專案分組',
+  'threads.filter.showPreviews': '顯示預覽',
   'threads.filter.clearFilters': '清除篩選',
   'threads.filter.allProjects': '全部專案',
   'threads.filter.noProject': '未指定專案',
@@ -233,7 +235,8 @@ const zhTW: MessageCatalog = {
   // Home & Deep Link States
   'home.newThread': '新增任務',
   'home.onlineCount': '{count} 台在線',
-  'home.hint': '按 {shortcut} 快速新增任務，或在左側點選任意任務。',
+  'home.title': '首頁',
+  'home.recent': '最近',
   'route.loadingTarget': '正在開啟連結…',
   'route.threadUnavailableTitle': '無法開啟此任務',
   'route.threadUnavailableDesc': '此任務所在裝置可能已離線，或目前帳號沒有存取權限。',
@@ -1757,6 +1760,7 @@ const zhTW: MessageCatalog = {
   'projects.browse.folders': '資料夾',
   'projects.browse.empty': '這裡沒有資料夾',
   'automations.title': '自動化',
+  'automations.now': '現在',
   'automations.untitled': '未命名自動化',
   'automations.searchPlaceholder': '搜尋自動化…',
   'automations.filter.active': '活躍',

@@ -2,6 +2,7 @@
 @import './styles/base.css';
 @import './styles/shell.css';
 @import './styles/sidebar.css';
+@import './styles/side.css';
 @import './styles/canvas.css';
 @import './styles/remote-desktop.css';
 @import './styles/transcript.css';
@@ -30,6 +31,7 @@
 @import './styles/slash-palette.css';
 @import './styles/orca.css';
 @import './styles/projects.css';
+@import './styles/desk.css';
 @import './styles/mcp.css';
 @import './styles/ghost-cards.css';
 @import './styles/plugins.css';

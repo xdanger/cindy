@@ -24,6 +24,7 @@ const ja: MessageCatalog = {
   'nav.showSidebarUnread': 'サイドバーを表示（確認待ち {count} 件）',
   'nav.hideSidebar': 'サイドバーを隠す（{shortcut}）',
   'nav.closeDrawer': 'ナビゲーションを閉じる',
+  'nav.moreActions': 'その他の操作',
   'overlay.close': '閉じる',
   'sidebar.resize': 'ドラッグでサイドバーの幅を調整（ダブルクリックでリセット）',
 
@@ -201,6 +202,7 @@ const ja: MessageCatalog = {
   'threads.filter.project': 'プロジェクト',
   'threads.filter.waitingOn': '待機中',
   'threads.filter.groupByProject': 'プロジェクトごとにグループ化',
+  'threads.filter.showPreviews': 'プレビューを表示',
   'threads.filter.clearFilters': 'フィルターをクリア',
   'threads.filter.allProjects': 'すべてのプロジェクト',
   'threads.filter.noProject': 'プロジェクトなし',
@@ -233,7 +235,8 @@ const ja: MessageCatalog = {
   // Home & Deep Link States
   'home.newThread': '新しいスレッド',
   'home.onlineCount': '{count} 台オンライン',
-  'home.hint': '{shortcut} で新しいスレッドを作成するか、サイドバーからスレッドを選択してください。',
+  'home.title': 'ホーム',
+  'home.recent': '最近',
   'route.loadingTarget': 'リンクを開いています…',
   'route.threadUnavailableTitle': 'スレッドを開けません',
   'route.threadUnavailableDesc': 'このスレッドは開けませんでした。デバイスがオフラインか、アクセス権がない可能性があります。',
@@ -1760,6 +1763,7 @@ const ja: MessageCatalog = {
   'projects.browse.folders': 'フォルダ',
   'projects.browse.empty': 'ここにフォルダはありません',
   'automations.title': '自動化',
+  'automations.now': '現在',
   'automations.untitled': '無題の自動化',
   'automations.searchPlaceholder': '自動化を検索…',
   'automations.filter.active': 'アクティブ',

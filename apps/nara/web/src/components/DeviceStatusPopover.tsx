@@ -254,6 +254,7 @@ export function DeviceStatusPopover({
         aria-expanded={open}
         aria-controls={open ? cardId : undefined}
       >
+        {compact && device && <DevicePlatformGlyph platform={device.platform} size={17} />}
         <span className={`nara-dot ${online ? 'online' : checking ? 'pulsing' : ''}`} />
         {!compact && <span className="nara-device-trigger-name">{name}</span>}
       </button>

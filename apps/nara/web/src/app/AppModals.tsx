@@ -90,6 +90,7 @@ export interface AppModalsProps {
   onRenameRunner: (deviceId: string, name: string) => Promise<void>;
   onBuddyDeleted: (buddyId: string, deviceId: string, botId: string) => void;
   onForceSync: () => void;
+  homeComposer: { host: HTMLElement | null; mounted: boolean; focusRequest: number };
   onCloseNewThread: () => void;
   commandPaletteOpen: boolean;
   paletteActiveThread: UnifiedThread | null;
@@ -376,9 +377,11 @@ export function AppModals(props: AppModalsProps) {
         />
       )}
 
-      {pendingState.newThreadModalMounted && (
+      {(pendingState.newThreadModalMounted || props.homeComposer.mounted) && (
         <NewThreadModal
           open={pendingState.newThreadOpen}
+          inlineHost={props.homeComposer.host}
+          focusRequest={props.homeComposer.focusRequest}
           accountScope={authScopeKey}
           runners={runners}
           threads={threads}

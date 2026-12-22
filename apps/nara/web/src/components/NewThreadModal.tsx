@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Paperclip } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
@@ -35,7 +36,7 @@ import { useFileDropZone } from './useFileDropZone';
 import { useIdempotentSend } from './useIdempotentSend';
 import { useModalFocusScope } from './useModalFocusScope';
 import { useRecordRunnerModelNames } from './useRecordRunnerModelNames';
-import { NewThreadModalBody } from './newThread/NewThreadModalBody';
+import { NewThreadAttachButton, NewThreadModalBody } from './newThread/NewThreadModalBody';
 import { NewThreadModalFooter } from './newThread/NewThreadModalFooter';
 import { createNewThreadPickerHandlers } from './newThread/pickerHandlers';
 import {
@@ -64,7 +65,9 @@ export type { AgentOption };
 export { reconcileAgentSelection };
 
 export function NewThreadModal({
-  open,
+  open: modalOpen,
+  inlineHost = null,
+  focusRequest = 0,
   accountScope = '',
   runners,
   threads = [],
@@ -82,6 +85,10 @@ export function NewThreadModal({
   onSubmitDraft,
 }: NewThreadModalProps) {
   const { t } = useI18n();
+  const [inlineArmed, setInlineArmed] = useState(!modalOpen);
+  useEffect(() => setInlineArmed(!modalOpen), [modalOpen]);
+  const inline = !modalOpen && inlineArmed && inlineHost !== null;
+  const open = modalOpen || inline;
   const onlineRunners = runners.filter((r) => r.online && r.remoteControlEnabled);
   const onlineRunnerIdsKey = onlineRunners.map((r) => r.deviceId).join(',');
   const [executorId, setExecutorId] = useState<string>(() =>
@@ -347,7 +354,7 @@ export function NewThreadModal({
     },
     undefined,
     {
-      enabled: open && !lightboxImage,
+      enabled: modalOpen && !lightboxImage,
       initialFocus: 'none',
       restoreFocus: false,
       capture: false,
@@ -384,6 +391,7 @@ export function NewThreadModal({
 
   useProjectLaunchLifecycle({
     open,
+    autoFocus: !inline,
     accountScope,
     executorId,
     onlineRunners,
@@ -402,6 +410,10 @@ export function NewThreadModal({
     refs,
     setters,
   });
+
+  useEffect(() => {
+    if (inline && focusRequest > 0) refs.composerRef.current?.focus('end');
+  }, [inline, focusRequest, refs]);
 
   useRunnerMetaHydration({
     open,
@@ -519,6 +531,119 @@ export function NewThreadModal({
     onSubmitDraft,
   });
 
+  const card = (
+    <div
+      ref={refs.composerCardRef}
+      className={`nara-command-card ${isDragOver ? 'is-drag-over' : ''}`}
+      {...dropZone.handlers}
+    >
+      {slash.open && slash.trigger.kind === 'slash' && (
+        <SlashCommandPalette
+          query={slash.trigger.query}
+          commands={slash.filteredCommands}
+          loading={slash.loading}
+          focusedIndex={slash.focusedIndex}
+          listboxId={slash.listboxId}
+          onFocusedIndexChange={slash.setFocusedIndex}
+          onSelect={slash.onSelectCommand}
+          onClose={slash.onClosePalette}
+          composerContainerRef={refs.composerCardRef}
+          maxHeight={300}
+        />
+      )}
+      {isDragOver && (
+        <div className="nara-composer-drop-overlay is-card" aria-hidden="true">
+          <Paperclip size={16} />
+          <span>{t('composer.attachDropHint')}</span>
+        </div>
+      )}
+      <NewThreadModalBody
+        key={attachmentScopeKey}
+        t={t}
+        executorId={executorId}
+        prompt={prompt}
+        promptVersion={promptVersion}
+        submitting={submitting}
+        loadingRoster={loadingRoster}
+        rosterLoadError={rosterLoadError}
+        error={error}
+        sendMode={sendMode}
+        activeSendShortcut={activeSendShortcut}
+        attachments={attachments}
+        slash={slash}
+        fileInputRef={refs.fileInputRef}
+        composerRef={refs.composerRef}
+        onClose={inline ? undefined : onClose}
+        onAddFiles={(files) => {
+          invalidatePendingSend();
+          attachments.addFiles(files);
+        }}
+        onPromptChange={pickerHandlers.handlePromptChange}
+        onPromptCompositionStart={pickerHandlers.handlePromptCompositionStart}
+        onPromptCompositionEnd={pickerHandlers.handlePromptCompositionEnd}
+        onPlainEnterSendChange={setPlainEnterSends}
+        onRemoveAttachment={(id) => {
+          invalidatePendingSend();
+          attachments.removeItem(id);
+        }}
+        onRetryAttachment={pickerHandlers.handleRetryAttachment}
+        onPreviewImage={setLightboxImage}
+        onRetryRoster={() => setRosterReloadNonce((n) => n + 1)}
+        onSubmit={() => {
+          void handleSubmit();
+        }}
+      />
+      <NewThreadModalFooter
+        t={t}
+        onlineRunners={onlineRunners}
+        executorId={executorId}
+        selectedRunner={selectedRunner}
+        workingDir={workingDir}
+        recentDirs={recentDirs}
+        resolveDirName={resolveDirName}
+        loadingWorkdirs={loadingWorkdirs}
+        catalog={catalog}
+        modelSelection={modelSelection}
+        modelLoading={loadingRoster || (loadingRemoteCatalogs && !resolvedModel)}
+        modelChangeCue={modelChangeCue}
+        showPermissionMenu={showPermissionMenu}
+        supportedPermissionModes={supportedPermissionModes}
+        effectivePermissionMode={effectivePermissionMode}
+        openPicker={openPicker}
+        onOpenPickerChange={setOpenPicker}
+        onSelectDevice={pickerHandlers.handleSelectDevice}
+        onSelectWorkdir={pickerHandlers.handleSelectWorkdir}
+        onSelectModel={pickerHandlers.handleSelectModel}
+        onSelectPermissionMode={pickerHandlers.handleSelectPermissionMode}
+        hasSendableInput={hasSendableInput}
+        submitting={submitting}
+        canSubmit={canSubmit}
+        submitTooltipId={submitTooltipId}
+        submitTooltip={submitTooltip}
+        leadingAction={
+          inline ? (
+            <NewThreadAttachButton
+              t={t}
+              disabled={!executorId || submitting}
+              onClick={() => refs.fileInputRef.current?.click()}
+            />
+          ) : undefined
+        }
+        onSubmit={() => void handleSubmit()}
+      />
+    </div>
+  );
+  const lightbox = <ImageLightbox target={lightboxImage} onClose={() => setLightboxImage(null)} />;
+
+  if (inline) {
+    return (
+      <>
+        {createPortal(card, inlineHost)}
+        {lightbox}
+      </>
+    );
+  }
+
   return (
     <div
       ref={refs.backdropRef}
@@ -541,99 +666,9 @@ export function NewThreadModal({
         onClose();
       }}
     >
-      <div
-        ref={refs.composerCardRef}
-        className={`nara-command-card ${isDragOver ? 'is-drag-over' : ''}`}
-        {...dropZone.handlers}
-      >
-        {slash.open && slash.trigger.kind === 'slash' && (
-          <SlashCommandPalette
-            query={slash.trigger.query}
-            commands={slash.filteredCommands}
-            loading={slash.loading}
-            focusedIndex={slash.focusedIndex}
-            listboxId={slash.listboxId}
-            onFocusedIndexChange={slash.setFocusedIndex}
-            onSelect={slash.onSelectCommand}
-            onClose={slash.onClosePalette}
-            composerContainerRef={refs.composerCardRef}
-            maxHeight={300}
-          />
-        )}
-        {isDragOver && (
-          <div className="nara-composer-drop-overlay is-card" aria-hidden="true">
-            <Paperclip size={16} />
-            <span>{t('composer.attachDropHint')}</span>
-          </div>
-        )}
-        <NewThreadModalBody
-          key={attachmentScopeKey}
-          t={t}
-          executorId={executorId}
-          prompt={prompt}
-          promptVersion={promptVersion}
-          submitting={submitting}
-          loadingRoster={loadingRoster}
-          rosterLoadError={rosterLoadError}
-          error={error}
-          sendMode={sendMode}
-          activeSendShortcut={activeSendShortcut}
-          attachments={attachments}
-          slash={slash}
-          fileInputRef={refs.fileInputRef}
-          composerRef={refs.composerRef}
-          onClose={onClose}
-          onAddFiles={(files) => {
-            invalidatePendingSend();
-            attachments.addFiles(files);
-          }}
-          onPromptChange={pickerHandlers.handlePromptChange}
-          onPromptCompositionStart={pickerHandlers.handlePromptCompositionStart}
-          onPromptCompositionEnd={pickerHandlers.handlePromptCompositionEnd}
-          onPlainEnterSendChange={setPlainEnterSends}
-          onRemoveAttachment={(id) => {
-            invalidatePendingSend();
-            attachments.removeItem(id);
-          }}
-          onRetryAttachment={pickerHandlers.handleRetryAttachment}
-          onPreviewImage={setLightboxImage}
-          onRetryRoster={() => setRosterReloadNonce((n) => n + 1)}
-          onSubmit={() => {
-            void handleSubmit();
-          }}
-        />
-        <NewThreadModalFooter
-          t={t}
-          onlineRunners={onlineRunners}
-          executorId={executorId}
-          selectedRunner={selectedRunner}
-          workingDir={workingDir}
-          recentDirs={recentDirs}
-          resolveDirName={resolveDirName}
-          loadingWorkdirs={loadingWorkdirs}
-          catalog={catalog}
-          modelSelection={modelSelection}
-          modelLoading={loadingRoster || (loadingRemoteCatalogs && !resolvedModel)}
-          modelChangeCue={modelChangeCue}
-          showPermissionMenu={showPermissionMenu}
-          supportedPermissionModes={supportedPermissionModes}
-          effectivePermissionMode={effectivePermissionMode}
-          openPicker={openPicker}
-          onOpenPickerChange={setOpenPicker}
-          onSelectDevice={pickerHandlers.handleSelectDevice}
-          onSelectWorkdir={pickerHandlers.handleSelectWorkdir}
-          onSelectModel={pickerHandlers.handleSelectModel}
-          onSelectPermissionMode={pickerHandlers.handleSelectPermissionMode}
-          hasSendableInput={hasSendableInput}
-          submitting={submitting}
-          canSubmit={canSubmit}
-          submitTooltipId={submitTooltipId}
-          submitTooltip={submitTooltip}
-          onSubmit={() => void handleSubmit()}
-        />
-      </div>
+      {card}
 
-      <ImageLightbox target={lightboxImage} onClose={() => setLightboxImage(null)} />
+      {lightbox}
     </div>
   );
 }

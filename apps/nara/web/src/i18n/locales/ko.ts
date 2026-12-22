@@ -24,6 +24,7 @@ const ko: MessageCatalog = {
   'nav.showSidebarUnread': '사이드바 표시 (확인 필요 {count}건)',
   'nav.hideSidebar': '사이드바 숨기기 ({shortcut})',
   'nav.closeDrawer': '탐색 닫기',
+  'nav.moreActions': '추가 작업',
   'overlay.close': '닫기',
   'sidebar.resize': '드래그하여 사이드바 너비 조절 (더블클릭하여 초기화)',
 
@@ -201,6 +202,7 @@ const ko: MessageCatalog = {
   'threads.filter.project': '프로젝트',
   'threads.filter.waitingOn': '대기 대상',
   'threads.filter.groupByProject': '프로젝트별 그룹화',
+  'threads.filter.showPreviews': '미리보기 표시',
   'threads.filter.clearFilters': '필터 지우기',
   'threads.filter.allProjects': '모든 프로젝트',
   'threads.filter.noProject': '프로젝트 없음',
@@ -233,7 +235,8 @@ const ko: MessageCatalog = {
   // Home & Deep Link States
   'home.newThread': '새 스레드',
   'home.onlineCount': '{count}대 온라인',
-  'home.hint': '{shortcut} 키를 눌러 새 스레드를 시작하거나 사이드바에서 스레드를 선택하세요.',
+  'home.title': '홈',
+  'home.recent': '최근',
   'route.loadingTarget': '링크 여는 중…',
   'route.threadUnavailableTitle': '스레드를 열 수 없습니다',
   'route.threadUnavailableDesc': '이 스레드를 열 수 없습니다. 기기가 오프라인이거나 접근 권한이 없을 수 있습니다.',
@@ -1760,6 +1763,7 @@ const ko: MessageCatalog = {
   'projects.browse.folders': '폴더',
   'projects.browse.empty': '여기에는 폴더가 없습니다',
   'automations.title': '자동화',
+  'automations.now': '지금',
   'automations.untitled': '제목 없는 자동화',
   'automations.searchPlaceholder': '자동화 검색…',
   'automations.filter.active': '활성',

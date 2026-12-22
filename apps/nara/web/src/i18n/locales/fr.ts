@@ -24,6 +24,7 @@ const fr: MessageCatalog = {
   'nav.showSidebarUnread': 'Afficher la barre latérale ({count} en attente)',
   'nav.hideSidebar': 'Masquer la barre latérale ({shortcut})',
   'nav.closeDrawer': 'Fermer la navigation',
+  'nav.moreActions': 'Plus d’actions',
   'overlay.close': 'Fermer',
   'sidebar.resize': 'Glissez pour redimensionner la barre latérale (double-clic pour réinitialiser)',
 
@@ -201,6 +202,7 @@ const fr: MessageCatalog = {
   'threads.filter.project': 'Projet',
   'threads.filter.waitingOn': 'En attente de',
   'threads.filter.groupByProject': 'Grouper par projet',
+  'threads.filter.showPreviews': 'Afficher les aperçus',
   'threads.filter.clearFilters': 'Réinitialiser les filtres',
   'threads.filter.allProjects': 'Tous les projets',
   'threads.filter.noProject': 'Sans projet',
@@ -233,7 +235,8 @@ const fr: MessageCatalog = {
   // Home & Deep Link States
   'home.newThread': 'Nouveau fil',
   'home.onlineCount': '{count} en ligne',
-  'home.hint': 'Appuyez sur {shortcut} pour démarrer un nouveau fil, ou choisissez-en un dans la barre latérale.',
+  'home.title': 'Accueil',
+  'home.recent': 'Récents',
   'route.loadingTarget': 'Ouverture du lien…',
   'route.threadUnavailableTitle': 'Fil indisponible',
   'route.threadUnavailableDesc': 'Impossible d’ouvrir ce fil. Son appareil est peut-être hors ligne ou vous n’y avez pas accès.',
@@ -1760,6 +1763,7 @@ const fr: MessageCatalog = {
   'projects.browse.folders': 'Dossiers',
   'projects.browse.empty': 'Aucun dossier ici',
   'automations.title': 'Automatisations',
+  'automations.now': 'Maintenant',
   'automations.untitled': 'Automatisation sans titre',
   'automations.searchPlaceholder': 'Rechercher des automatisations…',
   'automations.filter.active': 'Actives',

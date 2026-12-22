@@ -467,8 +467,8 @@
   --nara-subtle: #efede6;
   --nara-border: rgba(79, 80, 87, 0.13);
   --nara-border-strong: rgba(9, 13, 18, 0.18);
-  --nara-selected: rgba(237, 193, 45, 0.2);
-  --nara-hover: rgba(237, 193, 45, 0.11);
+  --nara-selected: rgba(9, 13, 18, 0.075);
+  --nara-hover: rgba(9, 13, 18, 0.042);
 
   --nara-fg: #090d12;
   --nara-fg-secondary: #34363c;
@@ -515,8 +515,8 @@
   --nara-subtle: rgba(157, 159, 166, 0.1);
   --nara-border: rgba(157, 159, 166, 0.12);
   --nara-border-strong: rgba(246, 247, 249, 0.16);
-  --nara-selected: rgba(255, 196, 46, 0.15);
-  --nara-hover: rgba(255, 196, 46, 0.085);
+  --nara-selected: rgba(246, 247, 249, 0.1);
+  --nara-hover: rgba(246, 247, 249, 0.055);
 
   --nara-fg: #d2d4d6;
   --nara-fg-secondary: #c0c2c6;

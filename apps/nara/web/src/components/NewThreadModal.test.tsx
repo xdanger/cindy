@@ -344,6 +344,41 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     });
   }
 
+  it('moves one draft between the dialog and the Home slot without losing it', async () => {
+    const slot = document.createElement('div');
+    container.appendChild(slot);
+    renderModal();
+    await flushMicrotasks();
+    await selectWorkdirByText('repo-a');
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+
+    renderModal({ open: false, inlineHost: slot });
+    await flushMicrotasks();
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(slot.querySelectorAll('.nara-command-card')).toHaveLength(1);
+    expect(slot.textContent).toContain('repo-a');
+
+    renderModal({ open: false });
+    await flushMicrotasks();
+    expect(container.querySelector('.nara-command-card')).toBeNull();
+  });
+
+  it('closes on Escape while the prompt has focus', async () => {
+    const onClose = vi.fn();
+    renderModal({ onClose });
+    await flushMicrotasks();
+    const press = (init: KeyboardEventInit) =>
+      act(() => {
+        container
+          .querySelector('.ProseMirror')!
+          .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init }));
+      });
+    press({ isComposing: true });
+    expect(onClose).not.toHaveBeenCalled();
+    press({});
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('remembers and restores distinct model, harness, and effort per directory (including Dialogue) across switches and modal reopens', async () => {
     const onSubmitDraft = vi.fn();
     renderModal({ onSubmitDraft });

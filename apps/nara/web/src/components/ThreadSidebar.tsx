@@ -29,6 +29,8 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { setThreadPreviewsShown, useThreadPreviewsShown } from '../threadListDensity';
+import { ThreadAge } from './ThreadAge';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import type { BuddyProfile, RunnerDevice, UnifiedThread } from '../types';
 import {
@@ -51,6 +53,11 @@ import {
   useThreadHoverCardController,
   type ThreadHoverEntry,
 } from './ThreadHoverCard';
+import {
+  DesktopSidebarFooter,
+  DesktopSidebarHeader,
+  type DesktopSidebarChromeProps,
+} from './DesktopSidebarChrome';
 import {
   MobileDrawerDock,
   MobileDrawerHeader,
@@ -330,6 +337,7 @@ export function ThreadSidebar({
   shortcuts,
   isMobile = false,
   mobileChrome,
+  desktopChrome,
   sidebarBottomSlot,
   onToggleSidebar,
   onToggleSearch,
@@ -384,6 +392,7 @@ export function ThreadSidebar({
   };
   isMobile?: boolean;
   mobileChrome?: MobileDrawerChromeProps;
+  desktopChrome?: DesktopSidebarChromeProps;
   sidebarBottomSlot?: ReactNode;
   onToggleSidebar: () => void;
   onToggleSearch: () => void;
@@ -432,6 +441,8 @@ export function ThreadSidebar({
   const firstSearchResultRef = useRef<SearchResultNavigationTarget | null>(null);
   const filterWrapRef = useRef<HTMLDivElement | null>(null);
   const threadListRef = useRef<HTMLDivElement | null>(null);
+  const previewsShown = useThreadPreviewsShown();
+  const showPreviews = isMobile || previewsShown;
   const [menuOpen, setMenuOpen] = useState(false);
   const [openSubmenu, setOpenSubmenu] = useState<OpenSubmenu>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
@@ -878,7 +889,7 @@ export function ThreadSidebar({
             <div className="nara-thread-title-row">
               <div className="nara-thread-title">{displayTitle}</div>
             </div>
-            {worker.preview && <div className="nara-thread-preview">{worker.preview}</div>}
+            {showPreviews && worker.preview && <div className="nara-thread-preview">{worker.preview}</div>}
           </div>
         </a>
       </div>
@@ -903,7 +914,7 @@ export function ThreadSidebar({
         <div
           key={thread.id}
           role="listitem"
-          className={`nara-thread-tree ${thread.preview ? 'lead-has-preview' : ''}`}
+          className={`nara-thread-tree ${showPreviews && thread.preview ? 'lead-has-preview' : ''}`}
         >
           {row}
           {!treeCollapsed && (
@@ -1107,8 +1118,9 @@ export function ThreadSidebar({
                 <Clock size={11} strokeWidth={1.85} />
               </span>
             )}
+            {!hasTree && <ThreadAge at={getThreadRecencyTimestamp(thread)} />}
           </div>
-          {thread.preview && <div className="nara-thread-preview">{thread.preview}</div>}
+          {showPreviews && thread.preview && <div className="nara-thread-preview">{thread.preview}</div>}
         </div>
       </a>
       {archiveAction && (
@@ -1171,6 +1183,13 @@ export function ThreadSidebar({
     <aside className={`nara-sidebar ${isMobile ? 'is-mobile' : ''}`} aria-label={t('threads.title')}>
       {isMobile && mobileChrome ? (
         <MobileDrawerHeader {...mobileChrome} title={t('threads.title')} />
+      ) : desktopChrome ? (
+        <DesktopSidebarHeader
+          chrome={desktopChrome}
+          searchOpen={searchOpen}
+          searchLabel={searchThreadsLabel}
+          onToggleSearch={onToggleSearch}
+        />
       ) : (
         <div className="nara-sidebar-top">
           <button
@@ -1527,6 +1546,22 @@ export function ThreadSidebar({
                 </span>
                 <span className="nara-filter-row-label">{t('threads.filter.groupByProject')}</span>
               </button>
+
+              {!isMobile && (
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={previewsShown}
+                  className="nara-filter-row nara-filter-check-row"
+                  onMouseEnter={() => setOpenSubmenu(null)}
+                  onClick={() => setThreadPreviewsShown(!previewsShown)}
+                >
+                  <span className={`nara-filter-checkbox ${previewsShown ? 'checked' : ''}`}>
+                    {previewsShown && <Check size={11} strokeWidth={2.6} />}
+                  </span>
+                  <span className="nara-filter-row-label">{t('threads.filter.showPreviews')}</span>
+                </button>
+              )}
 
               {/* 5. Clear Filters */}
               {filtersActive && (
@@ -1929,6 +1964,7 @@ export function ThreadSidebar({
       </div>
 
       {sidebarBottomSlot}
+      {!isMobile && desktopChrome && <DesktopSidebarFooter chrome={desktopChrome} />}
 
       {isMobile && mobileChrome && (
         <MobileDrawerDock

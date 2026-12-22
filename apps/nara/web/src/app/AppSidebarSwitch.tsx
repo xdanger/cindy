@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import type { ReactNode, RefObject } from 'react';
-import { Clock, Folders, MessageSquare, SquarePen } from 'lucide-react';
+import { Clock, Folders, MessageSquare, PanelLeftOpen, SquarePen } from 'lucide-react';
 import { api } from '../api';
 import { AccountAvatarButton, type ServerConnectionState } from '../components/AccountAvatarButton';
 import type { BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
@@ -8,6 +8,7 @@ import { BuddyStrip, useBuddyTasks } from '../components/BuddyStrip';
 import { isBuddyMainThread, pickPrimaryThreadForBuddy } from '../net/buddies';
 import { resolveBuddyFromRoute, resolveBuddyRouteThreadId } from '../router';
 import type { BotGroupLocalReadState, UnifiedBotGroup } from '../net/botGroups';
+import type { DesktopSidebarChromeProps } from '../components/DesktopSidebarChrome';
 import type { MobileDrawerChromeProps } from '../components/MobileDrawerChrome';
 import { ThreadSidebar, type SidebarFilter } from '../components/ThreadSidebar';
 import { UpdateNoticeButton } from '../components/UpdateNoticeButton';
@@ -104,9 +105,19 @@ export function AppIconRail({
   const onSelectProjects = () => navigate({ kind: 'projects' });
   const buddiesNeedsYou = buddies.some((b) => b.needsYou) || botGroupsNeedsYou;
   const buddiesRunning = buddies.some((b) => b.running) || botGroupsRunning;
+  const showSidebarTitle = t('nav.showSidebar', { shortcut: displayShortcuts.toggleSidebar });
   return (
     <nav className="nara-rail" aria-label={t('nav.primary')} inert={isOverlayOpen}>
       <div className="nara-rail-group">
+        <button
+          type="button"
+          className="nara-rail-btn"
+          onClick={() => prefs.setSidebarOpen(true)}
+          title={showSidebarTitle}
+          aria-label={showSidebarTitle}
+        >
+          <PanelLeftOpen size={17} />
+        </button>
         <button
           type="button"
           className="nara-new-thread-circle"
@@ -248,6 +259,7 @@ export interface AppSidebarSwitchProps {
   automationsAlertCount: number;
   automationsRunningCount: number;
   drawerNewsSlot: ReactNode;
+  desktopChrome?: DesktopSidebarChromeProps;
   onSelectThreadsNav: () => void;
   onSelectBotGroup: (group: UnifiedBotGroup) => void;
   onOpenBuddySettings: (buddy: BuddyProfile, deviceId?: string) => void;
@@ -315,6 +327,7 @@ export function AppSidebarSwitch({
   automationsAlertCount,
   automationsRunningCount,
   drawerNewsSlot,
+  desktopChrome,
   onSelectThreadsNav,
   onSelectBotGroup,
   onOpenBuddySettings,
@@ -409,6 +422,17 @@ export function AppSidebarSwitch({
       onSetAccountOpen(false);
       onSetMobileDrawerOpen(false);
     },
+    hasPageBeneath: Boolean(
+      activeThreadId || activeGroupId || (workspaceNavSection === 'automations' && selectedAutomationId) ||
+        (workspaceNavSection === 'projects' && selectedProjectId),
+    ),
+    onHome: () => {
+      onSetSearchQuery('');
+      onSetSearchOpen(false);
+      onSetAccountOpen(false);
+      onNavigate({ kind: 'threads', statusMode: 'active' });
+      onSetMobileDrawerOpen(false);
+    },
     onToggleSearch: () => {
       if (
         workspaceNavSection !== 'buddy' &&
@@ -490,6 +514,7 @@ export function AppSidebarSwitch({
         shortcuts={{ toggleSidebar: displayShortcuts.toggleSidebar }}
         isMobile={isMobile}
         mobileChrome={isMobile ? mobileChrome : undefined}
+        desktopChrome={desktopChrome}
         sidebarBottomSlot={sidebarBottomSlot}
         onToggleSidebar={() => onSetSidebarOpen(false)}
         onShowOverview={() => {
@@ -514,6 +539,7 @@ export function AppSidebarSwitch({
         shortcuts={{ toggleSidebar: displayShortcuts.toggleSidebar }}
         isMobile={isMobile}
         mobileChrome={isMobile ? mobileChrome : undefined}
+        desktopChrome={desktopChrome}
         sidebarBottomSlot={sidebarBottomSlot}
         onToggleSidebar={() => onSetSidebarOpen(false)}
         onSelectSchedule={(schedule) => {
@@ -607,6 +633,7 @@ export function AppSidebarSwitch({
       }}
       isMobile={isMobile}
       mobileChrome={isMobile ? mobileChrome : undefined}
+      desktopChrome={desktopChrome}
       sidebarBottomSlot={sidebarBottomSlot}
       contextMenuThreadId={threadContextMenu?.threadId ?? null}
       renamingThreadId={renamingThreadId}

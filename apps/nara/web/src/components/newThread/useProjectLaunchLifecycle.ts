@@ -20,6 +20,7 @@ import type { NewThreadSharedRefs } from './sharedRefs';
 
 export function useProjectLaunchLifecycle({
   open,
+  autoFocus = true,
   accountScope,
   executorId,
   onlineRunners,
@@ -39,6 +40,7 @@ export function useProjectLaunchLifecycle({
   setters,
 }: {
   open: boolean;
+  autoFocus?: boolean;
   accountScope: string;
   executorId: string;
   onlineRunners: readonly RunnerDevice[];
@@ -75,7 +77,7 @@ export function useProjectLaunchLifecycle({
       setPrompt(nextPrompt);
     }
   };
-  const focusTriggerKey = open
+  const focusTriggerKey = open && autoFocus
     ? isProjectLaunch
       ? `project:${projectLaunchKey ?? ''}`
       : `global:${restoreDraft?.nonce ?? ''}`

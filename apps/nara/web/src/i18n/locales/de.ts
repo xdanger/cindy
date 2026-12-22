@@ -24,6 +24,7 @@ const de: MessageCatalog = {
   'nav.showSidebarUnread': 'Seitenleiste einblenden ({count} warten auf dich)',
   'nav.hideSidebar': 'Seitenleiste ausblenden ({shortcut})',
   'nav.closeDrawer': 'Navigation schließen',
+  'nav.moreActions': 'Weitere Aktionen',
   'overlay.close': 'Schließen',
   'sidebar.resize': 'Ziehen, um Seitenleiste anzupassen (Doppelklick zum Zurücksetzen)',
 
@@ -201,6 +202,7 @@ const de: MessageCatalog = {
   'threads.filter.project': 'Projekt',
   'threads.filter.waitingOn': 'Wartet auf',
   'threads.filter.groupByProject': 'Nach Projekt gruppieren',
+  'threads.filter.showPreviews': 'Vorschau anzeigen',
   'threads.filter.clearFilters': 'Filter zurücksetzen',
   'threads.filter.allProjects': 'Alle Projekte',
   'threads.filter.noProject': 'Kein Projekt',
@@ -233,7 +235,8 @@ const de: MessageCatalog = {
   // Home & Deep Link States
   'home.newThread': 'Neuer Thread',
   'home.onlineCount': '{count} online',
-  'home.hint': 'Drücke {shortcut} für einen neuen Thread oder wähle einen aus der Seitenleiste.',
+  'home.title': 'Startseite',
+  'home.recent': 'Zuletzt',
   'route.loadingTarget': 'Link wird geöffnet…',
   'route.threadUnavailableTitle': 'Thread nicht verfügbar',
   'route.threadUnavailableDesc': 'Dieser Thread konnte nicht geöffnet werden. Das Gerät ist möglicherweise offline oder dir fehlt der Zugriff.',
@@ -1760,6 +1763,7 @@ const de: MessageCatalog = {
   'projects.browse.folders': 'Ordner',
   'projects.browse.empty': 'Hier gibt es keine Ordner',
   'automations.title': 'Automatisierungen',
+  'automations.now': 'Jetzt',
   'automations.untitled': 'Unbenannte Automatisierung',
   'automations.searchPlaceholder': 'Automatisierungen durchsuchen…',
   'automations.filter.active': 'Aktiv',

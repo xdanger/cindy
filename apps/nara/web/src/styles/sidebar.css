@@ -1005,6 +1005,19 @@ a.nara-thread-row {
   white-space: nowrap;
 }
 
+.nara-thread-age {
+  min-width: 26px;
+  margin-left: auto;
+  padding-left: 6px;
+  flex-shrink: 0;
+  text-align: right;
+  font-size: 0.6875rem;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+  transition: opacity 0.12s ease;
+}
+
 .nara-thread-row.active .nara-thread-title {
   font-weight: 500;
 }

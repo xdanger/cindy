@@ -1,8 +1,9 @@
-import { memo, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type ReactNode } from 'react';
+import { memo, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type ReactNode } from 'react';
 import {
   Archive,
   ArchiveRestore,
   ArrowUpRight,
+  Ellipsis,
   FolderClosed,
   Monitor,
   PanelRight,
@@ -135,6 +136,23 @@ export const ThreadHeader = memo(function ThreadHeader({
   const archiveLabel =
     activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive');
 
+  const mobileHeaderRef = useRef<HTMLElement | null>(null);
+  const trayId = useId();
+  const [trayThreadId, setTrayThreadId] = useState<string | null>(null);
+  const trayOpen = isMobile && trayThreadId === activeThread.id;
+  useEffect(() => {
+    if (!trayOpen) return;
+    const closeOnOutsidePress = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (mobileHeaderRef.current?.contains(target)) return;
+      if (target.closest('[role="dialog"], [role="menu"]')) return;
+      setTrayThreadId(null);
+    };
+    document.addEventListener('pointerdown', closeOnOutsidePress);
+    return () => document.removeEventListener('pointerdown', closeOnOutsidePress);
+  }, [trayOpen]);
+
   const renderRightSidebarToggle = (compact: boolean) => {
     if (!rightSidebarButton) return null;
     const baseLabel = rightSidebarButton.open
@@ -216,7 +234,7 @@ export const ThreadHeader = memo(function ThreadHeader({
         tablistRef.current = el;
         tabStripRef.current = el;
       }}
-      className={`nara-tabs ${tabStripEdgeClassName}`.trim()}
+      className={`nara-tabs ${featureTabs.length === 0 ? 'is-solo' : ''} ${tabStripEdgeClassName}`.trim()}
       onScroll={onTabStripScroll}
       role="tablist"
       onFocus={() => {
@@ -299,33 +317,85 @@ export const ThreadHeader = memo(function ThreadHeader({
   );
 
   if (isMobile) {
+    const presenceTone = !activeThread.executorOnline
+      ? executorPresence === 'checking'
+        ? 'checking'
+        : 'offline'
+      : 'online';
     return (
       <>
-        <header className="nara-mobile-topbar">
-          <div className="nara-mobile-topbar-left">
-            {leadingControl}
-            <span
-              className={`nara-mobile-topbar-glyph nara-thread-glyph ${activeThread.running ? 'running' : ''}`}
-            >
-              <ThreadCrystal key={activeThread.id} running={activeThread.running} />
-            </span>
-            <h1 className="nara-mobile-topbar-title" title={displayTitle}>
-              {displayTitle}
-            </h1>
-          </div>
+        <header ref={mobileHeaderRef} className="nara-mobile-head">
+          <div className="nara-mobile-topbar">
+            <div className="nara-mobile-topbar-left">
+              {leadingControl}
+              <div className="nara-mobile-topbar-text">
+                <h1 className="nara-mobile-topbar-title" title={displayTitle}>
+                  {displayTitle}
+                </h1>
+                <span className="nara-mobile-topbar-sub">
+                  <span
+                    className={`nara-mobile-topbar-glyph nara-thread-glyph ${activeThread.running ? 'running' : ''}`}
+                  >
+                    <ThreadCrystal key={activeThread.id} running={activeThread.running} size={12} />
+                  </span>
+                  <span className={`nara-mobile-topbar-device ${presenceTone}`}>
+                    {activeThread.executorName}
+                  </span>
+                  {projectBadgeLabel && (
+                    <span className="nara-mobile-topbar-project">{projectBadgeLabel}</span>
+                  )}
+                </span>
+              </div>
+            </div>
 
-          <div className="nara-mobile-topbar-right">
-            <BackgroundCommandsIndicator
-              threadId={activeThread.id}
-              executorOnline={activeThread.executorOnline}
-              messages={messages}
-              canStop={!hasTaskMoveFence}
-              visible={chatSurfaceVisible}
-              agentKind={activeThread.agentKind}
-              remoteExecution={Boolean(activeThread.remoteHostId || activeThread.agentDeviceId)}
-              outputReadable={!activeThread.remoteHostId}
-              compact={true}
-            />
+            <div className="nara-mobile-topbar-right">
+              <BackgroundCommandsIndicator
+                threadId={activeThread.id}
+                executorOnline={activeThread.executorOnline}
+                messages={messages}
+                canStop={!hasTaskMoveFence}
+                visible={chatSurfaceVisible}
+                agentKind={activeThread.agentKind}
+                remoteExecution={Boolean(activeThread.remoteHostId || activeThread.agentDeviceId)}
+                outputReadable={!activeThread.remoteHostId}
+                compact={true}
+              />
+              <button
+                type="button"
+                className={`nara-icon-btn nara-mobile-icon-btn nara-mobile-more-btn ${trayOpen ? 'open' : ''}`}
+                aria-expanded={trayOpen}
+                aria-controls={trayId}
+                aria-label={t('nav.moreActions')}
+                title={t('nav.moreActions')}
+                onClick={() => setTrayThreadId(trayOpen ? null : activeThread.id)}
+              >
+                <Ellipsis size={18} />
+              </button>
+              {renderRightSidebarToggle(true)}
+            </div>
+          </div>
+          <div
+            id={trayId}
+            className={`nara-mobile-tray ${trayOpen ? 'is-open' : ''}`}
+            role="toolbar"
+            aria-label={t('nav.moreActions')}
+            inert={!trayOpen}
+          >
+            {onNewThread && (
+              <button
+                type="button"
+                className="nara-icon-btn nara-mobile-icon-btn"
+                onClick={onNewThread}
+                title={
+                  shortcuts.newThread
+                    ? t('threads.newThread', { shortcut: shortcuts.newThread })
+                    : t('newThread.title')
+                }
+                aria-label={t('newThread.title')}
+              >
+                <SquarePen size={17} />
+              </button>
+            )}
             {renderRemoteDesktopAction(true)}
             {headerExtraAction}
             {renderSchedulesPopover(true)}
@@ -353,27 +423,11 @@ export const ThreadHeader = memo(function ThreadHeader({
               aria-label={archiveLabel}
             >
               {activeThread.status === 'archived' ? (
-                <ArchiveRestore size={16} />
+                <ArchiveRestore size={17} />
               ) : (
-                <Archive size={16} />
+                <Archive size={17} />
               )}
             </button>
-            {onNewThread && (
-              <button
-                type="button"
-                className="nara-icon-btn nara-mobile-icon-btn"
-                onClick={onNewThread}
-                title={
-                  shortcuts.newThread
-                    ? t('threads.newThread', { shortcut: shortcuts.newThread })
-                    : t('newThread.title')
-                }
-                aria-label={t('newThread.title')}
-              >
-                <SquarePen size={16} />
-              </button>
-            )}
-            {renderRightSidebarToggle(true)}
           </div>
         </header>
         {featureTabs.length > 0 && <div className="nara-mobile-subtabbar">{renderTablist()}</div>}

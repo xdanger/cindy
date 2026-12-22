@@ -27,6 +27,7 @@ import { DEFAULT_THREAD_FILTERS } from '../threadFilters';
 import type { BuddyProfile, UnifiedThread } from '../types';
 import { BuddyStrip } from './BuddyStrip';
 import type { MobileDrawerChromeProps } from './MobileDrawerChrome';
+import { setThreadPreviewsShown } from '../threadListDensity';
 import { ThreadSidebar } from './ThreadSidebar';
 import { workerRowKey } from '../threadRemovalNavigation';
 import {
@@ -140,6 +141,8 @@ describe('Thread list keyboard navigation', () => {
     return { onSelectThread };
   }
 
+  const rowTitle = (row: HTMLElement) => row.querySelector('.nara-thread-title')?.textContent;
+
   function threadRows(): HTMLElement[] {
     return [...container.querySelectorAll<HTMLElement>('a.nara-thread-row, button.nara-thread-row')];
   }
@@ -175,7 +178,7 @@ describe('Thread list keyboard navigation', () => {
 
     const { onSelectThread } = renderThreadSidebar({ threads });
     const rows = threadRows();
-    expect(rows.map((r) => r.textContent)).toEqual(['Pinned Thread', 'Beta 1', 'Beta 2']);
+    expect(rows.map(rowTitle)).toEqual(['Pinned Thread', 'Beta 1', 'Beta 2']);
 
     rows[0]!.focus();
     expect(document.activeElement).toBe(rows[0]);
@@ -326,6 +329,24 @@ describe('Thread list keyboard navigation', () => {
     }
   });
 
+  it('shows one line with its age on desktop, previews on request, and previews always on phones', () => {
+    const threads = [
+      makeThread({ id: 't-1', title: 'Task', preview: 'Latest reply', updatedAt: Date.now() - 3 * 3_600_000 }),
+    ];
+    const previews = () => container.querySelectorAll('.nara-thread-preview').length;
+    renderThreadSidebar({ threads });
+    expect(previews()).toBe(0);
+    expect(container.querySelector('.nara-thread-age')?.textContent).toBe('3h');
+
+    act(() => setThreadPreviewsShown(true));
+    expect(previews()).toBe(1);
+    act(() => setThreadPreviewsShown(false));
+    expect(previews()).toBe(0);
+
+    renderThreadSidebar({ threads, isMobile: true });
+    expect(previews()).toBe(1);
+  });
+
   it('publishes the task order it shows, skipping collapsed groups, and withdraws it when unmounted', () => {
     const threads = [
       makeThread({ id: 't-pin', title: 'Pinned', pinned: true, updatedAt: 9_000 }),
@@ -338,7 +359,7 @@ describe('Thread list keyboard navigation', () => {
 
     renderThreadSidebar({ threads, displayedThreadIdsRef });
     expect(displayedThreadIdsRef.current).toEqual(['t-pin', 't-b1', 't-b2']);
-    expect(threadRows().map((row) => row.textContent)).toEqual(['Pinned', 'Beta 1', 'Beta 2']);
+    expect(threadRows().map(rowTitle)).toEqual(['Pinned', 'Beta 1', 'Beta 2']);
 
     renderThreadSidebar({
       threads,
@@ -364,7 +385,7 @@ describe('Thread list keyboard navigation', () => {
 
     const { onSelectThread } = renderThreadSidebar({ threads, onSelectWorker: () => undefined });
     expect(ids()).toEqual(['t-pin', 't-b1', 't-lead']);
-    expect(threadRows().map((row) => row.textContent)).toEqual(['Pinned', 'Beta 1', 'Lead', 'dev']);
+    expect(threadRows().map(rowTitle)).toEqual(['Pinned', 'Beta 1', 'Lead', 'dev']);
     act(() => void expect(pressNumberTarget('task', 2)).toBe('activated'));
     expect(onSelectThread).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 't-lead' }));
     expect(pressNumberTarget('task', 3)).toBe('empty');

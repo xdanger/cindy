@@ -24,6 +24,7 @@ const zhCN: MessageCatalog = {
   'nav.showSidebarUnread': '展开侧栏（{count} 项待处理）',
   'nav.hideSidebar': '收起侧栏（{shortcut}）',
   'nav.closeDrawer': '关闭导航',
+  'nav.moreActions': '更多操作',
   'overlay.close': '关闭',
   'sidebar.resize': '拖拽调整侧栏宽度（双击恢复默认）',
 
@@ -201,6 +202,7 @@ const zhCN: MessageCatalog = {
   'threads.filter.project': '项目',
   'threads.filter.waitingOn': '等待状态',
   'threads.filter.groupByProject': '按项目分组',
+  'threads.filter.showPreviews': '显示预览',
   'threads.filter.clearFilters': '清除筛选',
   'threads.filter.allProjects': '全部项目',
   'threads.filter.noProject': '未归属项目',
@@ -233,7 +235,8 @@ const zhCN: MessageCatalog = {
   // Home & Deep Link States
   'home.newThread': '新建任务',
   'home.onlineCount': '{count} 台在线',
-  'home.hint': '按 {shortcut} 快速新建任务，或在左侧直接切换任意任务。',
+  'home.title': '主页',
+  'home.recent': '最近',
   'route.loadingTarget': '正在打开链接…',
   'route.threadUnavailableTitle': '无法打开此任务',
   'route.threadUnavailableDesc': '该任务所在设备可能已离线，或当前账号没有访问权限。',
@@ -1759,6 +1762,7 @@ const zhCN: MessageCatalog = {
   'projects.browse.folders': '文件夹',
   'projects.browse.empty': '这里没有文件夹',
   'automations.title': '自动化',
+  'automations.now': '现在',
   'automations.untitled': '未命名自动化',
   'automations.searchPlaceholder': '搜索自动化…',
   'automations.filter.active': '活跃',

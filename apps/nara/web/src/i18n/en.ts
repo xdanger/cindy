@@ -22,6 +22,7 @@ export const en = {
   'nav.showSidebarUnread': 'Show sidebar ({count} need you)',
   'nav.hideSidebar': 'Hide sidebar ({shortcut})',
   'nav.closeDrawer': 'Close navigation',
+  'nav.moreActions': 'More actions',
   'overlay.close': 'Close',
   'sidebar.resize': 'Drag to resize sidebar (double-click to reset)',
 
@@ -199,6 +200,7 @@ export const en = {
   'threads.filter.project': 'Project',
   'threads.filter.waitingOn': 'Waiting on',
   'threads.filter.groupByProject': 'Group by project',
+  'threads.filter.showPreviews': 'Show previews',
   'threads.filter.clearFilters': 'Clear filters',
   'threads.filter.allProjects': 'All projects',
   'threads.filter.noProject': 'No project',
@@ -231,7 +233,8 @@ export const en = {
   // Home & Deep Link States
   'home.newThread': 'New thread',
   'home.onlineCount': '{count} online',
-  'home.hint': 'Press {shortcut} to start a new thread, or pick one from the sidebar.',
+  'home.title': 'Home',
+  'home.recent': 'Recent',
   'route.loadingTarget': 'Opening link…',
   'route.threadUnavailableTitle': 'Thread unavailable',
   'route.threadUnavailableDesc': 'This thread could not be opened. Its device may be offline or you may not have access.',
@@ -1760,6 +1763,7 @@ export const en = {
   'projects.browse.folders': 'Folders',
   'projects.browse.empty': 'No folders here',
   'automations.title': 'Automations',
+  'automations.now': 'Now',
   'automations.untitled': 'Untitled automation',
   'automations.searchPlaceholder': 'Search automations…',
   'automations.filter.active': 'Active',

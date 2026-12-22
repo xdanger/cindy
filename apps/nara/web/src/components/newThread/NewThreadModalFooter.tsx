@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { ArrowRight } from 'lucide-react';
 import type { ModelPickerCatalog, ModelSelectionState } from '../../modelPicker';
 import type { SharedPermissionMode } from '../../permissionMode';
@@ -35,6 +36,7 @@ export function NewThreadModalFooter({
   canSubmit,
   submitTooltipId,
   submitTooltip,
+  leadingAction,
   onSubmit,
 }: {
   t: TranslateFn;
@@ -63,11 +65,13 @@ export function NewThreadModalFooter({
   canSubmit: boolean;
   submitTooltipId: string;
   submitTooltip: NewThreadSubmitTooltip;
+  leadingAction?: ReactNode;
   onSubmit: () => void;
 }) {
   return (
     <div className="nara-command-footer">
       <div className="nara-command-pills">
+        {leadingAction}
         <DevicePicker
           runners={onlineRunners}
           value={executorId}

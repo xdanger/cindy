@@ -24,6 +24,7 @@ const es: MessageCatalog = {
   'nav.showSidebarUnread': 'Mostrar barra lateral ({count} te necesitan)',
   'nav.hideSidebar': 'Ocultar barra lateral ({shortcut})',
   'nav.closeDrawer': 'Cerrar navegación',
+  'nav.moreActions': 'Más acciones',
   'overlay.close': 'Cerrar',
   'sidebar.resize': 'Arrastra para cambiar el tamaño de la barra lateral (doble clic para restablecer)',
 
@@ -201,6 +202,7 @@ const es: MessageCatalog = {
   'threads.filter.project': 'Proyecto',
   'threads.filter.waitingOn': 'Esperando a',
   'threads.filter.groupByProject': 'Agrupar por proyecto',
+  'threads.filter.showPreviews': 'Mostrar vistas previas',
   'threads.filter.clearFilters': 'Limpiar filtros',
   'threads.filter.allProjects': 'Todos los proyectos',
   'threads.filter.noProject': 'Sin proyecto',
@@ -233,7 +235,8 @@ const es: MessageCatalog = {
   // Home & Deep Link States
   'home.newThread': 'Nuevo hilo',
   'home.onlineCount': '{count} en línea',
-  'home.hint': 'Pulsa {shortcut} para iniciar un nuevo hilo o elige uno en la barra lateral.',
+  'home.title': 'Inicio',
+  'home.recent': 'Recientes',
   'route.loadingTarget': 'Abriendo enlace…',
   'route.threadUnavailableTitle': 'Hilo no disponible',
   'route.threadUnavailableDesc': 'No se pudo abrir este hilo. Es posible que su dispositivo esté sin conexión o que no tengas acceso.',
@@ -1760,6 +1763,7 @@ const es: MessageCatalog = {
   'projects.browse.folders': 'Carpetas',
   'projects.browse.empty': 'Aquí no hay carpetas',
   'automations.title': 'Automatizaciones',
+  'automations.now': 'Ahora',
   'automations.untitled': 'Automatización sin título',
   'automations.searchPlaceholder': 'Buscar automatizaciones…',
   'automations.filter.active': 'Activas',
