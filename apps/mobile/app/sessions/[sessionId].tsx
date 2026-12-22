@@ -973,6 +973,7 @@ import { findMobileMessageSearchHits, nextMessageSearchIndex } from '@/session/m
 import { useSessionMessageSearchSelection } from '@/session/useSessionMessageSearchSelection';
 import {
   buildSearchLoadEarlierAction,
+  companionInteractionBottomInset,
   findMobileRenderItemKeyByClientId,
   MOBILE_MESSAGE_LIST_BOTTOM_PADDING,
 } from '@/session/messageScroll';
@@ -1440,6 +1441,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     readDeviceList,
     holdBackgroundConnection,
     recoverWaitingPeer,
+    beginTaskSync,
     invoke,
     openLink,
     reopenLink,
@@ -4619,6 +4621,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const snapshot = historyView.view.getSnapshot();
         if (snapshot.ready && snapshot.stale && !snapshot.loading && !snapshot.error && historyView.view.isActive()
           && newest > historyViewEndMs(snapshot)) {
+          finishTaskSync?.sending();
           earlyPage = historyView.view.refreshLatest();
         }
       };
@@ -4671,6 +4674,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return { projection, authorityEpochAtStart };
     };
     if (syncRun.isStale()) return;
+    const finishTaskSync = beginTaskSync?.(deviceId, sessionId);
     const operationErrorAtSyncStart = operationErrorRef.current;
     setLoading(true);
     try {
@@ -4686,6 +4690,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const pushRefresh = notificationResponse !== null
         && syncedNotificationResponseRef.current !== notificationResponse;
       let usedHistoryView = false;
+      if (!earlyPage || ackAtReadStart !== null) finishTaskSync?.sending();
       const messageRead = syncSessionMessageWindow({
         historyConfirmation: {
           key: subscriptionIdentityAtStart,
@@ -4693,7 +4698,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           generation: readAckGateGenAtStart,
           generationRef: readAckGateGenRef,
           source: () => usedHistoryView ? 'outline' : 'raw',
-          commit: setMessageHistoryRead,
+          commit: (receipt) => {
+            setMessageHistoryRead(receipt);
+            finishTaskSync?.();
+          },
         },
         readMetadata: () => retryRead(fetchSessionMetadata),
         isReopen,
@@ -4823,12 +4831,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const formatted = formatRemoteError(err);
         setSyncError(formatted);
         latchOutboxTransportHold(formatted);
+        finishTaskSync?.failed();
         throw err;
       }
     } finally {
+      finishTaskSync?.(false);
       if (!syncRun.isStale() && messageAuthorityCurrent()) setLoading(false);
     }
-  }, [deviceId, deviceName, exitQuestionReading, getSubscriptionIdentity, latchOutboxTransportHold, maker, notificationResponse, openLink, params.resourceKind, reopenLink, returnFromMissingSession, leavingMissingSession, remoteHistoryAvailable, sessionId, setError, subscribe, t]);
+  }, [beginTaskSync, deviceId, deviceName, exitQuestionReading, getSubscriptionIdentity, latchOutboxTransportHold, maker, notificationResponse, openLink, params.resourceKind, reopenLink, returnFromMissingSession, leavingMissingSession, remoteHistoryAvailable, sessionId, setError, subscribe, t]);
   const remoteSyncContextKey = JSON.stringify([
     deviceId,
     sessionId,
@@ -13344,6 +13354,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           void (async () => {
             setMessageActionBusy({ clientId, kind: 'delete' });
             setError(null);
+            const deletion = remoteSessionStore.trackMessageDeletion(deviceId, sessionId, clientId);
             try {
               const result = await maker.deleteMessage(sessionId, clientId);
               const returnedClientIds = Array.isArray(result.clientIds)
@@ -13355,6 +13366,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 sessionId,
                 returnedClientIds.length > 0 ? returnedClientIds : [clientId],
                 deviceId,
+                ...(deletion.confirms(result.clientIds) ? [{ keepReadingPosition: true }] : []),
               );
             } catch (err) {
               if (isSessionRunningRemoteError(err)) {
@@ -13363,6 +13375,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 setError(formatRemoteError(err));
               }
             } finally {
+              deletion.release();
               setMessageActionBusy(null);
             }
           })();
@@ -14519,10 +14532,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     bottomOverlayHeight={bottomOverlayHeight}
                     renderScrollComponent={renderMessageScroll}
                     contentBottomInset={companionInlineInteraction && !inlineFeedbackInteraction && !shareSelectionActive
-                      ? Platform.OS === 'ios' && activePendingKind === 'ask_user_question' && activePendingCollapsed
-                        && sessionOperationLayout.composerSlot === 'editable'
-                        ? (bottomOverlayHeight || MOBILE_MESSAGE_LIST_BOTTOM_PADDING) + spacing.md
-                        : spacing.md
+                      ? companionInteractionBottomInset({
+                          platform: Platform.OS, kind: activePendingKind, collapsed: activePendingCollapsed,
+                          composerEditable: sessionOperationLayout.composerSlot === 'editable',
+                          bottomOverlayHeight, gap: spacing.md,
+                        })
                       : nativeComposerFrameAvailable && sessionOperationLayout.composerSlot === 'editable' && !shareSelectionActive
                       ? bottomOverlayHeight > 0 ? bottomOverlayHeight : MOBILE_MESSAGE_LIST_BOTTOM_PADDING
                                 : undefined}

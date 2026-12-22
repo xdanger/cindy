@@ -119,19 +119,20 @@ function getOrCreateBrowserDeviceId(): string {
   return created;
 }
 
-function detectBrowserDeviceName(): string {
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+export function detectBrowserDeviceName(
+  ua = typeof navigator !== 'undefined' ? navigator.userAgent : '',
+): string {
   let browser = 'Browser';
-  if (/Edg\//.test(ua)) browser = 'Edge';
-  else if (/Chrome\//.test(ua) && !/Chromium\//.test(ua)) browser = 'Chrome';
-  else if (/Safari\//.test(ua) && !/Chrome\//.test(ua)) browser = 'Safari';
-  else if (/Firefox\//.test(ua)) browser = 'Firefox';
+  if (/Edg(?:A|iOS)?\//.test(ua)) browser = 'Edge';
+  else if (/(?:Chrome|CriOS)\//.test(ua) && !/Chromium\//.test(ua)) browser = 'Chrome';
+  else if (/(?:Firefox|FxiOS)\//.test(ua)) browser = 'Firefox';
+  else if (/Safari\//.test(ua) && !/Chromium\//.test(ua)) browser = 'Safari';
 
   let os = '';
-  if (/Mac OS X|Macintosh/.test(ua)) os = 'macOS';
-  else if (/Windows/.test(ua)) os = 'Windows';
-  else if (/iPhone|iPad/.test(ua)) os = 'iOS';
+  if (/iPhone|iPad|iPod/.test(ua)) os = 'iOS';
   else if (/Android/.test(ua)) os = 'Android';
+  else if (/Mac OS X|Macintosh/.test(ua)) os = 'macOS';
+  else if (/Windows/.test(ua)) os = 'Windows';
   else if (/Linux/.test(ua)) os = 'Linux';
 
   return os ? `Cindy Web (${browser} · ${os})` : `Cindy Web (${browser})`;
