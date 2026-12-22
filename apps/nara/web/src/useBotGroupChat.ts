@@ -131,7 +131,7 @@ function groupSendMessage({
 }
 
 const latestSelfMessage = (messages: readonly BotGroupMessageView[]) =>
-  messages.findLast((msg) => msg.authorKind === 'user' && msg.isSelf !== false);
+  [...messages].reverse().find((msg) => msg.authorKind === 'user' && msg.isSelf !== false);
 
 const lastSequence = (messages: readonly BotGroupMessageView[]) =>
   messages.reduce((last, msg) => Math.max(last, msg.sequence), 0);
