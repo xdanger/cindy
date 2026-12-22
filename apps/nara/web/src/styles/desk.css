@@ -68,6 +68,29 @@
   padding-top: 2px;
 }
 
+.nara-desk-composer .nara-command-footer {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.nara-desk-composer .nara-command-pills {
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+}
+
+.nara-desk-composer .nara-command-pills > * {
+  min-width: 0;
+}
+
+.nara-desk-composer .nara-command-attach-btn {
+  flex-shrink: 0;
+}
+
+.nara-desk-composer .nara-composer-pill {
+  min-width: 0;
+  max-width: min(210px, 100%);
+}
+
 .nara-desk-section {
   display: flex;
   flex-direction: column;
@@ -159,6 +182,46 @@
   --fade-right: 36px;
 }
 
+.nara-desk-strip {
+  position: relative;
+  min-width: 0;
+}
+
+.nara-desk-page {
+  display: none;
+  position: absolute;
+  top: 58px;
+  width: 30px;
+  height: 30px;
+  margin-top: -15px;
+  border-radius: 50%;
+  place-items: center;
+  color: var(--nara-fg-secondary);
+  background: var(--nara-raised);
+  border: 1px solid var(--nara-border);
+  box-shadow: var(--nara-shadow-card);
+  transition: border-color 0.16s ease, color 0.16s ease;
+}
+
+.nara-desk-page.is-left {
+  left: -15px;
+}
+
+.nara-desk-page.is-right {
+  right: -15px;
+}
+
+.nara-desk-page:hover {
+  color: var(--nara-fg);
+  border-color: var(--nara-border-strong);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nara-desk-page {
+    display: grid;
+  }
+}
+
 .nara-desk-card-slot {
   flex: 0 0 auto;
   width: min(282px, 78vw);
@@ -198,7 +261,31 @@
   --card-tone: var(--nara-green);
 }
 
-.nara-desk-card:hover {
+.nara-desk-section.needs .nara-desk-card {
+  border-color: color-mix(in srgb, var(--card-tone) 80%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--card-tone) 34%, transparent), var(--nara-shadow-control);
+}
+
+.nara-desk-section.running .nara-desk-card {
+  --card-tone: color-mix(in srgb, var(--nara-green) 60%, var(--nara-border-strong));
+}
+
+.nara-desk-section.needs .nara-desk-card-title {
+  font-weight: 650;
+}
+
+.nara-desk-card-kind {
+  flex-shrink: 0;
+  color: var(--card-tone);
+}
+
+.nara-desk-card-kind + .nara-desk-card-state,
+.nara-desk-card-kind + .nara-desk-card-place {
+  margin-left: -3px;
+}
+
+.nara-desk-card:hover,
+.nara-desk-section.needs .nara-desk-card:hover {
   border-color: color-mix(in srgb, var(--card-tone) 85%, var(--nara-border));
   box-shadow: var(--nara-shadow-card);
 }
@@ -311,12 +398,9 @@
   transition: border-color 0.18s ease, box-shadow 0.22s ease;
 }
 
-.nara-desk-devices:hover {
-  border-color: var(--nara-border-strong);
-  box-shadow: var(--nara-shadow-card);
-}
-
 .nara-desk-device {
+  width: 100%;
+  text-align: left;
   min-height: 34px;
   display: flex;
   align-items: center;
@@ -328,6 +412,18 @@
 .nara-desk-device > svg {
   flex-shrink: 0;
   color: var(--nara-fg-secondary);
+}
+
+.nara-desk-device:hover .nara-desk-device-name {
+  text-decoration: underline;
+  text-decoration-color: var(--nara-border-strong);
+  text-underline-offset: 3px;
+}
+
+.nara-desk-device:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: 2px;
+  border-radius: 6px;
 }
 
 .nara-desk-device-name {
@@ -362,53 +458,12 @@
   max-width: 960px;
 }
 
-.nara-desk-title-row {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
 .nara-desk-title {
   margin: 0;
   font-size: 1.5rem;
   font-weight: 650;
   letter-spacing: -0.02em;
   line-height: 1.2;
-}
-
-.nara-desk-stats {
-  margin: 0;
-  display: flex;
-  gap: 22px;
-}
-
-.nara-desk-stat {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.nara-desk-stat dd {
-  margin: 0;
-  font-size: 1.25rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--nara-fg);
-}
-
-.nara-desk-stat dt {
-  font-size: 0.75rem;
-  color: var(--nara-fg-muted);
-}
-
-.nara-desk-stat.failed:not([data-zero='true']) dd {
-  color: var(--nara-red);
-}
-
-.nara-desk-stat[data-zero='true'] dd {
-  color: var(--nara-fg-muted);
 }
 
 @keyframes nara-desk-in {
@@ -642,6 +697,13 @@
   }
 }
 
+@media (max-width: 920px) {
+  .nara-desk-composer [data-picker='device'] .nara-composer-pill-label {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+}
+
 @media (max-width: 1080px) {
   .nara-desk-lower {
     grid-template-columns: minmax(0, 1fr);
@@ -659,6 +721,16 @@
   .nara-desk-crystal {
     display: none;
   }
+  .nara-desk-composer {
+    min-height: 0;
+  }
+  .nara-desk-composer .nara-command-pills {
+    gap: 6px;
+  }
+  .nara-desk-composer .nara-composer-pill {
+    padding: 0 10px;
+  }
+
   .nara-desk.is-overview {
     padding-top: calc(60px + var(--nara-safe-top));
   }

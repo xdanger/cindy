@@ -251,6 +251,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .nara-running-dot,
   .nara-working-light,
   .nara-working-light::after {
     animation: none;

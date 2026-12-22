@@ -1,7 +1,7 @@
 import type { ScheduleRecentRun, ScheduleRunStatus, UnifiedSchedule } from './types';
 
 const HOUR = 3_600_000;
-const DENSE_FIRES = 24;
+const MAX_SEPARATE_FIRES = 24;
 
 export interface TimelineWindow {
   from: number;
@@ -58,6 +58,7 @@ export function buildTimelineLane(
   schedule: UnifiedSchedule,
   window: TimelineWindow,
   history?: readonly ScheduleRecentRun[],
+  maxFires = MAX_SEPARATE_FIRES,
 ): TimelineLane {
   const runs = knownRuns(schedule, history)
     .filter((run) => run.firedAt >= window.from && run.firedAt <= window.now)
@@ -74,7 +75,7 @@ export function buildTimelineLane(
   const start = Math.max(next, window.now);
   const interval = schedule.intervalMs;
   if (interval && interval > 0) {
-    if ((window.to - start) / interval > DENSE_FIRES) {
+    if (Math.floor((window.to - start) / interval) + 1 > maxFires) {
       return { schedule, runs, fires: [], denseFrom: timelinePosition(start, window) };
     }
     const fires: number[] = [];

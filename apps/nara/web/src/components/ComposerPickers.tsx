@@ -395,7 +395,7 @@ export function DevicePicker({
   };
 
   return (
-    <div className="nara-composer-picker-anchor" ref={anchorRef}>
+    <div className="nara-composer-picker-anchor" data-picker="device" ref={anchorRef}>
       <button
         ref={triggerRef}
         type="button"

@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-// Basis: Home shows what needs the user, what is running and what is next, with a composer slot.
-// Coverage gap: Home had no component test, and its sections decide what the user sees first.
-// Minimal failing input: a waiting task must outrank a finished one and never repeat under Running.
-// Tier: unit
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

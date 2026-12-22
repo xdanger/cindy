@@ -1,9 +1,18 @@
 import { useMemo, type ReactNode, type Ref } from 'react';
-import { ArrowUpRight, Plus, Server } from 'lucide-react';
+import {
+  ArrowUpRight,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  MessageCircleQuestion,
+  Plus,
+  Server,
+  TriangleAlert,
+} from 'lucide-react';
 import { sortByUpcoming } from '../automationTimeline';
 import { formatCompactAge } from '../compactTime';
 import { useExecutorPresence } from '../executorPresence';
-import { attentionKind, buildHomeDesk } from '../homeDesk';
+import { attentionKind, buildHomeDesk, type AttentionKind } from '../homeDesk';
 import { formatThreadDisplayTitle, useI18n } from '../i18n';
 import { createBuddyOwnerResolver } from '../net/buddyTasks';
 import { getThreadRecencyTimestamp } from '../threadFilters';
@@ -12,12 +21,20 @@ import type { BuddyProfile, RunnerDevice, UnifiedSchedule, UnifiedThread } from 
 import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
 import { useListReorderMotion } from '../useListReorderMotion';
 import { useMinuteClock } from '../useMinuteClock';
+import { useTimelineRunHistory } from '../useTimelineRunHistory';
 import { AutomationTimeline } from './AutomationTimeline';
 import { BuddyAvatar } from './BuddyAvatar';
 import { DevicePlatformGlyph, LatencyBars, RUNNER_STATE_LABEL_KEY, runnerStateKind } from './deviceVisuals';
 import { ThreadCrystal } from './ThreadCrystal';
 
 const HOME_TIMELINE_LANES = 4;
+const HOME_TIMELINE_PAST_HOURS = 6;
+
+const ATTENTION_ICON: Record<AttentionKind, typeof Check> = {
+  awaiting: MessageCircleQuestion,
+  error: TriangleAlert,
+  unreadDone: Check,
+};
 
 function DeskSection({
   title,
@@ -68,53 +85,85 @@ function ThreadCardRow({
   const order = threads.map((thread) => thread.id).join('\n');
   const strip = useHorizontalScrollStrip<HTMLDivElement>(order, { wheel: false });
   useListReorderMotion(strip.ref, order);
+  const page = (direction: 1 | -1) => {
+    const row = strip.ref.current;
+    if (!row) return;
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    row.scrollBy({ left: direction * row.clientWidth * 0.8, behavior: calm ? 'auto' : 'smooth' });
+  };
   return (
-    <div
-      ref={strip.ref}
-      className={`nara-desk-cards ${strip.edgeClassName}`.trim()}
-      role="list"
-      onScroll={strip.onScroll}
-      data-owns-horizontal-swipe="true"
-    >
-      {threads.map((thread) => {
-        const title = formatThreadDisplayTitle(thread.title, t);
-        const waiting = variant === 'attention' ? attentionKind(thread) : null;
-        const buddy = resolveBuddy(thread);
-        const offline = presence(thread.executorId, thread.executorOnline) === 'offline';
-        const age = formatCompactAge(getThreadRecencyTimestamp(thread), now, t);
-        const place = thread.projectName ?? thread.executorName;
-        return (
-          <div key={thread.id} role="listitem" className="nara-desk-card-slot" data-motion-key={thread.id}>
-            <a
-              {...threadRowLinkProps(threadRowHref(thread, { statusMode: 'active' }), () =>
-                onOpenThread(thread),
-              )}
-              className={`nara-desk-card is-${waiting ?? variant} ${offline ? 'is-offline' : ''}`}
-            >
-              <span className="nara-desk-card-head">
-                <span className={`nara-desk-card-icon ${thread.running ? 'running' : ''}`}>
-                  {buddy ? (
-                    <BuddyAvatar buddy={buddy} size={16} />
-                  ) : (
-                    <ThreadCrystal running={thread.running} />
-                  )}
-                </span>
-                <span className="nara-desk-card-title" title={title}>
-                  {title}
-                </span>
-                {age && <time className="nara-desk-card-age">{age}</time>}
-              </span>
-              <span className="nara-desk-card-preview">{thread.preview}</span>
-              <span className="nara-desk-card-foot">
-                {waiting && waiting !== 'awaiting' && (
-                  <span className="nara-desk-card-state">{t(`buddy.tasks.status.${waiting}`)}</span>
+    <div className="nara-desk-strip">
+      <div
+        ref={strip.ref}
+        className={`nara-desk-cards ${strip.edgeClassName}`.trim()}
+        role="list"
+        onScroll={strip.onScroll}
+        data-owns-horizontal-swipe="true"
+      >
+        {threads.map((thread) => {
+          const title = formatThreadDisplayTitle(thread.title, t);
+          const waiting = variant === 'attention' ? attentionKind(thread) : null;
+          const WaitingIcon = waiting ? ATTENTION_ICON[waiting] : null;
+          const buddy = resolveBuddy(thread);
+          const offline = presence(thread.executorId, thread.executorOnline) === 'offline';
+          const age = formatCompactAge(getThreadRecencyTimestamp(thread), now, t);
+          const place = thread.projectName ?? thread.executorName;
+          return (
+            <div key={thread.id} role="listitem" className="nara-desk-card-slot" data-motion-key={thread.id}>
+              <a
+                {...threadRowLinkProps(threadRowHref(thread, { statusMode: 'active' }), () =>
+                  onOpenThread(thread),
                 )}
-                <span className="nara-desk-card-place">{place}</span>
-              </span>
-            </a>
-          </div>
-        );
-      })}
+                className={`nara-desk-card is-${waiting ?? variant} ${offline ? 'is-offline' : ''}`}
+              >
+                <span className="nara-desk-card-head">
+                  <span className={`nara-desk-card-icon ${thread.running ? 'running' : ''}`}>
+                    {buddy ? (
+                      <BuddyAvatar buddy={buddy} size={16} />
+                    ) : (
+                      <ThreadCrystal running={thread.running} />
+                    )}
+                  </span>
+                  <span className="nara-desk-card-title" title={title}>
+                    {title}
+                  </span>
+                  {age && <time className="nara-desk-card-age">{age}</time>}
+                </span>
+                <span className="nara-desk-card-preview">{thread.preview}</span>
+                <span className="nara-desk-card-foot">
+                  {WaitingIcon && <WaitingIcon className="nara-desk-card-kind" size={13} aria-hidden="true" />}
+                  {waiting && waiting !== 'awaiting' && (
+                    <span className="nara-desk-card-state">{t(`buddy.tasks.status.${waiting}`)}</span>
+                  )}
+                  <span className="nara-desk-card-place">{place}</span>
+                </span>
+              </a>
+            </div>
+          );
+        })}
+      </div>
+      {strip.edges.left && (
+        <button
+          type="button"
+          className="nara-desk-page is-left"
+          tabIndex={-1}
+          aria-hidden="true"
+          onClick={() => page(-1)}
+        >
+          <ChevronLeft size={16} />
+        </button>
+      )}
+      {strip.edges.right && (
+        <button
+          type="button"
+          className="nara-desk-page is-right"
+          tabIndex={-1}
+          aria-hidden="true"
+          onClick={() => page(1)}
+        >
+          <ChevronRight size={16} />
+        </button>
+      )}
     </div>
   );
 }
@@ -162,6 +211,7 @@ export function HomeView({
     () => [...runners].sort((a, b) => Number(b.online) - Number(a.online) || Number(b.busy) - Number(a.busy)),
     [runners],
   );
+  const history = useTimelineRunHistory(upcoming, HOME_TIMELINE_PAST_HOURS * 3_600_000);
   const quiet = desk.attention.length === 0 && desk.running.length === 0;
   const buddyOwners = useMemo(() => createBuddyOwnerResolver(buddies), [buddies]);
   const resolveBuddy = buddyOwners.resolveCreatorBuddy;
@@ -212,10 +262,11 @@ export function HomeView({
               <div className="nara-desk-panel">
                 <AutomationTimeline
                   schedules={upcoming}
-                  pastHours={6}
+                  pastHours={HOME_TIMELINE_PAST_HOURS}
                   futureHours={18}
                   tickHours={6}
                   compact
+                  history={history}
                   onSelect={onOpenSchedule}
                 />
               </div>
@@ -223,19 +274,25 @@ export function HomeView({
           )}
           {devices.length > 0 && (
             <DeskSection title={t('status.tab.devices')} onMore={onOpenRunners}>
-              <button type="button" className="nara-desk-panel nara-desk-devices" onClick={onOpenRunners}>
+              <div className="nara-desk-panel nara-desk-devices" role="list">
                 {devices.map((runner) => {
                   const state = runnerStateKind(runner);
                   return (
-                    <span key={runner.deviceId} className={`nara-desk-device ${state}`}>
-                      <DevicePlatformGlyph platform={runner.platform} size={15} />
-                      <span className="nara-desk-device-name">{runner.name}</span>
-                      <span className="nara-desk-device-state">{t(RUNNER_STATE_LABEL_KEY[state])}</span>
-                      <LatencyBars rttMs={runner.rttMs} online={runner.online} />
-                    </span>
+                    <div key={runner.deviceId} role="listitem">
+                      <button
+                        type="button"
+                        className={`nara-desk-device ${state}`}
+                        onClick={onOpenRunners}
+                      >
+                        <DevicePlatformGlyph platform={runner.platform} size={15} />
+                        <span className="nara-desk-device-name">{runner.name}</span>
+                        <span className="nara-desk-device-state">{t(RUNNER_STATE_LABEL_KEY[state])}</span>
+                        <LatencyBars rttMs={runner.rttMs} online={runner.online} />
+                      </button>
+                    </div>
                   );
                 })}
-              </button>
+              </div>
             </DeskSection>
           )}
         </div>

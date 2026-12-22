@@ -163,6 +163,38 @@
   white-space: nowrap;
 }
 
+/* Labels that would be cut first drop their icons, then give way to them; hidden labels stay measurable and readable to assistive tech. */
+.nara-side-nav.is-icons .nara-side-nav-label {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.nara-side-nav.is-labels .nara-side-nav-item {
+  padding: 0 1px;
+  letter-spacing: -0.01em;
+}
+
+.nara-side-nav.is-labels .nara-side-nav-icon {
+  position: absolute;
+  top: 8px;
+  right: 7px;
+}
+
+.nara-side-nav.is-labels .nara-side-nav-icon svg {
+  display: none;
+}
+
+.nara-side-nav.is-icons .nara-side-nav-item {
+  overflow: hidden;
+}
+
+.nara-sidebar .nara-group-header > .nara-icon-btn {
+  width: 22px;
+  height: 22px;
+  margin-block: -2px;
+}
+
 .nara-side-nav-dot {
   position: absolute;
   top: -3px;

@@ -1,7 +1,3 @@
-// Basis: The automations overview places past runs and upcoming fires on one shared time axis.
-// Coverage gap: Lane building, history fallback and tick placement had no coverage.
-// Minimal failing input: a schedule list row without run history must still show its latest run.
-// Tier: unit
 import { describe, expect, it } from 'vitest';
 import {
   buildTimelineLane,
@@ -62,6 +58,7 @@ describe('automation timeline', () => {
   it('spaces interval fires, merges dense ones into a band, and leaves paused lanes empty', () => {
     const every6h = schedule({ nextFireAt: NOW + 6 * HOUR, intervalMs: 6 * HOUR });
     expect(buildTimelineLane(every6h, window).fires).toEqual([50, 75, 100]);
+    expect(buildTimelineLane(every6h, window, undefined, 2)).toMatchObject({ fires: [], denseFrom: 50 });
     const every10m = schedule({ nextFireAt: NOW, intervalMs: HOUR / 6 });
     expect(buildTimelineLane(every10m, window)).toMatchObject({ fires: [], denseFrom: 25 });
     const paused = schedule({ status: 'paused', nextFireAt: NOW + HOUR, intervalMs: HOUR });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Paperclip } from 'lucide-react';
 import { api } from '../api';
@@ -339,6 +339,20 @@ export function NewThreadModal({
     composerRef: refs.composerRef,
   });
 
+  const openerRef = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!modalOpen) return;
+    const focused = document.activeElement;
+    openerRef.current = focused instanceof HTMLElement && focused !== document.body ? focused : null;
+  }, [modalOpen]);
+  const dismiss = () => {
+    const opener = openerRef.current;
+    onClose();
+    requestAnimationFrame(() => {
+      if (opener?.isConnected && document.activeElement === document.body) opener.focus();
+    });
+  };
+
   useModalFocusScope(
     refs.backdropRef,
     () => {
@@ -349,7 +363,7 @@ export function NewThreadModal({
       } else if (openPicker) {
         setOpenPicker(null);
       } else {
-        onClose();
+        dismiss();
       }
     },
     undefined,
@@ -573,7 +587,7 @@ export function NewThreadModal({
         slash={slash}
         fileInputRef={refs.fileInputRef}
         composerRef={refs.composerRef}
-        onClose={inline ? undefined : onClose}
+        onClose={inline ? undefined : dismiss}
         onAddFiles={(files) => {
           invalidatePendingSend();
           attachments.addFiles(files);
@@ -663,7 +677,7 @@ export function NewThreadModal({
           e.currentTarget.focus({ preventScroll: true });
           return;
         }
-        onClose();
+        dismiss();
       }}
     >
       {card}

@@ -89,7 +89,6 @@ export function ProjectsSidebar({
           chrome={desktopChrome}
           searchOpen={searchOpen}
           searchLabel={t('threads.searchShort')}
-          extraAction={newProjectButton}
           onToggleSearch={toggleSearch}
         />
       ) : (
@@ -199,6 +198,7 @@ export function ProjectsSidebar({
               <span className="nara-group-meta">
                 <span className="nara-group-count">{visible.length}</span>
               </span>
+              {desktopChrome && newProjectButton}
             </div>
             {visible.map((project) => {
               const lastActive = formatRelativeScheduleTime(project.lastActiveAt, translate, now);

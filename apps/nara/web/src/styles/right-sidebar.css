@@ -37,7 +37,7 @@
   border-left: 1px solid var(--nara-border);
 }
 
-@container (max-width: 599px) {
+@container (max-width: 679px) {
   .nara-right-sidebar {
     position: absolute;
     top: 0;

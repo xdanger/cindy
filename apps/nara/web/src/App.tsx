@@ -1031,6 +1031,19 @@ export function App() {
     routeActions.leaveActiveThread(targetThreadId, buddyFallback, { replace: true });
   };
 
+  const [homeComposerHost, setHomeComposerHost] = useState<HTMLElement | null>(null);
+  const [homeComposerMounted, setHomeComposerMounted] = useState(false);
+  if (homeComposerHost && !homeComposerMounted) setHomeComposerMounted(true);
+  const [homeComposerFocus, setHomeComposerFocus] = useState(0);
+  const homeComposerHostRef = useRef(homeComposerHost);
+  homeComposerHostRef.current = homeComposerHost;
+  const { isMobile: isMobileLayout } = prefs;
+  const focusHomeComposer = useCallback(() => {
+    if (!homeComposerHostRef.current || isMobileLayout) return false;
+    setHomeComposerFocus((request) => request + 1);
+    return true;
+  }, [isMobileLayout]);
+
   const lifecycle = useAppLifecycle({
     shared,
     store: sessionStore,
@@ -1048,6 +1061,7 @@ export function App() {
     activeBuddyId,
     buddies,
     threadById,
+    focusHomeComposer,
   });
 
   useEffect(() => {
@@ -1363,25 +1377,15 @@ export function App() {
     pendingState.newThreadOpenRef,
   ]);
 
-  const [homeComposerHost, setHomeComposerHost] = useState<HTMLElement | null>(null);
-  const [homeComposerMounted, setHomeComposerMounted] = useState(false);
-  if (homeComposerHost && !homeComposerMounted) setHomeComposerMounted(true);
-  const [homeComposerFocus, setHomeComposerFocus] = useState(0);
-  const homeComposerHostRef = useRef(homeComposerHost);
-  homeComposerHostRef.current = homeComposerHost;
-
   const openNewThread = useCallback(
     (executorId: string | null = null, workingDir: string | null = null) => {
-      if (homeComposerHostRef.current && !prefs.isMobile && executorId === null && workingDir === null) {
-        setHomeComposerFocus((request) => request + 1);
-        return;
-      }
+      if (executorId === null && workingDir === null && focusHomeComposer()) return;
       pendingState.setNewThreadExecutorId(executorId);
       pendingState.setNewThreadWorkingDir(workingDir);
       pendingState.setNewThreadOpen(true);
     },
     [
-      prefs.isMobile,
+      focusHomeComposer,
       pendingState.setNewThreadExecutorId,
       pendingState.setNewThreadOpen,
       pendingState.setNewThreadWorkingDir,

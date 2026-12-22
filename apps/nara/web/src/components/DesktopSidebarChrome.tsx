@@ -1,4 +1,4 @@
-import type { ReactNode, RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   Clock,
   Folders,
@@ -16,6 +16,10 @@ import { UpdateNoticeButton } from './UpdateNoticeButton';
 export type DesktopNavSection = 'threads' | 'automations' | 'projects';
 export type DesktopNavSignal = 'needs' | 'failed' | 'running' | null;
 
+type NavDensity = 'full' | 'labels' | 'icons';
+
+const ICON_AND_LABEL_CHROME_PX = 30;
+const LABEL_CHROME_PX = 3;
 const NAV_ORDER: readonly DesktopNavSection[] = ['threads', 'automations', 'projects'];
 const NAV_ICONS: Record<DesktopNavSection, LucideIcon> = {
   threads: MessageSquare,
@@ -53,16 +57,38 @@ export function DesktopSidebarHeader({
   chrome,
   searchOpen,
   searchLabel,
-  extraAction,
   onToggleSearch,
 }: {
   chrome: DesktopSidebarChromeProps;
   searchOpen: boolean;
   searchLabel: string;
-  extraAction?: ReactNode;
   onToggleSearch: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const navRef = useRef<HTMLElement | null>(null);
+  const [density, setDensity] = useState<NavDensity>('full');
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    if (!nav || typeof ResizeObserver === 'undefined') return;
+    const labels = [...nav.querySelectorAll<HTMLElement>('.nara-side-nav-label')];
+    const measure = () => {
+      const segment = nav.clientWidth / NAV_ORDER.length;
+      if (segment === 0) return;
+      const widest = Math.max(...labels.map((label) => label.scrollWidth));
+      setDensity(
+        widest + ICON_AND_LABEL_CHROME_PX <= segment
+          ? 'full'
+          : widest + LABEL_CHROME_PX <= segment
+            ? 'labels'
+            : 'icons',
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(nav);
+    for (const label of labels) observer.observe(label);
+    return () => observer.disconnect();
+  }, [locale, chrome.section]);
   const hideLabel = t('nav.hideSidebar', { shortcut: chrome.toggleSidebarShortcut });
   const newThreadLabel = chrome.canCreateThread
     ? t('threads.newThread', { shortcut: chrome.newThreadShortcut })
@@ -92,7 +118,6 @@ export function DesktopSidebarHeader({
           <span>{t('home.newThread')}</span>
         </button>
         <span className="nara-side-head-tools">
-          {extraAction}
           <button
             type="button"
             className={`nara-icon-btn ${searchOpen ? 'active' : ''}`}
@@ -114,7 +139,8 @@ export function DesktopSidebarHeader({
         </span>
       </div>
       <nav
-        className="nara-side-nav"
+        ref={navRef}
+        className={`nara-side-nav is-${density}`}
         aria-label={t('nav.primary')}
         data-index={NAV_ORDER.indexOf(chrome.section)}
       >

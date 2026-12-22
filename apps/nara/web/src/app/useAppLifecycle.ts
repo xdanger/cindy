@@ -92,6 +92,7 @@ export interface UseAppLifecycleParams {
   activeBuddyId: string | null;
   buddies: BuddyProfile[];
   threadById: Map<string, UnifiedThread>;
+  focusHomeComposer: () => boolean;
 }
 
 export function useAppLifecycle({
@@ -111,6 +112,7 @@ export function useAppLifecycle({
   activeBuddyId,
   buddies,
   threadById,
+  focusHomeComposer,
 }: UseAppLifecycleParams) {
   const {
     authRef,
@@ -348,6 +350,7 @@ export function useAppLifecycle({
     setNewThreadOpen,
     setNewThreadExecutorId,
     setNewThreadWorkingDir,
+    focusHomeComposer,
   });
   shortcutsCtxRef.current = {
     activeBuddy,
@@ -369,6 +372,7 @@ export function useAppLifecycle({
     setNewThreadOpen,
     setNewThreadExecutorId,
     setNewThreadWorkingDir,
+    focusHomeComposer,
   };
 
   useEffect(() => {
@@ -448,6 +452,7 @@ export function useAppLifecycle({
             if (isOverlayRoute(routeRef.current)) {
               ctx.closeOverlayPanel();
             }
+            if (!newThreadOpenRef.current && ctx.focusHomeComposer()) break;
             ctx.setNewThreadExecutorId(null);
             ctx.setNewThreadWorkingDir(null);
             ctx.setNewThreadOpen((v) => !v);

@@ -149,8 +149,19 @@ export const ThreadHeader = memo(function ThreadHeader({
       if (target.closest('[role="dialog"], [role="menu"]')) return;
       setTrayThreadId(null);
     };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (mobileHeaderRef.current?.querySelector('.nara-mobile-tray [aria-expanded="true"]')) return;
+      event.preventDefault();
+      setTrayThreadId(null);
+      mobileHeaderRef.current?.querySelector<HTMLElement>('.nara-mobile-more-btn')?.focus();
+    };
     document.addEventListener('pointerdown', closeOnOutsidePress);
-    return () => document.removeEventListener('pointerdown', closeOnOutsidePress);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsidePress);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
   }, [trayOpen]);
 
   const renderRightSidebarToggle = (compact: boolean) => {
