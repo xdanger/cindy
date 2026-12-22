@@ -144,7 +144,6 @@ function LazyFileDiff({
     failed: false,
   });
   const [attempt, setAttempt] = useState(0);
-  const { additions, deletions } = file;
   useEffect(() => {
     let cancelled = false;
     setState((prev) => ({ ...prev, failed: false }));
@@ -159,15 +158,21 @@ function LazyFileDiff({
     return () => {
       cancelled = true;
     };
-  }, [file.key, additions, deletions, attempt, load]);
-  if (state.diff) return <FileDiffBody diff={state.diff} />;
-  if (state.failed) {
+  }, [file, attempt, load]);
+  const failure = state.failed ? (
+    <WorkspaceNotice onRetry={() => setAttempt((value) => value + 1)}>
+      {t('turnChanges.diffUnavailable')}
+    </WorkspaceNotice>
+  ) : null;
+  if (state.diff) {
     return (
-      <WorkspaceNotice onRetry={() => setAttempt((value) => value + 1)}>
-        {t('turnChanges.diffUnavailable')}
-      </WorkspaceNotice>
+      <>
+        {failure}
+        <FileDiffBody diff={state.diff} />
+      </>
     );
   }
+  if (failure) return failure;
   return <WorkspaceLoading label={t('turnChanges.loadingDiff')} />;
 }
 

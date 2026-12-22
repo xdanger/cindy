@@ -16,7 +16,7 @@ import type {
   RetainedAttachmentExpiryCheck,
   NewThreadSetters,
 } from './types';
-import type { NewThreadSharedRefs } from './sharedRefs';
+import { EMPTY_LAUNCH_CHOICE, type NewThreadSharedRefs } from './sharedRefs';
 
 export function useProjectLaunchLifecycle({
   open,
@@ -116,6 +116,7 @@ export function useProjectLaunchLifecycle({
             pendingFiles.length > 0
           ) {
             refs.projectLaunchDrafts.set(key, {
+              launch: refs.launchChoice,
               prompt: refs.prompt,
               executorId: refs.activeExecutorId,
               manualRunnerId: prevManualRunnerId,
@@ -155,6 +156,7 @@ export function useProjectLaunchLifecycle({
             retryPendingFiles.length > 0
           ) {
             refs.projectLaunchDrafts.set(retryKey, {
+              launch: refs.launchChoice,
               prompt: refs.prompt,
               executorId: retryExec,
               manualRunnerId: null,
@@ -191,10 +193,12 @@ export function useProjectLaunchLifecycle({
     if (isProjectLaunch) {
       if (!refs.launchedAsProject) {
         refs.launchedAsProject = true;
+        if (!refs.rehydrateGlobalOnNextOpen) refs.globalLaunchChoice = refs.launchChoice;
         refs.activeProjectDraftKey = projectLaunchKey;
         const savedProjectDraft = projectLaunchKey
           ? refs.projectLaunchDrafts.get(projectLaunchKey) ?? null
           : null;
+        refs.applyLaunchChoice(savedProjectDraft?.launch ?? EMPTY_LAUNCH_CHOICE);
         if (savedProjectDraft) {
           setExternalPrompt(savedProjectDraft.prompt);
           refs.manualProjectRunnerId = savedProjectDraft.manualRunnerId;
@@ -270,6 +274,7 @@ export function useProjectLaunchLifecycle({
     const returningFromProjectLaunch = refs.rehydrateGlobalOnNextOpen;
     if (returningFromProjectLaunch && !restoreTarget) {
       refs.rehydrateGlobalOnNextOpen = false;
+      refs.applyLaunchChoice(refs.globalLaunchChoice);
       if (accountScope) {
         applySyncedDraft(newThreadDraftStore.getDraft(accountScope), accountScope);
       }

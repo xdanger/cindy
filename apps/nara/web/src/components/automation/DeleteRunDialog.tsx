@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api } from '../../api';
 import { useI18n } from '../../i18n';
+import { automationActionErrorText } from './automationErrors';
 import { ActionModal } from '../ActionModal';
 
 export function DeleteRunDialog({
@@ -26,7 +27,7 @@ export function DeleteRunDialog({
       await api.deleteScheduleRun(executorId, runId);
       onDeleted(runId);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
+      setError(automationActionErrorText(failure, t));
       setBusy(false);
     }
   };

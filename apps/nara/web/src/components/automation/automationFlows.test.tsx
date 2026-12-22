@@ -22,7 +22,8 @@ import { api } from '../../api';
 import type { PendingAutomationImport } from '../../automationHost';
 import { I18nProvider, setActiveLocaleForTests } from '../../i18n';
 import type { ScheduleRecord } from '../../scheduleEditing';
-import type { RunnerDevice, UnifiedSchedule } from '../../types';
+import type { RunnerDevice, RunnerMetaResponse, UnifiedSchedule } from '../../types';
+import { AutomationTitle } from './AutomationTitle';
 import { AutomationEditor, type AutomationEditorProps } from './AutomationEditor';
 import { ProjectImports } from './ProjectImports';
 
@@ -155,6 +156,126 @@ describe('AutomationEditor', () => {
     await render(editor({ source: { scheduleId: 'dev-1::sch-1' } }));
     expect(host.querySelector('form')).toBeNull();
     expect(host.textContent).toContain('Defined in the project');
+  });
+});
+
+describe('AutomationEditor safeguards', () => {
+  const meta = (deviceId: string, providerId: string, modelId: string) =>
+    ({
+      deviceId,
+      workdirs: [],
+      agents: [{ id: 'claude-code', name: 'Claude Code' }],
+      providers: [
+        {
+          id: providerId,
+          name: providerId,
+          connected: true,
+          agents: ['claude-code'],
+          routing: { 'claude-code': { wireProtocol: 'anthropic-messages' } },
+          models: {
+            'claude-code': [{ id: modelId, name: modelId, group: 'anthropic', efforts: ['low'], defaultEffort: 'low', defaultEnabled: true }],
+          },
+        },
+      ],
+    }) as unknown as RunnerMetaResponse;
+
+  it('fills the model from the chosen device, never from the one before it', async () => {
+    const second = { ...runner, deviceId: 'dev-2', name: 'Laptop' };
+    const metas: Record<string, RunnerMetaResponse> = {
+      'dev-1': meta('dev-1', 'prov-1', 'claude-one'),
+      'dev-2': meta('dev-2', 'prov-2', 'claude-two'),
+    };
+    vi.mocked(api.getRunnerMeta).mockImplementation(async (id) => metas[id]!);
+    vi.spyOn(api, 'getRunnerRemoteCatalogs').mockRejectedValue(new Error('offline'));
+    const create = vi.spyOn(api, 'createSchedule').mockResolvedValue({ ...record, id: 'new' });
+    await render(editor({ runners: [runner, second] }));
+    await type('textarea', 'Summarize');
+    await click('[data-picker="device"] button');
+    const option = [...host.querySelectorAll<HTMLElement>('[data-picker="device"] button')].find((item) =>
+      item.textContent?.includes('Laptop'),
+    )!;
+    await act(async () => option.click());
+    await settle();
+    await click('[type=submit]');
+    expect(create.mock.calls[0]?.[0]).toBe('dev-2');
+    expect(create.mock.calls[0]?.[1]).toMatchObject({ providerId: 'prov-2', model: 'claude-two' });
+  });
+
+  it('copies a one-shot as a one-shot and lets it repeat only when asked', async () => {
+    vi.spyOn(api, 'readScheduleRecord').mockResolvedValue({ ...record, recurring: false });
+    const create = vi.spyOn(api, 'createSchedule').mockResolvedValue({ ...record, id: 'new' });
+    await render(editor({ source: { copyId: 'dev-1::sch-1' } }));
+    expect(find('[data-toggle=once]').getAttribute('aria-pressed')).toBe('true');
+    expect(host.querySelectorAll('.nara-timeline-fire')).toHaveLength(1);
+    await click('[type=submit]');
+    expect(create.mock.calls[0]?.[1]).toMatchObject({ recurring: false, manual: false });
+
+    await render(editor({ source: { copyId: 'dev-1::sch-1' }, accountScope: 'other' }));
+    await click('[data-toggle=once]');
+    await click('[type=submit]');
+    expect(create.mock.calls[1]?.[1]).toMatchObject({ recurring: true });
+  });
+
+  it('never shows raw device errors', async () => {
+    const read = vi.spyOn(api, 'readScheduleRecord').mockResolvedValue(record);
+    const update = vi
+      .spyOn(api, 'updateSchedule')
+      .mockRejectedValueOnce(new Error('[IPC_ERROR] agentDeviceId must be a valid device id'))
+      .mockRejectedValue(new Error('[CHANNEL_NOT_ALLOWED] blocked'));
+    await render(editor({ source: { scheduleId: 'dev-1::sch-1' } }));
+    await type('textarea', 'Summarize again');
+    await click('[type=submit]');
+    expect(find('[role=alert]').textContent).toBe('Couldn’t save. Try again.');
+    await click('[type=submit]');
+    expect(find('[role=alert]').textContent).toBe('Update Cindy on Studio first');
+    expect(update).toHaveBeenCalledTimes(2);
+    read.mockRejectedValue(new Error('[IPC_ERROR] boom'));
+    await render(editor({ source: { scheduleId: 'dev-1::sch-9' } }));
+    expect(host.textContent).toContain('Couldn’t load this automation.');
+    expect(host.textContent).not.toContain('IPC_ERROR');
+  });
+});
+
+describe('AutomationTitle', () => {
+  const schedule = {
+    id: 'dev-1::sch-1',
+    executorId: 'dev-1',
+    executorName: 'Studio',
+    scheduleId: 'sch-1',
+    name: 'Digest',
+  } as UnifiedSchedule;
+  const onError = vi.fn();
+  const rename = async () => {
+    onError.mockReset();
+    await render(<AutomationTitle schedule={schedule} className="title" editable onError={onError} />);
+    await click('.nara-auto-title-button');
+    await type('input', 'Weekly digest');
+    await act(async () =>
+      find('input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
+    );
+    await settle();
+  };
+
+  it('renames on top of an unrelated change made in between', async () => {
+    const newer = { ...record, prompt: 'Changed elsewhere' };
+    vi.spyOn(api, 'readScheduleRecord').mockResolvedValueOnce(record).mockResolvedValue(newer);
+    const update = vi.spyOn(api, 'updateSchedule').mockResolvedValue(undefined);
+    await rename();
+    expect(update).toHaveBeenCalledWith('dev-1', 'sch-1', { name: 'Weekly digest' }, newer);
+    expect(onError).not.toHaveBeenCalled();
+    expect(find('h1').textContent).toBe('Weekly digest');
+  });
+
+  it.each([
+    ['renamed elsewhere', { ...record, name: 'Other' }, 'Renamed elsewhere'],
+    ['deleted', null, 'Automation unavailable'],
+  ])('puts the old name back and says so when it was %s', async (_case, latest, message) => {
+    vi.spyOn(api, 'readScheduleRecord').mockResolvedValueOnce(record).mockResolvedValue(latest);
+    const update = vi.spyOn(api, 'updateSchedule').mockResolvedValue(undefined);
+    await rename();
+    expect(update).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining(message));
+    expect(find('h1').textContent).toBe('Digest');
   });
 });
 

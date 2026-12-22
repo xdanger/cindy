@@ -18,12 +18,12 @@ export interface FirePreviewModel {
   dense: boolean;
 }
 
-export function previewFires(repeat: ScheduleRepeat, now: number): FirePreviewModel | null {
-  const first = nextFires(repeat, now, DESIRED_FIRES);
+export function previewFires(repeat: ScheduleRepeat, now: number, once = false): FirePreviewModel | null {
+  const first = nextFires(repeat, now, once ? 1 : DESIRED_FIRES);
   if (first.length === 0) return null;
   const reach = first.at(-1)! - now;
   const span = WINDOWS.find((window) => window >= reach) ?? WINDOWS.at(-1)!;
-  const fires = nextFires(repeat, now, DENSE_FIRES + 1, now + span);
+  const fires = once ? first : nextFires(repeat, now, DENSE_FIRES + 1, now + span);
   return { span, fires, dense: fires.length > DENSE_FIRES };
 }
 
@@ -50,13 +50,13 @@ function tickTimes(now: number, span: number): number[] {
   });
 }
 
-export function FirePreview({ repeat }: { repeat: ScheduleRepeat }) {
+export function FirePreview({ repeat, once = false }: { repeat: ScheduleRepeat; once?: boolean }) {
   const { t, locale } = useI18n();
   const now = useMinuteClock();
   const { cronExpr, timezone, intervalMs, manual } = repeat;
   const preview = useMemo(
-    () => previewFires({ cronExpr, timezone, intervalMs, manual }, now),
-    [cronExpr, timezone, intervalMs, manual, now],
+    () => previewFires({ cronExpr, timezone, intervalMs, manual }, now, once),
+    [cronExpr, timezone, intervalMs, manual, now, once],
   );
   const span = preview?.span ?? 7 * DAY;
   const tickFormat = useMemo(

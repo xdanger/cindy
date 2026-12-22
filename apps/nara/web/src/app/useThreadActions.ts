@@ -704,9 +704,9 @@ export function useThreadActions({
     async (
       thread: UnifiedThread,
       opts?: { quiet?: boolean },
-    ): Promise<'done' | 'unsupported' | 'failed'> => {
+    ): Promise<'done' | 'changed' | 'unsupported' | 'failed'> => {
       if (!thread.executorOnline) return 'failed';
-      let outcome: 'done' | 'unsupported' | 'failed' = 'done';
+      let outcome: 'done' | 'changed' | 'unsupported' | 'failed' = 'changed';
       const scope = shared.authScopeKeyRef.current;
       const supportKey = markReadSupportKey(thread, runners);
       const deviceEpoch = supportEpochByDeviceRef.current.get(thread.executorId) ?? 0;
@@ -777,6 +777,7 @@ export function useThreadActions({
             scheduleThreadsSync('mark-read', true, [thread.executorId]);
             return;
           }
+          outcome = 'done';
           if (unreadActionSeqByThreadRef.current.get(thread.id) === actionSeq) {
             const entriesSinceStart = activityJournalRef.current.readSince(thread.id, rpcStartSeq);
             const liveThread = findLiveThreadById(thread.id);
@@ -1700,7 +1701,12 @@ export function useThreadActions({
     async (
       thread: UnifiedThread,
       nextStatus: 'active' | 'archived',
-      opts?: { discardWorktreeChanges?: true; quiet?: boolean; final?: boolean },
+      opts?: {
+        discardWorktreeChanges?: true;
+        quiet?: boolean;
+        final?: boolean;
+        write?: () => Promise<boolean>;
+      },
     ) => {
       const archiveOpts = opts?.discardWorktreeChanges
         ? ({ discardWorktreeChanges: true } as const)
@@ -1718,7 +1724,14 @@ export function useThreadActions({
         return false;
       }
       try {
-        await setThreadArchiveStatus(thread, nextStatus, archiveOpts, api);
+        if (opts?.write) {
+          if (!(await opts.write())) {
+            scheduleThreadsSync('archive-refused', true, [thread.executorId]);
+            return false;
+          }
+        } else {
+          await setThreadArchiveStatus(thread, nextStatus, archiveOpts, api);
+        }
       } catch (err) {
         if (err instanceof OrcaWorkerArchiveKeptError) {
           scheduleThreadsSync('archive-refused', true, [thread.executorId]);

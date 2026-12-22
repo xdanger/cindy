@@ -22,6 +22,7 @@ export interface TimelineLane {
   runs: TimelineRun[];
   fires: number[];
   denseFrom: number | null;
+  denseTo: number | null;
 }
 
 export function timelineWindow(now: number, pastHours: number, futureHours: number): TimelineWindow {
@@ -49,8 +50,11 @@ function knownRuns(
 ): readonly ScheduleRecentRun[] {
   const listed = history && history.length > 0 ? history : schedule.recentRuns;
   const { latestRunAt, latestRunStatus } = schedule;
-  if (!latestRunAt || !latestRunStatus || listed.some((run) => run.firedAt >= latestRunAt)) {
-    return listed;
+  if (!latestRunAt || !latestRunStatus) return listed;
+  if (listed.some((run) => run.firedAt >= latestRunAt)) {
+    return listed.map((run) =>
+      run.firedAt === latestRunAt && run.status === 'running' ? { ...run, status: latestRunStatus } : run,
+    );
   }
   return [{ id: `latest-${latestRunAt}`, firedAt: latestRunAt, status: latestRunStatus }, ...listed];
 }
@@ -70,23 +74,22 @@ export function buildTimelineLane(
       status: run.status,
     }));
   const next = schedule.nextFireAt;
-  if (schedule.status !== 'active' || schedule.manual || !next || next > window.to) {
-    return { schedule, runs, fires: [], denseFrom: null };
-  }
+  const end = schedule.expireAt ? Math.min(window.to, schedule.expireAt - 1) : window.to;
+  const lane = { schedule, runs, fires: [], denseFrom: null, denseTo: null };
+  if (schedule.status !== 'active' || schedule.manual || !next || next > end) return lane;
   const start = Math.max(next, window.now);
+  const place = (at: number) => timelinePosition(at, window);
+  if (start > end) return lane;
+  if (schedule.recurring === false) return { ...lane, fires: [place(start)] };
   const interval = schedule.intervalMs;
-  if (interval && interval > 0) {
-    if (Math.floor((window.to - start) / interval) + 1 > maxFires) {
-      return { schedule, runs, fires: [], denseFrom: timelinePosition(start, window) };
-    }
-    const fires: number[] = [];
-    for (let at = start; at <= window.to; at += interval) fires.push(timelinePosition(at, window));
-    return { schedule, runs, fires, denseFrom: null };
-  }
-  const upcoming = [start, ...nextFires(schedule, start, maxFires, window.to)];
+  const count = interval && interval > 0 ? Math.floor((end - start) / interval) + 1 : null;
+  const upcoming =
+    count === null
+      ? [start, ...nextFires(schedule, start, maxFires, end)]
+      : Array.from({ length: Math.min(count, maxFires + 1) }, (_, index) => start + index * interval!);
   return upcoming.length > maxFires
-    ? { schedule, runs, fires: [], denseFrom: timelinePosition(start, window) }
-    : { schedule, runs, fires: upcoming.map((at) => timelinePosition(at, window)), denseFrom: null };
+    ? { ...lane, denseFrom: place(start), denseTo: place(end) }
+    : { ...lane, fires: upcoming.map(place) };
 }
 
 export function sortByUpcoming(schedules: readonly UnifiedSchedule[]): UnifiedSchedule[] {

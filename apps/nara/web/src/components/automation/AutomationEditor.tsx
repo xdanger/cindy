@@ -1,11 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { BellOff, BellRing, GitBranch, Lock, MessageSquare, MessageSquarePlus, Monitor, RefreshCw } from 'lucide-react';
+import { BellOff, BellRing, CalendarClock, GitBranch, Lock, MessageSquare, MessageSquarePlus, Monitor, RefreshCw } from 'lucide-react';
 import {
   applyMobileTemplateParams,
   deriveMobileScheduleSessionMode,
   hasMobileScheduleRealBinding,
-  ScheduleModelSelectionUnsupportedError,
-  SchedulePreRunHookUnsupportedError,
   updateDraftBoundSessionId,
   updateDraftSessionMode,
   updateDraftWorkspaceKind,
@@ -23,7 +21,6 @@ import {
   resolveSelectedModel,
   type ModelSelectionState,
 } from '../../modelPicker';
-import { isUnsupportedChannelError } from '../../net/channelErrors';
 import {
   chooseDraftModel,
   draftFromRecord,
@@ -48,6 +45,7 @@ import {
 import { useProjectDirNames } from '../newThread/useProjectDirNames';
 import { Reveal } from '../Reveal';
 import { Spinner } from '../Spinner';
+import { automationSaveErrorText } from './automationErrors';
 import {
   nameFromPrompt,
   readAutomationSeed,
@@ -79,7 +77,7 @@ export function AutomationEditor(props: AutomationEditorProps) {
   const { source, threads, runners, leadingControl, onDone } = props;
   const { t } = useI18n();
   const key = JSON.stringify([props.accountScope, source]);
-  const [result, setResult] = useState<AutomationSeedResult | { status: 'loading' } | { status: 'error'; message: string }>(
+  const [result, setResult] = useState<AutomationSeedResult | { status: 'loading' } | { status: 'error' }>(
     { status: 'loading' },
   );
   const online = useMemo(() => runners.filter(isRunnerReady), [runners]);
@@ -105,8 +103,7 @@ export function AutomationEditor(props: AutomationEditorProps) {
       workingDir: deviceId ? (readSavedWorkingDir(deviceId) ?? '') : '',
     }).then(
       (next) => active && setResult(next),
-      (error: unknown) =>
-        active && setResult({ status: 'error', message: error instanceof Error ? error.message : String(error) }),
+      () => active && setResult({ status: 'error' }),
     );
     return () => {
       active = false;
@@ -136,7 +133,7 @@ export function AutomationEditor(props: AutomationEditorProps) {
         ) : result.status === 'missing' ? (
           fallback(t('automations.unavailableTitle'))
         ) : result.status === 'error' ? (
-          fallback(result.message)
+          fallback(t('automationEditor.loadFailed'))
         ) : null}
       </div>
     </div>
@@ -165,6 +162,7 @@ function AutomationForm({
   const [draft, setDraft] = useState(seed.draft);
   const [record, setRecord] = useState(seed.record);
   const [modelChosen, setModelChosen] = useState(seed.modelChosen);
+  const [once, setOnce] = useState(seed.once);
   const [params, setParams] = useState<Record<string, string>>({});
   const [openPicker, setOpenPicker] = useState<'device' | 'folder' | 'model' | null>(null);
   const [saving, setSaving] = useState(false);
@@ -210,7 +208,7 @@ function AutomationForm({
   }, [editing, modelChosen, device.catalog, deviceId, isBound, accountScope]);
 
   const kept = useRef<AutomationSeed>(seed);
-  kept.current = { ...seed, deviceId, draft, modelChosen };
+  kept.current = { ...seed, deviceId, draft, modelChosen, once };
   useEffect(
     () => () => {
       const { draft: last } = kept.current;
@@ -293,6 +291,7 @@ function AutomationForm({
         ? applyMobileTemplateParams(draft.prompt, params, seed.template?.parameters)
         : draft.prompt,
   };
+  const runsOnce = once === true && draft.runMode !== 'manual';
   const timingLocked = record ? isTimingLocked(record) : false;
   const cronValid =
     timingLocked || draft.runMode === 'manual' || Boolean(draft.intervalMinutes) || isCronExpr(draft.cronExpr);
@@ -307,7 +306,7 @@ function AutomationForm({
     try {
       const support = await readWriteSupport(deviceId);
       if (!editing) {
-        const created = await api.createSchedule(deviceId, scheduleCreateInput(finalDraft, support));
+        const created = await api.createSchedule(deviceId, scheduleCreateInput(finalDraft, support, runsOnce));
         if (created) setCreatedId(makeThreadKey(deviceId, created.id));
         else {
           done.current = true;
@@ -344,18 +343,7 @@ function AutomationForm({
         return setNotice({ tone: 'error', text: t('automationEditor.unconfirmed') });
       }
       setSaving(false);
-      const outdated =
-        error instanceof ScheduleModelSelectionUnsupportedError ||
-        error instanceof SchedulePreRunHookUnsupportedError ||
-        isUnsupportedChannelError(error);
-      setNotice({
-        tone: 'error',
-        text: outdated
-          ? t('automationEditor.needsUpdate', { device: runner?.name ?? deviceId })
-          : error instanceof Error
-            ? error.message
-            : String(error),
-      });
+      setNotice({ tone: 'error', text: automationSaveErrorText(error, t, runner?.name ?? deviceId) });
     }
   };
 
@@ -494,7 +482,7 @@ function AutomationForm({
                   : t('automationEditor.kept')}
               </span>
             ) : (
-              <WhenField key={revision} draft={draft} onChange={setDraft} />
+              <WhenField key={revision} draft={draft} once={runsOnce} onChange={setDraft} />
             )}
           </div>
           <div className="nara-auto-editor-row">
@@ -541,6 +529,18 @@ function AutomationForm({
             </div>
           </div>
           <div className="nara-auto-editor-row is-options">
+            {once !== null && draft.runMode !== 'manual' && (
+              <button
+                type="button"
+                className={`nara-auto-toggle${once ? ' is-on' : ''}`}
+                aria-pressed={once}
+                data-toggle="once"
+                onClick={() => setOnce(!once)}
+              >
+                <CalendarClock size={13} />
+                {t('automations.cadence.once')}
+              </button>
+            )}
             {toggles
               .filter((toggle) => toggle.shown)
               .map((toggle) => (

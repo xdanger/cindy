@@ -65,6 +65,28 @@ describe('automation timeline', () => {
     expect(buildTimelineLane(paused, window)).toMatchObject({ fires: [], denseFrom: null });
   });
 
+  it('shows a one-shot once and stops every projection before the expiry', () => {
+    const hourly = { cronExpr: '20 * * * *', timezone: 'UTC', nextFireAt: NOW + HOUR };
+    const once = schedule({ ...hourly, recurring: false });
+    expect(buildTimelineLane(once, window).fires).toEqual([timelinePosition(NOW + HOUR, window)]);
+    const every6h = { nextFireAt: NOW + 6 * HOUR, intervalMs: 6 * HOUR };
+    const until = (hours: number) => ({ expireAt: NOW + hours * HOUR });
+    expect(buildTimelineLane(schedule({ ...every6h, ...until(12) }), window).fires).toEqual([50]);
+    expect(buildTimelineLane(schedule({ ...every6h, ...until(6) }), window).fires).toEqual([]);
+    expect(buildTimelineLane(schedule({ ...hourly, ...until(3) }), window).fires).toHaveLength(2);
+    const dense = schedule({ nextFireAt: NOW, intervalMs: HOUR / 60, ...until(6) });
+    const lane = buildTimelineLane(dense, window);
+    expect(lane.denseFrom).toBe(25);
+    expect(lane.denseTo).toBeCloseTo(50, 3);
+  });
+
+  it('shows a finished run as finished while the read history still says running', () => {
+    const at = NOW - HOUR;
+    const history = [{ id: 'r', firedAt: at, status: 'running' as const }];
+    const finished = schedule({ latestRunAt: at, latestRunStatus: 'success' });
+    expect(buildTimelineLane(finished, window, history).runs).toMatchObject([{ id: 'r', status: 'success' }]);
+  });
+
   it('orders running first, then by next fire, then the rest', () => {
     const order = sortByUpcoming([
       schedule({ id: 'idle' }),

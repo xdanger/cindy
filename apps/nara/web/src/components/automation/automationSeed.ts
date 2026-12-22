@@ -10,6 +10,7 @@ import {
   draftFromRecord,
   duplicateDraft,
   newScheduleDraft,
+  runsOnce,
   scheduleEditBlock,
   scheduleExtras,
   type ScheduleEditBlock,
@@ -33,6 +34,7 @@ export interface AutomationSeed {
   template: RemoteScheduleTemplate | null;
   notCopied: ScheduleExtra[];
   modelChosen: boolean;
+  once: boolean | null;
 }
 
 export type AutomationSeedResult =
@@ -58,6 +60,7 @@ export async function readAutomationSeed(
     template: null,
     notCopied: [],
     modelChosen: false,
+    once: null,
   };
   const existing = source.scheduleId ?? source.copyId;
   if (existing) {
@@ -81,6 +84,7 @@ export async function readAutomationSeed(
         draft: duplicateDraft(record, `${record.name} 2`),
         notCopied: scheduleExtras(record).filter((extra) => COPIED_AWAY.includes(extra)),
         modelChosen: Boolean(record.model),
+        once: runsOnce(record) || null,
       },
     };
   }

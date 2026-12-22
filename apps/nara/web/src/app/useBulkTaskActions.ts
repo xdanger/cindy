@@ -3,7 +3,7 @@ import { api } from '../api';
 import { readActiveScheduleTargets } from '../archiveBoundSchedules';
 import type { MessageKey } from '../i18n';
 import { readRemotePush } from '../net/remoteEvents';
-import type { ProjectArchiveCandidate } from '../projectArchive';
+import type { ProjectArchiveCandidate, ProjectArchiveOutcome } from '../projectArchive';
 import {
   readArchiveBlock,
   readInspectionBlock,
@@ -129,7 +129,11 @@ export function useBulkTaskActions({
   }, [shared]);
 
   const archiveOne = useCallback(
-    async (thread: UnifiedThread, isCurrent: () => boolean): Promise<BulkStepResult> => {
+    async (
+      thread: UnifiedThread,
+      isCurrent: () => boolean,
+      directory?: string,
+    ): Promise<BulkStepResult> => {
       const { actions: act, isPendingCreation: pending } = latest.current;
       const read = () => findThread(thread.id) ?? thread;
       const before = readArchiveBlock(read(), { pendingCreation: pending(thread.id) });
@@ -146,8 +150,18 @@ export function useBulkTaskActions({
         }) ?? readArchiveBlock(read(), { pendingCreation: pending(thread.id) });
       if (blocked) return { reason: blocked };
       try {
-        const archived = await act.executeArchiveThread(read(), 'archived', { quiet: true });
-        return archived ? 'done' : { reason: 'changed' };
+        const target = read();
+        let outcome: ProjectArchiveOutcome = 'changed';
+        const write = async () => {
+          outcome = await api.applyProjectArchive(target.executorId, directory!, target.sessionId);
+          return outcome === 'updated';
+        };
+        const archived = await act.executeArchiveThread(target, 'archived', {
+          quiet: true,
+          ...(directory === undefined ? {} : { write }),
+        });
+        if (archived) return 'done';
+        return { reason: (outcome as ProjectArchiveOutcome) === 'updated' ? 'changed' : outcome };
       } catch (err) {
         return { reason: 'failed', detail: act.describeArchiveFailure(err) };
       }
@@ -331,7 +345,7 @@ export function useBulkTaskActions({
         onProgress: (_progress, settled) => settle(settled.id, settled.result),
         step: async ({ id }) => {
           const known = findThread(id);
-          if (known) return archiveOne(known, isCurrent);
+          if (known) return archiveOne(known, isCurrent, target.directory);
           const sessionId = parseThreadKey(id)?.sessionId;
           if (!sessionId) return { reason: 'failed' };
           const block =

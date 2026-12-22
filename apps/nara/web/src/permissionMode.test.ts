@@ -54,12 +54,6 @@ describe('permissionMode helpers', () => {
     });
   });
 
-  // Test value:
-  // - Production entry & observable result: `loadDefaultPermissionMode`, `saveDefaultPermissionMode`, `normalizeDefaultPermissionMode`.
-  // - Rule basis: Personal Settings default permission defaults to `auto`.
-  // - Coverage gap: New settings storage had no unit tests.
-  // - Minimal failing input: Unset storage returning non-auto.
-  // - Tier: unit
   it('defaults to auto approval and scopes overrides per account', () => {
     expect(loadDefaultPermissionMode('cn:user-a')).toBe(DEFAULT_PERMISSION_MODE);
     expect(loadDefaultPermissionMode('')).toBe('auto');

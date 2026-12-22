@@ -96,7 +96,11 @@ export function scheduleEditBlock(record: ScheduleRecord): ScheduleEditBlock | n
 }
 
 export function isTimingLocked(record: ScheduleRecord): boolean {
-  return Boolean(record.prTrigger) || (record.recurring === false && !record.manual);
+  return Boolean(record.prTrigger) || runsOnce(record);
+}
+
+export function runsOnce(record: ScheduleRecord): boolean {
+  return record.recurring === false && !record.manual;
 }
 
 export function scheduleExtras(record: ScheduleRecord): ScheduleExtra[] {
@@ -224,8 +228,10 @@ function compatible<T extends object>(input: T, support: ScheduleWriteSupport): 
 export function scheduleCreateInput(
   draft: MobileScheduleDraft,
   support: ScheduleWriteSupport,
+  once = false,
 ): RemoteScheduleWriteInput {
-  const input = compatible(buildMobileScheduleInput(draft), support);
+  const full = buildMobileScheduleInput(draft);
+  const input = compatible(once ? { ...full, recurring: false } : full, support);
   return Object.fromEntries(
     Object.entries(input).filter(([, value]) => !isBlank(value)),
   ) as unknown as RemoteScheduleWriteInput;
@@ -253,7 +259,7 @@ export type ScheduleSaveResult =
   | { status: 'missing' }
   | { status: 'conflict'; latest: ScheduleRecord };
 
-const isStaleRecordError = (error: unknown) =>
+export const isStaleRecordError = (error: unknown) =>
   error instanceof Error && error.message.includes('Schedule changed');
 
 export async function saveScheduleEdit(

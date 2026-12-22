@@ -102,13 +102,13 @@ function wallTime(at: number, formatter: Intl.DateTimeFormat): WallTime {
 const asUtc = (wall: WallTime) =>
   Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute);
 
-function instantOf(wall: WallTime, formatter: Intl.DateTimeFormat): number {
+function instantOf(wall: WallTime, formatter: Intl.DateTimeFormat): number | null {
   const target = asUtc(wall);
   const offsetAt = (at: number) => asUtc(wallTime(at, formatter)) - at;
   const before = target - offsetAt(target - DAY_MS);
   const after = target - offsetAt(target + DAY_MS);
   const exact = [before, after].filter((at) => asUtc(wallTime(at, formatter)) === target);
-  return exact.length > 0 ? Math.max(...exact) : Math.max(before, after);
+  return exact.length > 0 ? Math.max(...exact) : null;
 }
 
 function runsOn(cron: CronFields, date: Date, clampToMonthEnd: boolean): boolean {
@@ -150,7 +150,7 @@ function cronFires(expr: string, timezone: string, now: number, limit: number, u
           },
           formatter,
         );
-        if (at <= now || at <= (fires.at(-1) ?? 0)) continue;
+        if (at === null || at <= now || at <= (fires.at(-1) ?? 0)) continue;
         if (at > until) return fires;
         fires.push(at);
         if (fires.length >= limit) return fires;

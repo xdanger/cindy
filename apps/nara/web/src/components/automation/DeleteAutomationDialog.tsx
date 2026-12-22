@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useI18n } from '../../i18n';
+import { automationActionErrorText } from './automationErrors';
 import { ActionModal } from '../ActionModal';
 
 export function DeleteAutomationDialog({
@@ -21,7 +22,7 @@ export function DeleteAutomationDialog({
       await onDelete();
       onClose();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
+      setError(automationActionErrorText(failure, t));
       setBusy(false);
     }
   };

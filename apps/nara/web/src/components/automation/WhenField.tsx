@@ -42,9 +42,11 @@ export function repeatOf(draft: MobileScheduleDraft): ScheduleRepeat {
 
 export function WhenField({
   draft,
+  once = false,
   onChange,
 }: {
   draft: MobileScheduleDraft;
+  once?: boolean;
   onChange: (draft: MobileScheduleDraft) => void;
 }) {
   const { t, locale } = useI18n();
@@ -176,7 +178,7 @@ export function WhenField({
         </label>
       </div>
       {cronValid ? (
-        <FirePreview repeat={repeatOf(draft)} />
+        <FirePreview repeat={repeatOf(draft)} once={once} />
       ) : (
         <div className="nara-fire-preview is-invalid" role="alert">
           {t('automationEditor.cronInvalid')}

@@ -112,7 +112,8 @@ function ProjectArchiveModal({
       title={t('taskBulk.project')}
       onClose={bulk.closeProjectArchive}
       closeLabel={t('taskBulk.close')}
-      closeOnBackdrop={!working}
+      closeDisabled={working}
+      closeOnBackdrop
       footer={
         phase === 'ready' && choosable ? (
           <>

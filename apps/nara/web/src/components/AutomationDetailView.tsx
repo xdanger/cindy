@@ -41,6 +41,7 @@ import {
 } from '../scheduleFailureReason';
 import { AutomationsOverview } from './AutomationsOverview';
 import { AutomationTitle } from './automation/AutomationTitle';
+import { automationActionErrorText } from './automation/automationErrors';
 import { DeleteAutomationDialog } from './automation/DeleteAutomationDialog';
 import { DeleteRunDialog } from './automation/DeleteRunDialog';
 import { useScheduleHold } from './automation/useScheduleHold';
@@ -565,7 +566,7 @@ export function AutomationDetailView({
         }
         await onTogglePause(schedule);
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : String(err));
+        setActionError(automationActionErrorText(err, t, schedule.executorName));
       } finally {
         setBusyAction(null);
       }
@@ -575,7 +576,7 @@ export function AutomationDetailView({
     try {
       await onTogglePause(schedule);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(automationActionErrorText(err, t, schedule.executorName));
     } finally {
       setBusyAction(null);
     }
@@ -588,7 +589,7 @@ export function AutomationDetailView({
       await onTogglePause(schedule);
       setConfirmPauseInflight(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(automationActionErrorText(err, t, schedule.executorName));
     } finally {
       setBusyAction(null);
     }
@@ -606,7 +607,7 @@ export function AutomationDetailView({
         );
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(automationActionErrorText(err, t, schedule.executorName));
     } finally {
       setBusyAction(null);
     }

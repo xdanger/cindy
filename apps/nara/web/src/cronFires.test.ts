@@ -44,6 +44,19 @@ describe('nextFires', () => {
     ]);
   });
 
+  it('skips a wall time that does not exist on the spring-forward day', () => {
+    const zone = 'America/New_York';
+    expect(iso(nextFires(repeat('30 2 * * *', zone), at('2026-03-08T05:00'), 2))).toEqual([
+      '2026-03-09T06:30',
+      '2026-03-10T06:30',
+    ]);
+    expect(iso(nextFires(repeat('30 1-3 * * *', zone), at('2026-03-08T05:00'), 3))).toEqual([
+      '2026-03-08T06:30',
+      '2026-03-08T07:30',
+      '2026-03-09T05:30',
+    ]);
+  });
+
   it('counts intervals from now and stops at the window end', () => {
     const now = at('2026-12-10T00:07');
     const every30 = repeat('*/30 * * * *', 'UTC', { intervalMs: 30 * 60_000 });

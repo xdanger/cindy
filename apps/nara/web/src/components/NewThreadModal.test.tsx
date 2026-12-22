@@ -1488,16 +1488,9 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     expect(modelPillText()).toContain('Low');
   });
 
-  // Test value:
-  // - Production entry & observable result: `NewThreadModal` permission menu visibility, submission `permissionMode`, and per-directory permission memory across directory switches and reopens.
-  // - Rule basis: Default `auto` shows the compact icon menu, submits `auto` and ignores a remembered directory mode; non-auto defaults remember permission mode per working directory alongside model/harness/effort.
-  // - Coverage gap: Existing NewThreadModal tests only covered model/harness/effort per directory and did not verify permission menu visibility or per-directory permission persistence.
-  // - Minimal failing input: Rendering with `defaultPermissionMode="auto"` missing the permission icon or silently submitting a remembered Full access, or switching from `repo-a` (`ask`) to `repo-b` (`bypassPermissions`) losing the per-directory permission mode.
-  // - Tier: unit
   it('shows the permission menu under auto default and remembers per-directory permission mode when non-auto default is active', async () => {
     const onSubmitDraft = vi.fn();
 
-    // 1. Default `auto`: icon shows auto approval, submits `permissionMode: 'auto'`.
     renderModal({ onSubmitDraft, defaultPermissionMode: 'auto' });
     await flushMicrotasks();
     const autoTrigger = container.querySelector<HTMLButtonElement>(
@@ -1779,6 +1772,74 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({
       permissionMode: 'bypassPermissions',
     });
+  });
+
+  it('keeps the branch choice and plan mode with the draft they were made for', async () => {
+    vi.spyOn(api, 'detectWorktreeRepo').mockImplementation(async (_device, directory) => ({
+      repoRoot: directory,
+      currentBranch: 'main',
+    }));
+    vi.spyOn(api, 'listWorktreeBranches').mockResolvedValue({
+      branches: ['main', 'feature-a', 'feature-b'],
+      current: 'main',
+      defaultBranch: 'main',
+    });
+    const meta = metaByDevice.get('dev-mac')!;
+    metaByDevice.set('dev-mac', {
+      ...meta,
+      agentCapabilities: { 'claude-code': { planMode: true }, pi: { planMode: true } },
+    } as RunnerMetaResponse);
+    const pill = () =>
+      container.querySelector<HTMLElement>('.nara-branch-pill')?.textContent?.trim();
+    const planOn = () => container.querySelector('.nara-plan-toggle')?.getAttribute('aria-pressed');
+    const settle = async () => {
+      await act(async () => {
+        await new Promise((resolve) => window.setTimeout(resolve, 140));
+      });
+      await flushMicrotasks();
+    };
+    const type = (text: string) =>
+      act(() => {
+        newThreadDraftStore.updateDraft('acct-dir-mem', { prompt: text });
+      });
+    const visit = async (directory: string | null) => {
+      renderModal({ open: false, preferredExecutorId: null, preferredWorkingDir: null });
+      await flushMicrotasks();
+      renderModal({
+        open: true,
+        preferredExecutorId: directory ? 'dev-mac' : null,
+        preferredWorkingDir: directory,
+      });
+      await settle();
+    };
+    const choose = async (branch: string) => {
+      clickButton('.nara-branch-pill');
+      await flushMicrotasks();
+      const row = [...container.querySelectorAll<HTMLElement>('.nara-branch-popover button')].find(
+        (item) => item.textContent?.includes(branch),
+      );
+      clickButton(row!);
+      await flushMicrotasks();
+    };
+
+    type('global draft');
+    renderModal({ open: true });
+    await settle();
+    await selectWorkdirByText('repo-c');
+    await settle();
+    await choose('feature-a');
+    expect(pill()).toBe('feature-a');
+    clickButton('.nara-plan-toggle');
+    expect(planOn()).toBe('true');
+
+    await visit('/workspace/repo-a');
+    expect(pill()).toBe('main');
+    expect(planOn()).toBe('false');
+    await choose('feature-b');
+
+    await visit(null);
+    expect(pill()).toBe('feature-a');
+    expect(planOn()).toBe('true');
   });
 
   // Test value:

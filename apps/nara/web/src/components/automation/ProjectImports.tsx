@@ -1,3 +1,4 @@
+import { automationActionErrorText } from './automationErrors';
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import {
   BellOff,
@@ -162,7 +163,7 @@ function ImportCard({
         setOpen(false);
       }
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : String(error));
+      setNotice(automationActionErrorText(error, t));
     } finally {
       setBusy(false);
     }

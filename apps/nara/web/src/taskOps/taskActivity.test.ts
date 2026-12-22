@@ -11,7 +11,9 @@ const projection = (patch: Partial<ThreadInputProjection>): ThreadInputProjectio
 });
 
 const api = (patch: Partial<Parameters<typeof readTaskActivity>[2]> = {}) => ({
-  getThreadInputProjection: vi.fn(async () => null),
+  getThreadInputProjection: vi.fn(
+    async (): Promise<ThreadInputProjection | null> => projection({}),
+  ),
   listBackgroundCommands: vi.fn(async (): Promise<unknown> => ({ tasks: [], pendingContinuations: 0 })),
   listSubagentRuns: vi.fn(async (): Promise<unknown> => ({ supported: true, runs: [] })),
   ...patch,
@@ -21,7 +23,7 @@ const run = (status: string) => ({ id: 'r', provider: 'claude-code', status, sta
 
 describe('what shows that an idle-looking task is still alive', () => {
   it('counts queued, unsent and held-back messages', () => {
-    expect(readQueueBlock(null)).toBeNull();
+    expect(readQueueBlock(null)).toBe('unchecked');
     expect(readQueueBlock(projection({}))).toBeNull();
     expect(readQueueBlock(projection({ turnInProgress: true }))).toBe('running');
     expect(readQueueBlock(projection({ pendingQueue: [{}] as never }))).toBe('queued');
@@ -57,6 +59,9 @@ describe('what shows that an idle-looking task is still alive', () => {
       readTaskActivity('d::a', null, api({ listBackgroundCommands: () => Promise.reject(error) }));
     await expect(failing(new Error('timed out'))).resolves.toBe('unchecked');
     await expect(failing({ code: 'CHANNEL_NOT_ALLOWED' })).resolves.toBeNull();
+    await expect(
+      readTaskActivity('d::a', null, api({ getThreadInputProjection: async () => null })),
+    ).resolves.toBe('unchecked');
   });
 
   it('remembers an open goal without asking the device, which would resume it', async () => {

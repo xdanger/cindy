@@ -331,6 +331,7 @@ export function NewThreadModal({
     resolvedModel,
     runnerMeta,
     restoreDraft,
+    refs,
   });
 
   const slash = useSlashCommands({

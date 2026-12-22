@@ -952,17 +952,10 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     expect(synced.stashedDrafts.map((d) => d.text)).toEqual(['second recovered prompt']);
   });
 
-  // Test value:
-  // - Production entry & observable result: `ThreadView` composer `PermissionPicker` visibility, `onSetPermissionMode` invocation, and per-directory permission persistence via `api.saveExecutorComposerPrefs`.
-  // - Rule basis: Conversation composer always shows the permission icon, including for auto-approve threads, remembering mid-session switches per working directory.
-  // - Coverage gap: ThreadView composer permission menu and directory persistence had no DOM integration test.
-  // - Minimal failing input: Rendering ThreadView for an `auto` thread missing the trigger or failing to persist `lastPermissionModeForDir` after switching.
-  // - Tier: unit
   it('shows the permission icon on auto-approve threads and switches + remembers directory permission', async () => {
     const savePrefsSpy = vi.spyOn(api, 'saveExecutorComposerPrefs').mockResolvedValue(undefined);
     const onSetPermissionMode = vi.fn(async () => {});
 
-    // 1. Auto-approve thread: the icon shows the current mode and can switch it
     renderView({
       activeThread: makeThread({ agentKind: 'claude-code', permissionMode: 'auto' }),
       onSetPermissionMode,
@@ -985,8 +978,6 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     expect(onSetPermissionMode).toHaveBeenCalledWith(expect.any(String), 'ask');
     savePrefsSpy.mockClear();
 
-    // 2. Thread in `ask`: permission icon menu is rendered next to attach,
-    //    blocks sends while a permission change is in flight, and saves under `projectDir` for worktrees.
     let resolveSwitch!: () => void;
     const pendingSwitch = new Promise<void>((resolve) => {
       resolveSwitch = resolve;
@@ -1053,20 +1044,12 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     });
   });
 
-  // Test value:
-  // - Production entry & observable result: `ThreadView` permission visibility for non-auto threads, truthful display on unverified remote ACP catalogs, and skipping plugin refreshes for built-in permission menus.
-  // - Rule basis: User-control rule (Full access threads remain inspectable/reducible), ACP degradation rule (missing remote catalog disables switching without mislabeling Full access), and server-channel rule (built-in permission menu skips `refreshRunnerPluginsForPicker`).
-  // - Coverage gap: Existing ThreadView permission test did not cover non-auto thread under `auto` default, missing remote ACP catalog, or plugin refresh gating.
-  // - Minimal failing input: Full access thread hiding the trigger, or remote ACP Full access thread displaying `Default permissions` while catalog is missing, or built-in permission menu triggering `refreshRunnerPluginsForPicker`.
-  // - Tier: unit
   it('shows non-auto thread permission, displays actual remote ACP mode while catalog is missing, and skips plugin refresh for built-in permission menus', async () => {
     const refreshPluginsSpy = vi
       .spyOn(api, 'refreshRunnerPluginsForPicker')
       .mockResolvedValue(undefined);
     const onSetPermissionMode = vi.fn(async () => {});
 
-    // 1. Existing Full access thread shows trigger, and opening it
-    //    on a built-in Claude Code thread does NOT refresh plugin catalogs.
     renderView({
       activeThread: makeThread({
         id: 'dev-1::s-full-under-auto',
@@ -1112,8 +1095,6 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     expect(remoteTrigger!.getAttribute('aria-label')).toContain('Full access');
     expect(remoteTrigger!.disabled).toBe(true);
 
-    // 3. Fallback rule: a legacy/unset thread (permissionMode undefined -> effective Default permissions)
-    //    is NOT auto approve, so the permission icon must say so.
     renderView({
       activeThread: makeThread({
         id: 'dev-1::s-legacy-unset',

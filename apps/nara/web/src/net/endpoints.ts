@@ -845,7 +845,6 @@ export const HOST_ENDPOINTS = {
     invalidKey: () => ({ state: 'none' }),
     retryOnFailover: true,
     parse: (raw) => parseWorktreeRestoreState(raw),
-    onError: () => ({ state: 'none' }),
     invokeOptions: () => ({ noResultCache: true }),
   }),
   restoreThreadWorktree: threadEndpoint<[threadId: string], WorktreeRestoreResult, unknown>({

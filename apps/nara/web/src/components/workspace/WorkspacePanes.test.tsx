@@ -78,3 +78,69 @@ it('offers the tools only where they can work', () => {
   expect(workspaceToolsFor({ ...thread, remoteHostId: 'ssh-1' } as never)).toEqual({ changes: true, files: false });
   expect(workspaceToolsFor({ ...thread, workingDir: null } as never)).toEqual({ changes: false, files: false });
 });
+
+it('rereads an open lazy diff when the review refreshes, and says so when that fails', async () => {
+  let line = 'first';
+  let failing = false;
+  mocks.gitReviewRemoteOp.mockImplementation(async (_device: string, request: { op: string }) => {
+    if (request.op === 'file-diff') {
+      if (failing) throw new Error('timed out');
+      return {
+        ok: true,
+        result: {
+          diff: {
+            path: 'a.ts',
+            status: 'modified',
+            additions: 1,
+            deletions: 1,
+            hunks: [
+              {
+                header: '@@ -1 +1 @@',
+                oldStart: 1,
+                oldLines: 1,
+                newStart: 1,
+                newLines: 1,
+                lines: [{ type: 'add', content: line, oldLineNumber: null, newLineNumber: 1 }],
+              },
+            ],
+          },
+        },
+      };
+    }
+    return {
+      ok: true,
+      result: {
+        scope: { repoRoot: '/repo', branch: 'topic' },
+        status: { files: [] },
+        diffs: {
+          unstaged: [],
+          staged: [],
+          capped: {
+            unstaged: { files: [{ path: 'a.ts', status: 'modified', additions: 1, deletions: 1 }] },
+          },
+        },
+      },
+    };
+  });
+  const pane = (running: boolean) => (
+    <ChangesPane {...common} running={running} sessionId="sess-lazy" />
+  );
+  const finishTurn = async () => {
+    await show(pane(true));
+    await show(pane(false));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  };
+  await show(pane(false));
+  await act(async () => host.querySelector<HTMLButtonElement>('.nara-ws-file-toggle')!.click());
+  expect(host.textContent).toContain('first');
+
+  line = 'second';
+  await finishTurn();
+  expect(host.textContent).toContain('second');
+  expect(host.textContent).not.toContain('first');
+
+  failing = true;
+  await finishTurn();
+  expect(host.textContent).toContain('second');
+  expect(host.querySelector('.nara-ws-retry')).not.toBeNull();
+});

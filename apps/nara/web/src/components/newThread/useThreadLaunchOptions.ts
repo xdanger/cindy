@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import type { NewThreadDraftRestore } from '../../pendingThreadCreation';
 import type { CreateThreadPayload, RunnerMetaResponse } from '../../types';
@@ -9,7 +9,8 @@ import {
   type WorktreeRepo,
 } from '../../worktreeLaunch';
 import { normalizeWorkingDirPrefKey } from '../../net/localCache';
-import type { ResolvedModelSelection } from './types';
+import type { NewThreadSharedRefs } from './sharedRefs';
+import type { ResolvedModelSelection, ThreadLaunchChoice } from './types';
 
 export type BranchListState =
   | { status: 'idle' | 'loading' | 'error'; value: null }
@@ -50,6 +51,7 @@ export function useThreadLaunchOptions({
   resolvedModel,
   runnerMeta,
   restoreDraft,
+  refs,
 }: {
   open: boolean;
   executorId: string;
@@ -57,13 +59,15 @@ export function useThreadLaunchOptions({
   resolvedModel: ResolvedModelSelection | null;
   runnerMeta: RunnerMetaResponse | null;
   restoreDraft: NewThreadDraftRestore | null | undefined;
+  refs: Pick<
+    NewThreadSharedRefs,
+    'launchChoice' | 'launchBeforeRestore' | 'applyLaunchChoice'
+  >;
 }): ThreadLaunchOptions {
   const directory = workingDir.trim();
   const place = `${executorId}\n${normalizeWorkingDirPrefKey(directory)}`;
   const [found, setFound] = useState<{ place: string; repo: WorktreeRepo | null } | null>(null);
-  const [chosen, setChosen] = useState<{ place: string; request: WorktreeLaunchRequest } | null>(
-    null,
-  );
+  const [chosen, setChosen] = useState<ThreadLaunchChoice['branch']>(null);
   const [listed, setListed] = useState<{ repoRoot: string; place: string; state: BranchListState } | null>(
     null,
   );
@@ -72,6 +76,7 @@ export function useThreadLaunchOptions({
 
   if (restoreDraft && open && restoredNonce.current !== restoreDraft.nonce) {
     restoredNonce.current = restoreDraft.nonce;
+    refs.launchBeforeRestore = { branch: chosen, planMode };
     setPlanMode(restoreDraft.planMode === true);
     setChosen(
       restoreDraft.worktree
@@ -82,6 +87,15 @@ export function useThreadLaunchOptions({
         : null,
     );
   }
+
+  useLayoutEffect(() => {
+    refs.launchChoice = { branch: chosen, planMode };
+    refs.applyLaunchChoice = (choice) => {
+      refs.launchChoice = choice;
+      setChosen(choice.branch);
+      setPlanMode(choice.planMode);
+    };
+  }, [chosen, planMode, refs]);
 
   useEffect(() => {
     if (!open || !executorId || !directory) return;

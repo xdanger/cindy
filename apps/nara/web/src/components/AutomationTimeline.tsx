@@ -96,7 +96,7 @@ export function AutomationTimeline({
         </span>
       </div>
       <div className="nara-timeline-lanes" role="list">
-        {lanes.map(({ schedule, runs, fires, denseFrom }) => {
+        {lanes.map(({ schedule, runs, fires, denseFrom, denseTo }) => {
           const failed = isScheduleInFailedState(schedule);
           const name = formatAutomationDisplayName(schedule.name, t);
           const cadence = formatScheduleCadence(schedule, translate);
@@ -129,7 +129,7 @@ export function AutomationTimeline({
                   </span>
                 </span>
                 <span className="nara-timeline-track" aria-hidden="true">
-                  {denseFrom !== null && <span className="nara-timeline-dense" style={at(denseFrom)} />}
+                  {denseFrom !== null && <span className="nara-timeline-dense" style={{ ...at(denseFrom), right: `${100 - (denseTo ?? 100)}%` }} />}
                   {fires.map((position) => (
                     <span key={position} className="nara-timeline-fire" style={at(position)} />
                   ))}

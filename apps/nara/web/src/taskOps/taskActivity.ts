@@ -19,7 +19,7 @@ export function noteThreadGoal(threadId: string, goal: Pick<ThreadGoal, 'status'
 }
 
 export function readQueueBlock(projection: ThreadInputProjection | null): BulkTaskReason | null {
-  if (!projection) return null;
+  if (!projection) return 'unchecked';
   if (projection.turnInProgress) return 'running';
   const waits =
     projection.pendingQueue.length > 0 ||

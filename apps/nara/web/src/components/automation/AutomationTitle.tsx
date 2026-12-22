@@ -2,21 +2,32 @@ import { useRef, useState } from 'react';
 import { api } from '../../api';
 import { formatAutomationDisplayName, useI18n } from '../../i18n';
 import { isImeComposing } from '../../ime';
-import { draftFromRecord, saveScheduleEdit } from '../../scheduleEditing';
+import { draftFromRecord, saveScheduleEdit, type ScheduleRecord } from '../../scheduleEditing';
 import type { UnifiedSchedule } from '../../types';
+import { automationSaveErrorText } from './automationErrors';
 import { readWriteSupport } from './useAutomationDevice';
 
-export async function renameSchedule(schedule: UnifiedSchedule, name: string): Promise<void> {
+const RENAME_ATTEMPTS = 3;
+
+export async function renameSchedule(
+  schedule: UnifiedSchedule,
+  name: string,
+): Promise<'saved' | 'missing' | 'conflict'> {
   const { executorId, scheduleId } = schedule;
   const support = await readWriteSupport(executorId);
   const read = () => api.readScheduleRecord(executorId, scheduleId);
-  const record = await read();
-  if (!record) return;
-  const baseline = draftFromRecord(record);
-  await saveScheduleEdit(
-    { read, write: (patch, expected) => api.updateSchedule(executorId, scheduleId, patch, expected) },
-    { record, baseline, draft: { ...baseline, name }, support },
-  );
+  let record: ScheduleRecord | null = await read();
+  for (let attempt = 0; record && attempt < RENAME_ATTEMPTS; attempt += 1) {
+    if (record.name.trim() !== schedule.name.trim()) return 'conflict';
+    const baseline = draftFromRecord(record);
+    const result = await saveScheduleEdit(
+      { read, write: (patch, expected) => api.updateSchedule(executorId, scheduleId, patch, expected) },
+      { record, baseline, draft: { ...baseline, name }, support },
+    );
+    if (result.status !== 'conflict') return result.status;
+    record = result.latest;
+  }
+  return record ? 'conflict' : 'missing';
 }
 
 export function AutomationTitle({
@@ -43,10 +54,17 @@ export function AutomationTitle({
     setValue(null);
     if (!save || !next || next === schedule.name) return;
     setPending({ from: schedule.name, to: next });
-    renameSchedule(schedule, next).catch((error: unknown) => {
+    const fail = (message: string) => {
       setPending(null);
-      onError(error instanceof Error ? error.message : String(error));
-    });
+      onError(message);
+    };
+    renameSchedule(schedule, next).then(
+      (status) => {
+        if (status === 'missing') fail(t('automations.unavailableTitle'));
+        if (status === 'conflict') fail(t('automationEditor.renameConflict'));
+      },
+      (error: unknown) => fail(automationSaveErrorText(error, t, schedule.executorName)),
+    );
   };
   if (value !== null) {
     return (

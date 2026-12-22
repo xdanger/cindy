@@ -206,6 +206,21 @@ describe('useThreadActions worktree removal preflight', () => {
     expect(latest.threadModal).toBeNull();
   });
 
+  it('lets a guarded write decide, and keeps the task listed when it is refused', async () => {
+    mount();
+    const write = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    let results: boolean[] = [];
+    await act(async () => {
+      results = [
+        await latest.executeArchiveThread(THREAD, 'archived', { quiet: true, write }),
+        await latest.executeArchiveThread(THREAD, 'archived', { quiet: true, write }),
+      ];
+    });
+    expect(results).toEqual([false, true]);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(apiMocks.archiveThread).not.toHaveBeenCalled();
+  });
+
   it('opens archive confirmation with timed-out preflight when schedules are bound', async () => {
     mount([BOUND_SCHEDULE]);
     apiMocks.getWorktreeRemovalPreview.mockResolvedValueOnce(

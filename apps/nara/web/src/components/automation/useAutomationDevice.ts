@@ -14,13 +14,17 @@ export interface AutomationDevice {
   aliases: RunnerProjectAliasesSnapshot | null;
 }
 
+const NO_DIRS: string[] = [];
+
 export function useAutomationDevice(deviceId: string): AutomationDevice {
+  const [loadedDeviceId, setLoadedDeviceId] = useState('');
   const [meta, setMeta] = useState<RunnerMetaResponse | null>(null);
   const [recentDirs, setRecentDirs] = useState<string[]>([]);
   const [aliases, setAliases] = useState<RunnerProjectAliasesSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    setLoadedDeviceId(deviceId);
     if (!deviceId) {
       setLoading(false);
       return;
@@ -69,6 +73,9 @@ export function useAutomationDevice(deviceId: string): AutomationDevice {
   }, [deviceId]);
 
   const catalog = useMemo(() => (meta ? buildModelPickerCatalog(meta) : EMPTY_CATALOG), [meta]);
+  if (loadedDeviceId !== deviceId) {
+    return { catalog: EMPTY_CATALOG, loading: true, recentDirs: NO_DIRS, aliases: null };
+  }
   return { catalog, loading: loading && catalog.allItems.length === 0, recentDirs, aliases };
 }
 

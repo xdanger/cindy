@@ -213,3 +213,9 @@ describe('an automation whose creation got no answer', () => {
     await expect(findCreatedSchedule(wanted, listed(['Nightly']))).resolves.toBeNull();
   });
 });
+
+it('creates a copied one-shot as a one-shot unless repeating was chosen', () => {
+  const copy = duplicateDraft(record({ recurring: false }), 'Copy');
+  expect(scheduleCreateInput(copy, support, true)).toMatchObject({ recurring: false, manual: false });
+  expect(scheduleCreateInput(copy, support)).toMatchObject({ recurring: true, manual: false });
+});
