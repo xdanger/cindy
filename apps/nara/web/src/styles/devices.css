@@ -143,6 +143,14 @@
   color: var(--nara-green);
 }
 
+.nara-device-route.is-relay-turn svg {
+  color: var(--nara-blue);
+}
+
+.nara-device-route.is-relay-ws {
+  color: var(--nara-fg-muted);
+}
+
 .nara-device-card-actions {
   display: inline-flex;
   align-items: center;

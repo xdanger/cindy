@@ -1,6 +1,32 @@
 import { normalizeLastSeenAt } from './constants';
 import type { ControllerContext, PresenceCacheEntry } from './types';
-import type { RunnerDevice } from '../../types';
+import type { RunnerDevice, RunnerRelayVia } from '../../types';
+
+export interface PassiveRouteSnapshot {
+  path?: 'direct' | 'relay' | null;
+  relayVia?: RunnerRelayVia | null;
+  rttMs?: number | null;
+}
+
+export function relayViaOfPeerSnapshot(snap: {
+  path: 'direct' | 'relay';
+  peerRelayVia?: 'udp' | 'websocket' | 'webrtc' | null;
+  usesSharedRelay?: boolean;
+}): RunnerRelayVia | null {
+  if (snap.path !== 'relay') return null;
+  if (snap.peerRelayVia === 'webrtc') return snap.usesSharedRelay === true ? null : 'webrtc';
+  if (snap.peerRelayVia === 'websocket' || snap.peerRelayVia === 'udp') return 'websocket';
+  return null;
+}
+
+function relayViaForPath(
+  path: string | null,
+  route: PassiveRouteSnapshot | null | undefined,
+  previous: RunnerRelayVia | null | undefined,
+): RunnerRelayVia | null {
+  if (path !== 'relay') return null;
+  return (route?.path ? route.relayVia : previous) ?? null;
+}
 
 export interface DirectoryPresenceMergeInput {
   byId: Map<string, RunnerDevice>;
@@ -12,7 +38,7 @@ export interface DirectoryPresenceMergeInput {
   getRouteSnapshot: (
     deviceId: string,
     transport: RunnerDevice['transport'],
-  ) => { path?: 'direct' | 'relay' | null; rttMs?: number | null } | null | undefined;
+  ) => PassiveRouteSnapshot | null | undefined;
   isAgentNetSupported: (deviceId: string) => boolean;
 }
 
@@ -58,6 +84,7 @@ export function overlayPresenceOnDirectory({
       ? existing?.name || presenceDisplayName || presenceSelfName || id.slice(0, 8)
       : presenceDisplayName || existing?.name || presenceSelfName || id.slice(0, 8);
 
+    const path = transport === 'agent-net' ? (routeSnap?.path ?? existing?.path ?? null) : null;
     byId.set(id, {
       deviceId: id,
       name: resolvedName,
@@ -72,7 +99,8 @@ export function overlayPresenceOnDirectory({
         Math.max(normalizeLastSeenAt(snap.lastSeenAt), existing?.lastSeenAt ?? 0) ||
         (snap.online ? Date.now() : 0),
       transport,
-      path: transport === 'agent-net' ? (routeSnap?.path ?? existing?.path ?? null) : null,
+      path,
+      relayVia: relayViaForPath(path, routeSnap, existing?.relayVia),
       rttMs: snap.online
         ? (routeSnap?.rttMs ?? (existing?.transport === transport ? existing.rttMs : null) ?? null)
         : null,
@@ -104,12 +132,13 @@ export function getPassiveRouteSnapshot(
   deviceId: string,
   transport: RunnerDevice['transport'],
   peerLinkRttById?: ReadonlyMap<string, number>,
-): { path?: 'direct' | 'relay' | null; rttMs?: number | null } | null {
+): PassiveRouteSnapshot | null {
   if (transport === 'agent-net') {
     const agentSnap = ctx.agentNetSocket?.peerSnapshot(deviceId);
     if (!agentSnap) return null;
     return {
       path: agentSnap.path,
+      relayVia: relayViaOfPeerSnapshot(agentSnap),
       rttMs:
         agentSnap.path === 'direct'
           ? (agentSnap.directRttMs ?? agentSnap.rttMs ?? null)
@@ -179,6 +208,7 @@ export function reconcileDevicesWithLivePresence(
           ? (liveRoute?.path ?? (device.path === 'direct' ? null : device.path))
           : device.path
         : null;
+    const nextRelayVia = relayViaForPath(nextPath, liveRoute, device.relayVia);
     const nextRttMs = nextOnline ? (liveRoute?.rttMs ?? null) : null;
     const nextLinked = nextOnline ? ctx.linkedDevices.has(device.deviceId) : false;
     if (
@@ -188,6 +218,7 @@ export function reconcileDevicesWithLivePresence(
       device.lastSeenAt === nextLastSeenAt &&
       device.transport === nextTransport &&
       device.path === nextPath &&
+      (device.relayVia ?? null) === nextRelayVia &&
       device.rttMs === nextRttMs &&
       device.linked === nextLinked
     ) {
@@ -202,6 +233,7 @@ export function reconcileDevicesWithLivePresence(
       lastSeenAt: nextLastSeenAt,
       transport: nextTransport,
       path: nextPath,
+      relayVia: nextRelayVia,
       rttMs: nextRttMs,
       linked: nextLinked,
     };

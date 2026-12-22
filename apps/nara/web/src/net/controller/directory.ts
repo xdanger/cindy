@@ -342,6 +342,7 @@ function mergeAgentNetDirectoryRows(
       lastSeenAt: Math.max(normalizeLastSeenAt(entry.lastSeenAt), existing?.lastSeenAt ?? 0),
       transport,
       path: transport === 'agent-net' ? (snap?.path ?? 'relay') : null,
+      relayVia: transport === 'agent-net' && snap?.path === 'relay' ? (snap.relayVia ?? null) : null,
       rttMs: online ? (snap?.rttMs ?? null) : null,
       linked: ctx.linkedDevices.has(id),
       isSelf: id === params.selfId,

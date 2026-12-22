@@ -1124,6 +1124,8 @@ const fr: MessageCatalog = {
   'status.devices.offline': 'Hors ligne',
   'status.devices.routeDirect': 'Direct',
   'status.devices.routeRelay': 'Relais',
+  'status.devices.routeRelayTurn': 'Relais · TURN',
+  'status.devices.routeRelayWs': 'Relais · WS',
   'status.devices.routeE2ee': 'E2EE',
   'status.devices.routeLink': 'Device Link',
   'status.devices.platformMac': 'macOS',

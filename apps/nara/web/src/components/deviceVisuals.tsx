@@ -166,3 +166,36 @@ export const RUNNER_ROUTE_LABEL_KEY = {
   e2ee: 'status.devices.routeE2ee',
   link: 'status.devices.routeLink',
 } as const;
+
+export type RunnerRelayKind = 'turn' | 'ws';
+
+type RunnerRouteFields = Pick<RunnerDevice, 'transport' | 'online' | 'path' | 'relayVia'>;
+
+export function runnerRelayKind(r: RunnerRouteFields): RunnerRelayKind | null {
+  if (runnerRouteKind(r) !== 'relay') return null;
+  if (r.relayVia === 'webrtc') return 'turn';
+  if (r.relayVia === 'websocket') return 'ws';
+  return null;
+}
+
+const RUNNER_RELAY_LABEL_KEY = {
+  turn: 'status.devices.routeRelayTurn',
+  ws: 'status.devices.routeRelayWs',
+} as const;
+
+export function runnerRouteLabelKey(r: RunnerRouteFields) {
+  const relayKind = runnerRelayKind(r);
+  return relayKind ? RUNNER_RELAY_LABEL_KEY[relayKind] : RUNNER_ROUTE_LABEL_KEY[runnerRouteKind(r)];
+}
+
+export function runnerRouteClassName(r: RunnerRouteFields): string {
+  const routeKind = runnerRouteKind(r);
+  const relayKind = runnerRelayKind(r);
+  return [
+    'nara-device-route',
+    routeKind === 'direct' ? 'is-direct' : '',
+    relayKind ? `is-relay-${relayKind}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}

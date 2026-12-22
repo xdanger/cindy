@@ -1124,6 +1124,8 @@ const ja: MessageCatalog = {
   'status.devices.offline': 'オフライン',
   'status.devices.routeDirect': '直接接続',
   'status.devices.routeRelay': 'リレー',
+  'status.devices.routeRelayTurn': 'リレー · TURN',
+  'status.devices.routeRelayWs': 'リレー · WS',
   'status.devices.routeE2ee': 'E2EE',
   'status.devices.routeLink': 'Device Link',
   'status.devices.platformMac': 'macOS',

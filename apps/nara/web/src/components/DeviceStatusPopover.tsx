@@ -30,11 +30,12 @@ import { useDismissableLayer } from './useDismissableLayer';
 import {
   DevicePlatformGlyph,
   LatencyBars,
-  RUNNER_ROUTE_LABEL_KEY,
   RUNNER_STATE_LABEL_KEY,
   formatLastSeenKey,
   platformLabelKey,
+  runnerRouteClassName,
   runnerRouteKind,
+  runnerRouteLabelKey,
   runnerStateKind,
 } from './deviceVisuals';
 
@@ -330,9 +331,9 @@ export function DeviceStatusPopover({
               )}
             </div>
 
-            {routeKind && (
+            {device && routeKind && (
               <div className="nara-device-pop-row">
-                <span className={`nara-device-route ${routeKind === 'direct' ? 'is-direct' : ''}`}>
+                <span className={runnerRouteClassName(device)}>
                   {routeKind === 'link' ? (
                     <Link2 size={11} aria-hidden="true" />
                   ) : (
@@ -342,8 +343,8 @@ export function DeviceStatusPopover({
                   {routeKind === 'relay' && <Cloud size={11} aria-hidden="true" />}
                   <span>
                     {routeKind === 'direct' || routeKind === 'relay'
-                      ? `${t('status.devices.routeE2ee')} · ${t(RUNNER_ROUTE_LABEL_KEY[routeKind])}`
-                      : t(RUNNER_ROUTE_LABEL_KEY[routeKind])}
+                      ? `${t('status.devices.routeE2ee')} · ${t(runnerRouteLabelKey(device))}`
+                      : t(runnerRouteLabelKey(device))}
                   </span>
                 </span>
               </div>
