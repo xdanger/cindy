@@ -147,8 +147,8 @@
   color: var(--nara-blue);
 }
 
-.nara-device-route.is-relay-ws {
-  color: var(--nara-fg-muted);
+.nara-device-route.is-relay-ws svg {
+  color: var(--nara-amber);
 }
 
 .nara-device-card-actions {
