@@ -65,19 +65,27 @@ export function createNewThreadPickerHandlers({
   refs: NewThreadSharedRefs;
   setters: NewThreadSetters;
 }): NewThreadPickerHandlers {
-  const { setPrompt, setExecutorId, setWorkingDir, setModelSelection, setPermissionMode, setHasExplicitDraftPermission } = setters;
+  const {
+    setPrompt,
+    applyExternalPrompt,
+    setExecutorId,
+    setWorkingDir,
+    setModelSelection,
+    setPermissionMode,
+    setHasExplicitDraftPermission,
+  } = setters;
   const renderedAsProjectLaunch = refs.isProjectLaunch;
   const renderedPreserveGlobal = refs.preserveGlobalDraftDuringRestore;
   const renderedTargetFields = readGlobalDraftTargetFields(refs);
-  const canPersistGlobalDraft = () =>
+  const canTrackGlobalImeDraft = () =>
     Boolean(
       accountScope &&
-        !refs.suppressDraftSync &&
         !refs.isProjectLaunch &&
         !renderedAsProjectLaunch &&
         !refs.preserveGlobalDraftDuringRestore &&
         !renderedPreserveGlobal,
     );
+  const canPersistGlobalDraft = () => Boolean(!refs.suppressDraftSync && canTrackGlobalImeDraft());
 
   const hasNonEmptyDraftContent = () =>
     refs.prompt.trim().length > 0 ||
@@ -136,7 +144,7 @@ export function createNewThreadPickerHandlers({
   };
 
   const handlePromptCompositionStart = () => {
-    if (submitting || !canPersistGlobalDraft()) return;
+    if (submitting || !canTrackGlobalImeDraft()) return;
     newThreadDraftStore.setImeComposing(accountScope, true);
   };
 
@@ -156,8 +164,14 @@ export function createNewThreadPickerHandlers({
       ) {
         const authoritative = newThreadDraftStore.getDraft(accountScope);
         const restoredPrompt = authoritative.cleared ? '' : authoritative.prompt;
-        refs.prompt = restoredPrompt;
-        setPrompt(restoredPrompt);
+        if (restoredPrompt !== refs.prompt) {
+          if (applyExternalPrompt) {
+            applyExternalPrompt(restoredPrompt);
+          } else {
+            refs.prompt = restoredPrompt;
+            setPrompt(restoredPrompt);
+          }
+        }
       }
       return true;
     }
@@ -180,7 +194,7 @@ export function createNewThreadPickerHandlers({
   const handlePromptChange = (nextValue: string, meta?: MarkdownComposerChangeMeta) => {
     if (submitting) return;
     if (meta?.composing) {
-      if (canPersistGlobalDraft()) {
+      if (canTrackGlobalImeDraft()) {
         const stillHeld = meta.dirty
           ? newThreadDraftStore.stageImeDraft(accountScope, {
               prompt: nextValue,

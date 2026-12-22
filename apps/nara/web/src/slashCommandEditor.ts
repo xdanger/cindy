@@ -14,7 +14,7 @@
 import { Extension, type Editor } from '@tiptap/core';
 import type { Node as PMNode, Schema } from '@tiptap/pm/model';
 import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state';
-import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { slashCommandRuntimePrefixLength } from '@cindy/maker-shared/composer-palette';
 import type { NaraSlashCommand } from './slashCommands';
 
@@ -112,6 +112,7 @@ export function detectSlashTrigger(state: EditorState): SlashTriggerState {
 
 const PLUGIN_KEY = new PluginKey<SlashCommandPluginState>('naraSlashCommandDecoration');
 const META_KEY = 'naraSlashCommandDecoration';
+const REBUILD_META_KEY = 'naraSlashCommandDecorationRebuild';
 
 export type SlashCommandRosterItem = Pick<NaraSlashCommand, 'name' | 'description'> & {
   runtimeCommandName?: string;
@@ -121,6 +122,7 @@ export type SlashCommandRoster = ReadonlyArray<SlashCommandRosterItem>;
 interface SlashCommandPluginState {
   commands: SlashCommandRoster;
   decorations: DecorationSet;
+  deferredForComposition: boolean;
 }
 
 export interface SlashCommandMatch {
@@ -285,18 +287,100 @@ export function setSlashCommandRoster(editor: Editor | null, commands: SlashComm
   editor.view.dispatch(tr);
 }
 
+const REBUILD_POLL_MS = 25;
+const MAX_REBUILD_POLLS = 20;
+
+export function hasDeferredSlashDecorations(editor: Editor | null): boolean {
+  if (!editor || editor.isDestroyed) return false;
+  return Boolean(PLUGIN_KEY.getState(editor.state)?.deferredForComposition);
+}
+
+export function flushDeferredSlashDecorations(editor: Editor | null): void {
+  if (!editor || editor.isDestroyed || editor.view.composing) return;
+  if (!PLUGIN_KEY.getState(editor.state)?.deferredForComposition) return;
+  const tr = editor.state.tr.setMeta(REBUILD_META_KEY, true).setMeta('addToHistory', false);
+  editor.view.dispatch(tr);
+}
+
 export function createSlashCommandPlugin(): Plugin<SlashCommandPluginState> {
+  let rebuildTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearRebuildTimer = () => {
+    if (rebuildTimer !== null) {
+      clearTimeout(rebuildTimer);
+      rebuildTimer = null;
+    }
+  };
+  const scheduleRebuild = (
+    view: EditorView,
+    delayMs: number,
+    attempt = 0,
+    forceRestart = false,
+  ) => {
+    if (forceRestart) {
+      clearRebuildTimer();
+    } else if (rebuildTimer !== null) {
+      return;
+    }
+    rebuildTimer = setTimeout(() => {
+      rebuildTimer = null;
+      if (view.isDestroyed) return;
+      if (!PLUGIN_KEY.getState(view.state)?.deferredForComposition) return;
+      if (view.composing) {
+        if (attempt < MAX_REBUILD_POLLS) {
+          scheduleRebuild(view, REBUILD_POLL_MS, attempt + 1, true);
+        }
+        return;
+      }
+      view.dispatch(
+        view.state.tr.setMeta(REBUILD_META_KEY, true).setMeta('addToHistory', false),
+      );
+    }, delayMs);
+  };
+  const recoverWhenSettled = (view: EditorView) => {
+    if (!view.composing && PLUGIN_KEY.getState(view.state)?.deferredForComposition) {
+      scheduleRebuild(view, 0, 0, true);
+    }
+    return false;
+  };
   return new Plugin<SlashCommandPluginState>({
     key: PLUGIN_KEY,
     state: {
       init(_config, state): SlashCommandPluginState {
-        return { commands: [], decorations: buildDecorations(state.doc, []) };
+        return {
+          commands: [],
+          decorations: buildDecorations(state.doc, []),
+          deferredForComposition: false,
+        };
       },
       apply(tr, old): SlashCommandPluginState {
         const roster = tr.getMeta(META_KEY) as SlashCommandRoster | undefined;
-        if (roster) return { commands: roster, decorations: buildDecorations(tr.doc, roster) };
+        if (roster) {
+          return {
+            commands: roster,
+            decorations: buildDecorations(tr.doc, roster),
+            deferredForComposition: false,
+          };
+        }
+        if (tr.getMeta(REBUILD_META_KEY) === true) {
+          return {
+            commands: old.commands,
+            decorations: buildDecorations(tr.doc, old.commands),
+            deferredForComposition: false,
+          };
+        }
         if (!tr.docChanged) return old;
-        return { commands: old.commands, decorations: buildDecorations(tr.doc, old.commands) };
+        if (tr.getMeta('composition')) {
+          return {
+            commands: old.commands,
+            decorations: old.decorations.map(tr.mapping, tr.doc),
+            deferredForComposition: true,
+          };
+        }
+        return {
+          commands: old.commands,
+          decorations: buildDecorations(tr.doc, old.commands),
+          deferredForComposition: false,
+        };
       },
     },
     props: {
@@ -304,6 +388,43 @@ export function createSlashCommandPlugin(): Plugin<SlashCommandPluginState> {
         const set = PLUGIN_KEY.getState(state)?.decorations;
         return set && set !== DecorationSet.empty ? set : null;
       },
+      handleDOMEvents: {
+        compositionstart() {
+          clearRebuildTimer();
+          return false;
+        },
+        compositionend(view) {
+          scheduleRebuild(view, 0, 0, true);
+          return false;
+        },
+        input(view) {
+          return recoverWhenSettled(view);
+        },
+        focus(view) {
+          return recoverWhenSettled(view);
+        },
+        blur(view) {
+          return recoverWhenSettled(view);
+        },
+      },
+    },
+    view() {
+      return {
+        update(nextView) {
+          if (!PLUGIN_KEY.getState(nextView.state)?.deferredForComposition) {
+            clearRebuildTimer();
+            return;
+          }
+          if (nextView.composing) {
+            scheduleRebuild(nextView, REBUILD_POLL_MS, 0, false);
+          } else {
+            scheduleRebuild(nextView, 0, 0, true);
+          }
+        },
+        destroy() {
+          clearRebuildTimer();
+        },
+      };
     },
   });
 }

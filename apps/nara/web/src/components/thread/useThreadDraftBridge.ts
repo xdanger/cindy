@@ -75,8 +75,21 @@ export function useThreadDraftBridge({
   const [draft, setDraft] = useState(() =>
     accountScope ? threadDraftSync.getDraft(accountScope, activeThread.id).text : '',
   );
+  const [draftVersion, setDraftVersion] = useState(0);
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const setLocalDraft = useCallback((nextText: string) => {
+    draftRef.current = nextText;
+    setDraft(nextText);
+  }, []);
+  const applyExternalDraft = useCallback((nextText: string, opts?: { force?: boolean }) => {
+    const changed = opts?.force === true || nextText !== draftRef.current;
+    draftRef.current = nextText;
+    setDraft(nextText);
+    if (changed) {
+      setDraftVersion((v) => v + 1);
+    }
+  }, []);
   const lastSyncedAttachmentsKeyRef = useRef('');
   const suppressAttachmentsSyncRef = useRef(true);
   const [sending, setSending] = useState(false);
@@ -141,7 +154,7 @@ export function useThreadDraftBridge({
       const attKey = synced.attachments.map((a) => a.path).join('\u0000');
       lastSyncedAttachmentsKeyRef.current = attKey;
       suppressAttachmentsSyncRef.current = true;
-      setDraft(synced.text);
+      applyExternalDraft(synced.text);
       syncReadyAttachmentsRef.current(synced.attachments, executorId);
       setStashedDraftsByThread((prev) => {
         const nextStashed = deserializeStashedDrafts(synced.stashedDrafts);
@@ -202,7 +215,7 @@ export function useThreadDraftBridge({
         const currentShared = threadDraftSync.getDraft(scope, targetThreadId);
         if (currentShared.rev !== opts.expectedRev) {
           if (opts.hydrateIfDiverged && isViewingTarget) {
-            setDraft(currentShared.text);
+            applyExternalDraft(currentShared.text);
             lastSyncedAttachmentsKeyRef.current = currentShared.attachments
               .map((a) => a.path)
               .join('\u0000');
@@ -257,7 +270,7 @@ export function useThreadDraftBridge({
           });
         }
         if (isViewingTarget) {
-          setDraft(restored.text);
+          applyExternalDraft(restored.text);
           lastSyncedAttachmentsKeyRef.current = restoredAtts.map((a) => a.path).join('\u0000');
           attachments.restoreReadyAttachments(restored.attachments, targetExecutorId, {
             reupload: Boolean(restored.reuploadOnRestore),
@@ -284,7 +297,7 @@ export function useThreadDraftBridge({
           );
         }
         if (isViewingTarget) {
-          setDraft('');
+          applyExternalDraft('');
           composerRef.current?.clear();
           lastSyncedAttachmentsKeyRef.current = '';
           attachments.clearAll({ discardRemote: false });
@@ -369,8 +382,7 @@ export function useThreadDraftBridge({
           }));
         }
         pendingSendClientIdRef.current = null;
-        draftRef.current = opts.text;
-        setDraft(opts.text);
+        applyExternalDraft(opts.text);
         lastSyncedAttachmentsKeyRef.current = uploadedAttachments.map((a) => a.path).join('\u0000');
         attachmentsItemsRef.current = opts.attachments.map(({ file, uploaded }) => ({
           localId: uploaded.path,
@@ -474,7 +486,7 @@ export function useThreadDraftBridge({
       return next;
     });
     pendingSendClientIdRef.current = target.sendClientId ?? null;
-    setDraft(target.text);
+    applyExternalDraft(target.text);
     const restoredAtts = target.attachments.map((a) => a.uploaded);
     lastSyncedAttachmentsKeyRef.current = restoredAtts.map((a) => a.path).join('\u0000');
     attachments.restoreReadyAttachments(target.attachments, activeThread.executorId, {
@@ -550,7 +562,10 @@ export function useThreadDraftBridge({
 
   return {
     draft,
+    draftVersion,
     setDraft,
+    setLocalDraft,
+    applyExternalDraft,
     draftRef,
     lastSyncedAttachmentsKeyRef,
     sending,

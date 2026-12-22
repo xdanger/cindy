@@ -51,6 +51,7 @@ export function useNewThreadDraftSync({
 } {
   const {
     setPrompt,
+    applyExternalPrompt,
     setExecutorId,
     setWorkingDir,
     setPermissionMode,
@@ -96,7 +97,13 @@ export function useNewThreadDraftSync({
       refs.draftWorkingDir = meaningful ? savedDir : null;
       refs.draftModelSelection = meaningful ? synced.modelSelection : null;
 
-      setPrompt(synced.cleared ? '' : synced.prompt);
+      const nextPrompt = synced.cleared ? '' : synced.prompt;
+      if (applyExternalPrompt) {
+        applyExternalPrompt(nextPrompt);
+      } else {
+        refs.prompt = nextPrompt;
+        setPrompt(nextPrompt);
+      }
 
       const prevTargetExec = refs.activeExecutorId;
       const prevDir = refs.workingDir;
@@ -276,6 +283,7 @@ export function useNewThreadDraftSync({
     [
       refs,
       setPrompt,
+      applyExternalPrompt,
       setExecutorId,
       setWorkingDir,
       setHasExplicitDraftPermission,

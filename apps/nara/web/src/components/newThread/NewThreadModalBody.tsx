@@ -17,6 +17,7 @@ export function NewThreadModalBody({
   t,
   executorId,
   prompt,
+  promptVersion,
   submitting,
   loadingRoster,
   rosterLoadError,
@@ -42,6 +43,7 @@ export function NewThreadModalBody({
   t: TranslateFn;
   executorId: string;
   prompt: string;
+  promptVersion?: number;
   submitting: boolean;
   loadingRoster: boolean;
   rosterLoadError: string | null;
@@ -102,6 +104,7 @@ export function NewThreadModalBody({
         placeholder={t('newThread.promptPlaceholder')}
         ariaLabel={t('newThread.promptPlaceholder')}
         value={prompt}
+        valueVersion={promptVersion}
         disabled={submitting}
         sendMode={sendMode}
         hasAttachments={attachments.readyAttachments.length > 0}

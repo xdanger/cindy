@@ -57,7 +57,34 @@ export function useProjectLaunchLifecycle({
   refs: NewThreadSharedRefs;
   setters: NewThreadSetters;
 }): void {
-  const { setOpenPicker, setParkedProjectDraftCount, setError, setPrompt, setWorkingDir, setExecutorId, setLightboxImage } = setters;
+  const {
+    setOpenPicker,
+    setParkedProjectDraftCount,
+    setError,
+    setPrompt,
+    applyExternalPrompt,
+    setWorkingDir,
+    setExecutorId,
+    setLightboxImage,
+  } = setters;
+  const setExternalPrompt = (nextPrompt: string) => {
+    if (applyExternalPrompt) {
+      applyExternalPrompt(nextPrompt);
+    } else {
+      refs.prompt = nextPrompt;
+      setPrompt(nextPrompt);
+    }
+  };
+  const focusTriggerKey = open
+    ? isProjectLaunch
+      ? `project:${projectLaunchKey ?? ''}`
+      : `global:${restoreDraft?.nonce ?? ''}`
+    : null;
+  useEffect(() => {
+    if (!focusTriggerKey) return;
+    const timer = setTimeout(() => refs.composerRef.current?.focus('end'), 20);
+    return () => clearTimeout(timer);
+  }, [focusTriggerKey, refs]);
   useEffect(() => {
     if (!open) {
       setOpenPicker(null);
@@ -167,7 +194,7 @@ export function useProjectLaunchLifecycle({
           ? refs.projectLaunchDrafts.get(projectLaunchKey) ?? null
           : null;
         if (savedProjectDraft) {
-          setPrompt(savedProjectDraft.prompt);
+          setExternalPrompt(savedProjectDraft.prompt);
           refs.manualProjectRunnerId = savedProjectDraft.manualRunnerId;
           refs.projectExplicitModel = savedProjectDraft.explicitModel
             ? savedProjectDraft.modelSelection
@@ -209,7 +236,7 @@ export function useProjectLaunchLifecycle({
         } else {
           refs.projectExplicitModel = null;
           refs.projectExplicitPerm = null;
-          setPrompt('');
+          setExternalPrompt('');
           refs.composerRef.current?.clear();
         }
       }
@@ -235,7 +262,6 @@ export function useProjectLaunchLifecycle({
           setExecutorId(fallback.deviceId);
         }
       }
-      setTimeout(() => refs.composerRef.current?.focus('end'), 20);
       return;
     }
 
@@ -261,7 +287,6 @@ export function useProjectLaunchLifecycle({
       }
       setExecutorId(valid.deviceId);
     }
-    setTimeout(() => refs.composerRef.current?.focus('end'), 20);
   }, [
     open,
     accountScope,

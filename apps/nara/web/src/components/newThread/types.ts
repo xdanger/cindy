@@ -129,6 +129,7 @@ export interface NewThreadModalProps {
 export interface NewThreadSetters {
   setExecutorId: StateSetter<string>;
   setPrompt: StateSetter<string>;
+  applyExternalPrompt?: (nextPrompt: string) => void;
   setWorkingDir: StateSetter<string>;
   setRecentDirs: StateSetter<string[]>;
   setProjectAliases: StateSetter<RunnerProjectAliasesSnapshot | null>;

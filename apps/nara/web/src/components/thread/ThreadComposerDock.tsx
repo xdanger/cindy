@@ -363,6 +363,7 @@ export function ThreadComposerDock({
   const {
     sending,
     draft,
+    draftVersion,
     stashedDrafts,
     hasAnyStashedDrafts,
     handleRestoreStashedDraft: onRestoreStashedDraft,
@@ -898,6 +899,7 @@ export function ThreadComposerDock({
               placeholder={composerPlaceholder}
               ariaLabel={composerPlaceholder}
               value={draft}
+              valueVersion={draftVersion}
               disabled={!acceptsInput || composerLocked}
               sendMode={sendMode}
               hasAttachments={attachments.readyAttachments.length > 0}

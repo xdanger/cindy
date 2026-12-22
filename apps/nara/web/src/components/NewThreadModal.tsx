@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { Paperclip } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
@@ -89,6 +89,7 @@ export function NewThreadModal({
   );
   const submitTooltipId = useId();
   const [prompt, setPrompt] = useState('');
+  const [promptVersion, setPromptVersion] = useState(0);
   const [plainEnterSends, setPlainEnterSends] = useState(() => sendMode !== 'mod-enter');
   const isTouchOnly = useVirtualKeyboardActive();
   const [workingDir, setWorkingDir] = useState('');
@@ -129,10 +130,22 @@ export function NewThreadModal({
     onConsumeRestoreDraft,
   };
   const refs = useNewThreadSharedRefs(snapshot);
+  const applyExternalPrompt = useCallback(
+    (nextPrompt: string) => {
+      const changed = nextPrompt !== refs.prompt;
+      refs.prompt = nextPrompt;
+      setPrompt(nextPrompt);
+      if (changed) {
+        setPromptVersion((v) => v + 1);
+      }
+    },
+    [refs],
+  );
   const setters = useMemo(
     () => ({
       setExecutorId,
       setPrompt,
+      applyExternalPrompt,
       setWorkingDir,
       setRecentDirs,
       setProjectAliases,
@@ -150,7 +163,7 @@ export function NewThreadModal({
       setLightboxImage,
       setParkedProjectDraftCount,
     }),
-    [],
+    [applyExternalPrompt],
   );
 
   const hasPendingRestore = Boolean(
@@ -558,6 +571,7 @@ export function NewThreadModal({
           t={t}
           executorId={executorId}
           prompt={prompt}
+          promptVersion={promptVersion}
           submitting={submitting}
           loadingRoster={loadingRoster}
           rosterLoadError={rosterLoadError}
