@@ -69,7 +69,7 @@ describe('editing the last message', () => {
     commitRewind.mockImplementation(async () => act(async () => root.render(<Harness messages={[]} />)));
     deliver.mockResolvedValue('accepted');
     await act(async () => {
-      await edit.submit({ clientId: 'u1', text: 'new', restoreFiles: false });
+      await edit.submit({ clientId: 'u1', text: 'new', restoreFiles: false, batchClientIds: [] });
     });
     expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ text: 'new' }));
     expect(applyDraft).not.toHaveBeenCalled();
@@ -99,7 +99,7 @@ describe('editing the last message', () => {
       throw new Error('SESSION_RUNNING');
     });
     await act(async () => {
-      await edit.submit({ clientId: 'u1', text: 'new', restoreFiles: false });
+      await edit.submit({ clientId: 'u1', text: 'new', restoreFiles: false, batchClientIds: [] });
     });
     expect(applyDraft).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'dev::s1', text: 'new' }));
     expect(deliver).not.toHaveBeenCalled();

@@ -2733,6 +2733,9 @@ const fr: MessageCatalog = {
   'imageRetry.failed': "Image non envoyée. Réessayer",
   'subagents.moreAgents': "{count} de plus",
   'taskBulk.reason.waiting': 'Vous attend',
+  'sessionAction.clearIncomplete': "Effacement incomplet. L’Agent se souvient peut-être encore ; effacez à nouveau.",
+  'automationImport.skipped': "Rien n’a été ajouté. Vérifiez le fichier d’automatisation du projet.",
+  'automationEditor.unconfirmed': "Aucune réponse de l’appareil. Vérifiez la liste avant de recréer.",
 };
 
 export default fr;

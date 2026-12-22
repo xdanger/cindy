@@ -44,6 +44,21 @@ function rankAtResource(item: AtResource, query: string): number {
   return subsequenceMatches(path, query) ? 5 : -1;
 }
 
+export function atResourcesFromFiles(files: readonly string[]): AtResource[] {
+  const found = new Map<string, AtResource>();
+  for (const relPath of files) {
+    const parts = relPath.split(/[\\/]/).filter(Boolean);
+    for (let depth = 1; depth < parts.length; depth += 1) {
+      const folder = parts.slice(0, depth).join('/');
+      if (!found.has(folder)) {
+        found.set(folder, { type: 'dir', name: parts[depth - 1]!, relPath: folder });
+      }
+    }
+    found.set(relPath, { type: 'file', name: parts.at(-1) ?? relPath, relPath });
+  }
+  return [...found.values()];
+}
+
 export function filterAtResources(
   items: readonly AtResource[],
   rawQuery: string,

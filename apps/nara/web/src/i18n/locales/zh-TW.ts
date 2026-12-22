@@ -2730,6 +2730,9 @@ const zhTW: MessageCatalog = {
   'imageRetry.failed': "圖片未送出，重試",
   'subagents.moreAgents': "還有 {count} 個",
   'taskBulk.reason.waiting': '正在等你處理',
+  'sessionAction.clearIncomplete': "沒有完全清空，Agent 可能還記得先前的內容，請再清空一次。",
+  'automationImport.skipped': "沒有新增，請檢查專案裡的自動化檔案。",
+  'automationEditor.unconfirmed': "裝置沒有回應，再次建立前請先看看清單。",
 };
 
 export default zhTW;

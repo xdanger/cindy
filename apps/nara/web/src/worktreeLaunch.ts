@@ -39,7 +39,7 @@ export function parseWorktreeRepo(raw: unknown): WorktreeRepo | null {
 }
 
 function localNameOf(branch: string): string {
-  return branch.replace(/^origin\//, '');
+  return branch.replace(/^(?:refs\/heads\/|refs\/remotes\/[^/]+\/|origin\/)/, '');
 }
 
 export function parseWorktreeBranches(raw: unknown): WorktreeBranches {

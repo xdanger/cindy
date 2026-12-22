@@ -8,6 +8,7 @@ import { randomUuid } from '../browserCrypto';
 import { isDeviceMissingChannelError as deviceLacksChannel } from '../channelErrors';
 import { CREATE_AND_ENQUEUE_TIMEOUT_MS } from './constants';
 import type { BrowserRuntimeContext } from './context';
+import { endPlanModeAfterFirstMessage } from './sessionReset';
 import {
   attachmentInvokeTimeoutMs,
   buildQueuedMessagePayload,
@@ -139,6 +140,7 @@ export async function createWorktreeThread(
     await stopStartedInput(runtime, created, firstMessage.clientId);
     throw stopped;
   }
+  if (payload.planMode) await endPlanModeAfterFirstMessage(runtime, executorId, sessionId);
   if (runtime.scopeGeneration === scopeGen) {
     const projection = normalizeInputProjection(result?.projection);
     if (projection?.unsentInputs?.some((entry) => entry.item.clientId === firstMessage.clientId)) {

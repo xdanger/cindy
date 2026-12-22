@@ -2733,6 +2733,9 @@ const de: MessageCatalog = {
   'imageRetry.failed': "Bild nicht gesendet. Erneut versuchen",
   'subagents.moreAgents': "{count} weitere",
   'taskBulk.reason.waiting': 'Wartet auf dich',
+  'sessionAction.clearIncomplete': "Nicht vollständig geleert. Der Agent erinnert sich eventuell noch; bitte erneut leeren.",
+  'automationImport.skipped': "Nichts hinzugefügt. Prüfe die Automatisierungsdatei des Projekts.",
+  'automationEditor.unconfirmed': "Keine Antwort vom Gerät. Sieh in der Liste nach, bevor du es erneut anlegst.",
 };
 
 export default de;

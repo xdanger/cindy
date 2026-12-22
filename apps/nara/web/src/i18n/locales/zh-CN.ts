@@ -2732,6 +2732,9 @@ const zhCN: MessageCatalog = {
   'imageRetry.failed': "图片未发出，重试",
   'subagents.moreAgents': "还有 {count} 个",
   'taskBulk.reason.waiting': '正在等你处理',
+  'sessionAction.clearIncomplete': "没有完全清空，智能体可能还记得之前的内容，请再清空一次。",
+  'automationImport.skipped': "没有添加，请检查项目里的自动化文件。",
+  'automationEditor.unconfirmed': "设备没有回应，再次创建前请先看看列表。",
 };
 
 export default zhCN;

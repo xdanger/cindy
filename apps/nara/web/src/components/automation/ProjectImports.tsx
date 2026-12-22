@@ -113,13 +113,15 @@ function ImportCard({ deviceId, request, deviceName }: DeviceImport & { deviceNa
     setBusy(true);
     setNotice(null);
     try {
-      const again = await api.approveAutomationImport(deviceId, {
+      const outcome = await api.approveAutomationImport(deviceId, {
         workingDir: current.workingDir,
         approvedHash: current.configHash,
       });
-      if (again) {
-        setCurrent(again);
+      if (outcome.status === 'changed') {
+        setCurrent(outcome.request);
         setNotice(t('automationImport.changed'));
+      } else if (outcome.status === 'skipped') {
+        setNotice(t('automationImport.skipped'));
       } else {
         setApproved(true);
         setOpen(false);

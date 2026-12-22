@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parsePendingAutomationImports, parseScheduleRuntimeState, parseScheduleWriteSupport } from './automationHost';
+import { parseImportApproval, parsePendingAutomationImports, parseScheduleRuntimeState, parseScheduleWriteSupport } from './automationHost';
 
 describe('automationHost', () => {
   it('surfaces the command and every other field of a pending project automation', () => {
@@ -57,5 +57,12 @@ describe('automationHost', () => {
 
   it('treats missing capability flags as unsupported', () => {
     expect(Object.values(parseScheduleWriteSupport(null))).toEqual([false, false, false, false]);
+  });
+});
+
+describe('the reply to an approved import', () => {
+  it('counts as applied only when the device says nothing was skipped', () => {
+    expect(parseImportApproval({ inserted: 1, skipped: null })).toEqual({ status: 'applied' });
+    expect(parseImportApproval({ inserted: 0, skipped: 'parse-error' })).toEqual({ status: 'skipped' });
   });
 });

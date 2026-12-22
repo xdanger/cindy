@@ -8,7 +8,7 @@ export type GoalCommandKind = 'pause' | 'resume' | 'clear';
 
 export interface GoalDraft {
   objective: string;
-  maxTurns: number | null;
+  maxTurns?: number | null;
 }
 
 export interface ThreadGoalControl {
@@ -116,7 +116,7 @@ export function useThreadGoal({
       run(() =>
         api.updateThreadGoal(threadId, {
           ...(draft.objective !== goal?.objective ? { objective: draft.objective } : {}),
-          ...(draft.maxTurns !== goal?.maxTurns ? { maxTurns: draft.maxTurns } : {}),
+          ...(draft.maxTurns !== undefined && draft.maxTurns !== goal?.maxTurns ? { maxTurns: draft.maxTurns } : {}),
         }),
       ),
     [goal?.maxTurns, goal?.objective, run, threadId],

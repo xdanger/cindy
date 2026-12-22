@@ -21,7 +21,7 @@ describe('commitRewind', () => {
       's1',
       'u2',
       { requireLatestUser: true },
-    ]);
+    ], { timeoutMs: 120_000 });
     expect(runtime.applyRemotePushToLocalCache).toHaveBeenCalledOnce();
     expect(runtime.emit).toHaveBeenCalledWith({
       type: 'remote-push',

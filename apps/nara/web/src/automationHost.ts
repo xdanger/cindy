@@ -125,6 +125,18 @@ function parsePendingAutomation(row: Row): PendingAutomation[] {
   ];
 }
 
+export type ImportApproval =
+  | { status: 'applied' }
+  | { status: 'changed'; request: PendingAutomationImport }
+  | { status: 'skipped' };
+
+export function parseImportApproval(raw: unknown): ImportApproval {
+  const reply = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const request = parsePendingAutomationImports([reply.pendingImport])[0];
+  if (request) return { status: 'changed', request };
+  return { status: reply.skipped ? 'skipped' : 'applied' };
+}
+
 export function parsePendingAutomationImports(raw: unknown): PendingAutomationImport[] {
   return rows(raw).flatMap((row) => {
     const workingDir = text(row.workingDir);

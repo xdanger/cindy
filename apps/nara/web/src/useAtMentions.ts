@@ -3,12 +3,14 @@ import { api } from './api';
 import {
   NO_AT_TRIGGER,
   atResourceText,
+  atResourcesFromFiles,
   filterAtResources,
   type AtTriggerState,
 } from './atMentionEditor';
 import type { MarkdownComposerHandle } from './components/MarkdownComposer';
 import { normalizeAgentKindToHarness } from './modelPickerPure';
 import type { AtResource } from './sessionControl';
+import { readFileIndex } from './workspace/files';
 
 const SCAN_DEBOUNCE_MS = 120;
 const VISIBLE_LIMIT = 40;
@@ -57,6 +59,7 @@ export function useAtMentions({
   const [focus, setFocus] = useState<{ query: string; index: number }>({ query: '', index: 0 });
   const listboxId = useId();
   const requestRef = useRef(0);
+  const fileScanRef = useRef<{ scope: string; items: Promise<AtResource[] | null> } | null>(null);
 
   const query = trigger.kind === 'at' ? trigger.query : null;
   const from = trigger.kind === 'at' ? trigger.from : null;
@@ -64,7 +67,10 @@ export function useAtMentions({
 
   useEffect(() => {
     if (closedAt !== null && closedAt !== from) setClosedAt(null);
-    if (from === null) setRefusedScope('');
+    if (from === null) {
+      setRefusedScope('');
+      fileScanRef.current = null;
+    }
   }, [closedAt, from]);
 
   useEffect(() => {
@@ -72,7 +78,25 @@ export function useAtMentions({
     const request = ++requestRef.current;
     const timer = window.setTimeout(
       () => {
-        void api.scanAtResources(executorId, harness, root, query).then((found) => {
+        const fromFiles = () => {
+          if (fileScanRef.current?.scope !== scope) {
+            fileScanRef.current = {
+              scope,
+              items: readFileIndex(executorId, root).then(
+                (index) => atResourcesFromFiles(index.files),
+                () => null,
+              ),
+            };
+          }
+          return fileScanRef.current.items;
+        };
+        void (
+          fileScanRef.current?.scope === scope
+            ? fromFiles()
+            : api
+                .scanAtResources(executorId, harness, root, query)
+                .then((found) => found ?? fromFiles())
+        ).then((found) => {
           if (requestRef.current !== request) return;
           if (found === null) setRefusedScope(scope);
           else setScan({ scope, items: found });

@@ -4,6 +4,7 @@ import { api } from '../api';
 import { useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from '../ime';
 import {
+  batchedEditText,
   parseRewindPreview,
   rewindRestoresFiles,
   type RewindPreview,
@@ -62,7 +63,10 @@ function MessageEditor({
     api
       .previewRewind(threadId, clientId)
       .then((raw) => {
-        if (current) setPreview(parseRewindPreview(raw));
+        if (!current) return;
+        const next = parseRewindPreview(raw);
+        setPreview(next);
+        setText((typed) => batchedEditText(next, clientId, typed));
       })
       .catch(() => undefined);
     return () => {
@@ -88,6 +92,7 @@ function MessageEditor({
       clientId,
       text: text.trim(),
       restoreFiles: fileCount > 0 && restoreFiles,
+      batchClientIds: preview?.batch.map((entry) => entry.clientId) ?? [],
     });
     if (!aliveRef.current) return;
     setBusy(false);

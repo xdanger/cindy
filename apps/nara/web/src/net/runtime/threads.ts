@@ -27,6 +27,7 @@ import {
 import type { ThreadLiveSnapshot } from '../threadLiveState';
 import type { BrowserThreadAggregator } from '../threads';
 import { makeThreadKey, parseThreadKey } from '../../threadKey';
+import { endPlanModeAfterFirstMessage } from './sessionReset';
 import { createWorktreeThread } from './worktreeThreads';
 import { randomUuid } from '../browserCrypto';
 import { markClaudeSessionRouteStaleForThread } from '../../threadUsageCache';
@@ -727,6 +728,7 @@ async function createThreadLocal(runtime: BrowserRuntimeContext, payload: Create
     } finally {
       untrackPending();
     }
+    if (payload.planMode) await endPlanModeAfterFirstMessage(runtime, executorId, sessionId);
   }
   return {
     threadId: sessionId ? makeThreadKey(executorId, sessionId) : null,

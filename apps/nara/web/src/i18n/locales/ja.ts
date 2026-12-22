@@ -2733,6 +2733,9 @@ const ja: MessageCatalog = {
   'imageRetry.failed': "画像を送信できませんでした。再試行",
   'subagents.moreAgents': "ほか {count} 件",
   'taskBulk.reason.waiting': 'あなたの対応待ち',
+  'sessionAction.clearIncomplete': "完全には消去できませんでした。エージェントが以前の内容を覚えている可能性があります。もう一度消去してください。",
+  'automationImport.skipped': "追加されませんでした。プロジェクトの自動化ファイルを確認してください。",
+  'automationEditor.unconfirmed': "デバイスから応答がありません。もう一度作成する前に一覧を確認してください。",
 };
 
 export default ja;

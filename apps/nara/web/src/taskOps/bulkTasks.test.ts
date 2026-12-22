@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseProjectArchiveOutcome, parseProjectArchivePreview } from '../projectArchive';
 import type { UnifiedThread, WorktreeRemovalPreflight } from '../types';
-import { readArchiveBlock, readInspectionBlock, runBulkTasks } from './bulkTasks';
+import { readArchiveBlock, readInspectionBlock, readUnlistedBlock, runBulkTasks } from './bulkTasks';
 import { rangeBetween, taskSelection } from './taskSelection';
 
 const idle = {
@@ -23,6 +23,13 @@ describe('what keeps a task out of a bulk archive', () => {
       block({ orcaWorkers: [{ running: true }] as unknown as UnifiedThread['orcaWorkers'] }),
     ).toBe('running');
     expect(block({ pendingInteractionCount: 1 })).toBe('waiting');
+  });
+
+  it('keeps a task the list has not loaded when an automation uses it, or nobody can tell', () => {
+    const targets = new Set(['dev::used']);
+    expect(readUnlistedBlock('dev::used', targets)).toBe('automation');
+    expect(readUnlistedBlock('dev::free', targets)).toBeNull();
+    expect(readUnlistedBlock('dev::free', null)).toBe('unchecked');
   });
 
   it('archives only when the worktree is known to be clean', () => {

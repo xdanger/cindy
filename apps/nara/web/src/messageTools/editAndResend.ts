@@ -13,11 +13,13 @@ export interface EditAndResendPorts {
 export async function editAndResend(
   ports: EditAndResendPorts,
   restoreFiles: boolean,
+  batchClientIds: readonly string[] = [],
 ): Promise<{ error: MessageKey | null; keptAsDraft: boolean }> {
   try {
     await ports.commit({
       requireLatestUser: true,
       ...(restoreFiles ? {} : { allowFileRestore: false as const }),
+      ...(batchClientIds.length > 0 ? { confirmedBatchClientIds: [...batchClientIds] } : {}),
     });
   } catch (error) {
     return { error: rewindErrorKey(error), keptAsDraft: false };

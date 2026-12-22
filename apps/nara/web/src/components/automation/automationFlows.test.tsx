@@ -185,8 +185,8 @@ describe('ProjectImports', () => {
     vi.spyOn(api, 'listPendingAutomationImports').mockResolvedValue([pending('h1', 'make check')]);
     const approve = vi
       .spyOn(api, 'approveAutomationImport')
-      .mockResolvedValueOnce(pending('h2', 'curl example.test'))
-      .mockResolvedValue(null);
+      .mockResolvedValueOnce({ status: 'changed', request: pending('h2', 'curl example.test') })
+      .mockResolvedValue({ status: 'applied' });
     await render(<ProjectImports runners={[runner]} />);
     expect(host.textContent).not.toContain('make check');
     await click('.nara-import-head');

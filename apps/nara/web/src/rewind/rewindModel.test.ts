@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  batchedEditText,
   buildRewindCommitOptions,
-  isUncertainRewindError,
   parseRewindPreview,
   rewindErrorKey,
   rewindRestoresFiles,
 } from './rewindModel';
+import { isUncertainDeliveryError } from '../net/uncertainDelivery';
 
 const files = { canRewind: true, filesChanged: ['a.ts'], insertions: 3, deletions: 1 };
 
@@ -39,6 +40,22 @@ describe('rewind preview', () => {
   });
 });
 
+describe('editing a message sent together with others', () => {
+  const batch = [
+    { clientId: 'a', content: 'first' },
+    { clientId: 'b', content: 'second' },
+  ];
+
+  it('keeps the other messages of the turn in the text to resend', () => {
+    const preview = parseRewindPreview({ canRewind: true, queuedBatchMessages: batch });
+    expect(batchedEditText(preview, 'b', 'second, edited')).toBe('first\n\nsecond, edited');
+  });
+
+  it('leaves a message sent alone as it was typed', () => {
+    expect(batchedEditText(parseRewindPreview({ canRewind: true }), 'b', ' as typed')).toBe(' as typed');
+  });
+});
+
 describe('rewind errors', () => {
   it('tells apart moved, conflicting and unanswered rewinds', () => {
     const coded = (code: string) => Object.assign(new Error('x'), { code });
@@ -46,6 +63,6 @@ describe('rewind errors', () => {
     expect(rewindErrorKey(new Error('[REWIND_GIT_CONFLICT] a.ts'))).toBe('rewind.error.conflict');
     expect(rewindErrorKey(coded('RPC_TIMEOUT'))).toBe('rewind.error.uncertain');
     expect(rewindErrorKey(new Error('boom'))).toBe('rewind.error.failed');
-    expect(isUncertainRewindError(coded('SESSION_RUNNING'))).toBe(false);
+    expect(isUncertainDeliveryError(coded('SESSION_RUNNING'))).toBe(false);
   });
 });

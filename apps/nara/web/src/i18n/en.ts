@@ -2733,6 +2733,9 @@ export const en = {
   'imageRetry.failed': "Image not sent. Try again",
   'subagents.moreAgents': "{count} more",
   'taskBulk.reason.waiting': 'Waiting for you',
+  'sessionAction.clearIncomplete': "Not fully cleared. The agent may still remember earlier messages; clear again.",
+  'automationImport.skipped': "Nothing was added. Check the project's automation file.",
+  'automationEditor.unconfirmed': "No answer from the device. Check the list before creating again.",
 } as const;
 
 export type MessageKey = keyof typeof en;

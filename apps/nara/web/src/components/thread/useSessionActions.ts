@@ -101,7 +101,7 @@ export function useSessionActions({
       case 'goal': {
         const command = parseGoalCommand(argument);
         if (command.action === 'set') {
-          void goal.start({ objective: command.objective, maxTurns: null });
+          void goal.start({ objective: command.objective });
         } else if (command.action === 'clear') {
           if (goal.goal) void goal.command('clear');
         } else {
@@ -138,6 +138,11 @@ export function useSessionActions({
   const closeDialog = useCallback(() => setDialog(null), []);
   const openGoalDialog = useCallback(() => setDialog({ threadId, kind: 'goal' }), [threadId]);
   const confirmClear = async () => {
+    if (busy) {
+      setDialog(null);
+      onToast?.(t('sessionAction.busy'), 'info');
+      return;
+    }
     setClearing(true);
     try {
       await api.clearThreadContext(threadId);

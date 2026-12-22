@@ -446,6 +446,7 @@ export interface NaraRuntime extends Omit<EndpointClient<HostEndpointMap>, 'remo
     opts?: { messageClientId?: string; requestId?: string },
   ): Promise<ForkThreadResult>;
   deleteMessage(threadId: string, messageClientId: string): Promise<DeleteMessageResult>;
+  clearThreadContext(threadId: string): Promise<ThreadInputProjection | null>;
   commitRewind(
     threadId: string,
     messageClientId: string,

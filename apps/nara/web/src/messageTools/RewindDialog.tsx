@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { isUncertainDeliveryError } from '../net/uncertainDelivery';
 import { ActionModal } from '../components/ActionModal';
 import { Spinner } from '../components/Spinner';
 import { useI18n, type MessageKey } from '../i18n';
@@ -116,6 +117,7 @@ export function RewindDialog({
     } catch (err) {
       setCommitting(false);
       setError(rewindErrorKey(err));
+      if (isUncertainDeliveryError(err)) void loadPreview();
     }
   };
 

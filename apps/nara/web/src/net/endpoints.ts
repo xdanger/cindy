@@ -56,11 +56,13 @@ import {
 } from '@cindy/maker-shared/settings-navigation';
 import type { RemoteScheduleTemplate, RemoteScheduleWriteInput } from '@cindy/maker-shared/schedule-types';
 import {
+  parseImportApproval,
   parsePendingAutomationImports,
   parseScheduleRecord,
   parseScheduleRuntimeState,
   parseScheduleTemplates,
   parseScheduleWriteSupport,
+  type ImportApproval,
   type PendingAutomationImport,
   type ScheduleRuntimeState,
 } from '../automationHost';
@@ -658,7 +660,7 @@ export const HOST_ENDPOINTS = {
     },
   }),
   setThreadGoal: threadEndpoint<
-    [threadId: string, objective: string, maxTurns: number | null],
+    [threadId: string, objective: string, maxTurns?: number | null],
     void,
     unknown
   >({
@@ -667,7 +669,7 @@ export const HOST_ENDPOINTS = {
       {
         sessionId,
         objective,
-        ...(maxTurns !== null
+        ...(maxTurns !== undefined
           ? { limits: { maxTurns, budgetTokens: null, noProgressLimit: GOAL_NO_PROGRESS_LIMIT } }
           : {}),
       },
@@ -707,10 +709,6 @@ export const HOST_ENDPOINTS = {
         : perMessage
           ? [sessionId, null, { releaseClientId: clientId }]
           : [sessionId, null],
-    parse: applyProjection,
-  }),
-  clearThreadContext: threadEndpoint<[threadId: string], ThreadInputProjection | null, unknown>({
-    channel: 'maker:input:clear-session',
     parse: applyProjection,
   }),
   startSessionReview: threadEndpoint<
@@ -1525,15 +1523,14 @@ export const HOST_ENDPOINTS = {
   }),
   approveAutomationImport: deviceEndpoint<
     [deviceId: string, approval: { workingDir: string; approvedHash: string }],
-    PendingAutomationImport | null,
+    ImportApproval,
     unknown
   >({
     channel: 'maker:project-automation:reconcile',
     timeout: 'runnerInvoke',
     invokeTimeout: 'runnerInvoke',
     invokeOptions: () => ({ noResultCache: true }),
-    parse: (raw) =>
-      parsePendingAutomationImports([(raw as { pendingImport?: unknown } | null)?.pendingImport])[0] ?? null,
+    parse: parseImportApproval,
     after: (_result, ctx) => emitSchedulesChanged(ctx, 'project-import'),
   }),
   gitReviewRemoteOp: deviceEndpoint<

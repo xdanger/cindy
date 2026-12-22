@@ -142,19 +142,23 @@ export function useMessageTools(params: UseMessageToolsParams): {
   );
 
   const submitEdit = useCallback(
-    async ({ clientId, text, restoreFiles }: MessageEditSubmission) => {
+    async ({ clientId, text, restoreFiles, batchClientIds }: MessageEditSubmission) => {
       const at = paramsRef.current;
       const thread = at.activeThread;
       unsentEditRef.current = null;
       const result = await editAndResend(
         {
           commit: (opts) =>
-            api.commitRewind(thread.id, clientId, opts, clientIdsFrom(at.messages, clientId)),
+            api.commitRewind(thread.id, clientId, opts, [
+              ...batchClientIds,
+              ...clientIdsFrom(at.messages, clientId),
+            ]),
           onCommitted: () => setEditingClientId(null),
           resend: () => at.deliver({ clientId: randomUuid(), text, files: [] }),
           keepAsDraft: () => keepEditAsDraft(thread, at.accountScope, text),
         },
         restoreFiles,
+        batchClientIds,
       );
       if (result.error) {
         const stillEditing =

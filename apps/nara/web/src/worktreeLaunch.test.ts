@@ -23,7 +23,7 @@ describe('worktree launch options', () => {
     const parsed = parseWorktreeBranches({
       branches: ['zeta', 'dev', 'main', 'main', 'origin/HEAD'],
       current: 'dev',
-      remoteDefaultBranch: 'origin/main',
+      remoteDefaultBranch: 'refs/remotes/origin/main',
     });
     expect(parsed.branches).toEqual(['main', 'dev', 'zeta']);
     expect(parsed.defaultBranch).toBe('main');

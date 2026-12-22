@@ -2733,6 +2733,9 @@ const ptPT: MessageCatalog = {
   'imageRetry.failed': "Imagem não enviada. Tentar novamente",
   'subagents.moreAgents': "Mais {count}",
   'taskBulk.reason.waiting': 'A aguardar por si',
+  'sessionAction.clearIncomplete': "Não ficou totalmente limpo. O agente ainda pode lembrar-se; limpa novamente.",
+  'automationImport.skipped': "Nada foi adicionado. Verifica o ficheiro de automatização do projeto.",
+  'automationEditor.unconfirmed': "O dispositivo não respondeu. Verifica a lista antes de criar de novo.",
 };
 
 export default ptPT;

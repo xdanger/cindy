@@ -54,6 +54,7 @@ const DIRECT_CUSTOM_RPC_METHODS = [
   'forkThread',
   'deleteMessage',
   'commitRewind',
+  'clearThreadContext',
   'manageDevice',
   'readOrcaWorkerProjectSupport',
   'enableOrcaTeam',

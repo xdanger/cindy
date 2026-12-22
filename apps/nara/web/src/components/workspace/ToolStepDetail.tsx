@@ -49,7 +49,7 @@ export function ToolStepDetail({
   step: ActivityStep;
   view: NonNullable<ToolStepView>;
 }) {
-  const output = step.outputText ? stripAnsi(step.outputText).replace(/\s+$/, '') : '';
+  const output = step.outputText ? stripAnsi(step.outputText).trimEnd() : '';
   if (view.kind === 'command') {
     return (
       <div className="nara-term">

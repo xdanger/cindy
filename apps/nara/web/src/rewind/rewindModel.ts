@@ -1,6 +1,7 @@
 import type { MessageKey } from '../i18n';
 import { isBackgroundCommandChannelMissing } from '../backgroundCommands';
 import { extractErrorCode } from '../net/channelErrors';
+import { isUncertainDeliveryError } from '../net/uncertainDelivery';
 
 export const MAX_REWIND_BATCH = 8;
 
@@ -63,6 +64,18 @@ export function parseRewindPreview(raw: unknown): RewindPreview {
   };
 }
 
+export function batchedEditText(
+  preview: RewindPreview,
+  clientId: string,
+  editedText: string,
+): string {
+  if (preview.batch.length < 2) return editedText;
+  return preview.batch
+    .map((entry) => (entry.clientId === clientId ? editedText : entry.content).trim())
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 export function rewindRestoresFiles(preview: RewindPreview): boolean {
   return preview.canRewind && !preview.conversationOnly && preview.filesChanged.length > 0;
 }
@@ -102,18 +115,6 @@ export function readRewindErrorCode(error: unknown): RewindErrorCode | null {
   return ERROR_CODES.find((known) => new RegExp(`\\b${known}\\b`).test(text)) ?? null;
 }
 
-const UNCERTAIN_CODES = new Set(['LEADER_CHANGED', 'RPC_TIMEOUT', 'TIMEOUT', 'INVOKE_TIMEOUT']);
-
-export function isUncertainRewindError(error: unknown): boolean {
-  if (asRecord(error)?.uncertainDelivery === true) return true;
-  if (error instanceof Error && (error as Error & { uncertainDelivery?: unknown }).uncertainDelivery === true) {
-    return true;
-  }
-  const code = extractErrorCode(error);
-  if (code && UNCERTAIN_CODES.has(code)) return true;
-  return error instanceof Error && /\btim(?:ed? ?out|eout)\b/i.test(error.message);
-}
-
 export function rewindErrorKey(error: unknown): MessageKey {
   if (isBackgroundCommandChannelMissing(error)) return 'rewind.error.outdated';
   switch (readRewindErrorCode(error)) {
@@ -130,6 +131,6 @@ export function rewindErrorKey(error: unknown): MessageKey {
     case 'REWIND_UNSUPPORTED_HISTORY':
       return 'rewind.error.unsupported';
     default:
-      return isUncertainRewindError(error) ? 'rewind.error.uncertain' : 'rewind.error.failed';
+      return isUncertainDeliveryError(error) ? 'rewind.error.uncertain' : 'rewind.error.failed';
   }
 }

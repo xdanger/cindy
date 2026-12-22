@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { readActiveScheduleTargets } from '../archiveBoundSchedules';
 import type { MessageKey } from '../i18n';
 import type { ProjectArchiveCandidate } from '../projectArchive';
 import {
   readArchiveBlock,
   readInspectionBlock,
+  readUnlistedBlock,
   readWorktreeBlock,
   runBulkTasks,
   type BulkStepResult,
@@ -155,8 +157,8 @@ export function useBulkTaskActions({
       const live = act.findLatestThread(thread.id) ?? thread;
       if (!live.executorOnline) return { reason: 'offline' };
       if (action === 'restore') {
-        await act.executeArchiveThread(live, 'active', { quiet: true });
-        return 'done';
+        const restored = await act.executeArchiveThread(live, 'active', { quiet: true });
+        return restored ? 'done' : { reason: 'changed' };
       }
       if (action === 'read') {
         const outcome = await act.handleMarkThreadRead(live, { quiet: true });
@@ -205,7 +207,11 @@ export function useBulkTaskActions({
   );
 
   const inspectCandidate = useCallback(
-    async (candidate: ProjectArchiveCandidate, deviceId: string): Promise<ProjectArchiveRow> => {
+    async (
+      candidate: ProjectArchiveCandidate,
+      deviceId: string,
+      readTargets: () => Promise<ReadonlySet<string> | null>,
+    ): Promise<ProjectArchiveRow> => {
       const { actions: act, isPendingCreation: pending } = latest.current;
       const id = makeThreadKey(deviceId, candidate.sessionId);
       const known = findThread(id);
@@ -224,6 +230,8 @@ export function useBulkTaskActions({
           ));
         return block ? { ...base, state: 'kept', reason: block } : { ...base, state: 'ready' };
       }
+      const unattended = readUnlistedBlock(id, await readTargets());
+      if (unattended) return { ...base, state: 'kept', reason: unattended };
       if (!candidate.hasWorktree) return { ...base, state: 'ready' };
       const block = readWorktreeBlock(
         await api.getWorktreeRemovalPreview(id).catch(() => 'unknown' as const),
@@ -241,8 +249,11 @@ export function useBulkTaskActions({
       setProjectArchive({ target, phase: 'reading', rows: [] });
       try {
         const candidates = await api.previewProjectArchive(target.deviceId, target.directory);
+        let targets: Promise<ReadonlySet<string> | null> | null = null;
+        const readTargets = () =>
+          (targets ??= readActiveScheduleTargets(target.deviceId, api.listSchedules));
         const rows = await mapInLanes(candidates, PREFLIGHT_LANES, (candidate) =>
-          inspectCandidate(candidate, target.deviceId),
+          inspectCandidate(candidate, target.deviceId, readTargets),
         );
         if (isCurrent()) setProjectArchive({ target, phase: 'ready', rows });
       } catch {
@@ -288,7 +299,9 @@ export function useBulkTaskActions({
           if (known) return archiveOne(known, isCurrent);
           const sessionId = parseThreadKey(id)?.sessionId;
           if (!sessionId) return { reason: 'failed' };
-          const block = readWorktreeBlock(await api.getWorktreeRemovalPreview(id));
+          const block =
+            readUnlistedBlock(id, await readActiveScheduleTargets(target.deviceId, api.listSchedules)) ??
+            readWorktreeBlock(await api.getWorktreeRemovalPreview(id));
           if (block) return { reason: block };
           const outcome = await api.applyProjectArchive(
             target.deviceId,

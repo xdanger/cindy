@@ -2733,6 +2733,9 @@ const ptBR: MessageCatalog = {
   'imageRetry.failed': "Imagem não enviada. Tentar novamente",
   'subagents.moreAgents': "Mais {count}",
   'taskBulk.reason.waiting': 'Aguardando você',
+  'sessionAction.clearIncomplete': "Não foi totalmente limpo. O agente ainda pode se lembrar; limpe novamente.",
+  'automationImport.skipped': "Nada foi adicionado. Verifique o arquivo de automação do projeto.",
+  'automationEditor.unconfirmed': "O dispositivo não respondeu. Confira a lista antes de criar de novo.",
 };
 
 export default ptBR;

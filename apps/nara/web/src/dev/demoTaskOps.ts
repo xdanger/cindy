@@ -152,7 +152,7 @@ export function createDemoTaskOps(host: DemoTaskOpsHost) {
           return {
             branches: BRANCHES,
             current: baseRepo === '/workspace/cindy' ? 'nara' : 'main',
-            remoteDefaultBranch: 'main',
+            remoteDefaultBranch: 'refs/remotes/origin/main',
           };
         }
         case 'worktree:removal-preview': {

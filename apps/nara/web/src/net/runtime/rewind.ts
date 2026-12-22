@@ -1,6 +1,6 @@
 import type { RewindCommitOptions } from '../../rewind/rewindModel';
 import { readRemotePush } from '../remoteEvents';
-import { RUNNER_INVOKE_RPC_TIMEOUT_MS } from './constants';
+import { REWIND_COMMIT_RPC_TIMEOUT_MS, REWIND_COMMIT_TIMEOUT_MS } from './constants';
 import type { BrowserRuntimeContext } from './context';
 
 export async function commitRewind(
@@ -19,7 +19,7 @@ export async function commitRewind(
         sessionId,
         messageClientId,
         opts,
-      ]);
+      ], { timeoutMs: REWIND_COMMIT_TIMEOUT_MS });
       if (!opts.requireLatestUser) return;
       const data = {
         deviceId: executorId,
@@ -34,6 +34,6 @@ export async function commitRewind(
       if (push) runtime.applyRemotePushToLocalCache(push, false);
       runtime.emit({ type: 'remote-push', data });
     },
-    { timeoutMs: RUNNER_INVOKE_RPC_TIMEOUT_MS },
+    { timeoutMs: REWIND_COMMIT_RPC_TIMEOUT_MS },
   );
 }

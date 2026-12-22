@@ -1,7 +1,7 @@
 import { getSchema } from '@tiptap/core';
 import { EditorState, TextSelection } from '@tiptap/pm/state';
 import { describe, expect, it, vi } from 'vitest';
-import { atResourceText, detectAtTrigger, filterAtResources } from './atMentionEditor';
+import { atResourceText, atResourcesFromFiles, detectAtTrigger, filterAtResources } from './atMentionEditor';
 import { resolveGoalView } from './components/composer/GoalBar';
 import { goalTurnChoices } from './components/composer/GoalDialog';
 import { collectSentPrompts } from './components/thread/usePromptHistory';
@@ -111,10 +111,12 @@ describe('session control wire', () => {
     expect(hold.sent()).toEqual(['maker:input:set-hold', ['s-1', null]]);
   });
 
-  it('sends no goal limits unless a turn limit was picked', async () => {
+  it('leaves the limits to the device until one is picked, and says so when there is none', async () => {
     const set = endpoint('setThreadGoal', async () => ({}));
-    await set.call('dev-1::s-1', 'Ship', null);
+    await set.call('dev-1::s-1', 'Ship');
     expect(set.sent()).toEqual(['maker:goal:set', [{ sessionId: 's-1', objective: 'Ship' }]]);
+    await set.call('dev-1::s-1', 'Ship', null);
+    expect(set.sent()?.[1]).toMatchObject([{ limits: { maxTurns: null } }]);
     await set.call('dev-1::s-1', 'Ship', 10);
     expect(set.sent()?.[1]).toMatchObject([{ limits: { maxTurns: 10 } }]);
   });
@@ -228,5 +230,20 @@ describe('composer state', () => {
     });
     expect(resolveGoalView({ ...goal, status: 'budgetLimited' }).action).toBeNull();
     expect(goalTurnChoices(12)).toEqual([null, 10, 12, 25, 50]);
+  });
+});
+
+describe('files offered from the device file list', () => {
+  it('offers each folder once, and files by their name', () => {
+    const items = atResourcesFromFiles(['src/app/main.ts', 'src/app/view.ts', 'README.md']);
+    expect(items.filter((item) => item.type === 'dir').map((item) => item.relPath)).toEqual([
+      'src',
+      'src/app',
+    ]);
+    expect(filterAtResources(items, 'view', 5)[0]).toEqual({
+      type: 'file',
+      name: 'view.ts',
+      relPath: 'src/app/view.ts',
+    });
   });
 });

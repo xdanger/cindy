@@ -49,6 +49,7 @@ import {
 import * as authOps from './runtime/auth';
 import * as cacheSync from './runtime/cacheSync';
 import * as rewindOps from './runtime/rewind';
+import * as sessionReset from './runtime/sessionReset';
 import {
   BOT_GROUP_SEND_RPC_TIMEOUT_MS,
   DISCOVER_SSO_RPC_TIMEOUT_MS,
@@ -195,6 +196,7 @@ const PUBLIC_RUNTIME_METHODS = {
   deleteThread: threadOps.deleteThread,
   deleteMessage: threadOps.deleteMessage,
   commitRewind: rewindOps.commitRewind,
+  clearThreadContext: sessionReset.clearThreadContext,
   getThreadMessages: threadHistory.getThreadMessages,
   loadOlderThreadMessages: threadHistory.loadOlderThreadMessages,
   loadThreadWorkDetails: threadHistory.loadThreadWorkDetails,

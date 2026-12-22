@@ -5,6 +5,7 @@ export interface MessageEditSubmission {
   clientId: string;
   text: string;
   restoreFiles: boolean;
+  batchClientIds: readonly string[];
 }
 
 export interface MessageEditValue {

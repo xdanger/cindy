@@ -66,7 +66,7 @@ describe('createWorktreeThread', () => {
     const result = await run({ planMode: true });
 
     expect(result).toMatchObject({ sessionId: 'sess-1', workspace: 'worktree' });
-    expect(calls.map((call) => call.channel)).toEqual([CREATE]);
+    expect(calls.filter((call) => call.channel === CREATE)).toHaveLength(1);
     expect(calls[0]?.args[0]).toMatchObject({
       id: 'sess-1',
       planMode: true,
@@ -144,5 +144,17 @@ describe('createWorktreeThread', () => {
     const { calls, run } = setup(async () => ({ status: 'active' }));
     await expect(run({ prompt: '  ' })).rejects.toThrow();
     expect(calls).toEqual([]);
+  });
+
+  it('turns plan mode off again once the first message is accepted, as it covers that message only', async () => {
+    const { calls, run } = setup(async () => ({ status: 'created' }));
+    await run({ planMode: true });
+    expect(calls.at(-1)).toEqual({ channel: 'maker:set-plan-mode', args: ['sess-1', false] });
+  });
+
+  it('leaves plan mode alone for an ordinary task', async () => {
+    const { calls, run } = setup(async () => ({ status: 'created' }));
+    await run();
+    expect(calls.map((call) => call.channel)).toEqual([CREATE]);
   });
 });

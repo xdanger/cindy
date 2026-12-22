@@ -51,6 +51,7 @@ import {
   expirePresenceCheck,
   resolveExecutorPresence,
 } from './executorPresence';
+import { clearResourceCache } from './workspace/useSilentResource';
 import { useI18n, type MessageKey } from './i18n';
 import { isImeComposing } from './ime';
 import { clearAllInteractionDrafts } from './interactionQuestionModel';
@@ -593,6 +594,7 @@ export function App() {
       session.sideChatCreatedAtByThreadRef.current.clear();
     }
     if (prevScope && prevScope !== authScopeKey) {
+      clearResourceCache();
       void closeAllNotifications();
       updateAppBadge(0);
     }

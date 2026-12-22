@@ -165,6 +165,20 @@ function isAuthoritativeRead(response: SchedulesResponse): boolean {
   return response.directoryComplete !== false && response.interruptedBySuspend !== true;
 }
 
+export async function readActiveScheduleTargets(
+  executorId: string,
+  listSchedules: ListSchedules,
+): Promise<ReadonlySet<string> | null> {
+  const fresh = await withReadDeadline(listSchedules(false, [executorId])).catch(() => null);
+  if (!fresh || !isAuthoritativeRead(fresh)) return null;
+  if (fresh.errors.some((error) => error.executorId === executorId)) return null;
+  return new Set(
+    fresh.schedules.flatMap((schedule) =>
+      schedule.status === 'active' && schedule.targetThreadId ? [schedule.targetThreadId] : [],
+    ),
+  );
+}
+
 export async function readArchiveScheduleIndex(
   executorIds: readonly string[],
   fallback: ThreadScheduleIndex,

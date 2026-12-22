@@ -174,7 +174,9 @@ export class SubagentRunsStore {
   private syncPoll(): void {
     const needed = !this.stopped && this.watchers > 0 && !this.changePush;
     if (needed && this.poll === null) {
-      this.poll = setInterval(() => this.refresh(), SUBAGENT_POLL_MS);
+      this.poll = setInterval(() => {
+        if (typeof document === 'undefined' || !document.hidden) this.refresh();
+      }, SUBAGENT_POLL_MS);
     } else if (!needed && this.poll !== null) {
       clearInterval(this.poll);
       this.poll = null;

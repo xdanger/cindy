@@ -71,6 +71,14 @@ export function readWorktreeBlock(preflight: WorktreeRemovalPreflight): BulkTask
   return preflight === 'unknown' || preflight === 'timed-out' ? 'unchecked' : 'changes';
 }
 
+export function readUnlistedBlock(
+  threadId: string,
+  activeScheduleTargets: ReadonlySet<string> | null,
+): BulkTaskReason | null {
+  if (activeScheduleTargets === null) return 'unchecked';
+  return activeScheduleTargets.has(threadId) ? 'automation' : null;
+}
+
 export function readInspectionBlock(inspection: ThreadArchiveInspection): BulkTaskReason | null {
   return (
     readWorktreeBlock(inspection.preflight) ??

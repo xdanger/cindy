@@ -2733,6 +2733,9 @@ const ko: MessageCatalog = {
   'imageRetry.failed': "이미지를 보내지 못했습니다. 다시 시도",
   'subagents.moreAgents': "{count}개 더",
   'taskBulk.reason.waiting': '내 응답 대기 중',
+  'sessionAction.clearIncomplete': "완전히 지우지 못했습니다. 에이전트가 이전 내용을 기억할 수 있으니 다시 지워 주세요.",
+  'automationImport.skipped': "추가되지 않았습니다. 프로젝트의 자동화 파일을 확인하세요.",
+  'automationEditor.unconfirmed': "기기가 응답하지 않습니다. 다시 만들기 전에 목록을 확인하세요.",
 };
 
 export default ko;

@@ -5,6 +5,7 @@ import {
   chooseDraftModel,
   draftFromRecord,
   duplicateDraft,
+  findCreatedSchedule,
   isTimingLocked,
   rebaseDraft,
   saveScheduleEdit,
@@ -194,5 +195,21 @@ describe('saving', () => {
     await expect(
       saveScheduleEdit({ read: async () => null, write: vi.fn() }, edit(record())),
     ).resolves.toEqual({ status: 'missing' });
+  });
+});
+
+describe('an automation whose creation got no answer', () => {
+  const listed = (names: string[]) => async () =>
+    ({
+      schedules: names.map((name, index) => ({ id: `dev::${index}`, executorId: 'dev', name })),
+    }) as never;
+  const wanted = { deviceId: 'dev', name: 'Nightly', knownIds: new Set(['dev::0']) };
+
+  it('is recognised when the device did create it', async () => {
+    await expect(findCreatedSchedule(wanted, listed(['Nightly', 'Nightly']))).resolves.toBe('dev::1');
+  });
+
+  it('is not confused with one of the same name that was there before', async () => {
+    await expect(findCreatedSchedule(wanted, listed(['Nightly']))).resolves.toBeNull();
   });
 });

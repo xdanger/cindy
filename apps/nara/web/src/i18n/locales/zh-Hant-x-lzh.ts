@@ -2730,6 +2730,9 @@ const zhHantLzh: MessageCatalog = {
   'imageRetry.failed': "圖未發，再試",
   'subagents.moreAgents': "尚有{count}",
   'taskBulk.reason.waiting': '待君裁處',
+  'sessionAction.clearIncomplete': "未盡清也。智能體或猶記前言，請復清之。",
+  'automationImport.skipped': "未有所增，請察專案之自動化檔案。",
+  'automationEditor.unconfirmed': "裝置無應，復建之前請先閱清單。",
 };
 
 export default zhHantLzh;

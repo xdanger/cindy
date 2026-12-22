@@ -32,6 +32,7 @@ import {
   saveScheduleEdit,
   scheduleCreateInput,
   scheduleExtras,
+  findCreatedSchedule,
 } from '../../scheduleEditing';
 import { formatScheduleCadence } from '../../schedules';
 import { makeThreadKey, parseThreadKey } from '../../threadKey';
@@ -57,6 +58,7 @@ import {
 import { Segmented } from './Segmented';
 import { bindableThreads, ThreadBindingPicker } from './ThreadBindingPicker';
 import { isRunnerReady, readWriteSupport, useAutomationDevice } from './useAutomationDevice';
+import { isUncertainDeliveryError } from '../../net/uncertainDelivery';
 import { WhenField } from './WhenField';
 
 const LIST_WAIT_MS = 4_000;
@@ -76,7 +78,7 @@ export interface AutomationEditorProps {
 export function AutomationEditor(props: AutomationEditorProps) {
   const { source, threads, runners, leadingControl, onDone } = props;
   const { t } = useI18n();
-  const key = JSON.stringify(source);
+  const key = JSON.stringify([props.accountScope, source]);
   const [result, setResult] = useState<AutomationSeedResult | { status: 'loading' } | { status: 'error'; message: string }>(
     { status: 'loading' },
   );
@@ -332,6 +334,15 @@ function AutomationForm({
       setRevision((value) => value + 1);
       setNotice({ tone: 'info', text: t('automationEditor.conflict') });
     } catch (error) {
+      if (!editing && isUncertainDeliveryError(error)) {
+        const found = await findCreatedSchedule(
+          { deviceId, name: finalDraft.name, knownIds: new Set(schedules.map((item) => item.id)) },
+          api.listSchedules,
+        );
+        if (found) return setCreatedId(found);
+        setSaving(false);
+        return setNotice({ tone: 'error', text: t('automationEditor.unconfirmed') });
+      }
       setSaving(false);
       const outdated =
         error instanceof ScheduleModelSelectionUnsupportedError ||

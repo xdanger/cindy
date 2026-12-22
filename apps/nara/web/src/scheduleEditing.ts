@@ -5,6 +5,7 @@ import {
   type MobileScheduleDraft,
 } from '@cindy/maker-shared/schedule-form';
 import type { RemoteSchedule, RemoteScheduleWriteInput } from '@cindy/maker-shared/schedule-types';
+import type { SchedulesResponse } from './types';
 import type { ResolvedModelSelection } from './modelPicker';
 
 export type ScheduleRecord = Omit<RemoteSchedule, 'source'> & {
@@ -280,4 +281,18 @@ export async function saveScheduleEdit(
     if (!isStaleRecordError(error) || attempts <= 1) throw error;
     return saveScheduleEdit(io, edit, attempts - 1);
   }
+}
+
+export async function findCreatedSchedule(
+  wanted: { deviceId: string; name: string; knownIds: ReadonlySet<string> },
+  listSchedules: (force: boolean, deviceIds: readonly string[]) => Promise<SchedulesResponse>,
+): Promise<string | null> {
+  const listed = await listSchedules(true, [wanted.deviceId]).catch(() => null);
+  const match = listed?.schedules.find(
+    (item) =>
+      item.executorId === wanted.deviceId &&
+      item.name === wanted.name &&
+      !wanted.knownIds.has(item.id),
+  );
+  return match?.id ?? null;
 }
