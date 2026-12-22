@@ -1000,6 +1000,8 @@ const zhCN: MessageCatalog = {
   'status.devices.offline': '离线',
   'status.devices.routeDirect': '直连',
   'status.devices.routeRelay': '中转',
+  'status.devices.routeRelayTurn': '中转 · TURN',
+  'status.devices.routeRelayWs': '中转 · WS',
   'status.devices.routeE2ee': 'E2EE',
   'status.devices.routeLink': 'Device Link',
   'status.devices.platformMac': 'macOS',

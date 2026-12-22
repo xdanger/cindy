@@ -98,6 +98,8 @@ export interface PendingSsoLogin {
   bindType?: string;
 }
 
+export type RunnerRelayVia = 'webrtc' | 'websocket';
+
 export interface RunnerDevice {
   deviceId: string;
   name: string;
@@ -109,6 +111,7 @@ export interface RunnerDevice {
   lastSeenAt: number;
   transport: 'agent-net' | 'device-link' | 'unknown';
   path: string | null;
+  relayVia?: RunnerRelayVia | null;
   rttMs: number | null;
   linked: boolean;
   isSelf: boolean;

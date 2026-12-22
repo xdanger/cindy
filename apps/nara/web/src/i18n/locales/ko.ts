@@ -1124,6 +1124,8 @@ const ko: MessageCatalog = {
   'status.devices.offline': '오프라인',
   'status.devices.routeDirect': '직접 연결',
   'status.devices.routeRelay': '중계',
+  'status.devices.routeRelayTurn': '중계 · TURN',
+  'status.devices.routeRelayWs': '중계 · WS',
   'status.devices.routeE2ee': 'E2EE',
   'status.devices.routeLink': 'Device Link',
   'status.devices.platformMac': 'macOS',

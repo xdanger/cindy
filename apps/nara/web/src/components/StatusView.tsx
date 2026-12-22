@@ -34,12 +34,13 @@ import type { ControllerStatus, LogEntry, RunnerDevice } from '../types';
 import {
   DevicePlatformGlyph,
   LatencyBars,
-  RUNNER_ROUTE_LABEL_KEY,
   RUNNER_STATE_LABEL_KEY,
   formatLastSeenKey,
   parseLastSeenMs,
   platformLabelKey,
+  runnerRouteClassName,
   runnerRouteKind,
+  runnerRouteLabelKey,
   runnerStateKind,
 } from './deviceVisuals';
 
@@ -658,7 +659,7 @@ export function StatusView({
                         const isOpeningAgentNet = openingAgentNetDeviceId === r.deviceId;
                         const hasExplicitDirectPath = routeKind === 'direct';
                         const hasExplicitRelayPath = routeKind === 'relay';
-                        const routeLabel = t(RUNNER_ROUTE_LABEL_KEY[routeKind]);
+                        const routeLabel = t(runnerRouteLabelKey(r));
                         const lastSeen = !r.online ? formatLastSeenKey(r.lastSeenAt, nowMs) : null;
                         const lastSeenLabel = lastSeen
                           ? lastSeen.n != null
@@ -689,7 +690,7 @@ export function StatusView({
                             {/* Tier 1: Protocol / Route glyph + Rename trigger */}
                             <div className="nara-device-card-head">
                               <span
-                                className={`nara-device-route ${hasExplicitDirectPath ? 'is-direct' : ''}`}
+                                className={runnerRouteClassName(r)}
                                 title={
                                   r.transport === 'agent-net' && (hasExplicitDirectPath || hasExplicitRelayPath)
                                     ? `${t('status.devices.routeE2ee')} · ${routeLabel}`

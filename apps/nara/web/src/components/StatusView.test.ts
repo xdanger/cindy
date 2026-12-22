@@ -5,7 +5,10 @@ import {
   formatLastSeenKey,
   latencyQuality,
   platformLabelKey,
+  runnerRelayKind,
+  runnerRouteClassName,
   runnerRouteKind,
+  runnerRouteLabelKey,
   runnerStateKind,
 } from './deviceVisuals';
 
@@ -91,6 +94,39 @@ describe('StatusView device card helpers', () => {
     expect(runnerRouteKind(makeRunner({ deviceId: 'a', path: null }))).toBe('e2ee');
     expect(runnerRouteKind(makeRunner({ deviceId: 'a', online: false }))).toBe('e2ee');
     expect(runnerRouteKind(makeRunner({ deviceId: 'a', transport: 'device-link' }))).toBe('link');
+  });
+
+  it('splits an online relay route into TURN and WS and falls back to plain relay when the leg is unknown', () => {
+    const turn = makeRunner({ deviceId: 'a', path: 'relay', relayVia: 'webrtc' });
+    const ws = makeRunner({ deviceId: 'a', path: 'relay', relayVia: 'websocket' });
+    const unknown = makeRunner({ deviceId: 'a', path: 'relay' });
+    const cleared = makeRunner({ deviceId: 'a', path: 'relay', relayVia: null });
+    const direct = makeRunner({ deviceId: 'a', path: 'direct', relayVia: 'webrtc' });
+    const offline = makeRunner({ deviceId: 'a', path: 'relay', relayVia: 'webrtc', online: false });
+    const link = makeRunner({ deviceId: 'a', transport: 'device-link', path: 'relay', relayVia: 'websocket' });
+
+    expect(runnerRelayKind(turn)).toBe('turn');
+    expect(runnerRouteLabelKey(turn)).toBe('status.devices.routeRelayTurn');
+    expect(runnerRouteClassName(turn)).toBe('nara-device-route is-relay-turn');
+
+    expect(runnerRelayKind(ws)).toBe('ws');
+    expect(runnerRouteLabelKey(ws)).toBe('status.devices.routeRelayWs');
+    expect(runnerRouteClassName(ws)).toBe('nara-device-route is-relay-ws');
+
+    for (const plain of [unknown, cleared]) {
+      expect(runnerRelayKind(plain)).toBeNull();
+      expect(runnerRouteLabelKey(plain)).toBe('status.devices.routeRelay');
+      expect(runnerRouteClassName(plain)).toBe('nara-device-route');
+    }
+
+    expect(runnerRelayKind(direct)).toBeNull();
+    expect(runnerRouteLabelKey(direct)).toBe('status.devices.routeDirect');
+    expect(runnerRouteClassName(direct)).toBe('nara-device-route is-direct');
+
+    expect(runnerRelayKind(offline)).toBeNull();
+    expect(runnerRouteLabelKey(offline)).toBe('status.devices.routeE2ee');
+    expect(runnerRelayKind(link)).toBeNull();
+    expect(runnerRouteLabelKey(link)).toBe('status.devices.routeLink');
   });
 
   it('labels HarmonyOS devices', () => {

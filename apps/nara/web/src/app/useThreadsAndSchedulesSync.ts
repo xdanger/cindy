@@ -280,6 +280,7 @@ export function useThreadsAndSchedulesSync({
                   r.linked === updated.linked &&
                   r.rttMs === updated.rttMs &&
                   r.path === updated.path &&
+                  (r.relayVia ?? null) === (updated.relayVia ?? null) &&
                   r.transport === updated.transport &&
                   r.busy === updated.busy
                 ) {

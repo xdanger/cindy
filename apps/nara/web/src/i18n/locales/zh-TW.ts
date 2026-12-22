@@ -1121,6 +1121,8 @@ const zhTW: MessageCatalog = {
   'status.devices.offline': '離線',
   'status.devices.routeDirect': '直連',
   'status.devices.routeRelay': '中繼',
+  'status.devices.routeRelayTurn': '中繼 · TURN',
+  'status.devices.routeRelayWs': '中繼 · WS',
   'status.devices.routeE2ee': 'E2EE',
   'status.devices.routeLink': 'Device Link',
   'status.devices.platformMac': 'macOS',
