@@ -714,6 +714,20 @@ describe('demoRuntime', () => {
     }
   });
 
+  it('reports each demo computer its own platform to the remote desktop', async () => {
+    const rt = createDemoRuntime('default');
+    try {
+      await rt.bootstrap();
+      const platformOf = async (deviceId: string) =>
+        ((await rt.remoteDesktopRequest(deviceId, { op: 'capabilities' })) as { platform: string }).platform;
+      expect(await platformOf('runner-studio')).toBe('darwin');
+      expect(await platformOf('runner-linux')).toBe('linux');
+      expect(await platformOf('runner-office')).toBe('win32');
+    } finally {
+      rt.dispose();
+    }
+  });
+
   it('matches host windowDisplay semantics in demo remote desktop without synthesizing hints on manual switch', async () => {
     const rt = createDemoRuntime('default');
     try {

@@ -275,6 +275,7 @@ const zhHansLzh: MessageCatalog = {
   'remoteDesktop.paste': '贴入',
   'remoteDesktop.holdKey': '次键并按 {key}',
   'remoteDesktop.trackpad': '触控板之式',
+  'remoteDesktop.swapCmdCtrl': '互易 Cmd 与 Ctrl',
   'remoteDesktop.privacyScreen': '隐私之幕',
   'remoteDesktop.privacyPending': '隐私之幕未张',
   'remoteDesktop.privacyFailed': '隐私之幕未能更易',
