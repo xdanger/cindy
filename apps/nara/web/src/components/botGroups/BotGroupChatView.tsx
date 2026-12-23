@@ -21,6 +21,7 @@ import {
   isSameBotTimelineDay,
 } from '@cindy/maker-shared/botTimeline';
 import type { FailedSend } from '../../failedSends';
+import { readGroupSelectionQuotes, useGroupSelectionQuotes } from '../../groupSelectionQuotes';
 import { useI18n } from '../../i18n';
 import type { FilePreviewTarget } from '../../filePreview';
 import { lazyView } from '../../lazyView';
@@ -41,6 +42,7 @@ import { useBotGroupChat } from '../../useBotGroupChat';
 import { useDocumentVisible } from '../../useDocumentVisible';
 import type { LightboxImageTarget } from '../DesktopMediaViews';
 import { ImageLightbox } from '../attachments/ImageLightbox';
+import { SelectionToolbar } from '../SelectionToolbar';
 import { SendFailureButton } from '../SendFailureButton';
 import { discardFailedAttachments } from '../thread/useFailedSends';
 import { BotGroupComposer, type BotGroupComposerHandle } from './BotGroupComposer';
@@ -89,6 +91,8 @@ export function BotGroupChatView({
   leadingControl,
   onDetailLoaded,
   onReadRecorded,
+  selfName,
+  onToast,
 }: {
   authenticated: boolean;
   accountScope: string | null;
@@ -107,6 +111,8 @@ export function BotGroupChatView({
     executionTier?: BotGroupExecutionTier,
   ) => void;
   onReadRecorded?: (groupId: string, patch: BotGroupLocalReadState) => void;
+  selfName?: string;
+  onToast?: (message: string, kind: 'info' | 'error') => void;
 }) {
   const { t, locale } = useI18n();
   const documentVisible = useDocumentVisible();
@@ -156,6 +162,11 @@ export function BotGroupChatView({
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [initialReadSeq, setInitialReadSeq] = useState<string | null>(null);
   const quoteTarget = quoteState?.groupId === groupId ? quoteState.message : null;
+  const {
+    quotes: selectionQuotes,
+    update: updateSelectionQuotes,
+    captureGenerations,
+  } = useGroupSelectionQuotes(accountScope ?? '', groupId);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<BotGroupComposerHandle | null>(null);
@@ -351,6 +362,40 @@ export function BotGroupChatView({
     if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current);
     flashTimerRef.current = setTimeout(() => setHighlightedId(null), LOCATE_FLASH_MS);
   }, []);
+
+  const readSelectionQuotes = useCallback(
+    (range: Range) => (scrollRef.current ? readGroupSelectionQuotes(scrollRef.current, range) : []),
+    [],
+  );
+  const canQuoteSelection = useCallback(
+    (range: Range) => readSelectionQuotes(range).length > 0,
+    [readSelectionQuotes],
+  );
+  const handleAddSelection = useCallback(
+    (_markdown: string, range: Range) => {
+      const added = readSelectionQuotes(range);
+      if (added.length === 0) return false;
+      updateSelectionQuotes((present) => [...present, ...added]);
+      window.getSelection()?.removeAllRanges();
+      composerRef.current?.focus();
+      return true;
+    },
+    [readSelectionQuotes, updateSelectionQuotes],
+  );
+  const handleSelectionCopied = useCallback(
+    (kind: 'markdown' | 'styled', ok: boolean) =>
+      onToast?.(
+        t(
+          !ok
+            ? 'selection.copyFailed'
+            : kind === 'styled'
+              ? 'selection.copiedStyled'
+              : 'selection.copiedMarkdown',
+        ),
+        ok ? 'info' : 'error',
+      ),
+    [onToast, t],
+  );
 
   const handleMentionMember = useCallback((member: BotGroupMemberView) => {
     composerRef.current?.insertMemberMention(member);
@@ -561,6 +606,7 @@ export function BotGroupChatView({
                       pending={pendingSends.find((send) => send.message === block.message)}
                       continued={block.continued}
                       mentionLabels={mentionLabels}
+                      selfName={selfName}
                       executorId={activeDeviceId}
                       hostOnline={hostOnline}
                       canExecute={canExecute}
@@ -647,6 +693,9 @@ export function BotGroupChatView({
         hostOnline={hostOnline}
         sendMode={sendMode}
         quoteTarget={quoteTarget}
+        selectionQuotes={selectionQuotes}
+        onSelectionQuotesChange={updateSelectionQuotes}
+        captureDraftGenerations={captureGenerations}
         busyAction={busyAction}
         onClearQuote={() =>
           setQuoteState((cur) => (cur?.groupId === groupId ? null : cur))
@@ -658,6 +707,17 @@ export function BotGroupChatView({
         }}
         onStop={() => void stopRound()}
         onSendHeldChange={setSendHeld}
+      />
+
+      <SelectionToolbar
+        rootRef={scrollRef}
+        scopeKey={groupId}
+        active={allowMarkRead && !lightboxTarget && !filePreviewTarget}
+        canReply={canExecute && group?.conversationKind !== 'direct'}
+        canReplyTo={canQuoteSelection}
+        replyLabelKey="botGroup.quote.addSelection"
+        onReply={handleAddSelection}
+        onCopied={handleSelectionCopied}
       />
 
       <ImageLightbox target={lightboxTarget} onClose={() => setLightboxTarget(null)} />

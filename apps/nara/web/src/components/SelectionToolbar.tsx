@@ -303,8 +303,10 @@ export interface SelectionToolbarProps {
   active: boolean;
   /** Whether the composer can take a quote right now. */
   canReply: boolean;
+  canReplyTo?: (range: Range) => boolean;
+  replyLabelKey?: MessageKey;
   /** Puts the quote into the composer; false leaves the selection as it is. */
-  onReply: (markdown: string) => boolean;
+  onReply: (markdown: string, range: Range) => boolean;
   onCopied: (kind: 'markdown' | 'styled', ok: boolean) => void;
 }
 
@@ -317,12 +319,15 @@ export function SelectionToolbar({
   scopeKey,
   shortcutBindings,
   active,
-  canReply,
+  canReply: replyAllowed,
+  canReplyTo,
+  replyLabelKey,
   onReply,
   onCopied,
 }: SelectionToolbarProps) {
   const { t } = useI18n();
   const [target, setTarget] = useState<SelectionTarget | null>(null);
+  const canReply = replyAllowed && (!target || !canReplyTo || canReplyTo(target.range));
   const targetRef = useRef(target);
   targetRef.current = target;
   const toolbarRef = useRef<HTMLDivElement | null>(null);
@@ -564,12 +569,12 @@ export function SelectionToolbar({
           pendingReplyTimerRef.current = window.setTimeout(() => {
             pendingReplyTimerRef.current = null;
             if (!activeRef.current || !canReplyRef.current || scopeKeyRef.current !== capturedScope) return;
-            if (onReplyRef.current(markdown)) setTarget(null);
+            if (onReplyRef.current(markdown, current.range)) setTarget(null);
           }, 0);
           return;
         }
         clearPendingReply();
-        if (onReplyRef.current(markdown)) setTarget(null);
+        if (onReplyRef.current(markdown, current.range)) setTarget(null);
         return;
       }
       const styled = id === 'copySelectionStyled';
@@ -629,7 +634,7 @@ export function SelectionToolbar({
       {SELECTION_ACTIONS.map((action) => {
         if (action.id === 'replyToSelection' && !canReply) return null;
         const Icon = action.icon;
-        const label = t(action.labelKey);
+        const label = t((action.id === 'replyToSelection' && replyLabelKey) || action.labelKey);
         return (
           <button
             key={action.id}
