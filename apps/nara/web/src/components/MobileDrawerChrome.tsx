@@ -4,23 +4,39 @@ import { useI18n } from '../i18n';
 import { resolveHorizontalScrollEdges, type HorizontalScrollEdges } from '../responsive';
 import type { BuddyProfile } from '../types';
 import { AccountAvatarButton, type ServerConnectionState } from './AccountAvatarButton';
+import type { OutboxCount } from '../outbox';
+import { useUnsentLabel } from './OutboxMark';
 import { ThreadCrystal } from './ThreadCrystal';
 import { isImeComposing } from '../ime';
 
 export function SidebarToggleButton({
   needsYouCount = 0,
+  unsent,
   shortcutLabel,
   onClick,
 }: {
   needsYouCount?: number;
+  unsent?: Pick<OutboxCount, 'waiting' | 'failed'>;
   shortcutLabel: string;
   onClick: () => void;
 }) {
   const { t } = useI18n();
-  const label =
+  const unsentLabel = useUnsentLabel()(unsent);
+  const label = [
     needsYouCount > 0
       ? t('nav.showSidebarUnread', { count: needsYouCount })
-      : t('nav.showSidebar', { shortcut: shortcutLabel });
+      : t('nav.showSidebar', { shortcut: shortcutLabel }),
+    unsentLabel,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const dot = unsent?.failed
+    ? 'is-failed'
+    : needsYouCount > 0
+      ? 'is-needed'
+      : unsentLabel
+        ? 'is-waiting'
+        : '';
 
   return (
     <button
@@ -31,7 +47,7 @@ export function SidebarToggleButton({
       aria-label={label}
     >
       <PanelLeftOpen size={17} />
-      {needsYouCount > 0 && <span className="nara-sidebar-toggle-dot" aria-hidden="true" />}
+      {dot && <span className={`nara-sidebar-toggle-dot ${dot}`} aria-hidden="true" />}
     </button>
   );
 }

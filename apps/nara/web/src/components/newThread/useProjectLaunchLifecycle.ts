@@ -23,8 +23,8 @@ export function useProjectLaunchLifecycle({
   autoFocus = true,
   accountScope,
   executorId,
-  onlineRunners,
-  onlineRunnerIdsKey,
+  availableRunners,
+  availableRunnerIdsKey,
   isProjectLaunch,
   projectLaunchKey,
   attachmentScopeKey,
@@ -43,8 +43,8 @@ export function useProjectLaunchLifecycle({
   autoFocus?: boolean;
   accountScope: string;
   executorId: string;
-  onlineRunners: readonly RunnerDevice[];
-  onlineRunnerIdsKey: string;
+  availableRunners: readonly RunnerDevice[];
+  availableRunnerIdsKey: string;
   isProjectLaunch: boolean;
   projectLaunchKey: string | null;
   attachmentScopeKey: string;
@@ -184,10 +184,10 @@ export function useProjectLaunchLifecycle({
     const saved = readSavedExecutorId();
     const restoreTarget =
       restoreDraft && refs.appliedRestoreNonce !== restoreDraft.nonce
-        ? onlineRunners.find((r) => r.deviceId === restoreDraft.executorId)
+        ? availableRunners.find((r) => r.deviceId === restoreDraft.executorId)
         : undefined;
     const preferred = preferredExecutorId
-      ? onlineRunners.find((r) => r.deviceId === preferredExecutorId)
+      ? availableRunners.find((r) => r.deviceId === preferredExecutorId)
       : undefined;
 
     if (isProjectLaunch) {
@@ -211,7 +211,7 @@ export function useProjectLaunchLifecycle({
           const desiredRunnerId =
             savedProjectDraft.manualRunnerId ?? preferredExecutorId ?? savedProjectDraft.executorId;
           const targetOnlineRunner = desiredRunnerId
-            ? onlineRunners.find((r) => r.deviceId === desiredRunnerId)
+            ? availableRunners.find((r) => r.deviceId === desiredRunnerId)
             : undefined;
           const targetExecForRestore = targetOnlineRunner?.deviceId ?? '';
           if (targetExecForRestore) {
@@ -247,7 +247,7 @@ export function useProjectLaunchLifecycle({
         }
       }
       if (refs.manualProjectRunnerId !== null) {
-        const chosenRunner = onlineRunners.find(
+        const chosenRunner = availableRunners.find(
           (r) => r.deviceId === refs.manualProjectRunnerId,
         );
         const nextExec = chosenRunner ? chosenRunner.deviceId : '';
@@ -261,9 +261,9 @@ export function useProjectLaunchLifecycle({
         }
       } else {
         const fallback =
-          onlineRunners.find((r) => r.deviceId === executorId) ??
-          onlineRunners.find((r) => r.deviceId === saved) ??
-          onlineRunners[0];
+          availableRunners.find((r) => r.deviceId === executorId) ??
+          availableRunners.find((r) => r.deviceId === saved) ??
+          availableRunners[0];
         if (fallback && fallback.deviceId !== executorId) {
           setExecutorId(fallback.deviceId);
         }
@@ -281,13 +281,13 @@ export function useProjectLaunchLifecycle({
     }
 
     const draftTarget = refs.draftExecutorId
-      ? onlineRunners.find((r) => r.deviceId === refs.draftExecutorId)
+      ? availableRunners.find((r) => r.deviceId === refs.draftExecutorId)
       : undefined;
-    const savedRunner = saved ? onlineRunners.find((r) => r.deviceId === saved) : undefined;
-    const currentRunner = onlineRunners.find((r) => r.deviceId === executorId);
+    const savedRunner = saved ? availableRunners.find((r) => r.deviceId === saved) : undefined;
+    const currentRunner = availableRunners.find((r) => r.deviceId === executorId);
     const valid = returningFromProjectLaunch
-      ? (restoreTarget ?? preferred ?? draftTarget ?? savedRunner ?? currentRunner ?? onlineRunners[0])
-      : (restoreTarget ?? preferred ?? draftTarget ?? currentRunner ?? savedRunner ?? onlineRunners[0]);
+      ? (restoreTarget ?? preferred ?? draftTarget ?? savedRunner ?? currentRunner ?? availableRunners[0])
+      : (restoreTarget ?? preferred ?? draftTarget ?? currentRunner ?? savedRunner ?? availableRunners[0]);
     if (valid && valid.deviceId !== executorId) {
       if (draftTarget && valid.deviceId === draftTarget.deviceId) {
         refs.prevExecutorId = valid.deviceId;
@@ -302,7 +302,7 @@ export function useProjectLaunchLifecycle({
     attachmentScopeKey,
     preferredExecutorId,
     restoreDraft,
-    onlineRunnerIdsKey,
+    availableRunnerIdsKey,
     applySyncedDraft,
     isRetainedAttachmentExpired,
   ]);

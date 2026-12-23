@@ -5,19 +5,14 @@ export type ComposerActionButtonKind = 'send' | 'stop';
 export type ComposerActionButtonMode = 'send' | 'enqueue' | 'stop';
 
 export interface ComposerActionButtonInput {
-  executorOnline: boolean;
-  canAbort?: boolean;
-  creationPending: boolean;
-  sending: boolean;
-  switchingModel?: boolean;
+  canCompose: boolean;
+  canAbort: boolean;
   aborting: boolean;
   awaitingTurnStart: boolean;
   isStreaming: boolean;
-  withdrawingEdit?: boolean;
   hasText: boolean;
-  readyAttachmentCount: number;
-  hasUploadingAttachments: boolean;
-  hasFailedAttachments: boolean;
+  attachmentCount: number;
+  attachmentsSendable: boolean;
 }
 
 export interface ComposerActionButtonState {
@@ -65,72 +60,29 @@ export function isConfirmedStreamingState(opts: {
  * Resolves the single unified Send / Stop composer action button state.
  *
  * Contract:
- * 1. While submitting or awaiting Desktop confirmation that the turn was handed
- *    off to the LLM provider (`sending`, `creationPending`, or `awaitingTurnStart`
- *    before streaming starts): show disabled Send.
- * 2. While streaming (`isStreaming === true`):
- *    - If the composer has user input (text or attachments): show Send (`enqueue`).
- *    - If the composer is empty: show Stop (`stop`).
- * 3. When idle (`isStreaming === false` and not awaiting start): show Send (`send`),
- *    enabled when the executor is online and there is submittable content.
+ * 1. Send never waits for the network, an earlier send, a model switch or a turn start: every
+ *    message goes to the local outbox, which holds it until the computer can take it.
+ * 2. While streaming, an empty composer shows Stop and any input shows Send (`enqueue`).
+ * 3. Send is disabled only when there is nothing to send, when an attachment has no bytes to
+ *    send, or when the conversation itself takes no input (`canCompose`).
  */
 export function resolveComposerActionButton(
   input: ComposerActionButtonInput,
 ): ComposerActionButtonState {
-  const hasSubmittableContent = input.hasText || input.readyAttachmentCount > 0;
-  const hasAnyComposerInput =
-    hasSubmittableContent || input.hasUploadingAttachments || input.hasFailedAttachments;
-
-  if (input.sending || input.creationPending || input.withdrawingEdit) {
-    return {
-      kind: 'send',
-      mode: input.isStreaming ? 'enqueue' : 'send',
-      disabled: true,
-      loading: true,
-    };
-  }
-
-  if (input.isStreaming) {
-    const canAbort = input.canAbort ?? input.executorOnline;
-    if (hasAnyComposerInput && (input.executorOnline || !canAbort)) {
-      return {
-        kind: 'send',
-        mode: 'enqueue',
-        disabled:
-          Boolean(input.switchingModel) ||
-          !input.executorOnline ||
-          !hasSubmittableContent ||
-          input.hasUploadingAttachments ||
-          input.hasFailedAttachments,
-        loading: false,
-      };
-    }
+  const busy = input.isStreaming || input.awaitingTurnStart;
+  const hasInput = input.hasText || input.attachmentCount > 0;
+  if (input.isStreaming && (!hasInput || (!input.canCompose && input.canAbort))) {
     return {
       kind: 'stop',
       mode: 'stop',
-      disabled: !canAbort || input.aborting,
+      disabled: !input.canAbort || input.aborting,
       loading: input.aborting,
     };
   }
-
-  if (input.awaitingTurnStart) {
-    return {
-      kind: 'send',
-      mode: 'send',
-      disabled: true,
-      loading: false,
-    };
-  }
-
   return {
     kind: 'send',
-    mode: 'send',
-    disabled:
-      Boolean(input.switchingModel) ||
-      !input.executorOnline ||
-      !hasSubmittableContent ||
-      input.hasUploadingAttachments ||
-      input.hasFailedAttachments,
+    mode: busy ? 'enqueue' : 'send',
+    disabled: !input.canCompose || !hasInput || !input.attachmentsSendable,
     loading: false,
   };
 }

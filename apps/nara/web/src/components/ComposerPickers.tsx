@@ -390,6 +390,7 @@ export function DevicePicker({
     if (typeof runner.rttMs === 'number' && Number.isFinite(runner.rttMs)) {
       parts.push(`${Math.round(runner.rttMs)} ms`);
     }
+    if (!runner.online) return [platform, t('status.devices.offline')].filter(Boolean).join(' · ');
     parts.push(runner.busy ? t('newThread.deviceStatusBusy') : t('newThread.deviceStatusReady'));
     return parts.join(' · ');
   };

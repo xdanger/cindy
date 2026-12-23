@@ -18,7 +18,7 @@ import {
 } from '@cindy/maker-shared/botGroupChat';
 import { splitBotGroupMentionSegments } from '@cindy/maker-shared/botGroupMentions';
 import { formatBotTimelineClock } from '@cindy/maker-shared/botTimeline';
-import type { PendingBotGroupSend } from '../../useBotGroupChat';
+import type { PendingBotGroupSend } from '../../groupOutbox';
 import { api } from '../../api';
 import {
   categorizeAttachment,
@@ -355,7 +355,8 @@ export function BotGroupMessageRow({
   group,
   message,
   pending,
-  failure,
+  failed = false,
+  marker,
   continued,
   mentionLabels,
   executorId,
@@ -378,7 +379,8 @@ export function BotGroupMessageRow({
   group: BotGroupRemoteChatData;
   message: BotGroupMessageView;
   pending?: PendingBotGroupSend;
-  failure?: ReactNode;
+  failed?: boolean;
+  marker?: ReactNode;
   continued: boolean;
   mentionLabels: readonly string[];
   executorId: string | null;
@@ -468,7 +470,7 @@ export function BotGroupMessageRow({
 
   const timeLabel = formatBotTimelineClock(message.createdAt, locale);
   const resolvedQuote = message.quote ? resolveBotGroupQuote(message.quote, group.messages) : null;
-  const quotable = canQuote && !failure && isBotGroupMessageQuotable(message);
+  const quotable = canQuote && !failed && isBotGroupMessageQuotable(message);
   const isSelf = message.authorKind === 'user' && message.isSelf !== false;
 
   const quoteNode =
@@ -493,14 +495,14 @@ export function BotGroupMessageRow({
     return (
       <div
         aria-busy={pending && !pending.acked || undefined}
-        className={`nara-bg-msg is-self ${failure ? 'is-failed' : ''} ${pending ? 'is-pending' : ''} ${pending?.acked ? 'is-acked' : ''} ${continued ? 'is-continued' : ''} ${highlighted ? 'is-locate-flash' : ''}`}
+        className={`nara-bg-msg is-self ${failed ? 'is-failed' : ''} ${pending ? 'is-pending' : ''} ${pending?.acked ? 'is-acked' : ''} ${continued ? 'is-continued' : ''} ${highlighted ? 'is-locate-flash' : ''}`}
         data-bot-group-msg-id={message.id}
       >
         <div className="nara-msg-user-row nara-bg-self-row">
           <div className="nara-bg-self-stack">
             {!continued && <div className="nara-bg-self-meta">{timeLabel}</div>}
             <div className="nara-bg-self-bubble-wrap">
-              {failure}
+              {marker}
               {quotable && (
                 <div className="nara-bg-msg-actions" inert={Boolean(pending)}>
                   <button

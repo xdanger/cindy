@@ -197,8 +197,14 @@
   gap: 4px;
 }
 
-.nara-status-strip > .nara-status-scope {
+.nara-status-strip > .nara-status-scope,
+.nara-status-strip > .nara-outbox-mark {
   margin-top: 1px;
+}
+
+.nara-status-strip > .nara-outbox-mark {
+  padding: 0 5px;
+  gap: 4px;
 }
 
 .nara-status-count {

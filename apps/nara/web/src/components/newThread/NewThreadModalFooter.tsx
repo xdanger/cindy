@@ -14,7 +14,7 @@ import type { NewThreadSubmitTooltip, OpenComposerPicker, TranslateFn } from './
 
 export function NewThreadModalFooter({
   t,
-  onlineRunners,
+  availableRunners,
   executorId,
   selectedRunner,
   workingDir,
@@ -44,7 +44,7 @@ export function NewThreadModalFooter({
   onSubmit,
 }: {
   t: TranslateFn;
-  onlineRunners: RunnerDevice[];
+  availableRunners: RunnerDevice[];
   executorId: string;
   selectedRunner: RunnerDevice | null;
   workingDir: string;
@@ -86,7 +86,7 @@ export function NewThreadModalFooter({
         {leadingAction}
         {leadingAction && planToggle}
         <DevicePicker
-          runners={onlineRunners}
+          runners={availableRunners}
           value={executorId}
           open={openPicker === 'device'}
           onOpenChange={(next) => onOpenPickerChange(next ? 'device' : null)}

@@ -56,7 +56,7 @@ export function ComposerAttachmentTray({
   return (
     <div className="nara-attach-tray" role="list">
       {items.map((item) => {
-        const isUploading = item.status === 'queued' || item.status === 'uploading';
+        const isUploading = item.status === 'uploading';
         const isError = item.status === 'error';
         const progressPct = Math.round(item.progress * 100);
         const itemTitle =

@@ -18,6 +18,10 @@
   background: var(--nara-red);
 }
 
+.nara-rail-indicator-dot.waiting {
+  background: var(--nara-amber);
+}
+
 .nara-rail-indicator-dot.running {
   background: var(--nara-green);
   animation: nara-sched-pulse 1.8s ease-in-out infinite;

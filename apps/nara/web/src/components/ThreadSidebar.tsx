@@ -31,6 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { setThreadPreviewsShown, useThreadPreviewsShown } from '../threadListDensity';
+import { OutboxMark, UnsentButton } from './OutboxMark';
 import { ThreadPrMark } from './PrMarks';
 import { ThreadAge } from './ThreadAge';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
@@ -357,6 +358,8 @@ export function ThreadSidebar({
   onSelectThread,
   onSelectSearchResult,
   onSelectWorker,
+  activeConversationId,
+  onOpenConversation,
   onPrefetchThread,
   onNewThread,
   onNewThreadForProject,
@@ -414,6 +417,8 @@ export function ThreadSidebar({
   onSelectSearchResult?: (target: SearchResultNavigationTarget) => void;
   /** Opens one of a Lead's Workers, which are its child rows. */
   onSelectWorker?: (lead: UnifiedThread, worker: UnifiedThread) => void;
+  activeConversationId?: string | null;
+  onOpenConversation?: (conversationId: string) => void;
   /** The user is likely to open this thread next (hover dwell, keyboard focus, or press). */
   onPrefetchThread?: (thread: UnifiedThread) => void;
   onNewThread: () => void;
@@ -912,6 +917,7 @@ export function ThreadSidebar({
           <div className="nara-thread-body">
             <div className="nara-thread-title-row">
               <div className="nara-thread-title">{displayTitle}</div>
+              <OutboxMark ids={[worker.id]} />
             </div>
             {showPreviews && worker.preview && <div className="nara-thread-preview">{worker.preview}</div>}
           </div>
@@ -1159,6 +1165,9 @@ export function ThreadSidebar({
                 <Clock size={11} strokeWidth={1.85} />
               </span>
             )}
+            <OutboxMark
+              ids={treeCollapsed ? [thread.id, ...workers.map((worker) => worker.id)] : [thread.id]}
+            />
             <ThreadPrMark
               threadId={thread.id}
               online={thread.executorOnline && !isThreadPendingCreation?.(thread.id)}
@@ -1401,6 +1410,12 @@ export function ThreadSidebar({
             {runningCount > 0 && <span className="nara-running-dot" />}
           </button>
         </div>
+        {onOpenConversation && (
+          <UnsentButton
+            currentId={activeConversationId ?? selectedThreadId}
+            onOpen={onOpenConversation}
+          />
+        )}
         {scopedBuddy && (
           <button
             type="button"

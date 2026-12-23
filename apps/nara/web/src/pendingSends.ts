@@ -1,5 +1,6 @@
 import { resolveQueuePauseState } from './queuePauseState';
 import type { NaraSerializedAttachment } from './attachments';
+import type { OutboxEntry } from './outbox';
 import { buildOptimisticUserMessage } from './pendingThreadCreation';
 import { buildTranscriptItems, type TranscriptItem } from './transcriptModel';
 import type { QueuedInputItem, ThreadInputProjection } from './types';
@@ -15,6 +16,8 @@ export interface PendingSend {
   userItem: UserItem;
   acked: boolean;
   observed?: boolean;
+  entry?: OutboxEntry;
+  inFlight?: boolean;
 }
 
 export function createPendingSend(input: {

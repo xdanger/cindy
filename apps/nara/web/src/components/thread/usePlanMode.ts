@@ -14,6 +14,7 @@ export interface PlanModeControl {
   available: boolean;
   enabled: boolean;
   toggle: () => void;
+  takeForSend: () => boolean | undefined;
   withPlanMode: (send: ThreadViewProps['onSend']) => ThreadViewProps['onSend'];
 }
 
@@ -98,5 +99,12 @@ export function usePlanMode({
     [apply, enabled, turnedOff],
   );
 
-  return { available, enabled, toggle, withPlanMode };
+  const takeForSend = useCallback((): boolean | undefined => {
+    if (!enabled) return turnedOff ? false : undefined;
+    requestRef.current += 1;
+    setOverride({ threadId, value: false, settled: true });
+    return true;
+  }, [enabled, threadId, turnedOff]);
+
+  return { available, enabled, toggle, takeForSend, withPlanMode };
 }

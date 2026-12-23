@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useContext, useState, useEffect, useMemo } from 'react';
 import type { ReactNode, RefObject } from 'react';
 import { Clock, MessageSquare, PanelLeftOpen, SquarePen } from 'lucide-react';
 import { api } from '../api';
@@ -8,6 +8,8 @@ import { BuddyStrip, useBuddyTasks } from '../components/BuddyStrip';
 import { isBuddyMainThread, pickPrimaryThreadForBuddy } from '../net/buddies';
 import { resolveBuddyFromRoute, resolveBuddyRouteThreadId } from '../router';
 import type { BotGroupLocalReadState, UnifiedBotGroup } from '../net/botGroups';
+import { OutboxCountsContext, sumUnsent, useUnsentLabel } from '../components/OutboxMark';
+import { conversationGroupId, groupConversationId } from '../outbox';
 import type { DesktopSidebarChromeProps } from '../components/DesktopSidebarChrome';
 import type { MobileDrawerChromeProps } from '../components/MobileDrawerChrome';
 import { ThreadSidebar, type SidebarFilter } from '../components/ThreadSidebar';
@@ -47,7 +49,7 @@ export interface AppIconRailProps {
   automationsRailTitle: string;
   automationsAlertCount: number;
   automationsRunningCount: number;
-  onlineRunnerCount: number;
+  canCreateThread: boolean;
   newsNode: ReactNode;
   accountTriggerRef: RefObject<HTMLButtonElement | null>;
   initials: string;
@@ -79,7 +81,7 @@ export function AppIconRail({
   automationsRailTitle,
   automationsAlertCount,
   automationsRunningCount,
-  onlineRunnerCount,
+  canCreateThread,
   newsNode,
   accountTriggerRef,
   initials,
@@ -103,6 +105,8 @@ export function AppIconRail({
   const onSelectAutomations = () => navigate({ kind: 'automations' });
   const buddiesNeedsYou = buddies.some((b) => b.needsYou) || botGroupsNeedsYou;
   const buddiesRunning = buddies.some((b) => b.running) || botGroupsRunning;
+  const unsent = sumUnsent(useContext(OutboxCountsContext));
+  const threadsTitle = [threadsRailTitle, useUnsentLabel()(unsent)].filter(Boolean).join(' · ');
   const showSidebarTitle = t('nav.showSidebar', { shortcut: displayShortcuts.toggleSidebar });
   return (
     <nav className="nara-rail" aria-label={t('nav.primary')} inert={isOverlayOpen}>
@@ -119,10 +123,10 @@ export function AppIconRail({
         <button
           type="button"
           className="nara-new-thread-circle"
-          disabled={onlineRunnerCount === 0}
+          disabled={!canCreateThread}
           onClick={onNewThread}
           title={
-            onlineRunnerCount === 0
+            !canCreateThread
               ? t('threads.noOnlineDevices')
               : t('threads.newThread', { shortcut: displayShortcuts.newThread })
           }
@@ -135,12 +139,16 @@ export function AppIconRail({
           type="button"
           className={`nara-rail-btn nara-rail-auto-btn ${workspaceNavSection === 'buddy' || workspaceNavSection === 'threads' ? 'active' : ''}`}
           onClick={onSelectThreads}
-          title={threadsRailTitle}
-          aria-label={threadsRailTitle}
+          title={threadsTitle}
+          aria-label={threadsTitle}
         >
           <MessageSquare size={18} />
-          {threadsNeedsYou || buddiesNeedsYou ? (
+          {unsent.failed > 0 ? (
+            <span className="nara-rail-indicator-dot failed" />
+          ) : threadsNeedsYou || buddiesNeedsYou ? (
             <span className="nara-rail-buddy-dot needs" />
+          ) : unsent.waiting > 0 ? (
+            <span className="nara-rail-indicator-dot waiting" />
           ) : threadsRunning || buddiesRunning ? (
             <span className="nara-rail-indicator-dot running" />
           ) : null}
@@ -233,7 +241,7 @@ export interface AppSidebarSwitchProps {
   searchQuery: string;
   syncDiag: SyncDiagnosticsState;
   loadingStatusSwitch: boolean;
-  onlineRunnerCount: number;
+  canCreateThread: boolean;
   onlineRunnerIds: Set<string>;
   limitPerRunner: number;
   initials: string;
@@ -302,7 +310,7 @@ export function AppSidebarSwitch({
   searchQuery,
   syncDiag,
   loadingStatusSwitch,
-  onlineRunnerCount,
+  canCreateThread,
   onlineRunnerIds,
   limitPerRunner,
   initials,
@@ -387,7 +395,7 @@ export function AppSidebarSwitch({
     threadsNeedsYouCount,
     automationsAlertCount,
     automationsRunningCount,
-    canCreateThread: onlineRunnerCount > 0,
+    canCreateThread,
     searchOpen,
     searchQuery,
     newsSlot: drawerNewsSlot,
@@ -604,7 +612,7 @@ export function AppSidebarSwitch({
       initialLoading={
         (syncDiag.lastThreadsSyncAt === null || loadingStatusSwitch) && syncDiag.inFlightThreads
       }
-      canCreateThread={onlineRunnerCount > 0}
+      canCreateThread={canCreateThread}
       onlineRunnerIds={onlineRunnerIds}
       hasMoreOlder={
         !scoped &&
@@ -660,6 +668,18 @@ export function AppSidebarSwitch({
       onSelectSearchResult={(target) => {
         onSelectSearchResult(target);
         if (isMobile) onSetMobileDrawerOpen(false);
+      }}
+      activeConversationId={activeGroupId ? groupConversationId(activeGroupId) : null}
+      onOpenConversation={(id) => {
+        const groupId = conversationGroupId(id);
+        const group = botGroups.find((candidate) => candidate.id === groupId);
+        const lead = threads.find((item) => item.orcaWorkers?.some((worker) => worker.id === id));
+        const thread = [...nonBuddyThreads, ...buddySidebarThreads].find((item) => item.id === id);
+        if (group) onSelectBotGroup(group);
+        else if (lead) onOpenOrcaWorker(lead, id.split('::')[1] ?? '');
+        else if (thread) void onOpenThread(thread, 'threads');
+        else if (!groupId) routing.navigate({ kind: 'threads', statusMode: 'active', threadId: id });
+        closeSearchAndDrawerOnMobile();
       }}
       onSelectWorker={(lead, worker) => {
         onOpenOrcaWorker(lead, worker.sessionId);

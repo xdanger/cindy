@@ -35,13 +35,26 @@ export interface PendingThreadCreation {
   draftFiles?: readonly PreservedDraftAttachment[];
   optimisticThread: UnifiedThread;
   optimisticMessage: RawMessage | null;
-  status: 'creating' | 'sending' | 'error';
+  status: 'waiting' | 'creating' | 'sending' | 'error';
   /** True once `maker:create-session` has succeeded so Retry only re-runs message enqueue. */
   sessionCreated: boolean;
+  createdThreadId?: string;
   /** True when the last failure was an uncertain timeout (keep remote attachment objects intact). */
   uncertainTimeout: boolean;
   error: string | null;
   createdAt: number;
+}
+
+export const isCreationRunning = (
+  creation: Pick<PendingThreadCreation, 'status' | 'optimisticMessage'>,
+): boolean =>
+  (creation.status === 'creating' || creation.status === 'sending') &&
+  Boolean(creation.optimisticMessage);
+
+export function withoutFirstMessage(payload: CreateThreadPayload): CreateThreadPayload {
+  const { prompt: _prompt, attachments: _files, slashCommandRanges: _ranges, clientId: _id, ...rest } =
+    payload;
+  return rest;
 }
 
 export async function resendFirstMessage(
@@ -165,7 +178,7 @@ export function mergeThreadsWithPendingCreations(
     if (!existingIds.has(entry.threadId)) {
       pendingOverlays.push({
         ...entry.optimisticThread,
-        running: entry.status !== 'error' && Boolean(entry.optimisticMessage),
+        running: isCreationRunning(entry),
       });
     }
   }

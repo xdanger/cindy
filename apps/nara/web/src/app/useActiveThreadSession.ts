@@ -39,6 +39,7 @@ import {
 } from '../net/threadLiveState';
 import {
   isPendingCreationConfirmedByMessage,
+  isCreationRunning,
   mergeMessagesWithPendingCreation,
   type PendingThreadCreation,
 } from '../pendingThreadCreation';
@@ -577,7 +578,7 @@ export function useActiveThreadSession({
         const nextCursorId = findOldestMessageCursor(nextMessages)?.beforeId ?? null;
         const nextInTurn =
           Boolean(data.inTurn) ||
-          Boolean(pendingNow && pendingNow.status !== 'error' && pendingNow.optimisticMessage);
+          Boolean(pendingNow && isCreationRunning(pendingNow));
         store.freshRevision += 1;
         readReceiptGateRef.current.resetRetries();
         store.clearedAt = freshClearedAt;
@@ -1038,8 +1039,7 @@ export function useActiveThreadSession({
                 streaming: liveSnapshot?.streaming ?? EMPTY_STREAMING,
                 inTurn:
                   Boolean(liveSnapshot?.inTurn) ||
-                  (pendingForThread.status !== 'error' &&
-                    Boolean(pendingForThread.optimisticMessage)),
+                  isCreationRunning(pendingForThread),
                 loadingMessages: false,
               });
             } else if (memCached) {
@@ -1078,11 +1078,7 @@ export function useActiveThreadSession({
                 inTurn:
                   Boolean(liveSnapshot?.inTurn) ||
                   Boolean(memCached.inTurn) ||
-                  Boolean(
-                    pendingForThread &&
-                      pendingForThread.status !== 'error' &&
-                      pendingForThread.optimisticMessage,
-                  ),
+                  Boolean(pendingForThread && isCreationRunning(pendingForThread)),
                 loadingMessages: false,
               });
             } else {

@@ -20,7 +20,14 @@ import {
   formatBotTimelineDate,
   isSameBotTimelineDay,
 } from '@cindy/maker-shared/botTimeline';
-import type { FailedSend } from '../../failedSends';
+import {
+  ATTACHMENT_LOST,
+  groupConversationId,
+  outboxFiles,
+  takeOutboxFiles,
+  type OutboxEntry,
+} from '../../outbox';
+import { withdrawOutboxEntry } from '../../outboxRunner';
 import { useI18n } from '../../i18n';
 import type { FilePreviewTarget } from '../../filePreview';
 import { lazyView } from '../../lazyView';
@@ -41,8 +48,7 @@ import { useBotGroupChat } from '../../useBotGroupChat';
 import { useDocumentVisible } from '../../useDocumentVisible';
 import type { LightboxImageTarget } from '../DesktopMediaViews';
 import { ImageLightbox } from '../attachments/ImageLightbox';
-import { SendFailureButton } from '../SendFailureButton';
-import { discardFailedAttachments } from '../thread/useFailedSends';
+import { OutboxMarker } from '../OutboxMarker';
 import { BotGroupComposer, type BotGroupComposerHandle } from './BotGroupComposer';
 import { BotGroupHeader } from './BotGroupHeader';
 import { BotGroupLiveStrip } from './BotGroupLiveStrip';
@@ -123,8 +129,8 @@ export function BotGroupChatView({
     messageKeys,
     clearActionError,
     sendMessage,
-    retryFailedSend,
-    removeFailedSend,
+    outboxScope,
+    resendEntry,
     stopRound,
     continueRound,
     markRead,
@@ -152,7 +158,6 @@ export function BotGroupChatView({
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [lightboxTarget, setLightboxTarget] = useState<LightboxImageTarget | null>(null);
   const [filePreviewTarget, setFilePreviewTarget] = useState<FilePreviewTarget | null>(null);
-  const [sendHeld, setSendHeld] = useState(false);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [initialReadSeq, setInitialReadSeq] = useState<string | null>(null);
   const quoteTarget = quoteState?.groupId === groupId ? quoteState.message : null;
@@ -210,7 +215,7 @@ export function BotGroupChatView({
   const latestTailKey = useMemo(() => {
     const lastMsg = visibleMessages.at(-1);
     const lastPending = pendingSends.at(-1);
-    const failedKey = failedSends.map(({ send }) => `${send.clientId}@${send.createdAt}`).join();
+    const failedKey = failedSends.map(({ entry }) => `${entry.clientId}@${entry.createdAt}`).join();
     return `${lastMsg?.id ?? ''}:${lastMsg?.sequence ?? ''}:${lastPending?.clientId ?? ''}:${failedKey}`;
   }, [visibleMessages, pendingSends, failedSends]);
 
@@ -322,8 +327,7 @@ export function BotGroupChatView({
           ? [...BOT_GROUP_BOT_BROADCAST_LABELS, t('botGroup.composer.allBuddies')]
           : [],
       });
-      const res = await sendMessage({ text, mentions, keepFailed: false });
-      return res.ok;
+      return sendMessage({ text, mentions });
     },
     [canExecute, group, mentionRoster, sendMessage, t],
   );
@@ -434,23 +438,41 @@ export function BotGroupChatView({
     return blocks;
   }, [group, visibleMessages, locale, initialReadSeq, pendingSends, failedSends, messageKeys]);
 
-  const renderFailure = (send: FailedSend) => {
-    const blocked =
-      !canExecute || (send.attachments.length > 0 && send.deviceId !== activeDeviceId);
+  const renderMarker = (entry: OutboxEntry, inFlight = false) => {
+    const failed = entry.state === 'failed';
+    const conversation = groupConversationId(groupId);
     return (
-      <SendFailureButton
-        reason={send.reason ? t(send.reason as BotGroupUserErrorKey) : undefined}
-        retryDisabled={blocked || sendHeld}
-        editDisabled={blocked}
-        onRetry={() => void retryFailedSend(send)}
+      <OutboxMarker
+        state={failed ? 'failed' : inFlight ? 'sending' : 'waiting'}
+        reason={
+          failed
+            ? entry.held
+              ? t('outbox.held')
+              : entry.reason === ATTACHMENT_LOST
+                ? t('outbox.attachmentLost')
+                : entry.reason
+                  ? t(entry.reason as BotGroupUserErrorKey)
+                  : undefined
+            : inFlight
+              ? undefined
+              : t('outbox.waitingTurn')
+        }
+        editDisabled={
+          entry.deviceId !== activeDeviceId && outboxFiles(entry).some(({ file }) => !file)
+        }
+        onRetry={failed ? () => resendEntry(entry) : undefined}
         onEdit={() => {
-          composerRef.current?.restore(send);
-          removeFailedSend(send);
+          const files = outboxFiles(entry);
+          const taken = withdrawOutboxEntry(outboxScope, conversation, entry.clientId);
+          if (!taken) return;
+          composerRef.current?.restore(taken, files);
+          void takeOutboxFiles(outboxScope, taken).then((local) => {
+            composerRef.current?.addFiles(groupId, local.flatMap(({ file }) => file ?? []));
+          });
         }}
-        onDelete={() => {
-          removeFailedSend(send);
-          discardFailedAttachments(send);
-        }}
+        onDelete={() =>
+          withdrawOutboxEntry(outboxScope, conversation, entry.clientId, { discard: true })
+        }
       />
     );
   };
@@ -551,14 +573,17 @@ export function BotGroupChatView({
                       </div>
                     );
                   }
-                  const failed = failedSends.find((entry) => entry.message === block.message);
+                  const failed = failedSends.find((send) => send.message === block.message);
+                  const pending = pendingSends.find((send) => send.message === block.message);
+                  const outboxEntry = failed?.entry ?? pending?.entry;
                   return (
                     <BotGroupMessageRow
-                      failure={failed && renderFailure(failed.send)}
+                      failed={Boolean(failed)}
+                      marker={outboxEntry && renderMarker(outboxEntry, pending?.inFlight)}
                       key={block.key}
                       group={group}
                       message={block.message}
-                      pending={pendingSends.find((send) => send.message === block.message)}
+                      pending={pending}
                       continued={block.continued}
                       mentionLabels={mentionLabels}
                       executorId={activeDeviceId}
@@ -652,12 +677,11 @@ export function BotGroupChatView({
           setQuoteState((cur) => (cur?.groupId === groupId ? null : cur))
         }
         onRestoreQuote={(msg) => setQuoteState({ groupId, message: msg })}
-        onSend={async (params) => {
+        onSend={(params) => {
           setInitialReadSeq(null);
           return sendMessage(params);
         }}
         onStop={() => void stopRound()}
-        onSendHeldChange={setSendHeld}
       />
 
       <ImageLightbox target={lightboxTarget} onClose={() => setLightboxTarget(null)} />

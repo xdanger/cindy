@@ -111,7 +111,7 @@ export function useNewThreadDraftSync({
       if (
         !synced.cleared &&
         savedExec &&
-        refs.onlineRunners.some((r) => r.deviceId === savedExec)
+        refs.availableRunners.some((r) => r.deviceId === savedExec)
       ) {
         targetExec = savedExec;
         refs.prevExecutorId = savedExec;

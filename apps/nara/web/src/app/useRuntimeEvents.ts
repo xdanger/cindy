@@ -62,6 +62,7 @@ import {
   type CoalescedSyncScheduler,
   type HeartbeatBackoffState,
 } from '../syncDiagnostics';
+import { settledStoredCreations } from '../pendingCreationStore';
 import { isThreadOnDevice, parseThreadKey } from '../threadKey';
 import {
   nextActivityCompletionToken,
@@ -1063,7 +1064,10 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         const prev = pending.pendingCreationsRef.current;
         let next: Record<string, PendingThreadCreation>;
         if (payload.snapshot) {
-          next = { ...payload.snapshot };
+          next = {
+            ...settledStoredCreations(shared.authScopeKeyRef.current),
+            ...payload.snapshot,
+          };
           for (const [id, existing] of Object.entries(prev)) {
             if (next[id] && existing.draftFiles?.some((f) => f.file !== null)) {
               next[id] = { ...next[id]!, draftFiles: existing.draftFiles };

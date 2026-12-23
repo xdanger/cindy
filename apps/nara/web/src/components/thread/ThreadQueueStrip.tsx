@@ -19,8 +19,10 @@ import type { resolveQueuePauseState } from '../../queuePauseState';
 import type { QueuedInputItem, ThreadInputProjection } from '../../types';
 import { Spinner } from '../Spinner';
 import { formatErrorMessage, type OpenQueueMenuState } from './types';
+import { PendingSendMarker } from './PendingSendMarker';
 import { queueMoveLimit, type QueueHoldControl } from './useQueueHold';
 import type { useQueuedItemEditor } from './useQueuedItemEditor';
+import type { OutboxActions } from './useThreadOutbox';
 
 type QueuePauseState = ReturnType<typeof resolveQueuePauseState>;
 
@@ -38,11 +40,12 @@ export interface QueueMoveController {
 export interface ThreadQueuedInputsStripProps {
   inputProjection: ThreadInputProjection;
   queuedPendingSends: readonly PendingSend[];
+  outbox: OutboxActions;
+  offlineReason: string;
   queuePause: QueuePauseState;
   isStreaming: boolean;
   acceptsInput: boolean;
   executorOnline: boolean;
-  sending: boolean;
   withdrawingEditClientId: string | null;
   removingClientId: string | null;
   steeringClientId: string | null;
@@ -66,11 +69,12 @@ export interface ThreadQueuedInputsStripProps {
 export function ThreadQueuedInputsStrip({
   inputProjection,
   queuedPendingSends,
+  outbox,
+  offlineReason,
   queuePause,
   isStreaming,
   acceptsInput,
   executorOnline,
-  sending,
   withdrawingEditClientId,
   removingClientId,
   steeringClientId,
@@ -166,7 +170,6 @@ export function ThreadQueuedInputsStrip({
               !canEditItem ||
               queuePause.rowsLocked ||
               isBusyThis ||
-              sending ||
               withdrawingEditClientId !== null ||
               removingClientId !== null ||
               steeringClientId !== null ||
@@ -404,6 +407,9 @@ export function ThreadQueuedInputsStrip({
                     </span>
                   )}
                 </div>
+                {entry.entry && (
+                  <PendingSendMarker entry={entry.entry} inFlight={entry.inFlight} outbox={outbox} reason={offlineReason} />
+                )}
               </div>
             );
           })}
@@ -420,7 +426,6 @@ export interface ThreadQueueItemMenuProps {
   queuePause: QueuePauseState;
   queueMove: QueueMoveController;
   queueHold: QueueHoldControl;
-  sending: boolean;
   withdrawingEditClientId: string | null;
   hasUploadingAttachments: boolean;
   hasFailedAttachments: boolean;
@@ -436,7 +441,6 @@ export function ThreadQueueItemMenu({
   queuePause,
   queueMove,
   queueHold,
-  sending,
   withdrawingEditClientId,
   hasUploadingAttachments,
   hasFailedAttachments,
@@ -506,7 +510,6 @@ export function ThreadQueueItemMenu({
     queuePause.rowsLocked ||
     isEditLocked ||
     isSteeringItem ||
-    sending ||
     withdrawingEditClientId !== null ||
     removingClientId !== null ||
     steeringClientId !== null ||

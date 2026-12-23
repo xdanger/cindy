@@ -25,7 +25,7 @@ import {
 } from '../modelPicker';
 import { formatBackgroundToolWaitStatus } from '../backgroundToolWait';
 import { formatModelRetryProgress } from '../modelRetry';
-import { presentPendingSends } from '../pendingSends';
+import { presentPendingSends, reconcilePendingSends } from '../pendingSends';
 import { resolvePrAttentionTone } from '../prSignal';
 import { requestPrFocus } from '../prFocus';
 import { derivePrSignal } from '../prStatus';
@@ -94,7 +94,7 @@ import {
   useComposerAttachments,
   type LightboxImageTarget,
 } from './ComposerAttachments';
-import { useStoredFailedSends } from '../failedSends';
+import { useOutbox, type OutboxEntry } from '../outbox';
 import { useVirtualKeyboardActive, type MarkdownComposerHandle } from './MarkdownComposer';
 import type { MarkdownMediaContext } from './MarkdownProse';
 import { McpAppCard } from './McpAppCard';
@@ -160,7 +160,7 @@ import {
   useScrollFollowTail,
   useThreadScrollPagination,
 } from './thread/useThreadScrollPagination';
-import { useFailedSends } from './thread/useFailedSends';
+import { useThreadOutbox, useThreadOutboxActions } from './thread/useThreadOutbox';
 import { usePromptHistory } from './thread/usePromptHistory';
 import { useQueueHold } from './thread/useQueueHold';
 import { parseSessionAction } from './thread/useSessionActions';
@@ -385,8 +385,11 @@ export function ThreadView({
     running: inTurn,
     onToast,
   });
-  const acceptsInput =
-    activeThread.executorOnline && !taskMoveFence && !isPluginPage && !sessionResources.blocked;
+  const canCompose =
+    !taskMoveFence &&
+    !isPluginPage &&
+    !(sessionResources.blocked && activeThread.executorOnline);
+  const acceptsInput = activeThread.executorOnline && canCompose;
   const resolvedPresence = useExecutorPresence()(
     activeThread.executorId,
     activeThread.executorOnline,
@@ -504,19 +507,20 @@ export function ThreadView({
   });
 
   const dropZone = useFileDropZone({
-    enabled: acceptsInput && !(draftBridge.sending || withdrawingEditClientId !== null),
+    enabled: canCompose,
     onDropFiles: (files) => {
       pendingSend.invalidate();
       attachments.addFiles(files);
     },
   });
 
-  const storedFailedSends = useStoredFailedSends(accountScope, activeThread.id);
+  const outboxScope = accountScope || 'anonymous';
+  const outboxEntries = useOutbox(outboxScope, activeThread.id);
   const unsentLayoutKey = [
     ...(inputProjection?.unsentInputs ?? []).map(
       (entry) => `${entry.item.clientId}\u0000${entry.generation}`,
     ),
-    ...storedFailedSends.map((entry) => `${entry.clientId}\u0000${entry.createdAt}`),
+    ...outboxEntries.map((entry) => `${entry.clientId}\u0000${entry.state}\u0000${entry.createdAt}`),
   ].join('\u0001');
 
   const scroll = useThreadScrollPagination({
@@ -831,7 +835,6 @@ export function ThreadView({
     inputProjection,
   });
   const useQueueDropdownMenu = isMobile || isCoarsePointer;
-  const composerLocked = draftBridge.sending || withdrawingEditClientId !== null;
   const composerHasInput = Boolean(draftBridge.draft.trim()) || attachments.items.length > 0;
 
   const handleComposerPointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
@@ -843,35 +846,26 @@ export function ThreadView({
   }, []);
 
   const actionButton = resolveComposerActionButton({
-    executorOnline: acceptsInput,
+    canCompose,
     canAbort: activeThread.executorOnline && !taskMoveFence && !isPluginPage,
-    creationPending,
-    sending: draftBridge.sending,
-    switchingModel: modelQueue.switchingModel || modelQueue.switchingPermission,
     aborting,
     awaitingTurnStart,
     isStreaming,
-    withdrawingEdit: withdrawingEditClientId !== null,
     hasText: Boolean(draftBridge.draft.trim()),
-    readyAttachmentCount: attachments.readyAttachments.length,
-    hasUploadingAttachments: attachments.hasUploading,
-    hasFailedAttachments: attachments.hasFailed,
+    attachmentCount: attachments.items.length,
+    attachmentsSendable: attachments.sendable,
   });
 
   const stopButton = isStreaming
     ? resolveComposerActionButton({
-        executorOnline: acceptsInput,
+        canCompose,
         canAbort: activeThread.executorOnline && !taskMoveFence && !isPluginPage,
-        creationPending: false,
-        sending: false,
         aborting,
         awaitingTurnStart: false,
         isStreaming,
-        withdrawingEdit: false,
         hasText: false,
-        readyAttachmentCount: 0,
-        hasUploadingAttachments: false,
-        hasFailedAttachments: false,
+        attachmentCount: 0,
+        attachmentsSendable: true,
       })
     : null;
 
@@ -889,13 +883,9 @@ export function ThreadView({
     ? formatShortcutForAria('Mod+Enter', detectIsMac())
     : 'Enter';
   const sendTooltip: { label: string; shortcut: string | null; ariaShortcut: string | null } =
-    attachments.hasUploading
-      ? { label: t('composer.attachPendingSend'), shortcut: null, ariaShortcut: null }
-      : attachments.hasFailed
-        ? { label: t('composer.attachFailedSend'), shortcut: null, ariaShortcut: null }
-        : !isStreaming && awaitingTurnStart
-          ? { label: t('thread.awaitingStartTitle'), shortcut: null, ariaShortcut: null }
-          : actionButton.mode === 'enqueue'
+    !attachments.sendable
+      ? { label: t('composer.attachFailedSend'), shortcut: null, ariaShortcut: null }
+      : actionButton.mode === 'enqueue'
             ? {
                 label: t('thread.queueSend'),
                 shortcut: activeSendShortcut,
@@ -907,26 +897,44 @@ export function ThreadView({
                 ariaShortcut: activeSendAriaShortcut,
               };
 
+  const outbox = useThreadOutboxActions({
+    outboxScope,
+    accountScope,
+    activeThread,
+    activeThreadIdRef,
+    draftBridge,
+    queueEditor,
+    attachments,
+    editsWholeTask:
+      pendingCreation?.status === 'waiting' &&
+      !pendingCreation.sessionCreated &&
+      outboxEntries.filter((entry) => entry.state !== 'withdrawn').length === 1,
+    onEditTask: onEditPendingCreation,
+  });
   const submit = useThreadSubmit({
+    outboxScope,
     activeThread,
     activeThreadIdRef,
     accountScopeRef,
     mountedRef,
-    composerRef,
-    messagesRef,
     scroll,
     modelQueue,
     draftBridge,
-    queueEditor,
     actionButton,
     attachments,
     pendingSend,
+    plan: session.plan,
+    acceptsInput,
+    creationPending,
+    waitingCount: outboxEntries.filter((entry) => entry.state !== 'failed').length,
     isStreaming,
     aborting,
     setAborting,
     setSendError,
     resolveSendPayload: slash.resolveSendPayload,
-    onSend,
+    onSend: sendToThread,
+    onWithdrawQueuedInput,
+    onStopped: (entry: OutboxEntry) => outbox.edit(entry),
     onAbort,
     beginSendDispatch,
     endSendDispatch,
@@ -945,6 +953,10 @@ export function ThreadView({
   const submitDraft = async () => {
     const written = draftBridge.draft;
     const action = canSendNow ? parseSessionAction(written) : null;
+    if (action && !acceptsInput) {
+      setSendError(t('thread.error.notConnected'));
+      return;
+    }
     if (action && (await slash.ownsCommand(action.name))) {
       if (draftBridge.draftRef.current !== written || activeThreadIdRef.current !== activeThread.id) {
         return;
@@ -952,14 +964,14 @@ export function ThreadView({
       if (session.actions.run(action)) composerRef.current?.replaceText('');
       return;
     }
-    await handleSubmit();
+    handleSubmit();
   };
   const transcriptItemsRef = useRef<readonly TranscriptItem[]>([]);
   const recallPrompt = usePromptHistory({
     threadId: activeThread.id,
     itemsRef: transcriptItemsRef,
     draftRef: draftBridge.draftRef,
-    blocked: composerLocked || slash.open || mentions.open,
+    blocked: slash.open || mentions.open,
     composerRef,
   });
   const handleComposerKeyDown = (event: KeyboardEvent): boolean => {
@@ -968,7 +980,7 @@ export function ThreadView({
     const steers = steerReady && matchesShortcut(event, STEER_SHORTCUT, detectIsMac());
     if (!steers) return false;
     event.preventDefault();
-    if (!event.repeat) void handleSubmit({ steer: true });
+    if (!event.repeat) handleSubmit({ steer: true });
     return true;
   };
 
@@ -1087,22 +1099,15 @@ export function ThreadView({
   );
   const pendingSendKey = `${accountScope ?? ''}\u0000${activeThread.id}`;
   const storedPendingSends = draftBridge.pendingSends[pendingSendKey];
-  const failedSends = useFailedSends({
-    accountScope,
+  const { failedRows, pendingSends } = useThreadOutbox({
+    outboxScope,
     activeThread,
     inputProjection,
     historyClientIds,
-    stored: storedFailedSends,
-    pendingSends: storedPendingSends,
-    retryBlocked: !acceptsInput || creationPending || aborting,
-    editBlocked: !acceptsInput || creationPending || composerLocked,
-    submit,
-    draftBridge,
-    queueEditor,
-    pendingSend,
-    attachments,
+    entries: outboxEntries,
+    storedPendingSends,
+    isStreaming,
   });
-  const failedRows = failedSends.rows;
   const unsentRows = useMemo(
     () => [
       ...visibleUnsentInputs(inputProjection, historyClientIds).map(unsentTimelineRow),
@@ -1121,21 +1126,27 @@ export function ThreadView({
   const displayRowsRef = useRef(displayRows);
   displayRowsRef.current = displayRows;
 
-  const { retained, queuedPendingSends, tailPendingSends, composerProjection } = useMemo(
-    () => presentPendingSends(storedPendingSends ?? [], inputProjection, historyClientIds),
+  const { queuedPendingSends, tailPendingSends, composerProjection } = useMemo(
+    () => presentPendingSends(pendingSends, inputProjection, historyClientIds),
+    [pendingSends, inputProjection, historyClientIds],
+  );
+  const retained = useMemo(
+    () => reconcilePendingSends(storedPendingSends ?? [], inputProjection, historyClientIds),
     [storedPendingSends, inputProjection, historyClientIds],
   );
   usePendingSendsReconcile({
-    accountScope,
     activeThreadId: activeThread.id,
     pendingSendKey,
     storedPendingSends,
     retained,
     inputProjection,
     onGetQueuedInputReceipt,
-    historyClientIds,
-    draftBridge,
+    updatePendingSends: draftBridge.updatePendingSends,
   });
+  const offlineReason =
+    acceptsInput && pendingCreation?.status !== 'waiting'
+      ? t('outbox.waitingTurn')
+      : t(creationPending ? 'outbox.taskWaiting' : 'outbox.waitingFor', { device: activeThread.executorName });
 
   const newestTailPendingSendId = tailPendingSends[tailPendingSends.length - 1]?.clientId ?? null;
 
@@ -1498,10 +1509,10 @@ export function ThreadView({
     messages,
     busy: inTurn || isStreaming || awaitingTurnStart,
     acceptsInput: acceptsInput && !creationPending && !taskMoveFence,
-    composerLocked,
+    composerLocked: withdrawingEditClientId !== null,
     queuedCount: pendingQueueCount,
     capabilities: modelQueue.agentCapabilities,
-    deliver: submit.deliver,
+    deliver: submit.queueText,
     applyDraft: draftBridge.applyWithdrawnPromptToDraft,
     insertQuote: helpers.handleReplyToSelection,
     onStop: handleAbort,
@@ -1684,7 +1695,7 @@ export function ThreadView({
   );
   const composerHasHiddenDraft =
     hideComposerForInteraction &&
-    (composerLocked ||
+    (withdrawingEditClientId !== null ||
       attachments.items.length > 0 ||
       draftBridge.draft.trim().length > 0 ||
       draftBridge.hasAnyStashedDrafts);
@@ -2147,8 +2158,9 @@ export function ThreadView({
           onChooseAnotherModelForTailError={onChooseAnotherModelForTailError}
           modelQueue={modelQueue}
           queueEditor={queueEditor}
-          failedSends={failedSends}
-          composerLocked={composerLocked}
+          outbox={outbox}
+          offlineReason={offlineReason}
+          withdrawingEdit={withdrawingEditClientId !== null}
           helpers={helpers}
           scroll={scroll}
           overlay={
@@ -2182,7 +2194,7 @@ export function ThreadView({
           inTurn={inTurn}
           isStreaming={isStreaming}
           awaitingTurnStart={awaitingTurnStart}
-          composerLocked={composerLocked}
+          canCompose={canCompose}
           composerHasInput={composerHasInput}
           isDragOver={dropZone.isDragOver}
           chatSurfaceVisible={chatSurfaceVisible}
@@ -2231,6 +2243,8 @@ export function ThreadView({
           taskMoveFence={taskMoveFence}
           taskMoveDeviceName={taskMoveDeviceName}
           queuedPendingSends={queuedPendingSends}
+          outbox={outbox}
+          offlineReason={offlineReason}
           queuePause={queuePause}
           withdrawingEditClientId={withdrawingEditClientId}
           canWithdrawQueuedInput={Boolean(onWithdrawQueuedInput)}
@@ -2416,7 +2430,6 @@ export function ThreadView({
           queuePause={queuePause}
           queueMove={queueMove}
           queueHold={queueHold}
-          sending={draftBridge.sending}
           withdrawingEditClientId={withdrawingEditClientId}
           hasUploadingAttachments={attachments.hasUploading}
           hasFailedAttachments={attachments.hasFailed}
@@ -2433,7 +2446,7 @@ export function ThreadView({
           scopeKey={activeThread.id}
           shortcutBindings={shortcutBindings}
           active={!covered && isChatTabActive}
-          canReply={acceptsInput && !composerLocked && !hideComposerForInteraction}
+          canReply={canCompose && !hideComposerForInteraction}
           onReply={helpers.handleReplyToSelection}
           onCopied={helpers.handleSelectionCopied}
         />

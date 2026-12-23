@@ -213,14 +213,6 @@ export interface PendingQueueWithdrawalRecord {
   createdAt: number;
 }
 
-export interface InFlightSubmission {
-  scope: string | undefined;
-  threadId: string;
-  clientId: string;
-  text: string;
-  attachmentsKey: string;
-}
-
 export interface OpenQueueMenuState {
   clientId: string;
   bottom: number;
