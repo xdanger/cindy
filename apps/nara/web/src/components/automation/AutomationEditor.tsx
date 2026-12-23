@@ -216,6 +216,11 @@ function AutomationForm({
     });
   }, [editing, modelChosen, device.catalog, deviceId, isBound, accountScope]);
 
+  const boundToReview = boundThread?.source === 'review';
+  useEffect(() => {
+    if (boundToReview && !editing) setDraft((current) => updateDraftSessionMode(current, 'fresh'));
+  }, [boundToReview, editing]);
+
   const kept = useRef<AutomationSeed>(seed);
   kept.current = { ...seed, deviceId, draft, modelChosen, once };
   useEffect(
@@ -318,8 +323,9 @@ function AutomationForm({
 
   const settleCreated = (id: string | null) => {
     done.current = true;
-    if (!alive.current) keptDrafts.delete(draftKey);
-    else if (id) setCreatedId(id);
+    if (!alive.current) {
+      if (keptDrafts.get(draftKey) === kept.current) keptDrafts.delete(draftKey);
+    } else if (id) setCreatedId(id);
     else onDoneRef.current(null);
   };
 

@@ -71,6 +71,8 @@ export class SubagentRunsStore {
   private loaded = false;
   private stopped = true;
   private epoch = 0;
+  private readonly olderReadAt = new Map<string, number>();
+  private olderReads = 0;
 
   constructor(
     private readonly api: SubagentRunsApi,
@@ -151,6 +153,7 @@ export class SubagentRunsStore {
       if (changed) {
         if (changed.deviceId === this.executorId && changed.sessionId === this.sessionId) {
           if (changed.runId === null) this.invalidate();
+          else this.olderReadAt.delete(changed.runId);
           this.schedule();
         }
         return;
@@ -172,6 +175,7 @@ export class SubagentRunsStore {
     this.loaded = false;
     this.pagedPastHead = false;
     this.nextCursor = null;
+    this.olderReadAt.clear();
   }
 
   private stop(): void {
@@ -254,8 +258,11 @@ export class SubagentRunsStore {
     await Promise.all(
       this.snapshot.runs
         .filter((run) => run.status === 'running' && !inHead.has(run.id))
+        .sort((a, b) => (this.olderReadAt.get(a.id) ?? 0) - (this.olderReadAt.get(b.id) ?? 0))
         .slice(0, MAX_OLDER_READS)
         .map(async ({ id, provider }) => {
+          this.olderReads += 1;
+          this.olderReadAt.set(id, this.olderReads);
           const raw = await this.api
             .readSubagentRun(this.threadId, { provider, runIdOrAlias: id })
             .catch(() => null);

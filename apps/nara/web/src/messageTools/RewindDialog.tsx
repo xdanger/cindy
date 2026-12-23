@@ -115,19 +115,20 @@ export function RewindDialog({
     await onStop();
     if (!aliveRef.current) return;
     window.clearTimeout(stopTimerRef.current);
-    if (!runningRef.current) {
-      stopTimerRef.current = window.setTimeout(() => {
-        if (!runningRef.current && phaseRef.current.kind === 'running') void loadPreview();
-      }, IDLE_STOP_RETRY_MS);
-      return;
-    }
-    stopTimerRef.current = window.setTimeout(
-      () =>
-        setPhase((current) =>
-          current.kind === 'running' ? { kind: 'running', stopping: false } : current,
-        ),
-      STOP_SETTLE_MS,
-    );
+    const allowStopAgain = () => {
+      stopTimerRef.current = window.setTimeout(
+        () =>
+          setPhase((current) =>
+            current.kind === 'running' ? { kind: 'running', stopping: false } : current,
+          ),
+        STOP_SETTLE_MS,
+      );
+    };
+    if (runningRef.current) return allowStopAgain();
+    stopTimerRef.current = window.setTimeout(() => {
+      if (runningRef.current) allowStopAgain();
+      else if (phaseRef.current.kind === 'running') void loadPreview();
+    }, IDLE_STOP_RETRY_MS);
   };
 
   const commit = async (preview: RewindPreview) => {

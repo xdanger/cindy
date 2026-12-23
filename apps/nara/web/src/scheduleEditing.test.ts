@@ -219,6 +219,14 @@ describe('saving', () => {
     expect(write).toHaveBeenCalledWith({ persistentSession: false, targetSessionId: null, workspaceKind: 'project' }, latest);
   });
 
+  it('stays with the task the first run picked when that task is chosen', () => {
+    const current = record({ persistentSession: true, targetSessionId: 's9' });
+    const base = draftFromRecord(current);
+    const patch = scheduleUpdatePatch(current, base, { ...base, persistentSession: false }, support);
+    expect(patch).toMatchObject({ persistentSession: false });
+    expect(patch).not.toHaveProperty('targetSessionId');
+  });
+
   it('reports a schedule that is gone', async () => {
     await expect(
       saveScheduleEdit({ read: async () => null, write: vi.fn() }, edit(record())),
@@ -244,11 +252,20 @@ describe('an automation whose creation got no answer', () => {
     await expect(findCreatedSchedule(wanted, listed(['Nightly', 'Nightly']), same)).resolves.toBe('dev::1');
   });
 
+  it('is recognised even after its first run picked a task', async () => {
+    const lasting = record({ name: 'Nightly', persistentSession: true });
+    const asked = { ...wanted, input: scheduleCreateInput(draftFromRecord(lasting), support) };
+    const ran = async () => ({ ...lasting, targetSessionId: 's9' });
+    await expect(findCreatedSchedule(asked, listed(['Other', 'Nightly']), ran)).resolves.toBe('dev::1');
+  });
+
   it('is not confused with one of the same name that was there before', async () => {
     await expect(findCreatedSchedule(wanted, listed(['Nightly']), same)).resolves.toBeNull();
     const unknown = { ...wanted, knownIds: new Set<string>() };
-    const other = async () => record({ name: 'Nightly', prompt: 'Something else' });
-    await expect(findCreatedSchedule(unknown, listed(['Nightly']), other)).resolves.toBeNull();
+    for (const patch of [{ prompt: 'Something else' }, { manual: true, recurring: false }]) {
+      const other = async () => record({ name: 'Nightly', ...patch });
+      await expect(findCreatedSchedule(unknown, listed(['Nightly']), other)).resolves.toBeNull();
+    }
     await expect(
       findCreatedSchedule(unknown, listed(['Nightly', 'Nightly']), same),
     ).resolves.toBeNull();

@@ -22,7 +22,7 @@ import { api } from '../../api';
 import type { PendingAutomationImport } from '../../automationHost';
 import { I18nProvider, setActiveLocaleForTests } from '../../i18n';
 import type { ScheduleRecord } from '../../scheduleEditing';
-import type { RunnerDevice, RunnerMetaResponse, UnifiedSchedule } from '../../types';
+import type { RunnerDevice, RunnerMetaResponse, UnifiedSchedule, UnifiedThread } from '../../types';
 import { AutomationTitle } from './AutomationTitle';
 import { AutomationEditor, type AutomationEditorProps } from './AutomationEditor';
 import { ProjectImports } from './ProjectImports';
@@ -260,6 +260,21 @@ describe('AutomationEditor safeguards', () => {
     expect(onDone).not.toHaveBeenCalled();
     await render(editor({ accountScope: 'left' }));
     expect(find<HTMLTextAreaElement>('textarea').value).toBe('');
+  });
+
+  it('lets go of a review task once the task list says what it is', async () => {
+    const thread = (source: string) =>
+      ({ id: 'dev-1::s1', sessionId: 's1', executorId: 'dev-1', status: 'active', source }) as UnifiedThread;
+    const bound = () => host.querySelector('.nara-auto-editor-thread .nara-m-pop') !== null;
+    const source = { threadId: 'dev-1::s1' };
+    const show = (threads: UnifiedThread[]) =>
+      render(editor({ source, accountScope: 'review', threads }));
+    await show([]);
+    expect(bound()).toBe(true);
+    await show([thread('user')]);
+    expect(bound()).toBe(true);
+    await show([thread('review')]);
+    expect(bound()).toBe(false);
   });
 
   it('opens a template on the device it was listed from', async () => {

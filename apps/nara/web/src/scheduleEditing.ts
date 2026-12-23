@@ -59,6 +59,17 @@ const PLACE_FIELDS = [
   'persistentSession',
 ] as const;
 
+const CREATED_FIELDS = [
+  'prompt',
+  'cronExpr',
+  'timezone',
+  'recurring',
+  'manual',
+  'intervalMs',
+  'workingDir',
+  'persistentSession',
+] as const;
+
 const CLEARED_WITH_NULL = new Set<string>([
   'modelAgentKind',
   'modelAgentDeviceId',
@@ -261,10 +272,10 @@ export function scheduleUpdatePatch(
   support: ScheduleWriteSupport,
 ): SchedulePatch {
   const patch = buildSchedulePatch(record, baseline, edited);
-  if (patch.persistentSession === false && !isBlank(record.targetSessionId)) {
-    patch.targetSessionId ??= null;
-  }
   const targetSessionId = buildMobileScheduleInput(edited).targetSessionId;
+  if (patch.persistentSession === false && !targetSessionId && !isBlank(record.targetSessionId)) {
+    patch.targetSessionId = null;
+  }
   const wire = compatible({ ...patch, targetSessionId }, support) as SchedulePatch;
   if (!('targetSessionId' in patch)) delete wire.targetSessionId;
   else if (patch.targetSessionId === null) wire.targetSessionId = null;
@@ -326,10 +337,8 @@ export async function findCreatedSchedule(
     named.map(async (item) => {
       const record = await readRecord(wanted.deviceId, item.scheduleId).catch(() => null);
       return record &&
-        record.prompt === input.prompt &&
-        record.cronExpr === input.cronExpr &&
-        sameValue(record.workingDir, input.workingDir) &&
-        sameValue(record.targetSessionId, input.targetSessionId)
+        CREATED_FIELDS.every((key) => sameValue(record[key] || null, input[key] || null)) &&
+        (input.persistentSession || sameValue(record.targetSessionId, input.targetSessionId))
         ? item.id
         : null;
     }),

@@ -159,6 +159,28 @@ describe('run list refresh', () => {
     stop();
   });
 
+  it('gets round to every older agent, a few at a time', async () => {
+    const { store, listSubagentRuns, readSubagentRun, push } = setup(true);
+    const ids = Array.from({ length: 10 }, (_, index) => `old${index}`);
+    listSubagentRuns.mockResolvedValueOnce({
+      supported: true,
+      runs: ids.map((id) => run(id, { status: 'running' })),
+      nextCursor: 'older',
+      changePush: true,
+    } as never);
+    readSubagentRun.mockRejectedValue(new Error('timed out'));
+    const stop = store.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    for (let round = 0; round < 2; round += 1) {
+      listSubagentRuns.mockResolvedValueOnce({ supported: true, runs: [run('new')], nextCursor: 'older', changePush: true } as never);
+      push('s1');
+      await vi.advanceTimersByTimeAsync(SUBAGENT_REFRESH_DEBOUNCE_MS + 1);
+    }
+    const read = readSubagentRun.mock.calls.map((call) => (call as unknown[])[1] as { runIdOrAlias: string });
+    expect(new Set(read.map((item) => item.runIdOrAlias))).toEqual(new Set(ids));
+    stop();
+  });
+
   it('drops what was loaded before the history was cleared, even from a late page', async () => {
     const { store, listSubagentRuns, push } = setup(true);
     const page = (ids: string[], nextCursor: string | null) => ({
