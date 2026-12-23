@@ -139,7 +139,12 @@
   font-size: 0.75rem;
   font-weight: 500;
   line-height: 1.25;
-  white-space: nowrap;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: 240px;
+  text-align: left;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
   box-shadow: var(--nara-shadow-popover);
   opacity: 0;
   visibility: hidden;
@@ -150,6 +155,7 @@
 .nara-side-tip.is-end::after {
   left: auto;
   right: 0;
+  max-width: 150px;
 }
 
 .nara-side-tip:focus-visible::after {

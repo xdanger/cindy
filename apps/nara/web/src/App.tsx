@@ -1307,7 +1307,7 @@ export function App() {
   }, [accountOpen, prefs.isMobile, prefs.mobileDrawerOpen]);
 
   useBackLayer(
-    prefs.isMobile && prefs.mobileDrawerOpen,
+    bootstrapped && Boolean(auth?.authenticated) && prefs.isMobile && prefs.mobileDrawerOpen,
     () => prefs.setMobileDrawerOpen(false),
   );
 
