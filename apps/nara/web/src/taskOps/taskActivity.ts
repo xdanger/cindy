@@ -1,5 +1,5 @@
 import { registerAccountCacheReset } from '../accountCacheReset';
-import { isBackgroundCommandChannelMissing } from '../backgroundCommands';
+import { isDeviceMissingChannelError } from '../net/channelErrors';
 import type { ThreadGoal } from '../sessionControl';
 import { parseSubagentRunsPage } from '../subagents/subagentModel';
 import type { ThreadInputProjection, UnifiedThread } from '../types';
@@ -50,7 +50,7 @@ async function readOne(read: Promise<BulkTaskReason | null>): Promise<BulkTaskRe
   try {
     return await read;
   } catch (error) {
-    return isBackgroundCommandChannelMissing(error) ? null : 'unchecked';
+    return isDeviceMissingChannelError(error) ? null : 'unchecked';
   }
 }
 

@@ -13,7 +13,6 @@ import {
   sessionDeepLinkHref,
 } from './messageLinks';
 import {
-  extractErrorCode,
   isDeviceMissingChannelError,
   isExplicitUnsupportedChannelError,
 } from './net/channelErrors';
@@ -65,13 +64,7 @@ export interface SessionResourceCardsState {
 }
 
 function isChannelNotAllowed(error: unknown): boolean {
-  const code = extractErrorCode(error);
-  return (
-    code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' ||
-    code === 'CHANNEL_NOT_ALLOWED' ||
-    isDeviceMissingChannelError(error) ||
-    isExplicitUnsupportedChannelError(error)
-  );
+  return isDeviceMissingChannelError(error) || isExplicitUnsupportedChannelError(error);
 }
 
 export function useSessionResourceCards({

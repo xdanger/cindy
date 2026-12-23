@@ -1,5 +1,6 @@
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import type { MessageKey } from './i18n/en';
+import { isDeviceMissingChannelError } from './net/channelErrors';
 import { makeThreadKey } from './threadKey';
 import type { UnifiedThread } from './types';
 
@@ -12,7 +13,6 @@ export const ORCA_WORKER_ARCHIVE_REFUSAL_KEYS: Readonly<Record<OrcaWorkerArchive
   failed: 'orca.workerArchiveRefused.failed',
 };
 
-const MISSING_HANDLER = /\[NOT_FOUND\] no local IPC handler\b/;
 const WRAPPER_CODES = new Set(['IPC_ERROR', 'INTERNAL', 'UNKNOWN']);
 const BUSY_CODES = new Set(['WORKER_STATE_CHANGED', 'SESSION_RUNNING', 'REMOTE_AGENT_BUSY']);
 const UNSUPPORTED_CODES = new Set([
@@ -39,7 +39,7 @@ function readErrorCodes(err: unknown): string[] {
 }
 
 export function readOrcaWorkerArchiveRefusal(err: unknown): OrcaWorkerArchiveRefusal {
-  if (err instanceof Error && MISSING_HANDLER.test(err.message)) return 'unsupported';
+  if (isDeviceMissingChannelError(err)) return 'unsupported';
   for (const code of readErrorCodes(err)) {
     if (BUSY_CODES.has(code)) return 'busy';
     if (UNSUPPORTED_CODES.has(code)) return 'unsupported';

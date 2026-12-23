@@ -37,6 +37,7 @@ import { DESKTOP_KEY_CODES } from '@cindy/device-link';
 import { keyOfCharacter, keyTap, keyTargetOf, textInput } from '../remoteDesktop/extraKeys';
 import { browserDesktopPlatform, remoteModifiers } from '../remoteDesktop/keyMapping';
 import { RemoteDesktopTouchSurface } from '../remoteDesktop/touchSurface';
+import { detectIsMac } from '../shortcuts';
 import { LatencyBars } from './deviceVisuals';
 import { RemoteDesktopExtraKeys } from './RemoteDesktopExtraKeys';
 
@@ -101,10 +102,6 @@ function leaveKept(ref: MutableRefObject<KeptResume | null>): void {
   const kept = ref.current;
   ref.current = null;
   if (kept) void api.remoteDesktopRequest(kept.deviceId, leavingStop(kept.resume)).catch(() => {});
-}
-
-function isApplePlatform(): boolean {
-  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 }
 
 export function RemoteDesktopPane({
@@ -242,7 +239,7 @@ export function RemoteDesktopPane({
         setState(next);
       },
       {
-        macKeyboard: isApplePlatform(),
+        macKeyboard: detectIsMac(),
         linkDirect: linkDirectRef.current,
         privacyScreen: readFlag(privacyScreenStorageKey(deviceId)) ?? true,
         viewerPlatform: browserDesktopPlatform(),

@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { ChevronDown, Server, Square, SquareTerminal } from 'lucide-react';
 import { api } from '../api';
+import { isDeviceMissingChannelError } from '../net/channelErrors';
 import { readRemotePush } from '../net/remoteEvents';
 import {
   BACKGROUND_COMMAND_OUTPUT_POLL_MS,
@@ -18,7 +19,6 @@ import {
   backgroundCommandStopErrorKey,
   backgroundCommandsEngineEligible,
   backgroundCommandsIndicatorVisible,
-  isBackgroundCommandChannelMissing,
   lastOutputLine,
   normalizeBackgroundCommandOutput,
   outputTailLines,
@@ -257,7 +257,7 @@ export function useBackgroundCommandOutput(
         .catch((err: unknown) => {
           if (disposed) return;
           readOnceRef.current = true;
-          if (isBackgroundCommandChannelMissing(err)) {
+          if (isDeviceMissingChannelError(err)) {
             markMissing(outdatedOutputExecutors, executorId);
             if (timer !== null) clearInterval(timer);
             timer = null;

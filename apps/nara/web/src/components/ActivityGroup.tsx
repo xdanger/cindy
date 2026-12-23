@@ -405,14 +405,21 @@ function findHydratedStepMatch(
   return undefined;
 }
 
-function enrichWorkLineStep(step: ActivityStep, hydrated: ActivityStep): ActivityStep {
-  return {
+export function enrichWorkLineStep(step: ActivityStep, hydrated: ActivityStep): ActivityStep {
+  const next: ActivityStep = {
     ...step,
-    ...(hydrated.inputText !== undefined ? { inputText: hydrated.inputText } : {}),
     ...(hydrated.outputText !== undefined ? { outputText: hydrated.outputText } : {}),
     ...(step.isError || hydrated.isError ? { isError: true } : {}),
     ...(hydrated.startedTask ? { startedTask: hydrated.startedTask } : {}),
   };
+  if (hydrated.inputText !== undefined) {
+    next.inputText = hydrated.inputText;
+    if (hydrated.toolInput !== undefined) next.toolInput = hydrated.toolInput;
+    else delete next.toolInput;
+    if (hydrated.changedFiles?.length) next.changedFiles = hydrated.changedFiles;
+    else delete next.changedFiles;
+  }
+  return next;
 }
 
 function mergeDetailMessages(

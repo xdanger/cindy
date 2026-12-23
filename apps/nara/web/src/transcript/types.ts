@@ -373,6 +373,7 @@ export type FlatEvent =
       key: string;
       step: ActivityStep;
       rawToolName?: string;
+      acpKind?: string;
       mcpToolName?: string;
       rawInput?: unknown;
       ephemeralLive?: true;

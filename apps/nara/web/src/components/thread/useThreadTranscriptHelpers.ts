@@ -20,6 +20,7 @@ import { fileTabForTarget, type FilePreviewTarget } from '../../filePreview';
 import type { MessageKey } from '../../i18n';
 import { createSettingsLinkOpener } from '../../messageLinks';
 import { randomUuid } from '../../net/browserCrypto';
+import { isDeviceMissingChannelError } from '../../net/channelErrors';
 import {
   claimRichAnswerSendId,
   releaseRichAnswerSendId,
@@ -482,7 +483,7 @@ export function useThreadTranscriptHelpers({
       if ('unconfirmed' in outcome) return { ok: false, message: t('richAnswer.callUnconfirmed') };
       return outcome;
     } catch (err) {
-      if (/CHANNEL_NOT_ALLOWED/.test(err instanceof Error ? err.message : String(err))) {
+      if (isDeviceMissingChannelError(err)) {
         return { ok: false, message: t('richAnswer.callNeedsDesktopUpdate') };
       }
       throw err;

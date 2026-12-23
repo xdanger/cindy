@@ -1,4 +1,3 @@
-import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import type { HistoryWorkSummary } from '../historyView';
 import {
   capitalizeFirstLocalized,
@@ -9,6 +8,14 @@ import {
 } from '../i18n/core';
 import { pluginDisplayName, readPluginCall } from '../pluginCalls';
 import { asRecord } from '../record';
+import {
+  extractApplyPatchEntries,
+  parseEditToolInput,
+  readToolCommandCwd,
+  readToolCommandInput,
+  readToolFilePath,
+  type ToolStepInput,
+} from '../toolStepInput';
 import { basenameOf, collapseSingleLine, formatJsonOrText, readString } from './contentParsing';
 import {
   MAX_LIVE_ACTIVITY_STEPS,
@@ -175,6 +182,7 @@ interface ToolCallContext {
   id: string;
   rawName: string;
   lower: string;
+  rawInput: unknown;
   inp: Record<string, unknown> | null;
   acpKind?: string;
   toolUseId?: string;
@@ -232,14 +240,62 @@ function describeReadToolCall(ctx: ToolCallContext, filePath: string | null): Ac
   };
 }
 
+function resolvePatchPath(filePath: string, cwd: string | null): string {
+  if (
+    !cwd ||
+    filePath.startsWith('/') ||
+    filePath.startsWith('\\') ||
+    filePath.startsWith('~/') ||
+    /^[a-zA-Z]:[\\/]/.test(filePath)
+  ) {
+    return filePath;
+  }
+  const sep = cwd.includes('\\') && !cwd.includes('/') ? '\\' : '/';
+  const base = cwd.replace(/[\\/]+$/, '');
+  const rel = filePath.replace(/^(?:\.[\\/])+/, '');
+  return base ? `${base}${sep}${sep === '\\' ? rel.replace(/\//g, '\\') : rel}` : filePath;
+}
+
 function describeEditToolCall(ctx: ToolCallContext, filePath: string | null): ActivityStep {
   const isWrite = ctx.lower.includes('write');
-  let target = filePath ? basenameOf(filePath) : '';
-  let changedPath = filePath;
+  const editInput = parseEditToolInput(ctx.rawInput, ctx.inp);
+  let target = '';
+  let changedPath: string | null = null;
   let changedFiles: string[] | undefined;
   let removed = ctx.acpKind === 'delete';
 
-  if (!target && Array.isArray(ctx.inp?.changes) && ctx.inp.changes.length > 0) {
+  if (editInput?.kind === 'fileChange' && editInput.changes.length > 0) {
+    const firstPath = editInput.changes[0]!.path;
+    target =
+      editInput.changes.length > 1
+        ? `${basenameOf(firstPath)} (+${editInput.changes.length - 1})`
+        : basenameOf(firstPath);
+    const only = editInput.changes.length === 1 ? editInput.changes[0] : undefined;
+    changedPath = only ? (only.movePath ?? only.path) : null;
+    removed ||= only?.action === 'delete';
+    if (!only) {
+      changedFiles = editInput.changes
+        .filter((change) => change.action !== 'delete')
+        .map((change) => change.movePath ?? change.path)
+        .filter(Boolean);
+    }
+  } else if (editInput?.kind === 'applyPatch') {
+    const patched = extractApplyPatchEntries(editInput.patch);
+    const patchCwd = readToolCommandCwd(ctx.inp);
+    const [only] = patched;
+    if (only) {
+      const name = basenameOf(only.path);
+      target = patched.length > 1 ? `${name} (+${patched.length - 1})` : name;
+      changedPath = patched.length === 1 ? resolvePatchPath(only.movePath ?? only.path, patchCwd) : null;
+      removed ||= patched.length === 1 && only.action === 'Delete';
+      if (patched.length > 1) {
+        changedFiles = patched
+          .filter((entry) => entry.action !== 'Delete')
+          .map((entry) => resolvePatchPath(entry.movePath ?? entry.path, patchCwd))
+          .filter(Boolean);
+      }
+    }
+  } else if (Array.isArray(ctx.inp?.changes) && ctx.inp.changes.length > 0) {
     const first = asRecord(ctx.inp.changes[0]);
     const firstPath = readString(first?.path);
     if (firstPath) {
@@ -247,30 +303,13 @@ function describeEditToolCall(ctx: ToolCallContext, filePath: string | null): Ac
         ctx.inp.changes.length > 1
           ? `${basenameOf(firstPath)} (+${ctx.inp.changes.length - 1})`
           : basenameOf(firstPath);
-      const described = describeToolUse('file_change', ctx.inp);
-      const only =
-        described.kind === 'fileChange' && described.changes.length === 1 ? described.changes[0] : undefined;
-      changedPath = only ? (only.movePath ?? only.path) : null;
-      removed ||= only?.action === 'delete';
-      if (described.kind === 'fileChange' && !only) {
-        changedFiles = described.changes
-          .filter((change) => change.action !== 'delete')
-          .map((change) => change.movePath ?? change.path)
-          .filter(Boolean);
-      }
+      changedPath = null;
     }
   }
 
-  const patchText = readString(ctx.inp?.input) ?? readString(ctx.inp?.patch);
-  if (!target && patchText) {
-    const patched = [...patchText.matchAll(/^\*\*\* (Add|Update|Delete) File: (.+)$/gm)];
-    const [only] = patched;
-    if (only) {
-      const name = basenameOf(only[2]!.trim());
-      target = patched.length > 1 ? `${name} (+${patched.length - 1})` : name;
-      changedPath = patched.length === 1 ? only[2]!.trim() : null;
-      removed ||= patched.length === 1 && only[1] === 'Delete';
-    }
+  if (!target && filePath) {
+    target = basenameOf(filePath);
+    changedPath = filePath;
   }
 
   return {
@@ -283,7 +322,8 @@ function describeEditToolCall(ctx: ToolCallContext, filePath: string | null): Ac
     filePath: !removed && changedPath ? changedPath : undefined,
     ...(changedFiles?.length ? { changedFiles } : {}),
     toolUseId: ctx.toolUseId,
-    inputText: formatJsonOrText(ctx.inp),
+    inputText: formatJsonOrText(ctx.inp ?? (typeof ctx.rawInput === 'string' ? ctx.rawInput : null)),
+    ...(editInput ? { toolInput: editInput } : {}),
     running: ctx.running,
   };
 }
@@ -360,19 +400,27 @@ export function describeToolCall(opts: {
     };
   }
 
-  const commandText =
-    readString(inp?.displayCommand) ??
-    readString(inp?.command) ??
-    readString(inp?.CommandLine) ??
-    readString(inp?.cmd);
+  const commandInput = readToolCommandInput(inp);
+  const isEditAcpKind = acpKind === 'edit' || acpKind === 'delete' || acpKind === 'move';
 
   if (
     COMMAND_TOOL_NAMES.has(lower) ||
     acpKind === 'execute' ||
-    (commandText !== null && !lower.includes('read') && !lower.includes('edit')) ||
+    (commandInput !== null &&
+      !isEditAcpKind &&
+      !lower.includes('read') &&
+      !lower.includes('edit') &&
+      !EDIT_TOOL_NAMES.has(lower)) ||
     looksLikeShellCommand(rawName)
   ) {
-    const rawCmd = commandText ?? rawName;
+    const rawCmd = commandInput?.command ?? rawName;
+    const isRawCommandText = rawCmd.includes('\n') || rawCmd.length > 90;
+    const inputText = isRawCommandText ? rawCmd : formatJsonOrText(inp);
+    const toolInput: ToolStepInput | undefined = commandInput
+      ? { kind: 'command', command: commandInput.command, cwd: commandInput.cwd }
+      : isRawCommandText
+        ? { kind: 'command', command: rawCmd, cwd: readToolCommandCwd(inp) }
+        : undefined;
     return {
       id: opts.id,
       category: 'command',
@@ -381,7 +429,8 @@ export function describeToolCall(opts: {
       target: collapseSingleLine(rawCmd),
       monoTarget: true,
       toolUseId: opts.toolUseId,
-      inputText: rawCmd.includes('\n') || rawCmd.length > 90 ? rawCmd : formatJsonOrText(inp),
+      inputText,
+      ...(toolInput ? { toolInput } : {}),
       running: opts.running,
     };
   }
@@ -390,6 +439,7 @@ export function describeToolCall(opts: {
     id: opts.id,
     rawName,
     lower,
+    rawInput: opts.input,
     inp,
     acpKind,
     toolUseId: opts.toolUseId,
@@ -400,13 +450,7 @@ export function describeToolCall(opts: {
     return describeSearchToolCall(ctx);
   }
 
-  const filePath =
-    readString(inp?.file_path) ??
-    readString(inp?.filePath) ??
-    readString(inp?.path) ??
-    readString(inp?.Path) ??
-    readString(inp?.AbsolutePath) ??
-    readString(inp?.TargetFile);
+  const filePath = readToolFilePath(inp);
 
   if (READ_TOOL_NAMES.has(lower) || acpKind === 'read' || acpKind === 'fetch') {
     return describeReadToolCall(ctx, filePath);

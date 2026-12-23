@@ -7,7 +7,7 @@ import {
   type BotGroupNoticeCode,
 } from '@cindy/maker-shared/botGroupChat';
 import { translate } from '../../i18n';
-import { botGroupNoticeText } from './botGroupNoticeText';
+import { botGroupNoticeText, isBotGroupRuntimeFailureNotice } from './botGroupNoticeText';
 
 const t = (key: Parameters<typeof translate>[1], params?: Parameters<typeof translate>[2]) =>
   translate('en', key, params);
@@ -84,5 +84,20 @@ describe('botGroupNoticeText', () => {
     expect(text({ content: 'cindy-runtime-error:SOMETHING_NEW' })).toBe('Dash could not reply');
     expect(text({ noticeCode: 'brand-new' as BotGroupNoticeCode })).toBe('Dash could not reply');
     expect(text({ authorName: '', noticeCode: 'member-failed' })).toBe('Dash could not reply');
+  });
+
+  it('classifies structured and legacy prefixed runtime failures as error notices', () => {
+    expect(isBotGroupRuntimeFailureNotice({ content: '', runtimeFailureCode: 'AUTH_REQUIRED' })).toBe(true);
+    expect(
+      isBotGroupRuntimeFailureNotice({ content: '', runtimeFailureReason: 'unclaimed_timeout' }),
+    ).toBe(true);
+    expect(
+      isBotGroupRuntimeFailureNotice({ content: 'cindy-runtime-error:RATE_LIMITED' }),
+    ).toBe(true);
+    expect(
+      isBotGroupRuntimeFailureNotice({ content: 'cindy-runtime-error:SOMETHING_NEW' }),
+    ).toBe(true);
+    expect(isBotGroupRuntimeFailureNotice({ content: 'Dash joined the group' })).toBe(false);
+    expect(isBotGroupRuntimeFailureNotice({ content: '' })).toBe(false);
   });
 });

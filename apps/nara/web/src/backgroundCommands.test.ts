@@ -5,7 +5,6 @@ import {
   backgroundCommandStopErrorKey,
   backgroundCommandsEngineEligible,
   backgroundCommandsIndicatorVisible,
-  isBackgroundCommandChannelMissing,
   lastOutputLine,
   normalizeBackgroundCommandOutput,
   normalizeBackgroundCommands,
@@ -13,6 +12,7 @@ import {
   resolveBackgroundCommandSource,
   sameBackgroundCommands,
 } from './backgroundCommands';
+import { isDeviceMissingChannelError } from './net/channelErrors';
 
 describe('normalizeBackgroundCommands', () => {
   it('keeps only Claude shell commands, deduplicated, with their kind and tool call', () => {
@@ -164,10 +164,10 @@ describe('backgroundCommandsEngineEligible', () => {
 
 describe('stop error mapping', () => {
   it('recognises a computer that lacks the channel', () => {
-    expect(isBackgroundCommandChannelMissing(Object.assign(new Error('x'), { code: 'CHANNEL_NOT_ALLOWED' }))).toBe(true);
-    expect(isBackgroundCommandChannelMissing(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] maker:agent-task:stop'))).toBe(true);
-    expect(isBackgroundCommandChannelMissing(new Error('[IPC_ERROR] [NOT_FOUND] no local IPC handler for x'))).toBe(true);
-    expect(isBackgroundCommandChannelMissing(new Error('[DEVICE_LINK_TIMEOUT] slow'))).toBe(false);
+    expect(isDeviceMissingChannelError(Object.assign(new Error('x'), { code: 'CHANNEL_NOT_ALLOWED' }))).toBe(true);
+    expect(isDeviceMissingChannelError(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] maker:agent-task:stop'))).toBe(true);
+    expect(isDeviceMissingChannelError(new Error('[IPC_ERROR] [NOT_FOUND] no local IPC handler for x'))).toBe(true);
+    expect(isDeviceMissingChannelError(new Error('[DEVICE_LINK_TIMEOUT] slow'))).toBe(false);
   });
 
   it('maps failures to localized copy instead of host text', () => {

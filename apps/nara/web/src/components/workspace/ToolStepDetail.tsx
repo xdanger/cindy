@@ -1,17 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { sameToolStepInput } from '../../toolStepInput';
 import type { ActivityStep } from '../../transcriptModel';
 import { resolveToolStepView, stripAnsi, type ToolStepView } from '../../workspace/toolStepView';
 import { ChangeStats, ChangeStatusMark, SplitPath } from './ChangeMarks';
 import { DiffLines } from './DiffLines';
 
 export function useToolStepView(step: ActivityStep, enabled: boolean): ToolStepView {
-  const { category, inputText } = step;
-  return useMemo(
-    () => (enabled ? resolveToolStepView({ category, inputText }) : null),
-    [enabled, category, inputText],
-  );
+  const { category, toolInput } = step;
+  const cacheRef = useRef<{
+    category: ActivityStep['category'];
+    toolInput: ActivityStep['toolInput'];
+    view: ToolStepView;
+  } | null>(null);
+  return useMemo(() => {
+    if (!enabled) return null;
+    const cached = cacheRef.current;
+    if (cached && cached.category === category && sameToolStepInput(cached.toolInput, toolInput)) {
+      return cached.view;
+    }
+    const view = resolveToolStepView({ category, toolInput });
+    cacheRef.current = { category, toolInput, view };
+    return view;
+  }, [enabled, category, toolInput]);
 }
 
 function CopyCommandButton({ command }: { command: string }) {

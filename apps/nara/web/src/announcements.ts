@@ -5,10 +5,6 @@
  * 1. Featured announcements (those with a cover image or `featured: true`) sort ahead of plain-text items.
  * 2. Within the same tier, newer `publishedAt` dates sort first (front of stack).
  * 3. Deterministic tie-breaker: `slug` descending.
- *
- * Collapse memory stores the top card's `slug` (not a boolean), so the stack stays collapsed
- * until a newer or higher-priority announcement takes the front slot, at which point it
- * automatically re-expands.
  */
 
 import { DEFAULT_LOCALE, resolveLocaleMatch, type SupportedLocale } from './i18n/locales';

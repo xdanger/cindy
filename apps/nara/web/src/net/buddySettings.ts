@@ -18,6 +18,7 @@ import {
   type CompanionModelRoute,
 } from '@cindy/maker-shared/model-route';
 import { api } from '../api';
+import { isDeviceMissingChannelError, isUnsupportedChannelError } from './channelErrors';
 
 export const TEAMMATES_COLLECTION_ID = 'teammates';
 export const BOT_SETTINGS_ACTION_ID = 'management:settings';
@@ -224,14 +225,12 @@ export function parseBuddySettingsError(error: unknown): BuddySettingsError {
   return new BuddySettingsError(code, cleaned);
 }
 
-export function isUnsupportedChannelError(error: unknown): boolean {
+function isUnsupportedBuddyChannelError(error: unknown): boolean {
+  if (isDeviceMissingChannelError(error)) return true;
+  if (!isUnsupportedChannelError(error)) return false;
   const parsed = parseBuddySettingsError(error);
-  if (parsed.code === 'CHANNEL_NOT_ALLOWED' || parsed.code === 'UNSUPPORTED_CAPABILITY') {
-    return true;
-  }
-  return /CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|unknown channel/i.test(
-    parsed.message,
-  );
+  if (parsed.code === 'UNSUPPORTED_CAPABILITY') return true;
+  return /No handler|not supported|unsupported|unknown channel/i.test(parsed.message);
 }
 
 export function splitProfilePatch(
@@ -685,7 +684,7 @@ export async function loadBuddySettings(
       }
     }
   } catch (error) {
-    if (!isUnsupportedChannelError(error)) {
+    if (!isUnsupportedBuddyChannelError(error)) {
       throw parseBuddySettingsError(error);
     }
   }
@@ -697,7 +696,7 @@ export async function loadBuddySettings(
       client: fullClient(locale),
     });
   } catch (error) {
-    if (isUnsupportedChannelError(error)) {
+    if (isUnsupportedBuddyChannelError(error)) {
       throw new BuddySettingsError('UNSUPPORTED_CAPABILITY', 'Update Cindy on this computer');
     }
     throw parseBuddySettingsError(error);

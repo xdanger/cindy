@@ -20,7 +20,7 @@ import {
 } from './constants';
 import { buddyAvatarCache } from '../avatarCache';
 import { createRuntimeError, computeThreadsSnapshotFingerprint } from './helpers';
-import { extractErrorCode, isDeviceMissingChannelError } from '../channelErrors';
+import { isDeviceMissingChannelError } from '../channelErrors';
 import { translateRuntime } from '../../i18n/runtimeBridge';
 import { shouldOptimisticallyDropInteraction } from '../../interactionQuestionModel';
 import type { AuthRegion } from '@cindy/auth-client';
@@ -868,19 +868,6 @@ export function invalidateUsageProviderList(runtime: BrowserRuntimeContext, devi
 export const MODEL_AUTO_REFRESH_MIN_INTERVAL_MS = 5 * 60_000;
 export const MODEL_AUTO_REFRESH_ERROR_BACKOFF_MS = 30_000;
 
-const AUTO_REFRESH_UNSUPPORTED_MESSAGE_RE =
-  /^(?:Error invoking remote method '[^']+': Error: )?\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\]/;
-
-function isUnsupportedModelAutoRefreshError(error: unknown): boolean {
-  const code = extractErrorCode(error);
-  if (code === 'CHANNEL_NOT_ALLOWED' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {
-    return true;
-  }
-  if (isDeviceMissingChannelError(error)) return true;
-  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
-  return AUTO_REFRESH_UNSUPPORTED_MESSAGE_RE.test(message);
-}
-
 function resolveRunnerObservedVersion(runtime: BrowserRuntimeContext, deviceId: string): string | null {
   const observed = runtime.modelAutoRefreshObservedVersion?.get(deviceId)?.trim();
   if (observed) return observed;
@@ -1094,7 +1081,7 @@ export async function autoRefreshRunnerModels(
             ) {
               return;
             }
-            if (isUnsupportedModelAutoRefreshError(err)) {
+            if (isDeviceMissingChannelError(err)) {
               runtime.modelAutoRefreshUnsupported.set(id, {
                 epoch: startDeviceEpoch,
                 appVersion: startVersion ?? latestVersion,

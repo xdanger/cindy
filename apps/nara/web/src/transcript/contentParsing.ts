@@ -2,6 +2,7 @@ import { isContentToolFailureLike, isToolResultFailureLike } from '@cindy/maker-
 import { readToolProcessText } from '@cindy/maker-shared/tool-process-media';
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import { asRecord, createNullMap } from '../record';
+import { readToolCommandInput } from '../toolStepInput';
 import type { ActivityStep } from './types';
 
 const COMMAND_EXIT_FAILED = /^Command exited with code [1-9]\d*/m;
@@ -91,10 +92,15 @@ export function readStringRecord(raw: unknown): Record<string, string> | undefin
 
 export function resultSaysFailed(
   result: { outputText: string; resultPreview?: string },
-  call?: { step: Pick<ActivityStep, 'category'>; rawToolName?: string; rawInput?: unknown },
+  call?: { step: Pick<ActivityStep, 'category' | 'toolInput'>; rawToolName?: string; rawInput?: unknown },
 ): boolean {
   const preview = result.resultPreview ?? result.outputText;
-  if (!call || call.step.category === 'command') {
+  if (
+    !call ||
+    call.step.category === 'command' ||
+    (call.step.category === 'edit' &&
+      (call.step.toolInput?.kind === 'applyPatch' || readToolCommandInput(asRecord(call.rawInput)) !== null))
+  ) {
     if (COMMAND_EXIT_FAILED.test(result.outputText)) return true;
   }
   return call?.rawToolName

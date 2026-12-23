@@ -115,9 +115,11 @@ import {
 } from '../projectArchive';
 import {
   classifyThreadSessionLookup,
+  extractErrorCode,
   isAgentNotRegisteredError,
   isAuthoritativeSessionNotFoundError,
   isDeviceMissingChannelError,
+  isUnsupportedChannelError,
   type ThreadSessionLookupResult,
 } from './channelErrors';
 import type {
@@ -639,8 +641,7 @@ export const HOST_ENDPOINTS = {
     retryOnFailover: true,
     parse: (raw) => normalizeThreadModelSwitchIntent(raw),
     onError: (err) => {
-      const msg = err instanceof Error ? err.message : String(err ?? '');
-      if (/CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|not allowed|unknown channel/i.test(msg)) {
+      if (isUnsupportedChannelError(err)) {
         return null;
       }
       throw err;
@@ -1048,9 +1049,7 @@ export const HOST_ENDPOINTS = {
     retryOnFailover: true,
     parse: toVoid,
     onError: (err) => {
-      const code = (err as { code?: unknown } | null)?.code;
-      const msg = err instanceof Error ? err.message : String(err ?? '');
-      if (code === 'CHANNEL_NOT_ALLOWED' || /CHANNEL_NOT_ALLOWED/i.test(msg)) return;
+      if (isDeviceMissingChannelError(err)) return;
       throw err;
     },
   }),
@@ -1204,14 +1203,12 @@ export const HOST_ENDPOINTS = {
         ? { status: 'ok', usage: raw as Record<string, unknown> }
         : { status: 'unsupported' },
     onError: (err) => {
-      const code = typeof (err as { code?: unknown } | null)?.code === 'string'
-        ? (err as { code: string }).code
-        : '';
+      const code = extractErrorCode(err) ?? '';
       const msg = err instanceof Error ? err.message : String(err ?? '');
       if (
+        isDeviceMissingChannelError(err) ||
         code === 'UNSUPPORTED_CAPABILITY' ||
-        code === 'CHANNEL_NOT_ALLOWED' ||
-        /\b(?:UNSUPPORTED_CAPABILITY|CHANNEL_NOT_ALLOWED)\b/i.test(msg)
+        /\bUNSUPPORTED_CAPABILITY\b/i.test(msg)
       ) {
         return { status: 'unsupported' };
       }
