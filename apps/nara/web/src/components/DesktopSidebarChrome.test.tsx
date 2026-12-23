@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountMenu, type AccountMenuProps } from '../app/AccountMenu';
 import { I18nProvider } from '../i18n';
 import { DesktopSidebarHeader, type DesktopSidebarChromeProps } from './DesktopSidebarChrome';
+import { OutboxCountsContext } from './OutboxMark';
 
 function makeChrome(overrides: Partial<DesktopSidebarChromeProps> = {}): DesktopSidebarChromeProps {
   return {
@@ -99,6 +100,44 @@ describe('desktop sidebar navigation', () => {
     expect(items()).toHaveLength(2);
     expect(items().some((item) => item.hasAttribute('aria-current'))).toBe(false);
     expect(container.querySelector('.nara-side-switch-dot')).toBeNull();
+  });
+
+  it('surfaces waiting and failed outbox signals on the Tasks icon', () => {
+    act(() =>
+      root.render(
+        <I18nProvider>
+          <OutboxCountsContext.Provider value={new Map([['t1', { waiting: 2, failed: 0 }]])}>
+            <DesktopSidebarHeader
+              chrome={makeChrome({ signals: { threads: 'waiting', automations: null } })}
+              searchOpen={false}
+              searchLabel="Search"
+              onToggleSearch={vi.fn()}
+            />
+          </OutboxCountsContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    expect(items()[0]!.querySelector('.nara-side-switch-dot.waiting')).not.toBeNull();
+    expect(items()[0]!.getAttribute('aria-description')).toBe('2 waiting to send');
+    expect(items()[0]!.dataset.tooltip).toBe('Tasks (T) · 2 waiting to send');
+
+    act(() =>
+      root.render(
+        <I18nProvider>
+          <OutboxCountsContext.Provider value={new Map([['t1', { waiting: 0, failed: 1 }]])}>
+            <DesktopSidebarHeader
+              chrome={makeChrome({ signals: { threads: 'failed', automations: null } })}
+              searchOpen={false}
+              searchLabel="Search"
+              onToggleSearch={vi.fn()}
+            />
+          </OutboxCountsContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    expect(items()[0]!.querySelector('.nara-side-switch-dot.failed')).not.toBeNull();
+    expect(items()[0]!.getAttribute('aria-description')).toBe('1 not sent');
+    expect(items()[0]!.dataset.tooltip).toBe('Tasks (T) · 1 not sent');
   });
 
   it('starts a new task from the icon button, and explains itself instead when no device is online', () => {

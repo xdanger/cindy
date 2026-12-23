@@ -1,4 +1,4 @@
-import type { ReactNode, RefObject } from 'react';
+import { useContext, type ReactNode, type RefObject } from 'react';
 import {
   Clock,
   MessageSquare,
@@ -8,12 +8,14 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
+import type { NavSignal } from '../navSignals';
 import { AccountAvatarButton, type ServerConnectionState } from './AccountAvatarButton';
+import { OutboxCountsContext, sumUnsent, useUnsentLabel } from './OutboxMark';
 import { ThreadCrystal } from './ThreadCrystal';
 import { UpdateNoticeButton } from './UpdateNoticeButton';
 
 export type DesktopNavSection = 'threads' | 'automations' | 'projects';
-export type DesktopNavSignal = 'needs' | 'failed' | 'running' | null;
+export type DesktopNavSignal = NavSignal;
 type DesktopSwitchSection = Exclude<DesktopNavSection, 'projects'>;
 
 const SWITCH_ORDER: readonly DesktopSwitchSection[] = ['threads', 'automations'];
@@ -24,6 +26,7 @@ const SWITCH_ICONS: Record<DesktopSwitchSection, LucideIcon> = {
 const SIGNAL_LABEL_KEYS = {
   needs: 'threads.needYou',
   failed: 'automations.filter.failed',
+  waiting: 'outbox.waiting',
   running: 'threads.running',
 } as const;
 
@@ -65,6 +68,7 @@ export function DesktopSidebarHeader({
   onToggleSearch: () => void;
 }) {
   const { t } = useI18n();
+  const unsentLabel = useUnsentLabel()(sumUnsent(useContext(OutboxCountsContext)));
   const hideLabel = t('nav.hideSidebar', { shortcut: chrome.toggleSidebarShortcut });
   const newThreadLabel = chrome.canCreateThread
     ? t('threads.newThread', { shortcut: chrome.newThreadShortcut })
@@ -90,7 +94,11 @@ export function DesktopSidebarHeader({
           {SWITCH_ORDER.map((section) => {
             const Icon = SWITCH_ICONS[section];
             const signal = chrome.signals[section];
-            const signalLabel = signal ? t(SIGNAL_LABEL_KEYS[signal]) : undefined;
+            const signalLabel = signal
+              ? section === 'threads' && (signal === 'failed' || signal === 'waiting') && unsentLabel
+                ? unsentLabel
+                : t(SIGNAL_LABEL_KEYS[signal])
+              : undefined;
             const active = chrome.section === section;
             return (
               <button

@@ -1,8 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { registerAccountCacheReset } from '../accountCacheReset';
 
 const CACHE_LIMIT = 200;
 const RUNNING_REFRESH_MS = 20_000;
 const cache = new Map<string, unknown>();
+const resetListeners = new Set<() => void>();
+let cacheEpoch = 0;
+
+function subscribeResourceCacheReset(listener: () => void): () => void {
+  resetListeners.add(listener);
+  return () => {
+    resetListeners.delete(listener);
+  };
+}
+
+function getResourceCacheEpoch(): number {
+  return cacheEpoch;
+}
 
 export function peekResource<T>(key: string | null): T | undefined {
   return key === null ? undefined : (cache.get(key) as T | undefined);
@@ -19,8 +33,12 @@ function remember(key: string, value: unknown): void {
 }
 
 export function clearResourceCache(): void {
+  cacheEpoch += 1;
   cache.clear();
+  for (const listener of [...resetListeners]) listener();
 }
+
+registerAccountCacheReset(clearResourceCache);
 
 export interface SilentResource<T> {
   data: T | undefined;
@@ -31,6 +49,7 @@ export interface SilentResource<T> {
 
 interface ResourceState {
   key: string | null;
+  resetEpoch: number;
   data: unknown;
   error: unknown;
   loading: boolean;
@@ -49,8 +68,10 @@ export function useSilentResource<T>({
   running?: boolean;
   pollWhileRunning?: boolean;
 }): SilentResource<T> {
+  const resetEpoch = useSyncExternalStore(subscribeResourceCacheReset, getResourceCacheEpoch);
   const [state, setState] = useState<ResourceState>(() => ({
     key,
+    resetEpoch,
     data: peekResource(key),
     error: null,
     loading: false,
@@ -68,17 +89,23 @@ export function useSilentResource<T>({
       return;
     }
     const generation = generationRef.current;
+    const epoch = cacheEpoch;
     inFlightRef.current = true;
     setState((prev) => ({
       key,
-      data: prev.key === key ? prev.data : peekResource(key),
+      resetEpoch: epoch,
+      data: prev.key === key && prev.resetEpoch === epoch ? prev.data : peekResource(key),
       error: null,
       loading: true,
     }));
     const settle = (patch: Partial<ResourceState>) => {
-      if (generation !== generationRef.current) return;
+      if (generation !== generationRef.current || epoch !== cacheEpoch) return;
       inFlightRef.current = false;
-      setState((prev) => (prev.key === key ? { ...prev, loading: false, ...patch } : prev));
+      setState((prev) =>
+        prev.key === key && prev.resetEpoch === epoch
+          ? { ...prev, loading: false, ...patch }
+          : prev,
+      );
       if (queuedRef.current) {
         queuedRef.current = false;
         refresh();
@@ -86,7 +113,7 @@ export function useSilentResource<T>({
     };
     loadRef.current().then(
       (data) => {
-        if (generation === generationRef.current) remember(key, data);
+        if (generation === generationRef.current && epoch === cacheEpoch) remember(key, data);
         settle({ data, error: null });
       },
       (error: unknown) => settle({ error: error ?? new Error('Load failed') }),
@@ -94,6 +121,9 @@ export function useSilentResource<T>({
   }, [key]);
 
   useEffect(() => {
+    generationRef.current += 1;
+    inFlightRef.current = false;
+    queuedRef.current = false;
     if (!enabled || key === null) return;
     refresh();
     const onVisible = () => {
@@ -106,7 +136,7 @@ export function useSilentResource<T>({
       queuedRef.current = false;
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [enabled, key, refresh]);
+  }, [enabled, key, refresh, resetEpoch]);
 
   const wasRunningRef = useRef(running);
   useEffect(() => {
@@ -123,7 +153,7 @@ export function useSilentResource<T>({
     return () => window.clearInterval(timer);
   }, [enabled, running, pollWhileRunning, refresh]);
 
-  const current = state.key === key;
+  const current = state.key === key && state.resetEpoch === resetEpoch;
   return {
     data: (current ? state.data : peekResource(key)) as T | undefined,
     error: current ? state.error : null,

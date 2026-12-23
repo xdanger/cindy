@@ -22,7 +22,6 @@ import {
   History,
   ListChecks,
   ListFilter,
-  PanelLeftClose,
   Pin,
   Search,
   SquarePen,
@@ -347,7 +346,6 @@ export function ThreadSidebar({
   mobileChrome,
   desktopChrome,
   sidebarBottomSlot,
-  onToggleSidebar,
   onToggleSearch,
   onCloseSearch,
   onSearchChange,
@@ -397,7 +395,6 @@ export function ThreadSidebar({
   onlineRunnerIds?: ReadonlySet<string>;
   hasMoreOlder: boolean;
   shortcuts: {
-    toggleSidebar: string;
     searchThreads: string;
     newThread: string;
   };
@@ -405,7 +402,6 @@ export function ThreadSidebar({
   mobileChrome?: MobileDrawerChromeProps;
   desktopChrome?: DesktopSidebarChromeProps;
   sidebarBottomSlot?: ReactNode;
-  onToggleSidebar: () => void;
   onToggleSearch: () => void;
   onCloseSearch: () => void;
   onSearchChange: (q: string) => void;
@@ -1229,7 +1225,6 @@ export function ThreadSidebar({
     `${scopedBuddy?.id}:${needsYouCount}:${runningCount}:${filterBadge.active ? filterBadge.label : ''}:${needYouLabel}:${runningLabel}:${isMobile}`,
   );
 
-  const hideSidebarLabel = t('nav.hideSidebar', { shortcut: shortcuts.toggleSidebar });
   const searchThreadsLabel = t('threads.search', { shortcut: shortcuts.searchThreads });
   return (
     <aside className={`nara-sidebar ${isMobile ? 'is-mobile' : ''}`} aria-label={t('threads.title')}>
@@ -1242,31 +1237,7 @@ export function ThreadSidebar({
           searchLabel={searchThreadsLabel}
           onToggleSearch={onToggleSearch}
         />
-      ) : (
-        <div className="nara-sidebar-top">
-          <button
-            type="button"
-            className="nara-icon-btn"
-            onClick={onToggleSidebar}
-            title={hideSidebarLabel}
-            aria-label={hideSidebarLabel}
-          >
-            <PanelLeftClose size={16} />
-          </button>
-
-          <div className="nara-sidebar-top-right">
-            <button
-              type="button"
-              className={`nara-icon-btn ${searchOpen ? 'active' : ''}`}
-              onClick={onToggleSearch}
-              title={searchThreadsLabel}
-              aria-label={searchThreadsLabel}
-            >
-              <Search size={15} />
-            </button>
-          </div>
-        </div>
-      )}
+      ) : null}
 
       {!isMobile && searchOpen && (
         <div className="nara-search-wrap">

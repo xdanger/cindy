@@ -14,6 +14,7 @@ import {
 
 interface IndexState {
   threadId: string;
+  viewerAccountId: string | null;
   entries: PromptEntry[];
   before: unknown;
   clearedAtMs: number | undefined;
@@ -36,7 +37,8 @@ export function usePromptIndex({
   const [index, setIndex] = useState<IndexState | null>(null);
   const [loading, setLoading] = useState(false);
   const requestRef = useRef(0);
-  const current = index?.threadId === threadId ? index : null;
+  const current =
+    index?.threadId === threadId && index.viewerAccountId === viewerAccountId ? index : null;
 
   const load = useCallback(
     async (from: IndexState | null) => {
@@ -56,6 +58,7 @@ export function usePromptIndex({
         if (requestRef.current !== request) return;
         setIndex({
           threadId,
+          viewerAccountId,
           entries: from
             ? [
                 ...page.entries.filter(
@@ -78,7 +81,7 @@ export function usePromptIndex({
   useEffect(() => {
     requestRef.current += 1;
     setLoading(false);
-  }, [threadId]);
+  }, [threadId, viewerAccountId]);
 
   useEffect(() => {
     if (wanted && online) void load(null);

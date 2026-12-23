@@ -1,11 +1,12 @@
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Clock, MessageSquare, PanelLeftOpen, Search, SquarePen, X } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { resolveAutomationsNavSignal, resolveThreadsNavSignal } from '../navSignals';
 import { resolveHorizontalScrollEdges, type HorizontalScrollEdges } from '../responsive';
 import type { BuddyProfile } from '../types';
 import { AccountAvatarButton, type ServerConnectionState } from './AccountAvatarButton';
 import type { OutboxCount } from '../outbox';
-import { useUnsentLabel } from './OutboxMark';
+import { OutboxCountsContext, sumUnsent, useUnsentLabel } from './OutboxMark';
 import { ThreadCrystal } from './ThreadCrystal';
 import { isImeComposing } from '../ime';
 
@@ -67,6 +68,7 @@ export interface MobileDrawerChromeProps {
   serverConnectionState: ServerConnectionState;
   onlineRunnerCount: number;
   threadsNeedsYouCount: number;
+  threadsRunning?: boolean;
   automationsAlertCount: number;
   automationsRunningCount?: number;
   canCreateThread: boolean;
@@ -166,6 +168,7 @@ export function MobileDrawerDock({
   botGroupsNeedsYou = false,
   botGroupsRunning = false,
   threadsNeedsYouCount,
+  threadsRunning = false,
   automationsAlertCount,
   automationsRunningCount = 0,
   canCreateThread,
@@ -187,6 +190,7 @@ export function MobileDrawerDock({
   | 'botGroupsNeedsYou'
   | 'botGroupsRunning'
   | 'threadsNeedsYouCount'
+  | 'threadsRunning'
   | 'automationsAlertCount'
   | 'automationsRunningCount'
   | 'canCreateThread'
@@ -271,16 +275,34 @@ export function MobileDrawerDock({
       container.removeEventListener('wheel', handleWheel);
       observer?.disconnect();
     };
-  }, [searchOpen, navSection, buddies.length, syncScrollEdges]);
+  }, [searchOpen, navSection, syncScrollEdges]);
 
-  const buddiesNeedsYou = buddies.some((b) => b.needsYou) || botGroupsNeedsYou;
-  const buddiesRunning = buddies.some((b) => b.running) || botGroupsRunning;
-  const threadsStatusDesc = threadsNeedsYouCount > 0 || buddiesNeedsYou ? t('threads.needYou') : buddiesRunning ? t('threads.running') : undefined;
+  const unsent = sumUnsent(useContext(OutboxCountsContext));
+  const unsentLabel = useUnsentLabel()(unsent);
+  const threadsNeedsYou = threadsNeedsYouCount > 0 || buddies.some((b) => b.needsYou) || botGroupsNeedsYou;
+  const threadsSectionRunning = threadsRunning || buddies.some((b) => b.running) || botGroupsRunning;
+  const threadsSignal = resolveThreadsNavSignal({
+    unsent,
+    needsYou: threadsNeedsYou,
+    running: threadsSectionRunning,
+  });
+  const automationsSignal = resolveAutomationsNavSignal({
+    alertCount: automationsAlertCount,
+    runningCount: automationsRunningCount,
+  });
+  const threadsStatusDesc =
+    threadsSignal === 'failed' || threadsSignal === 'waiting'
+      ? unsentLabel || t(threadsSignal === 'failed' ? 'automations.filter.failed' : 'outbox.waiting')
+      : threadsSignal === 'needs'
+        ? t('threads.needYou')
+        : threadsSignal === 'running'
+          ? t('threads.running')
+          : undefined;
   const tasksActive = navSection === 'threads' || navSection === 'buddy';
   const automationsStatusDesc =
-    automationsAlertCount > 0
+    automationsSignal === 'failed'
       ? t('automations.filter.failed')
-      : automationsRunningCount > 0
+      : automationsSignal === 'running'
         ? t('automations.status.running')
         : undefined;
   const tabsClassName = [
@@ -370,9 +392,9 @@ export function MobileDrawerDock({
         >
           <span className="nara-mobile-dock-tab-icon">
             <MessageSquare size={18} />
-            {threadsNeedsYouCount > 0 || buddiesNeedsYou ? (
-              <span className="nara-mobile-dock-badge needs" aria-hidden="true" />
-            ) : buddiesRunning ? <span className="nara-mobile-dock-badge running" aria-hidden="true" /> : null}
+            {threadsSignal && (
+              <span className={`nara-mobile-dock-badge ${threadsSignal}`} aria-hidden="true" />
+            )}
           </span>
           <span className="nara-mobile-dock-tab-label">{t('nav.threads')}</span>
         </button>
@@ -386,11 +408,9 @@ export function MobileDrawerDock({
         >
           <span className="nara-mobile-dock-tab-icon">
             <Clock size={18} />
-            {automationsAlertCount > 0 ? (
-              <span className="nara-mobile-dock-badge offline" aria-hidden="true" />
-            ) : automationsRunningCount > 0 ? (
-              <span className="nara-mobile-dock-badge running" aria-hidden="true" />
-            ) : null}
+            {automationsSignal && (
+              <span className={`nara-mobile-dock-badge ${automationsSignal}`} aria-hidden="true" />
+            )}
           </span>
           <span className="nara-mobile-dock-tab-label">{t('nav.automations')}</span>
         </button>

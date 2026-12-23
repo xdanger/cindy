@@ -1,3 +1,4 @@
+import { registerAccountCacheReset } from '../accountCacheReset';
 import { isBackgroundCommandChannelMissing } from '../backgroundCommands';
 import type { ThreadGoal } from '../sessionControl';
 import { parseSubagentRunsPage } from '../subagents/subagentModel';
@@ -13,6 +14,12 @@ export interface TaskActivityApi {
   listBackgroundCommands(threadId: string): Promise<unknown>;
   listSubagentRuns(threadId: string, page: { cursor?: string; limit: number }): Promise<unknown>;
 }
+
+export function clearOpenGoals(): void {
+  openGoals.clear();
+}
+
+registerAccountCacheReset(clearOpenGoals, { scope: 'user' });
 
 export function noteThreadGoal(threadId: string, goal: Pick<ThreadGoal, 'status'> | null): void {
   if (goal?.status === 'active' || goal?.status === 'usageLimited') openGoals.add(threadId);

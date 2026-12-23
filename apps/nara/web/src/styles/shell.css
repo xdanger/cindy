@@ -612,22 +612,6 @@
   background: var(--nara-red);
 }
 
-/* Buddy Entry & Stacked Avatars on Left Rail */
-.nara-rail-buddy-dot {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  border: 1.5px solid var(--nara-shell);
-  z-index: var(--nara-z-local-badge);
-}
-
-.nara-rail-buddy-dot.needs {
-  background: var(--nara-blue);
-}
-
 .nara-rail-divider {
   width: 22px;
   height: 1px;

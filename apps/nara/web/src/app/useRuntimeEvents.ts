@@ -1,6 +1,7 @@
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
 import { resolveSessionErrorAttentionDeadline } from '@cindy/maker-shared/session-activity';
+import { formatUserCacheScope, syncAccountCacheScope } from '../accountCacheReset';
 import { isCompleteDirectorySnapshot } from '../agentNetPrompt';
 import { api } from '../api';
 import { updateCachedTagCatalog } from '../components/ThreadContextMenu';
@@ -1192,6 +1193,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           prevCacheScope !== '' && nextCacheScope !== '' && prevCacheScope !== nextCacheScope;
         shared.authRef.current = next;
         shared.authScopeKeyRef.current = nextScope;
+        syncAccountCacheScope(nextScope, formatUserCacheScope(next));
         shared.setAuth(next);
         if (!next.authenticated || authScopeSwitched || prevScope !== nextScope) {
           discardPendingTerminalActivities();

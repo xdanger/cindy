@@ -104,11 +104,9 @@ describe('Thread list keyboard navigation', () => {
             canCreateThread={true}
             hasMoreOlder={false}
             shortcuts={{
-              toggleSidebar: '⌘B',
               searchThreads: '⌘⇧K',
               newThread: '⌘⇧O',
             }}
-            onToggleSidebar={() => undefined}
             onToggleSearch={() => undefined}
             onCloseSearch={() => undefined}
             onSearchChange={() => undefined}
@@ -618,7 +616,6 @@ describe('Thread list keyboard navigation', () => {
       title: 'Tasks',
       navSection: 'threads',
       buddies: [],
-      activeBuddyId: null,
       initials: 'XD',
       accountTitle: 'xdanger',
       accountOpen: false,
@@ -631,8 +628,6 @@ describe('Thread list keyboard navigation', () => {
       canCreateThread: true,
       searchOpen: true,
       searchQuery: '',
-      onSelectBuddy: () => undefined,
-      onSelectBuddies: () => undefined,
       onSelectThreads: () => undefined,
       onSelectAutomations: () => undefined,
       onToggleAccount: () => undefined,

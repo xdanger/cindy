@@ -1,3 +1,4 @@
+import { registerAccountCacheReset } from './accountCacheReset';
 import { arePrReadsUnsupported } from './prReadSupport';
 import { isLivePrEntry } from './prStatus';
 import { parseThreadKey } from './threadKey';
@@ -15,6 +16,7 @@ const RETRY_MS = 60_000;
 const TICK_MS = 60_000;
 const UNANSWERED_AFTER_MS = 2_500;
 const READS_AT_ONCE_PER_DEVICE = 2;
+const MAX_MISSED_ENTRIES = 500;
 export const MAX_PR_ROWS_READ = 30;
 
 interface VisibleRow {
@@ -26,9 +28,35 @@ const rows = new Map<string, VisibleRow>();
 const missedAt = new Map<string, number>();
 const unanswered = new Set<string>();
 const readingOn = new Map<string, number>();
+let generation = 0;
 let pumpTimer: number | null = null;
 let pumpAt = 0;
 let stopListening: (() => void) | null = null;
+
+function rememberMissed(threadId: string, now: number): void {
+  missedAt.delete(threadId);
+  missedAt.set(threadId, now);
+  while (missedAt.size > MAX_MISSED_ENTRIES) {
+    const oldest = missedAt.keys().next().value;
+    if (oldest === undefined) break;
+    missedAt.delete(oldest);
+  }
+}
+
+export function clearPrRowReads(): void {
+  generation += 1;
+  missedAt.clear();
+  const clearedUnanswered = [...unanswered];
+  unanswered.clear();
+  if (pumpTimer !== null) {
+    window.clearTimeout(pumpTimer);
+    pumpTimer = null;
+  }
+  for (const threadId of clearedUnanswered) notifyThreadPrEntries(threadId);
+  if (rows.size > 0) pumpIn(REST_MS);
+}
+
+registerAccountCacheReset(clearPrRowReads, { scope: 'user' });
 
 function pumpIn(delayMs: number): void {
   const at = Date.now() + delayMs;
@@ -61,16 +89,25 @@ function setUnanswered(threadId: string, value: boolean): void {
 }
 
 async function read(threadId: string, deviceId: string): Promise<void> {
+  const gen = generation;
   readingOn.set(deviceId, (readingOn.get(deviceId) ?? 0) + 1);
-  const learned = await primeThreadPrStatus(threadId, 0).catch(() => false);
-  const left = (readingOn.get(deviceId) ?? 1) - 1;
-  if (left > 0) readingOn.set(deviceId, left);
-  else readingOn.delete(deviceId);
+  let learned = false;
+  try {
+    learned = await primeThreadPrStatus(threadId, 0).catch(() => false);
+  } finally {
+    const left = (readingOn.get(deviceId) ?? 1) - 1;
+    if (left > 0) readingOn.set(deviceId, left);
+    else readingOn.delete(deviceId);
+  }
+  if (gen !== generation) {
+    if (rows.size > 0) pumpIn(0);
+    return;
+  }
   if (learned) {
     missedAt.delete(threadId);
     setUnanswered(threadId, false);
   } else if (rows.has(threadId) && !document.hidden) {
-    missedAt.set(threadId, Date.now());
+    rememberMissed(threadId, Date.now());
     setUnanswered(
       threadId,
       !threadPrCache.entries.has(threadId) && !arePrReadsUnsupported(threadId, 'status'),

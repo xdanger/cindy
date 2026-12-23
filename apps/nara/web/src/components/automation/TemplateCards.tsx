@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { Binoculars, BookOpenCheck, FileText, FlaskConical, GitPullRequest, NotebookPen, Radar } from 'lucide-react';
 import type { RemoteScheduleTemplate } from '@cindy/maker-shared/schedule-types';
+import { registerAccountCacheReset } from '../../accountCacheReset';
 import { api } from '../../api';
 import { localizeTemplate } from '../../automationTemplates';
 import { useI18n } from '../../i18n';
@@ -20,25 +21,65 @@ export interface AutomationTemplateRef {
   deviceId: string;
 }
 
+const MAX_TEMPLATE_DEVICES = 32;
 const known = new Map<string, RemoteScheduleTemplate[]>();
+const resetListeners = new Set<() => void>();
+let cacheEpoch = 0;
+
+function subscribeTemplateCacheReset(listener: () => void): () => void {
+  resetListeners.add(listener);
+  return () => {
+    resetListeners.delete(listener);
+  };
+}
+
+function getTemplateCacheEpoch(): number {
+  return cacheEpoch;
+}
+
+function rememberTemplates(deviceId: string, templates: RemoteScheduleTemplate[]): void {
+  known.delete(deviceId);
+  known.set(deviceId, templates);
+  while (known.size > MAX_TEMPLATE_DEVICES) {
+    const oldest = known.keys().next().value;
+    if (oldest === undefined) break;
+    known.delete(oldest);
+  }
+}
+
+export function clearScheduleTemplateCache(): void {
+  cacheEpoch += 1;
+  known.clear();
+  for (const listener of [...resetListeners]) listener();
+}
+
+registerAccountCacheReset(clearScheduleTemplateCache);
 
 export function TemplateCards({ deviceId, onSelect }: { deviceId: string; onSelect: (template: AutomationTemplateRef) => void }) {
   const { t, locale } = useI18n();
-  const [templates, setTemplates] = useState(() => known.get(deviceId) ?? []);
+  const cacheVersion = useSyncExternalStore(subscribeTemplateCacheReset, getTemplateCacheEpoch);
+  const stateKey = `${cacheVersion}\0${deviceId}`;
+  const [state, setState] = useState<{ key: string; items: RemoteScheduleTemplate[] }>(() => ({
+    key: stateKey,
+    items: known.get(deviceId) ?? [],
+  }));
   useEffect(() => {
     let active = true;
-    setTemplates(known.get(deviceId) ?? []);
+    const epoch = cacheVersion;
+    setState({ key: stateKey, items: known.get(deviceId) ?? [] });
     void api
       .listScheduleTemplates(deviceId)
       .then((next) => {
-        known.set(deviceId, next);
-        if (active) setTemplates(next);
+        if (epoch !== cacheEpoch) return;
+        rememberTemplates(deviceId, next);
+        if (active) setState({ key: stateKey, items: next });
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
-  }, [deviceId]);
+  }, [deviceId, cacheVersion, stateKey]);
+  const templates = state.key === stateKey ? state.items : (known.get(deviceId) ?? []);
   const localized = useMemo(() => templates.map((template) => localizeTemplate(template, t)), [templates, t]);
   if (localized.length === 0) return null;
   return (

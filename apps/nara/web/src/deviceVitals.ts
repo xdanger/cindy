@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { MachineStatus, PeerAppUpdateStatus } from '@cindy/device-link';
+import { registerAccountCacheReset } from './accountCacheReset';
 import { api } from './api';
 import { isDesktopPlatform } from './components/thread/types';
 import { isDeviceMissingChannelError } from './net/channelErrors';
@@ -34,6 +35,7 @@ export function canReadVitals(device: VitalsDevice): boolean {
 
 export function createVitalsStore(reader: VitalsReader) {
   let entries: ReadonlyMap<string, DeviceVitals> = new Map();
+  let generation = 0;
   const listeners = new Set<() => void>();
   const attemptedAt = new Map<string, number>();
   const updateAttemptedAt = new Map<string, number>();
@@ -43,13 +45,13 @@ export function createVitalsStore(reader: VitalsReader) {
   const patch = (deviceId: string, next: Partial<DeviceVitals>) => {
     const prior = entries.get(deviceId) ?? { status: null, readAt: 0, update: null };
     entries = new Map(entries).set(deviceId, { ...prior, ...next });
-    for (const listener of listeners) listener();
+    for (const listener of [...listeners]) listener();
   };
 
-  const readOne = async (device: VitalsDevice, withUpdate: boolean) => {
+  const readOne = async (device: VitalsDevice, withUpdate: boolean, gen: number) => {
     const { deviceId } = device;
     const versionKey = `${deviceId}\u0000${device.appVersion ?? ''}`;
-    if (inflight.has(deviceId)) return;
+    if (gen !== generation || inflight.has(deviceId)) return;
     inflight.add(deviceId);
     try {
       const now = reader.now();
@@ -58,8 +60,10 @@ export function createVitalsStore(reader: VitalsReader) {
         attemptedAt.set(deviceId, now);
         try {
           const status = await reader.readStatus(deviceId);
+          if (gen !== generation) return;
           if (status) patch(deviceId, { status, readAt: reader.now() });
         } catch (error) {
+          if (gen !== generation) return;
           if (isDeviceMissingChannelError(error)) unsupported.add(versionKey);
           const prior = entries.get(deviceId);
           if (prior?.status && reader.now() - prior.readAt >= VITALS_STALE_MS) {
@@ -67,14 +71,16 @@ export function createVitalsStore(reader: VitalsReader) {
           }
         }
       }
+      if (gen !== generation) return;
       const updateDue = now - (updateAttemptedAt.get(versionKey) ?? -Infinity) >= UPDATE_COOLDOWN_MS;
       if (withUpdate && updateDue) {
         updateAttemptedAt.set(versionKey, now);
         const update = await reader.readUpdate(deviceId).catch(() => null);
+        if (gen !== generation) return;
         patch(deviceId, { update });
       }
     } finally {
-      inflight.delete(deviceId);
+      if (gen === generation) inflight.delete(deviceId);
     }
   };
 
@@ -86,11 +92,23 @@ export function createVitalsStore(reader: VitalsReader) {
       };
     },
     snapshot: () => entries,
+    resetEpoch: () => generation,
+    clear() {
+      generation += 1;
+      entries = new Map();
+      attemptedAt.clear();
+      updateAttemptedAt.clear();
+      unsupported.clear();
+      inflight.clear();
+      for (const listener of [...listeners]) listener();
+    },
     async refresh(devices: readonly VitalsDevice[], options: { withUpdate?: boolean } = {}) {
+      const gen = generation;
       const queue = devices.filter(canReadVitals);
       const workers = Array.from({ length: Math.min(MAX_CONCURRENT_READS, queue.length) }, async () => {
         for (let device = queue.shift(); device; device = queue.shift()) {
-          await readOne(device, options.withUpdate === true);
+          if (gen !== generation) return;
+          await readOne(device, options.withUpdate === true, gen);
         }
       });
       await Promise.all(workers);
@@ -104,12 +122,19 @@ const vitalsStore = createVitalsStore({
   now: () => Date.now(),
 });
 
+export function clearDeviceVitalsCache(): void {
+  vitalsStore.clear();
+}
+
+registerAccountCacheReset(clearDeviceVitalsCache);
+
 export function useDeviceVitals(
   devices: readonly RunnerDevice[],
   options: { active: boolean; withUpdate?: boolean },
 ): ReadonlyMap<string, DeviceVitals> {
   const { active, withUpdate = false } = options;
   const entries = useSyncExternalStore(vitalsStore.subscribe, vitalsStore.snapshot);
+  const resetEpoch = useSyncExternalStore(vitalsStore.subscribe, vitalsStore.resetEpoch);
   const readable = devices.filter(canReadVitals);
   const key = readable.map((device) => `${device.deviceId}@${device.appVersion ?? ''}`).join('|');
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -127,7 +152,7 @@ export function useDeviceVitals(
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', read);
     };
-  }, [active, targets, withUpdate]);
+  }, [active, targets, withUpdate, resetEpoch]);
 
   return useMemo(() => {
     const ids = new Set(targets.map((device) => device.deviceId));

@@ -9,7 +9,12 @@ import {
   subagentTab,
   type SubagentRun,
 } from './subagentModel';
-import { SUBAGENT_POLL_MS, SUBAGENT_REFRESH_DEBOUNCE_MS, SubagentRunsStore } from './subagentStore';
+import {
+  clearSubagentUnsupportedCache,
+  SUBAGENT_POLL_MS,
+  SUBAGENT_REFRESH_DEBOUNCE_MS,
+  SubagentRunsStore,
+} from './subagentStore';
 import { splitLatestRuns } from './SubagentsIndicator';
 import { readTranscriptForward } from './useSubagentRun';
 import { visibleWorkflowAgents } from './WorkflowCard';
@@ -223,5 +228,48 @@ describe('run list refresh', () => {
     await vi.advanceTimersByTimeAsync(SUBAGENT_POLL_MS * 2);
     expect(listSubagentRuns).toHaveBeenCalledTimes(2);
     stop();
+  });
+
+  it('keeps the unsupported-device cooldown and workflow ids across quick unsubscribe, while account reset drops both', async () => {
+    clearSubagentUnsupportedCache();
+    let rejectRuns: (error: unknown) => void = () => undefined;
+    const listSubagentRuns = vi
+      .fn()
+      .mockReturnValueOnce(new Promise((_resolve, reject) => (rejectRuns = reject)))
+      .mockResolvedValue({ supported: true, runs: [], nextCursor: null, changePush: true });
+    const sharedApi = {
+      listSubagentRuns,
+      readSubagentRun: vi.fn(async () => ({ supported: true, run: null })),
+      listBackgroundCommands: vi.fn(async () => ({
+        tasks: [{ taskId: 'wf-1', taskType: 'local_workflow' }],
+      })),
+      subscribeEvents: () => () => undefined,
+    };
+
+    const first = new SubagentRunsStore(sharedApi, 'legacy-dev::s1');
+    const stopFirst = first.subscribe(() => undefined);
+    stopFirst();
+    rejectRuns(Object.assign(new Error('missing'), { code: 'CHANNEL_NOT_ALLOWED' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.getSnapshot().workflowTaskIds).toEqual(['wf-1']);
+
+    const second = new SubagentRunsStore(sharedApi, 'legacy-dev::s2');
+    const stopSecond = second.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listSubagentRuns).toHaveBeenCalledTimes(1);
+    stopSecond();
+
+    let resolveWorkflow: (value: unknown) => void = () => undefined;
+    sharedApi.listBackgroundCommands.mockReturnValueOnce(
+      new Promise((resolve) => (resolveWorkflow = resolve)),
+    );
+    clearSubagentUnsupportedCache();
+    const stopAgain = first.subscribe(() => undefined);
+    first.reset();
+    resolveWorkflow({ tasks: [{ taskId: 'wf-stale', taskType: 'local_workflow' }] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.getSnapshot().workflowTaskIds).toEqual([]);
+    stopAgain();
+    clearSubagentUnsupportedCache();
   });
 });

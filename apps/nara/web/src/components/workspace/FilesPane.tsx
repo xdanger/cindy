@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react';
@@ -21,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import type { DesktopMediaContext } from '../../desktopMedia';
+import { registerAccountCacheReset } from '../../accountCacheReset';
 import { resolveFilePreviewTarget, type FilePreviewTarget } from '../../filePreview';
 import { useI18n } from '../../i18n';
 import type { ThreadFeatureTab } from '../../threadTabs';
@@ -45,11 +47,12 @@ import { WorkspaceLoading, WorkspaceNotice } from './WorkspaceNotice';
 const SIDE_PREVIEW_MIN_WIDTH = 720;
 const SEARCH_DELAY_MS = 320;
 const MIN_CONTENT_QUERY = 2;
+const MAX_PANE_MEMORY = 64;
 
 type SearchMode = 'name' | 'content';
 
 interface PaneMemory {
-  expanded: Set<string>;
+  expanded: ReadonlySet<string>;
   selected: string | null;
   selectedLine: number | null;
   query: string;
@@ -57,23 +60,65 @@ interface PaneMemory {
   scrollTop: number;
 }
 
-const paneMemory = new Map<string, PaneMemory>();
+const DEFAULT_MEMORY: Readonly<PaneMemory> = {
+  expanded: new Set(),
+  selected: null,
+  selectedLine: null,
+  query: '',
+  mode: 'name',
+  scrollTop: 0,
+};
 
-function memoryFor(key: string): PaneMemory {
-  let memory = paneMemory.get(key);
-  if (!memory) {
-    memory = {
-      expanded: new Set(),
-      selected: null,
-      selectedLine: null,
-      query: '',
-      mode: 'name',
-      scrollTop: 0,
-    };
-    paneMemory.set(key, memory);
+const paneMemory = new Map<string, PaneMemory>();
+const memoryResetListeners = new Set<() => void>();
+let memoryResetEpoch = 0;
+
+function subscribeMemoryReset(listener: () => void): () => void {
+  memoryResetListeners.add(listener);
+  return () => {
+    memoryResetListeners.delete(listener);
+  };
+}
+
+function getMemoryResetEpoch(): number {
+  return memoryResetEpoch;
+}
+
+function readMemory(key: string): Readonly<PaneMemory> {
+  return paneMemory.get(key) ?? DEFAULT_MEMORY;
+}
+
+function writeMemory(key: string): PaneMemory {
+  const existing = paneMemory.get(key);
+  if (existing) {
+    paneMemory.delete(key);
+    paneMemory.set(key, existing);
+    return existing;
+  }
+  const memory: PaneMemory = {
+    expanded: new Set(),
+    selected: null,
+    selectedLine: null,
+    query: '',
+    mode: 'name',
+    scrollTop: 0,
+  };
+  paneMemory.set(key, memory);
+  while (paneMemory.size > MAX_PANE_MEMORY) {
+    const oldest = paneMemory.keys().next().value;
+    if (oldest === undefined) break;
+    paneMemory.delete(oldest);
   }
   return memory;
 }
+
+export function clearFilesPaneMemory(): void {
+  memoryResetEpoch += 1;
+  paneMemory.clear();
+  for (const listener of [...memoryResetListeners]) listener();
+}
+
+registerAccountCacheReset(clearFilesPaneMemory);
 
 export interface FilesPaneProps {
   deviceId: string;
@@ -187,14 +232,18 @@ function TreeRow({ entry, depth, tree }: { entry: FileEntry; depth: number; tree
   );
 }
 
-function useSettledValue(value: string, delay: number): string {
-  const [settled, setSettled] = useState(value);
+function useSettledValue(value: string, delay: number, resetKey: string): string {
+  const [settled, setSettled] = useState({ key: resetKey, value });
+  if (settled.key !== resetKey) {
+    setSettled({ key: resetKey, value });
+  }
+  const active = settled.key === resetKey ? settled.value : value;
   useEffect(() => {
-    if (value === settled) return;
-    const timer = window.setTimeout(() => setSettled(value), delay);
+    if (value === active) return;
+    const timer = window.setTimeout(() => setSettled({ key: resetKey, value }), delay);
     return () => window.clearTimeout(timer);
-  }, [value, settled, delay]);
-  return settled;
+  }, [value, active, delay, resetKey]);
+  return active;
 }
 
 function MatchedLine({ text, query }: { text: string; query: string }) {
@@ -262,22 +311,89 @@ export function FilesPane({
   renderPreview,
 }: FilesPaneProps) {
   const { t } = useI18n();
+  const resetEpoch = useSyncExternalStore(subscribeMemoryReset, getMemoryResetEpoch);
   const memoryKey = `${deviceId}:${workingDir}`;
-  const memory = memoryFor(memoryKey);
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(memory.expanded);
-  const [selected, setSelected] = useState(memory.selected);
-  const [selectedLine, setSelectedLine] = useState(memory.selectedLine);
-  const [query, setQuery] = useState(memory.query);
-  const [mode, setMode] = useState<SearchMode>(memory.mode);
+  const stateKey = `${resetEpoch}\0${memoryKey}`;
+  const memory = readMemory(memoryKey);
+  const [paneState, setPaneState] = useState<{
+    key: string;
+    expanded: ReadonlySet<string>;
+    selected: string | null;
+    selectedLine: number | null;
+    query: string;
+    mode: SearchMode;
+  }>(() => ({
+    key: stateKey,
+    expanded: memory.expanded,
+    selected: memory.selected,
+    selectedLine: memory.selectedLine,
+    query: memory.query,
+    mode: memory.mode,
+  }));
+  if (paneState.key !== stateKey) {
+    setPaneState({
+      key: stateKey,
+      expanded: memory.expanded,
+      selected: memory.selected,
+      selectedLine: memory.selectedLine,
+      query: memory.query,
+      mode: memory.mode,
+    });
+  }
+  const activeState =
+    paneState.key === stateKey
+      ? paneState
+      : {
+          key: stateKey,
+          expanded: memory.expanded,
+          selected: memory.selected,
+          selectedLine: memory.selectedLine,
+          query: memory.query,
+          mode: memory.mode,
+        };
+  const { expanded, selected, selectedLine, query, mode } = activeState;
   const [wide, setWide] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  memory.expanded = new Set(expanded);
-  memory.selected = selected;
-  memory.selectedLine = selectedLine;
-  memory.query = query;
-  memory.mode = mode;
+
+  const updateQuery = (nextQuery: string) => {
+    const nextMemory = writeMemory(memoryKey);
+    nextMemory.query = nextQuery;
+    setPaneState((prev) => {
+      const base =
+        prev.key === stateKey
+          ? prev
+          : {
+              key: stateKey,
+              expanded: nextMemory.expanded,
+              selected: nextMemory.selected,
+              selectedLine: nextMemory.selectedLine,
+              query: nextMemory.query,
+              mode: nextMemory.mode,
+            };
+      return { ...base, query: nextQuery };
+    });
+  };
+
+  const updateMode = (nextMode: SearchMode) => {
+    const nextMemory = writeMemory(memoryKey);
+    nextMemory.mode = nextMode;
+    setPaneState((prev) => {
+      const base =
+        prev.key === stateKey
+          ? prev
+          : {
+              key: stateKey,
+              expanded: nextMemory.expanded,
+              selected: nextMemory.selected,
+              selectedLine: nextMemory.selectedLine,
+              query: nextMemory.query,
+              mode: nextMemory.mode,
+            };
+      return { ...base, mode: nextMode };
+    });
+  };
 
   useLayoutEffect(() => {
     const root = rootRef.current;
@@ -291,13 +407,13 @@ export function FilesPane({
   }, []);
 
   useLayoutEffect(() => {
-    if (listRef.current) listRef.current.scrollTop = memory.scrollTop;
-  }, [memory]);
+    if (listRef.current) listRef.current.scrollTop = readMemory(memoryKey).scrollTop;
+  }, [memoryKey, resetEpoch]);
 
   const trimmedQuery = query.trim();
   const searching = trimmedQuery.length > 0;
   const deferredQuery = useDeferredValue(trimmedQuery);
-  const settledQuery = useSettledValue(trimmedQuery, SEARCH_DELAY_MS);
+  const settledQuery = useSettledValue(trimmedQuery, SEARCH_DELAY_MS, stateKey);
   const contentQuery = mode === 'content' && settledQuery.length >= MIN_CONTENT_QUERY ? settledQuery : null;
 
   const index = useSilentResource<FileIndex>({
@@ -324,16 +440,44 @@ export function FilesPane({
   const openPath = (relPath: string, line: number | null = null) => {
     const target = targetFor(relPath, line);
     if (!target) return;
-    setSelected(relPath);
-    setSelectedLine(line);
+    const nextMemory = writeMemory(memoryKey);
+    nextMemory.selected = relPath;
+    nextMemory.selectedLine = line;
+    setPaneState((prev) => {
+      const base =
+        prev.key === stateKey
+          ? prev
+          : {
+              key: stateKey,
+              expanded: nextMemory.expanded,
+              selected: nextMemory.selected,
+              selectedLine: nextMemory.selectedLine,
+              query: nextMemory.query,
+              mode: nextMemory.mode,
+            };
+      return { ...base, selected: relPath, selectedLine: line };
+    });
     if (!wide || target.kind === 'image') onOpenFile(target);
   };
 
   const toggleDirectory = (relPath: string) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
+    setPaneState((prev) => {
+      const nextMemory = writeMemory(memoryKey);
+      const base =
+        prev.key === stateKey
+          ? prev
+          : {
+              key: stateKey,
+              expanded: nextMemory.expanded,
+              selected: nextMemory.selected,
+              selectedLine: nextMemory.selectedLine,
+              query: nextMemory.query,
+              mode: nextMemory.mode,
+            };
+      const next = new Set(base.expanded);
       if (!next.delete(relPath)) next.add(relPath);
-      return next;
+      nextMemory.expanded = next;
+      return { ...base, expanded: next };
     });
   };
 
@@ -444,12 +588,12 @@ export function FilesPane({
               autoComplete="off"
               autoCapitalize="off"
               spellCheck={false}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => updateQuery(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Escape' && query) {
                   event.preventDefault();
                   event.stopPropagation();
-                  setQuery('');
+                  updateQuery('');
                 } else if (event.key === 'ArrowDown') {
                   event.preventDefault();
                   listRef.current?.querySelector<HTMLElement>('.nara-tree-row, .nara-ws-hit')?.focus();
@@ -463,7 +607,7 @@ export function FilesPane({
                 title={t('workspace.files.clear')}
                 aria-label={t('workspace.files.clear')}
                 onClick={() => {
-                  setQuery('');
+                  updateQuery('');
                   inputRef.current?.focus();
                 }}
               >
@@ -486,7 +630,7 @@ export function FilesPane({
                 title={t(label)}
                 aria-label={t(label)}
                 onClick={() => {
-                  setMode(value);
+                  updateMode(value);
                   inputRef.current?.focus();
                 }}
               >
@@ -499,7 +643,7 @@ export function FilesPane({
           ref={listRef}
           className="nara-files-list"
           onScroll={(event) => {
-            memory.scrollTop = event.currentTarget.scrollTop;
+            writeMemory(memoryKey).scrollTop = event.currentTarget.scrollTop;
           }}
           onKeyDown={moveTreeFocus}
         >

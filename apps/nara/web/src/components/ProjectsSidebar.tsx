@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { FolderPlus, LayoutGrid, PanelLeftClose, Search, X } from 'lucide-react';
+import { FolderPlus, LayoutGrid, Search, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { filterProjects, type ProjectSummary } from '../projects';
 import { formatRelativeScheduleTime } from '../schedules';
@@ -23,12 +23,10 @@ export function ProjectsSidebar({
   selectedProjectId,
   loading,
   canCreate,
-  shortcuts,
   isMobile = false,
   mobileChrome,
   desktopChrome,
   sidebarBottomSlot,
-  onToggleSidebar,
   onShowOverview,
   onSelectProject,
   onNewProject,
@@ -37,12 +35,10 @@ export function ProjectsSidebar({
   selectedProjectId: string | null;
   loading: boolean;
   canCreate: boolean;
-  shortcuts: { toggleSidebar: string };
   isMobile?: boolean;
   mobileChrome?: MobileDrawerChromeProps;
   desktopChrome?: DesktopSidebarChromeProps;
   sidebarBottomSlot?: ReactNode;
-  onToggleSidebar: () => void;
   onShowOverview: () => void;
   onSelectProject: (project: ProjectSummary) => void;
   onNewProject: () => void;
@@ -61,7 +57,6 @@ export function ProjectsSidebar({
   const query = isMobile ? (mobileChrome?.searchQuery ?? '') : searchOpen ? searchQuery : '';
   const visible = useMemo(() => filterProjects(projects, query), [projects, query]);
   const translate = t as (key: string, params?: Record<string, string | number>) => string;
-  const hideSidebarLabel = t('nav.hideSidebar', { shortcut: shortcuts.toggleSidebar });
   const toggleSearch = () =>
     setSearchOpen((open) => {
       if (open) setSearchQuery('');
@@ -91,31 +86,7 @@ export function ProjectsSidebar({
           searchLabel={t('threads.searchShort')}
           onToggleSearch={toggleSearch}
         />
-      ) : (
-        <div className="nara-sidebar-top">
-          <button
-            type="button"
-            className="nara-icon-btn"
-            onClick={onToggleSidebar}
-            title={hideSidebarLabel}
-            aria-label={hideSidebarLabel}
-          >
-            <PanelLeftClose size={16} />
-          </button>
-          <div className="nara-sidebar-top-right">
-            <button
-              type="button"
-              className={`nara-icon-btn ${searchOpen ? 'active' : ''}`}
-              onClick={toggleSearch}
-              title={t('threads.searchShort')}
-              aria-label={t('threads.searchShort')}
-            >
-              <Search size={15} />
-            </button>
-            {newProjectButton}
-          </div>
-        </div>
-      )}
+      ) : null}
 
       {!isMobile && searchOpen && (
         <div className="nara-search-wrap">
