@@ -275,6 +275,7 @@ const fr: MessageCatalog = {
   'remoteDesktop.paste': 'Coller',
   'remoteDesktop.holdKey': 'Maintenir {key} pour la touche suivante',
   'remoteDesktop.trackpad': 'Mode pavé tactile',
+  'remoteDesktop.swapCmdCtrl': 'Inverser Cmd et Ctrl',
   'remoteDesktop.privacyScreen': 'Écran de confidentialité',
   'remoteDesktop.privacyPending': 'Écran de confidentialité pas encore actif',
   'remoteDesktop.privacyFailed': 'Impossible de modifier l’écran de confidentialité',

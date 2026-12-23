@@ -21,6 +21,9 @@ const viewers = vi.hoisted(() => {
   });
   return [] as Array<{
     privacyScreen: boolean | undefined;
+    swapCmdCtrl: boolean | undefined;
+    inject: ReturnType<typeof vi.fn>;
+    setSwapCmdCtrl: ReturnType<typeof vi.fn>;
     followWindow: boolean | undefined;
     resume: { displayId: string; lease: string; followWindow?: boolean } | undefined;
     setHidden: ReturnType<typeof vi.fn>;
@@ -57,12 +60,16 @@ vi.mock('../remoteDesktop/viewerController', async (importOriginal) => {
         changed: (state: unknown) => void,
         options: {
           privacyScreen?: boolean;
+          swapCmdCtrl?: boolean;
           followWindow?: boolean;
           resume?: { displayId: string; lease: string; followWindow?: boolean };
         },
       ) {
         viewers.push({
           privacyScreen: options.privacyScreen,
+          swapCmdCtrl: options.swapCmdCtrl,
+          inject: vi.fn(() => true),
+          setSwapCmdCtrl: vi.fn(),
           followWindow: options.followWindow,
           resume: options.resume,
           setHidden: vi.fn(),
@@ -100,6 +107,7 @@ const SNAPSHOT: ViewerSnapshot = {
   latency: 20,
   privacyScreen: true,
   privacy: 'applied',
+  swapCmdCtrl: null,
 };
 
 const MULTI_DISPLAY_SNAPSHOT: ViewerSnapshot = {
@@ -133,6 +141,10 @@ function render(props: { deviceId?: string; online?: boolean; handoff?: string }
 
 function privacyButton(): HTMLButtonElement | null {
   return container.querySelector('.nara-rd-privacy');
+}
+
+function swapButton(): HTMLButtonElement | null {
+  return container.querySelector('.nara-rd-swap');
 }
 
 function followButton(): HTMLButtonElement | null {
@@ -498,5 +510,177 @@ describe('RemoteDesktopPane safety', () => {
 
     render({ deviceId: 'mac-2', online: true });
     expect(viewers[3]!.followWindow).toBeUndefined();
+  });
+
+  it('shows the Cmd and Ctrl swap only where it applies and keeps the choice for each computer', () => {
+    render();
+    expect(viewers[0]!.swapCmdCtrl).toBe(true);
+    act(() => viewers[0]!.changed(SNAPSHOT));
+    expect(swapButton()).toBeNull();
+    act(() => viewers[0]!.changed({ ...SNAPSHOT, swapCmdCtrl: true }));
+    expect(swapButton()!.title).toBe('Swap Cmd and Ctrl');
+    expect(swapButton()!.getAttribute('aria-pressed')).toBe('true');
+    act(() => swapButton()!.click());
+    expect(viewers[0]!.setSwapCmdCtrl).toHaveBeenCalledWith(false);
+    act(() => viewers[0]!.changed({ ...SNAPSHOT, swapCmdCtrl: false }));
+    expect(swapButton()!.getAttribute('aria-pressed')).toBe('false');
+    render({ deviceId: 'mac-2' });
+    expect(viewers[1]!.swapCmdCtrl).toBe(true);
+    render({ deviceId: 'mac-1' });
+    expect(viewers[2]!.swapCmdCtrl).toBe(false);
+  });
+
+  it('keeps focus on the remote screen when the swap is clicked', () => {
+    render();
+    act(() => viewers[0]!.changed({ ...SNAPSHOT, swapCmdCtrl: true }));
+    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    swapButton()!.dispatchEvent(press);
+    expect(press.defaultPrevented).toBe(true);
+  });
+
+  describe('extra keys with a modifier held on the keyboard', () => {
+    const key = (code: string, down: boolean) => ({ kind: 'key', code, down });
+    const hold = (code: string) =>
+      document.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true }));
+    const tap = (label: string) =>
+      act(() => container.querySelector<HTMLButtonElement>(`.nara-rd-key[aria-label="${label}"]`)!.click());
+    const show = (swapCmdCtrl: boolean | null) =>
+      act(() =>
+        viewers[0]!.changed({ ...SNAPSHOT, caps: { ...SNAPSHOT.caps!, platform: 'win32' }, swapCmdCtrl }),
+      );
+
+    let resizeStage: () => void;
+
+    beforeEach(() => {
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(resized: () => void) {
+            resizeStage = resized;
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      localStorage.setItem('nara:rd-extra-keys', 'true');
+      render();
+      container.querySelector<HTMLElement>('#stage')!.focus();
+    });
+
+    it('does not press a remote Ctrl again that a swapped Cmd already holds', () => {
+      show(true);
+      hold('MetaLeft');
+      tap('Control');
+      tap('Tab');
+      expect(viewers[0]!.inject).toHaveBeenLastCalledWith([key('Tab', true), key('Tab', false)]);
+    });
+
+    it('presses the remote modifier a swapped key does not hold', () => {
+      show(true);
+      hold('ControlLeft');
+      tap('Control');
+      tap('Tab');
+      expect(viewers[0]!.inject).toHaveBeenLastCalledWith([
+        key('ControlLeft', true),
+        key('Tab', true),
+        key('Tab', false),
+        key('ControlLeft', false),
+      ]);
+    });
+
+    it('compares physical keys when the swap is off', () => {
+      show(false);
+      hold('ControlLeft');
+      tap('Control');
+      tap('Tab');
+      expect(viewers[0]!.inject).toHaveBeenLastCalledWith([key('Tab', true), key('Tab', false)]);
+    });
+
+    const PRESSED_CTRL_TAB = [
+      key('ControlLeft', true),
+      key('Tab', true),
+      key('Tab', false),
+      key('ControlLeft', false),
+    ];
+
+    it('ignores a modifier pressed while the remote screen does not have the keyboard', () => {
+      show(true);
+      container.querySelector<HTMLElement>('#stage')!.blur();
+      hold('MetaLeft');
+      tap('Control');
+      tap('Tab');
+      expect(viewers[0]!.inject).toHaveBeenLastCalledWith(PRESSED_CTRL_TAB);
+    });
+
+    it('forgets a held modifier when the remote screen loses the keyboard', () => {
+      show(true);
+      hold('MetaLeft');
+      container.querySelector<HTMLElement>('#stage')!.blur();
+      tap('Control');
+      tap('Tab');
+      expect(viewers[0]!.inject).toHaveBeenLastCalledWith(PRESSED_CTRL_TAB);
+    });
+
+    it('forgets a held modifier when the remote screen is resized, because the viewer lets go of it', () => {
+      show(true);
+      hold('MetaLeft');
+      resizeStage();
+      tap('Control');
+      tap('Tab');
+      expect(viewers[0]!.inject).toHaveBeenLastCalledWith(PRESSED_CTRL_TAB);
+    });
+
+    it('forgets a held modifier when control is lost and regained', () => {
+      show(true);
+      hold('MetaLeft');
+      act(() => viewers[0]!.changed({ ...SNAPSHOT, controlling: false, swapCmdCtrl: true }));
+      hold('MetaLeft');
+      show(true);
+      tap('Control');
+      tap('Tab');
+      expect(viewers[0]!.inject).toHaveBeenLastCalledWith(PRESSED_CTRL_TAB);
+    });
+
+    it('forgets a held modifier when the connection falls back while control is kept', () => {
+      show(true);
+      hold('MetaLeft');
+      act(() => viewers[0]!.changed({ ...SNAPSHOT, status: 'reconnecting', swapCmdCtrl: true }));
+      tap('Control');
+      tap('Tab');
+      expect(viewers[0]!.inject).toHaveBeenLastCalledWith(PRESSED_CTRL_TAB);
+    });
+
+    it('keeps a modifier pressed during a fallback when the video comes back', () => {
+      show(true);
+      act(() => viewers[0]!.changed({ ...SNAPSHOT, status: 'compatibility', swapCmdCtrl: true }));
+      hold('MetaLeft');
+      show(true);
+      tap('Control');
+      tap('Tab');
+      expect(viewers[0]!.inject).toHaveBeenLastCalledWith([key('Tab', true), key('Tab', false)]);
+    });
+
+    it('ignores a modifier pressed in the hidden text field, which the viewer does not send', () => {
+      show(true);
+      container.querySelector<HTMLElement>('#keyboard-input')!.focus();
+      hold('MetaLeft');
+      tap('Control');
+      tap('Tab');
+      expect(viewers[0]!.inject).toHaveBeenLastCalledWith(PRESSED_CTRL_TAB);
+    });
+
+    it('forgets held modifiers when the swap changes, because the remote computer let go of them', () => {
+      show(true);
+      hold('MetaLeft');
+      show(false);
+      tap('Windows');
+      tap('Tab');
+      expect(viewers[0]!.inject).toHaveBeenLastCalledWith([
+        key('MetaLeft', true),
+        key('Tab', true),
+        key('Tab', false),
+        key('MetaLeft', false),
+      ]);
+    });
   });
 });
