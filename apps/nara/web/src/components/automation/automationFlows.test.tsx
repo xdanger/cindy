@@ -290,6 +290,69 @@ describe('AutomationEditor safeguards', () => {
     expect(list).toHaveBeenCalledWith('dev-2');
   });
 
+  it('hides desktop notifications and turns them off on a device that refuses them', async () => {
+    const refusing = { ...runner, deviceId: 'dev-host' };
+    vi.mocked(api.getScheduleWriteSupport).mockImplementation(async (id) => ({
+      intervalNullClear: true,
+      modelSelection: true,
+      preRunHook: true,
+      agentDeviceSelection: true,
+      ...(id === 'dev-host' ? { desktopNotification: false } : {}),
+    }));
+    const create = vi.spyOn(api, 'createSchedule').mockResolvedValue({ ...record, id: 'new' });
+    await render(editor({ accountScope: 'refuses', runners: [refusing] }));
+    expect(host.textContent).not.toContain('Desktop notification');
+    await type('textarea', 'Summarize');
+    await click('[type=submit]');
+    expect(create.mock.calls[0]?.[1]).toMatchObject({ notify: { desktop: false } });
+
+    await render(editor({ accountScope: 'unknown' }));
+    expect(host.textContent).toContain('Desktop notification');
+    await type('textarea', 'Summarize');
+    await click('[type=submit]');
+    expect(create.mock.calls[1]?.[1]).toMatchObject({ notify: { desktop: true } });
+  });
+
+  it('asks again what the device supports once it is back online', async () => {
+    const away = { ...runner, deviceId: 'dev-away', online: false };
+    vi.spyOn(api, 'readScheduleRecord').mockResolvedValue(record);
+    const ask = vi.mocked(api.getScheduleWriteSupport);
+    const source = { scheduleId: 'dev-away::sch-1' };
+    await render(editor({ source, runners: [away] }));
+    expect(ask).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('Desktop notification');
+    ask.mockRejectedValueOnce(new Error('[DEVICE_OFFLINE] gone'));
+    await render(editor({ source, runners: [{ ...away, online: true }] }));
+    expect(host.textContent).toContain('Desktop notification');
+    await render(editor({ source, runners: [away] }));
+    ask.mockResolvedValue({
+      intervalNullClear: true,
+      modelSelection: true,
+      preRunHook: true,
+      agentDeviceSelection: true,
+      desktopNotification: false,
+    });
+    await render(editor({ source, runners: [{ ...away, online: true }] }));
+    expect(host.textContent).not.toContain('Desktop notification');
+
+    const update = vi.spyOn(api, 'updateSchedule').mockResolvedValue(undefined);
+    ask.mockClear();
+    await type('textarea', 'Summarize again');
+    await click('[type=submit]');
+    expect(ask).not.toHaveBeenCalled();
+    expect(update.mock.calls[0]?.[2]).toEqual({ prompt: 'Summarize again', notify: { desktop: false } });
+
+    ask.mockResolvedValue({
+      intervalNullClear: true,
+      modelSelection: true,
+      preRunHook: true,
+      agentDeviceSelection: true,
+      desktopNotification: true,
+    });
+    await render(editor({ source: { scheduleId: 'dev-away::sch-2' }, runners: [{ ...away, online: true }] }));
+    expect(host.textContent).toContain('Desktop notification');
+  });
+
   it('never shows raw device errors', async () => {
     const read = vi.spyOn(api, 'readScheduleRecord').mockResolvedValue(record);
     const update = vi

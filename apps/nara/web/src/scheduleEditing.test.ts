@@ -284,3 +284,40 @@ it('creates a copied one-shot as a one-shot unless repeating was chosen', () => 
   expect(scheduleCreateInput(copy, support, true)).toMatchObject({ recurring: false, manual: false });
   expect(scheduleCreateInput(copy, support)).toMatchObject({ recurring: true, manual: false });
 });
+
+describe('a device that refuses desktop notifications', () => {
+  const refuses = { ...support, desktopNotification: false };
+  const current = record({ notify: { desktop: true, feishu: true } });
+  const base = draftFromRecord(current);
+
+  it('gets them turned off in anything created', () => {
+    expect(scheduleCreateInput(base, refuses).notify).toMatchObject({ desktop: false, feishu: true });
+    expect(scheduleCreateInput(base, { ...support, desktopNotification: true }).notify.desktop).toBe(true);
+    expect(scheduleCreateInput(base, support).notify.desktop).toBe(true);
+  });
+
+  it('gets them turned off along with any other edit, keeping the other channels', () => {
+    const renamed = { ...base, name: 'Mine' };
+    expect(scheduleUpdatePatch(current, base, renamed, refuses)).toEqual({
+      name: 'Mine',
+      notify: { desktop: false, feishu: true },
+    });
+    expect(scheduleUpdatePatch(current, base, renamed, support)).toEqual({ name: 'Mine' });
+    expect(scheduleUpdatePatch(current, base, base, refuses)).toEqual({});
+    const silent = record({ notify: { desktop: false, feishu: false } });
+    const quiet = draftFromRecord(silent);
+    expect(scheduleUpdatePatch(silent, quiet, { ...quiet, name: 'Mine' }, refuses)).toEqual({ name: 'Mine' });
+  });
+
+  it('is still recognised as having created the automation', async () => {
+    const input = scheduleCreateInput(base, refuses);
+    await expect(
+      findCreatedSchedule(
+        { deviceId: 'dev', input, knownIds: new Set() },
+        async () =>
+          ({ schedules: [{ id: 'dev::1', scheduleId: '1', executorId: 'dev', name: input.name }] }) as never,
+        async () => record({ notify: { desktop: false, feishu: true } }),
+      ),
+    ).resolves.toBe('dev::1');
+  });
+});

@@ -2595,6 +2595,7 @@ function createDemoController(
           supportsSchedulePreRunHook: true,
           supportsScheduleModelSelection: true,
           supportsScheduleAgentDeviceSelection: true,
+          supportsScheduleDesktopNotification: deviceId !== 'runner-linux',
           supportsOrcaWorkerPermissionMode: true,
           supportsOrcaWorkerUpdate: true,
           supportsOrcaWorkerAgentDevice: true,

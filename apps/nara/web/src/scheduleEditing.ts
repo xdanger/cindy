@@ -18,6 +18,7 @@ export interface ScheduleWriteSupport {
   modelSelection: boolean;
   preRunHook: boolean;
   agentDeviceSelection: boolean;
+  desktopNotification?: boolean;
 }
 
 export type SchedulePatch = Partial<Record<keyof RemoteScheduleWriteInput, unknown>>;
@@ -250,13 +251,20 @@ function compatible<T extends object>(input: T, support: ScheduleWriteSupport): 
   }) as unknown as T;
 }
 
+function supportedNotify<T extends { desktop?: boolean }>(notify: T, support: ScheduleWriteSupport): T {
+  return support.desktopNotification === false && notify.desktop ? { ...notify, desktop: false } : notify;
+}
+
 export function scheduleCreateInput(
   draft: MobileScheduleDraft,
   support: ScheduleWriteSupport,
   once = false,
 ): RemoteScheduleWriteInput {
   const full = buildMobileScheduleInput(draft);
-  const input = compatible(once ? { ...full, recurring: false } : full, support);
+  const input = compatible(
+    { ...full, ...(once ? { recurring: false } : {}), notify: supportedNotify(full.notify, support) },
+    support,
+  );
   return Object.fromEntries(
     Object.entries(input).filter(
       ([key, value]) => !isBlank(value) || (key === 'modelAgentDeviceId' && pinsLocalModel(input)),
@@ -280,6 +288,10 @@ export function scheduleUpdatePatch(
   else if (patch.targetSessionId === null) wire.targetSessionId = null;
   if (patch.intervalMs === null && !('intervalMs' in wire)) {
     wire.notify = { ...record.notify, ...buildMobileScheduleInput(edited).notify };
+  }
+  const notify = (wire.notify ?? record.notify) as ScheduleRecord['notify'];
+  if (Object.keys(wire).length > 0 && notify && supportedNotify(notify, support) !== notify) {
+    wire.notify = supportedNotify(notify, support);
   }
   return wire;
 }
