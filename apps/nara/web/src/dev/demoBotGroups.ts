@@ -17,6 +17,8 @@ import {
   BOT_GROUP_READ_ONLY_PRIMITIVE,
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
+  botGroupOwnWords,
+  formatBotGroupSelectionQuotes,
   type BotGroupAttachment,
   type BotGroupDetail,
   type BotGroupMemberView,
@@ -175,9 +177,43 @@ function buildInitialGroups(now: number): Map<string, DemoGroupState> {
       createdAt: now - 16 * 60_000,
     },
     {
-      id: DEMO_HOUSEHOLD_MSG_4_ID,
+      id: 'hg-msg-snippet',
       sequence: 4,
       serverSequence: '104',
+      kind: 'message',
+      authorKind: 'user',
+      isSelf: false,
+      authorBotId: 'human-lin',
+      authorName: 'Maya Lin',
+      content: formatBotGroupSelectionQuotes(
+        [
+          { authorName: 'Cindy', text: 'Here is the updated weekend checklist for household:' },
+          {
+            authorName: 'Alex Chen',
+            text: [
+              'Saturday plan:',
+              '- 09:00 farmers market',
+              '- 10:30 pharmacy',
+              '- 11:15 bakery, two loaves',
+              '- 12:00 lunch with the neighbors',
+              '- 14:00 pick up the bikes',
+              '- 16:00 @Clara checks the thermostat',
+            ].join('\n'),
+          },
+        ],
+        'I can take the produce. Should we move the bikes to Sunday?',
+      ),
+      mentions: { all: false, botIds: [] },
+      noticeCode: null,
+      planId: null,
+      files: [],
+      attachments: [],
+      createdAt: now - 12 * 60_000,
+    },
+    {
+      id: DEMO_HOUSEHOLD_MSG_4_ID,
+      sequence: 5,
+      serverSequence: '105',
       kind: 'message',
       authorKind: 'bot',
       authorBotId: 'bot-clara',
@@ -207,7 +243,7 @@ function buildInitialGroups(now: number): Map<string, DemoGroupState> {
     id: DEMO_HOUSEHOLD_GROUP_ID,
     name: 'household',
     serverBacked: true,
-    readSequence: '103',
+    readSequence: '104',
     serverUnread: { count: 1, mentioned: false },
     notificationMode: 'all',
     replyMode: 'mentioned',
@@ -317,6 +353,26 @@ function buildInitialGroups(now: number): Map<string, DemoGroupState> {
     updatedAt: now - 35 * 60_000,
   };
 
+  const squadNotice = (
+    sequence: number,
+    overrides: Partial<BotGroupMessageView>,
+  ): BotGroupMessageView => ({
+    id: `sq-notice-${sequence}`,
+    sequence,
+    kind: 'notice',
+    authorKind: 'system',
+    authorBotId: 'bot-dash',
+    authorName: 'Dash',
+    content: '',
+    mentions: { all: false, botIds: [] },
+    noticeCode: null,
+    planId: null,
+    files: [],
+    attachments: [],
+    createdAt: now - 36 * 60_000 + sequence,
+    ...overrides,
+  });
+
   const squadMessages: BotGroupMessageView[] = [
     {
       id: 'sq-msg-1',
@@ -369,9 +425,23 @@ function buildInitialGroups(now: number): Map<string, DemoGroupState> {
       attachments: [],
       createdAt: now - 36 * 60_000,
     },
+    squadNotice(3, {
+      noticeCode: 'member-timeout',
+      runtimeFailureCode: 'RUNTIME_TIMEOUT',
+      runtimeFailureReason: 'unclaimed_timeout',
+    }),
+    squadNotice(4, {
+      noticeCode: 'member-failed',
+      runtimeFailureCode: 'MODEL_UNAVAILABLE',
+      authorBotId: 'bot-lizi',
+      authorName: 'Lizi',
+    }),
+    squadNotice(5, { noticeCode: 'member-failed', runtimeFailureCode: 'AUTH_REQUIRED' }),
+    squadNotice(6, { noticeCode: 'workdir-unavailable', planId: 'demo-plan-earlier' }),
+    squadNotice(7, { noticeCode: 'plan-stopped', planId: 'demo-plan-earlier', authorBotId: null, authorName: '' }),
     {
       id: 'sq-msg-3',
-      sequence: 3,
+      sequence: 8,
       kind: 'plan',
       authorKind: 'bot',
       authorBotId: 'bot-cindy',
@@ -729,7 +799,7 @@ export function createDemoBotGroups(
           authorKind: 'user',
           isSelf: true,
           authorName: 'Alex Chen',
-          preview: textValue || attachments[0]?.name || '',
+          preview: botGroupOwnWords(textValue) || attachments[0]?.name || '',
           createdAt: now,
         };
         detail.updatedAt = now;

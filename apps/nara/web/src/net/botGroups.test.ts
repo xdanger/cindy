@@ -29,6 +29,7 @@ import {
   resolveBotGroupUnreadInfo,
   writeCachedBotGroupDetail,
   type BotGroupHostEntry,
+  parseBotGroupChatData,
 } from './botGroups';
 import {
   DEMO_HOUSEHOLD_GROUP_ID,
@@ -443,4 +444,10 @@ describe('demoBotGroups fixture', () => {
     expect(peekCachedBotGroupDetail(scope, DEMO_HOUSEHOLD_GROUP_ID)?.archived).toBe(false);
     demo.dispose();
   });
+});
+
+it('keeps whether a conversation is direct', () => {
+  const data = { id: DEMO_HOUSEHOLD_MSG_4_ID, name: 'Clara', members: [], messages: [] };
+  expect(parseBotGroupChatData({ ...data, conversationKind: 'direct' })?.conversationKind).toBe('direct');
+  expect(parseBotGroupChatData({ ...data, conversationKind: 'group' })).not.toHaveProperty('conversationKind');
 });

@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import {
   isBotGroupMessageQuotable,
+  parseBotGroupSelectionQuotes,
   resolveBotGroupQuote,
   type BotGroupAttachment,
   type BotGroupMemberView,
@@ -37,6 +38,8 @@ import {
   type LightboxImageTarget,
 } from '../DesktopMediaViews';
 import { BotGroupPlanCard } from './BotGroupPlanCard';
+import { BotGroupSelectionQuoteBlock } from './BotGroupSelectionQuotes';
+import { botGroupNoticeText } from './botGroupNoticeText';
 
 const DIRECT_URL_RE = /^(?:https?:\/\/|data:image\/|blob:|\/)/i;
 const DIRECT_FILE_LINK_RE = /^https?:\/\//i;
@@ -69,6 +72,36 @@ function MentionHighlightedText({
         ) : (
           <span key={idx}>{segment.text}</span>
         ),
+      )}
+    </>
+  );
+}
+
+function HumanMessageText({
+  message,
+  authorName,
+  mentionLabels,
+}: {
+  message: BotGroupMessageView;
+  authorName: string | undefined;
+  mentionLabels: readonly string[];
+}) {
+  const { quotes, body } = useMemo(
+    () => parseBotGroupSelectionQuotes(message.content),
+    [message.content],
+  );
+  return (
+    <>
+      {quotes.map((quote, index) => (
+        <BotGroupSelectionQuoteBlock key={index} quote={quote} />
+      ))}
+      {body.trim() && (
+        <div
+          className="nara-bg-plain-text"
+          data-selection-quote-author={authorName || undefined}
+        >
+          <MentionHighlightedText text={body} mentionLabels={mentionLabels} />
+        </div>
       )}
     </>
   );
@@ -359,6 +392,7 @@ export function BotGroupMessageRow({
   marker,
   continued,
   mentionLabels,
+  selfName,
   executorId,
   hostOnline,
   canExecute,
@@ -383,6 +417,7 @@ export function BotGroupMessageRow({
   marker?: ReactNode;
   continued: boolean;
   mentionLabels: readonly string[];
+  selfName?: string;
   executorId: string | null;
   hostOnline: boolean;
   canExecute: boolean;
@@ -436,11 +471,12 @@ export function BotGroupMessageRow({
   }
 
   if (message.kind === 'notice') {
+    const noticeText = botGroupNoticeText(message, group.members, t);
     if (message.capabilityNoticeCode) {
       return (
         <div className="nara-bg-notice is-warn" data-bot-group-msg-id={message.id}>
           <AlertCircle size={14} aria-hidden="true" />
-          <span>{message.content.trim() || t('botGroup.notice.capability')}</span>
+          <span>{noticeText}</span>
         </div>
       );
     }
@@ -448,21 +484,14 @@ export function BotGroupMessageRow({
       return (
         <div className="nara-bg-notice is-error" data-bot-group-msg-id={message.id}>
           <AlertCircle size={14} aria-hidden="true" />
-          <span>
-            {message.runtimeFailureReason ||
-              message.content.trim() ||
-              t('botGroup.notice.generic', { name: message.authorName || 'Buddy' })}
-          </span>
+          <span>{noticeText}</span>
         </div>
       );
     }
     return (
       <div className="nara-bg-divider" data-bot-group-msg-id={message.id}>
         <span className="nara-bg-divider-line" />
-        <span className="nara-bg-divider-label">
-          {message.content.trim() ||
-            t('botGroup.notice.generic', { name: message.authorName || 'Buddy' })}
-        </span>
+        <span className="nara-bg-divider-label is-notice">{noticeText}</span>
         <span className="nara-bg-divider-line" />
       </div>
     );
@@ -522,14 +551,11 @@ export function BotGroupMessageRow({
                   <span className="nara-bg-deleted-text">{t('botGroup.timeline.deleted')}</span>
                 ) : (
                   <>
-                    {message.content.trim() && (
-                      <div className="nara-bg-plain-text">
-                        <MentionHighlightedText
-                          text={message.content}
-                          mentionLabels={mentionLabels}
-                        />
-                      </div>
-                    )}
+                    <HumanMessageText
+                      message={message}
+                      authorName={message.authorName || selfName}
+                      mentionLabels={mentionLabels}
+                    />
                     <GroupMessageAttachments
                       attachments={message.attachments}
                       executorId={executorId}
@@ -666,12 +692,17 @@ export function BotGroupMessageRow({
             <div className="nara-bg-bot-content">
               {message.title && <h3 className="nara-bg-topic-title">{message.title}</h3>}
               {message.content.trim() && (
-                <AssistantBody
-                  text={message.content}
-                  streaming={false}
-                  messageKey={`bg:${group.id}:${message.id}`}
-                  mediaContext={mediaContext}
-                />
+                <div
+                  className="nara-bg-bot-text"
+                  data-selection-quote-author={displayName}
+                >
+                  <AssistantBody
+                    text={message.content}
+                    streaming={false}
+                    messageKey={`bg:${group.id}:${message.id}`}
+                    mediaContext={mediaContext}
+                  />
+                </div>
               )}
               {message.task && (
                 <div className="nara-bg-task-card">
@@ -735,11 +766,11 @@ export function BotGroupMessageRow({
           ) : (
             <div className="nara-bg-other-bubble">
               {message.title && <h3 className="nara-bg-topic-title">{message.title}</h3>}
-              {message.content.trim() && (
-                <div className="nara-bg-plain-text">
-                  <MentionHighlightedText text={message.content} mentionLabels={mentionLabels} />
-                </div>
-              )}
+              <HumanMessageText
+                message={message}
+                authorName={displayName}
+                mentionLabels={mentionLabels}
+              />
               <GroupMessageAttachments
                 attachments={message.attachments}
                 executorId={executorId}

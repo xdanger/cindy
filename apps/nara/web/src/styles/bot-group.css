@@ -414,6 +414,17 @@
   white-space: nowrap;
 }
 
+.nara-bg-divider:has(> .is-notice) > .nara-bg-divider-line {
+  min-width: 16px;
+}
+
+.nara-bg-divider-label.is-notice {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
 .nara-bg-unread-divider {
   display: flex;
   align-items: center;
@@ -443,6 +454,10 @@
   border-radius: 10px;
   font-size: 0.78125rem;
   border: 1px solid var(--nara-border);
+}
+
+.nara-bg-notice > svg {
+  flex-shrink: 0;
 }
 
 .nara-bg-notice.is-warn {
@@ -640,6 +655,10 @@
   color: var(--nara-fg);
 }
 
+.nara-bg-bot-text {
+  min-width: 0;
+}
+
 .nara-bg-plain-text {
   white-space: pre-wrap;
   word-break: break-word;
@@ -675,6 +694,52 @@
 
 .nara-bg-quote-block:hover {
   background: var(--nara-hover);
+}
+
+.nara-bg-quote-block.is-snippet {
+  margin: 0;
+  cursor: auto;
+}
+
+.nara-bg-quote-block.is-snippet:hover {
+  background: color-mix(in srgb, var(--nara-subtle) 65%, transparent);
+}
+
+.nara-bg-snippet-text {
+  max-width: 100%;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--nara-fg-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.nara-bg-other-bubble > .nara-bg-quote-block.is-snippet:not(:last-child) {
+  margin-bottom: 6px;
+}
+
+.nara-bg-snippet-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+.nara-bg-snippet-toggle > svg {
+  transition: transform 0.15s ease;
+}
+
+.nara-bg-snippet-toggle[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-bg-snippet-toggle > svg {
+    transition: none;
+  }
 }
 
 .nara-bg-quote-author {
@@ -1130,6 +1195,24 @@
   color: var(--nara-fg-secondary);
 }
 
+.nara-bg-composer-snippets {
+  max-height: 112px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.nara-bg-composer-quote > svg {
+  flex-shrink: 0;
+}
+
+.nara-bg-composer-quote.is-snippet > .nara-bg-composer-quote-author {
+  flex-shrink: 1;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .nara-bg-composer-quote-author {
   font-weight: 600;
   flex-shrink: 0;
@@ -1226,6 +1309,10 @@
   padding: 2px 7px;
   border-radius: 999px;
   background: var(--nara-subtle);
+}
+
+.nara-bg-slowmode-pill.is-over {
+  color: var(--nara-red);
 }
 
 .nara-bg-mention-popover {

@@ -670,6 +670,7 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     ...(avatarUrl ? { avatarUrl } : {}),
     ...(text(record.orgName, MAX_NAME) ? { orgName: text(record.orgName, MAX_NAME)! } : {}),
     ...(record.external === true ? { external: true } : {}),
+    ...(record.conversationKind === 'direct' ? { conversationKind: 'direct' as const } : {}),
     serverBacked,
     ...(serverUnreadCount !== null && serverUnreadCount >= 0
       ? {

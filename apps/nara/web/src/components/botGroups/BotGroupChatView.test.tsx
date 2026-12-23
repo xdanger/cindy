@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 vi.hoisted(() => {
   const store = new Map<string, string>();
@@ -25,6 +25,8 @@ import {
   BOT_GROUP_REMOTE_RESOURCE_KIND,
 } from '@cindy/maker-shared/botGroupChat';
 import { api } from '../../api';
+import { formatBotGroupSelectionQuotes } from '@cindy/maker-shared/botGroupChat';
+import { useGroupSelectionQuotes, type UpdateGroupSelectionQuotes } from '../../groupSelectionQuotes';
 import { groupConversationId, listOutbox } from '../../outbox';
 import { reconcileGroupSends, type PendingBotGroupSend } from '../../groupOutbox';
 import {
@@ -38,6 +40,12 @@ import {
   buildUnifiedBotGroups,
   type BotGroupHostEntry,
 } from '../../net/botGroups';
+import {
+  beginAccountStoreSignOut,
+  bumpInvalidationGeneration,
+  endAccountStoreSignOut,
+  invalidateAccountStores,
+} from '../../scopedStorage';
 import type { BuddyProfile, RunnerDevice } from '../../types';
 import { BuddyStrip } from '../BuddyStrip';
 import { BotGroupChatView } from './BotGroupChatView';
@@ -497,6 +505,272 @@ describe('BuddyStrip and BotGroupChatView', () => {
     await choose('Delete');
     expect(failed()).toHaveLength(0);
     expect(composer().value).toBe('');
+    demo.dispose();
+  });
+
+  it('adds selected text to its own group draft, sends it as a quote and restores it after a failure', async () => {
+    const demo = createDemoBotGroups('default', () => undefined);
+    vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
+    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async (deviceId, req) =>
+      demo.handleGet(deviceId, req),
+    );
+    const squadData = demo.handleGet('runner-studio', {
+      client: { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE], locale: 'en' },
+      ref: botGroupResourceRef(DEMO_SQUAD_GROUP_ID),
+    })!.blocks[0]!.data as { messages: Array<{ authorName: string }> };
+    squadData.messages[0]!.authorName = '';
+    squadData.messages[1]!.authorName = '';
+    const householdData = demo.handleGet('runner-studio', {
+      client: { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE], locale: 'en' },
+      ref: botGroupResourceRef(DEMO_HOUSEHOLD_GROUP_ID),
+    })!.blocks[0]!.data as { messages: Array<{ authorName: string }> };
+    householdData.messages[0]!.authorName = '';
+    const sent: Array<Record<string, unknown>> = [];
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (deviceId, req) => {
+      if (req.actionId !== 'send') return demo.handleInvoke(deviceId, req);
+      sent.push(req.input as Record<string, unknown>);
+      if (sent.length === 1) throw new Error('Group is busy');
+      return demo.handleInvoke(deviceId, req);
+    });
+    const rect = { left: 10, top: 10, right: 90, bottom: 30, width: 80, height: 20, x: 10, y: 10 };
+    const originalRects = Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects');
+    Object.defineProperty(Range.prototype, 'getClientRects', { value: () => [rect], configurable: true });
+    onTestFinished(() => {
+      if (originalRects) Object.defineProperty(Range.prototype, 'getClientRects', originalRects);
+      else delete (Range.prototype as Partial<Range>).getClientRects;
+    });
+
+    const renderGroup = async (groupId: string) => {
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <BotGroupChatView
+              authenticated
+              accountScope="test-scope-snippet"
+              selfName="Account Name"
+              groupId={groupId}
+              unifiedGroup={null}
+              buddies={[]}
+              runners={[makeRunner()]}
+              sendMode="enter"
+              isMobile={false}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushUi(6);
+    };
+    const body = (text: string) =>
+      [...container.querySelectorAll<HTMLElement>('[data-selection-quote-author]')].find((el) =>
+        el.textContent?.includes(text),
+      )!;
+    const select = (from: Node, to: Node) => {
+      const range = document.createRange();
+      range.setStart(from, 0);
+      range.setEnd(to, to.childNodes.length);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      act(() => {
+        document.dispatchEvent(new Event('selectionchange'));
+        vi.advanceTimersByTime(130);
+      });
+      vi.useRealTimers();
+    };
+    const addButton = () =>
+      document.querySelector<HTMLButtonElement>('.nara-selection-btn[aria-label="Add to chat"]');
+    const chips = () =>
+      [...container.querySelectorAll('.nara-bg-composer-snippets .nara-bg-composer-quote')].map(
+        (chip) => chip.textContent,
+      );
+    const composer = () => container.querySelector<HTMLTextAreaElement>('textarea.nara-bg-textarea')!;
+    const type = async (value: string) => {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer(), value);
+        composer().setSelectionRange(value.length, value.length);
+        composer().dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await flushUi(2);
+    };
+    const send = async () => {
+      act(() => container.querySelector<HTMLButtonElement>('.nara-send-circle')!.click());
+      await flushUi(5);
+    };
+
+    await renderGroup(DEMO_HOUSEHOLD_GROUP_ID);
+    const received = [...container.querySelectorAll('.nara-bg-quote-block.is-snippet')];
+    expect(received.map((el) => el.querySelector('.nara-bg-quote-author')?.textContent)).toEqual(['Cindy', 'Alex Chen']);
+    expect(container.querySelector('.nara-bg-column')!.textContent).not.toContain('> Cindy');
+    expect(received[1]!.textContent).not.toContain('16:00');
+    act(() => received[1]!.querySelector('button')!.click());
+    expect(received[1]!.textContent).toContain('16:00 @Clara');
+
+    select(received[0]!, received[0]!);
+    expect(document.querySelector('.nara-selection-toolbar')).not.toBeNull();
+    expect(addButton()).toBeNull();
+
+    select(body('Weekend grocery run'), body('Weekend grocery run'));
+    act(() => addButton()!.click());
+    select(body('Looks great!'), body('Checked!'));
+    act(() => addButton()!.click());
+    await flushUi(2);
+    expect(chips()).toHaveLength(4);
+    expect(chips()[0]).toContain('Maya Lin');
+    expect(chips()[0]).toContain('@Cindy can you organize');
+    expect(chips().slice(1).map((chip) => /^(Alex Chen|Maya Lin|Clara)/.exec(chip!)?.[0])).toEqual([
+      'Alex Chen', 'Maya Lin', 'Clara',
+    ]);
+    const remove = (index: number) =>
+      act(() =>
+        container
+          .querySelectorAll<HTMLButtonElement>('.nara-bg-composer-snippets .nara-bg-composer-quote-close')
+          [index]!.click(),
+      );
+    remove(3);
+    remove(2);
+    remove(1);
+    expect(chips()).toHaveLength(1);
+
+    await renderGroup(DEMO_SQUAD_GROUP_ID);
+    expect(chips()).toEqual([]);
+    select(body('Prep the Nara'), body('Prep the Nara'));
+    act(() => addButton()!.click());
+    await flushUi(2);
+    expect(chips()).toHaveLength(1);
+    expect(chips()[0]).toContain('Account Name');
+    expect(body('Ran the preflight').dataset.selectionQuoteAuthor).toBe('Dash');
+    act(() => invalidateAccountStores('test-scope-snippet', { onlyIfStale: true }));
+    expect(chips()).toHaveLength(1);
+    act(() => invalidateAccountStores('another-scope'));
+    expect(chips()).toHaveLength(1);
+    await renderGroup(DEMO_HOUSEHOLD_GROUP_ID);
+    expect(chips()).toHaveLength(1);
+
+    act(() => container.querySelector<HTMLButtonElement>('button.nara-bg-msg-action-btn')!.click());
+    await type('@Clara agreed');
+    await send();
+    const expected = formatBotGroupSelectionQuotes(
+      [{ authorName: 'Maya Lin', text: 'Weekend grocery run is tomorrow morning — @Cindy can you organize what we still need?' }],
+      '@Clara agreed',
+    );
+    expect(sent[0]).toMatchObject({
+      text: expected,
+      mentions: { botIds: ['bot-clara'] },
+      quote: { messageId: expect.any(String) },
+    });
+    expect(chips()).toEqual([]);
+    const failed = () => container.querySelector<HTMLElement>('.nara-bg-msg.is-failed');
+    expect(failed()!.querySelector('.is-snippet')?.textContent).toContain('@Cindy can you organize');
+    expect(failed()!.querySelector('.nara-bg-plain-text')?.textContent).toBe('@Clara agreed');
+
+    act(() => failed()!.querySelector<HTMLButtonElement>('.nara-outbox-marker.is-failed')!.click());
+    await act(async () => {
+      [...document.querySelectorAll<HTMLButtonElement>('.nara-outbox-menu [role="menuitem"]')]
+        .find((item) => item.textContent === 'Edit')!
+        .click();
+    });
+    await flushUi(3);
+    expect(failed()).toBeNull();
+    expect(composer().value).toBe('@Clara agreed');
+    expect(chips()).toHaveLength(1);
+    expect(container.querySelector('.nara-dock > .nara-bg-composer-quote')).not.toBeNull();
+
+    await type('x'.repeat(7_990));
+    expect(container.querySelector('.nara-bg-slowmode-pill.is-over')?.textContent).toContain('8000');
+    expect(container.querySelector<HTMLButtonElement>('.nara-send-circle')!.disabled).toBe(true);
+    await type('@Clara agreed');
+    await send();
+    expect(sent[1]).toEqual({ ...sent[0], clientId: expect.any(String) });
+
+    select(body('Weekend grocery run'), body('Weekend grocery run'));
+    act(() => addButton()!.click());
+    await flushUi(2);
+    await send();
+    expect(sent[2]!.text).toBe(formatBotGroupSelectionQuotes(
+      [{ authorName: 'Maya Lin', text: 'Weekend grocery run is tomorrow morning — @Cindy can you organize what we still need?' }],
+      '',
+    ));
+    expect(sent[2]!.mentions).toMatchObject({ all: false, botIds: [] });
+
+    await renderGroup(DEMO_SQUAD_GROUP_ID);
+    expect(chips()).toHaveLength(1);
+    bumpInvalidationGeneration('test-scope-snippet');
+    act(() => invalidateAccountStores('test-scope-snippet', { onlyIfStale: true }));
+    expect(chips()).toEqual([]);
+    demo.dispose();
+  });
+
+  it.each([
+    ['while the account is still signing out', true],
+    ['after sign-out advanced the generation', false],
+  ])('does not bring snippets back when a send fails %s', async (_when, signingOut) => {
+    const scope = `test-scope-sign-out-${signingOut}`;
+    const demo = createDemoBotGroups('default', () => undefined);
+    vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
+    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async (deviceId, req) =>
+      demo.handleGet(deviceId, req),
+    );
+    let rejectSend: (err: Error) => void = () => undefined;
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (deviceId, req) =>
+      req.actionId === 'send'
+        ? new Promise((_resolve, reject) => { rejectSend = reject; })
+        : demo.handleInvoke(deviceId, req),
+    );
+    let updateQuotes!: UpdateGroupSelectionQuotes;
+    function Probe() {
+      updateQuotes = useGroupSelectionQuotes(scope, DEMO_HOUSEHOLD_GROUP_ID).update;
+      return null;
+    }
+    const render = async () => {
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <Probe />
+            <BotGroupChatView
+              authenticated
+              accountScope={scope}
+              groupId={DEMO_HOUSEHOLD_GROUP_ID}
+              unifiedGroup={null}
+              buddies={[]}
+              runners={[makeRunner()]}
+              sendMode="enter"
+              isMobile={false}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushUi(6);
+    };
+    const chips = () => container.querySelectorAll('.nara-bg-composer-snippets .nara-bg-composer-quote');
+    const snippet = { authorName: 'Maya Lin', text: 'private words' };
+
+    await render();
+    act(() => updateQuotes(() => [snippet]));
+    expect(chips()).toHaveLength(1);
+    act(() => container.querySelector<HTMLButtonElement>('.nara-send-circle')!.click());
+    await flushUi(2);
+    expect(chips()).toHaveLength(0);
+
+    if (signingOut) beginAccountStoreSignOut(scope);
+    else bumpInvalidationGeneration(scope);
+    act(() => invalidateAccountStores(scope));
+    await act(async () => rejectSend(new Error('RPC timeout')));
+    await flushUi(3);
+    expect(listOutbox(scope, groupConversationId(DEMO_HOUSEHOLD_GROUP_ID))).toEqual([]);
+    if (signingOut) {
+      act(() => updateQuotes(() => [snippet]));
+      endAccountStoreSignOut(scope);
+    }
+
+    act(() => root.render(null));
+    await render();
+    expect(chips()).toHaveLength(0);
+    act(() => updateQuotes(() => [snippet]));
+    expect(chips()).toHaveLength(1);
     demo.dispose();
   });
 

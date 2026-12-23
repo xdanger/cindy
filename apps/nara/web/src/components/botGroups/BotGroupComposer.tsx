@@ -24,8 +24,11 @@ import {
   BOT_GROUP_ATTACHMENTS_MAX,
   BOT_GROUP_MESSAGE_MAX_CHARS,
   activeBotGroupSlowmodeSeconds,
+  botGroupOwnWords,
   canPostNewBotGroupTopic,
   computeBotGroupSlowmodeCooldownMs,
+  formatBotGroupSelectionQuotes,
+  parseBotGroupSelectionQuotes,
   type BotGroupMemberView,
   type BotGroupMention,
   type BotGroupMessageView,
@@ -55,12 +58,14 @@ import { isImeComposing } from '../../ime';
 import type { ComposerSendMode } from '../../shortcuts';
 import type { StashedDraftAttachment } from '../../composerState';
 import type { OutboxEntry } from '../../outbox';
+import type { GroupSelectionQuotes, UpdateGroupSelectionQuotes } from '../../groupSelectionQuotes';
 import type {
   SendBotGroupMessageParams,
 } from '../../useBotGroupChat';
 import { assistantPlainText } from '../AssistantBody';
 import { BotIdentityAvatar } from '../BuddyAvatar';
 import { canStopBotGroupRound } from './BotGroupLiveStrip';
+import { BotGroupSelectionQuoteChips } from './BotGroupSelectionQuotes';
 
 export interface BotGroupComposerHandle {
   insertMemberMention: (member: BotGroupMemberView) => void;
@@ -90,9 +95,11 @@ export const BotGroupComposer = forwardRef<
     hostOnline: boolean;
     sendMode: ComposerSendMode;
     quoteTarget: BotGroupMessageView | null;
+    selectionQuotes: GroupSelectionQuotes;
     busyAction: string | null;
     onClearQuote: () => void;
     onRestoreQuote: (quote: BotGroupMessageView) => void;
+    onSelectionQuotesChange: UpdateGroupSelectionQuotes;
     onSend: (params: SendBotGroupMessageParams) => boolean;
     onStop: () => void;
   }
@@ -103,9 +110,11 @@ export const BotGroupComposer = forwardRef<
     hostOnline,
     sendMode,
     quoteTarget,
+    selectionQuotes,
     busyAction,
     onClearQuote,
     onRestoreQuote,
+    onSelectionQuotesChange,
     onSend,
     onStop,
   },
@@ -382,11 +391,12 @@ export const BotGroupComposer = forwardRef<
   const restore = useCallback(
     (entry: OutboxEntry, files: readonly StashedDraftAttachment[]) => {
       const current = textRef.current;
-      const nextText = [entry.text, current].filter(Boolean).join('\n');
+      const { quotes, body } = parseBotGroupSelectionQuotes(entry.text);
+      const nextText = [body, current].filter(Boolean).join('\n');
       const shift = nextText.length - current.length;
       const quote = entry.group?.quote ?? null;
       setText(nextText);
-      setCaret(entry.text.length);
+      setCaret(body.length);
       setTrackedMentions([
         ...(entry.group?.trackedMentions ?? []),
         ...trackedMentions.map((item) => ({ ...item, start: item.start + shift })),
@@ -407,12 +417,13 @@ export const BotGroupComposer = forwardRef<
         ...prev,
       ]);
       if (quote) onRestoreQuote(quote);
+      if (quotes.length > 0) onSelectionQuotesChange((present) => [...quotes, ...present]);
       requestAnimationFrame(() => {
         textareaRef.current?.focus();
-        textareaRef.current?.setSelectionRange(entry.text.length, entry.text.length);
+        textareaRef.current?.setSelectionRange(body.length, body.length);
       });
     },
-    [executorId, trackedMentions, onRestoreQuote],
+    [executorId, trackedMentions, onRestoreQuote, onSelectionQuotesChange],
   );
 
   const enqueueFiles = useCallback(
@@ -541,12 +552,14 @@ export const BotGroupComposer = forwardRef<
   );
 
   const hasFailedAttachment = attachments.some((item) => item.failed);
-  const hasContent = text.trim().length > 0 || attachments.length > 0;
+  const outgoingText = formatBotGroupSelectionQuotes(selectionQuotes, text.trim()).trim();
+  const tooLong = outgoingText.length > BOT_GROUP_MESSAGE_MAX_CHARS;
+  const hasContent = outgoingText.length > 0 || attachments.length > 0;
   const submitDisabled =
     !canSend ||
     attachments.some((item) => !item.uploaded && !item.file) ||
     cooldownSeconds > 0 ||
-    text.trim().length > BOT_GROUP_MESSAGE_MAX_CHARS ||
+    tooLong ||
     attachments.length > BOT_GROUP_ATTACHMENTS_MAX ||
     !hasContent;
 
@@ -560,7 +573,7 @@ export const BotGroupComposer = forwardRef<
     }));
     const items = attachmentsRef.current;
     const queued = onSend({
-      text: payloadText,
+      text: outgoingText,
       mentions: resolveBotGroupMentions(payloadText, {
         members: mentionRoster,
         allLabels,
@@ -586,6 +599,7 @@ export const BotGroupComposer = forwardRef<
     setMentionDismissedAt(null);
     setAttachments([]);
     if (quoteTarget) onClearQuote();
+    if (selectionQuotes.length > 0) onSelectionQuotesChange(() => []);
     disposeAttachmentItems(items, false);
     const now = Date.now();
     setLastSelfSendByGroup((prev) => ({ ...prev, [group.id]: now }));
@@ -594,12 +608,15 @@ export const BotGroupComposer = forwardRef<
     submitDisabled,
     group,
     text,
+    outgoingText,
     mentionRoster,
     allLabels,
     allBotLabels,
     trackedMentions,
     quoteTarget,
+    selectionQuotes,
     onClearQuote,
+    onSelectionQuotesChange,
     onSend,
     disposeAttachmentItems,
   ]);
@@ -782,7 +799,7 @@ export const BotGroupComposer = forwardRef<
                 {t('botGroup.quote.replyingTo', { name: quoteTarget.authorName })}
               </span>
               <span className="nara-bg-composer-quote-text">
-                {assistantPlainText(quoteTarget.content).replace(/\s+/g, ' ').trim()}
+                {assistantPlainText(botGroupOwnWords(quoteTarget.content)).replace(/\s+/g, ' ').trim()}
               </span>
               <button
                 type="button"
@@ -795,6 +812,14 @@ export const BotGroupComposer = forwardRef<
               </button>
             </div>
           )}
+
+          <BotGroupSelectionQuoteChips
+            quotes={selectionQuotes}
+            onRemove={(quote) => {
+              onSelectionQuotesChange((present) => present.filter((item) => item !== quote));
+              textareaRef.current?.focus();
+            }}
+          />
 
           {attachments.length > 0 && (
             <div className="nara-bg-composer-attachments">
@@ -907,6 +932,11 @@ export const BotGroupComposer = forwardRef<
                     <Paperclip size={15} />
                   </button>
                 </>
+              )}
+              {tooLong && (
+                <span className="nara-bg-slowmode-pill is-over" role="status">
+                  {t('botGroup.composer.tooLong', { max: BOT_GROUP_MESSAGE_MAX_CHARS })}
+                </span>
               )}
               {cooldownSeconds > 0 && (
                 <span className="nara-bg-slowmode-pill">

@@ -2305,6 +2305,8 @@ export function App() {
                         leadingControl={sidebarToggleControl}
                         onDetailLoaded={botGroupsState.recordGroupDetail}
                         onReadRecorded={botGroupsState.recordGroupRead}
+                        selfName={auth?.user?.displayName}
+                        onToast={actions.showToast}
                       />
                     ) : workspaceNavSection === 'projects' ? (
                       <ProjectsView
