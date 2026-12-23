@@ -1,21 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 
-vi.hoisted(() => {
-  const store = new Map<string, string>();
-  const storage: Storage = {
-    getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => void store.set(k, String(v)),
-    removeItem: (k: string) => void store.delete(k),
-    clear: () => store.clear(),
-    key: (i: number) => [...store.keys()][i] ?? null,
-    get length() {
-      return store.size;
-    },
-  };
-  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
-});
-
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import { withToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 import {

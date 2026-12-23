@@ -3,22 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.hoisted(() => {
-  const store = new Map<string, string>();
-  const storage: Storage = {
-    getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => void store.set(k, String(v)),
-    removeItem: (k: string) => void store.delete(k),
-    clear: () => store.clear(),
-    key: (i: number) => [...store.keys()][i] ?? null,
-    get length() {
-      return store.size;
-    },
-  };
-  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
-});
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { MarkdownProse } from './components/MarkdownProse';
 import { I18nProvider } from './i18n';

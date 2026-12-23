@@ -16,31 +16,17 @@ import type { NaraRuntimeEvent } from './net/runtimeContract';
 import { resolvePrAttentionTone } from './prSignal';
 import { mergePrEntries, type ThreadPrEntry } from './prStatus';
 
-const { getThreadPrStatus, runtimeListeners } = vi.hoisted(() => {
-  const store = new Map<string, string>();
-  const storage: Storage = {
-    getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => void store.set(k, String(v)),
-    removeItem: (k: string) => void store.delete(k),
-    clear: () => store.clear(),
-    key: (i: number) => [...store.keys()][i] ?? null,
-    get length() {
-      return store.size;
-    },
-  };
-  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
-  return {
-    getThreadPrStatus: vi.fn<
-      (
-        threadId: string,
-        skip?: readonly string[],
-        signal?: AbortSignal,
-        options?: { bypassPrewarm?: boolean },
-      ) => Promise<ThreadPrEntry[]>
-    >(),
-    runtimeListeners: new Set<(event: NaraRuntimeEvent) => void>(),
-  };
-});
+const { getThreadPrStatus, runtimeListeners } = vi.hoisted(() => ({
+  getThreadPrStatus: vi.fn<
+    (
+      threadId: string,
+      skip?: readonly string[],
+      signal?: AbortSignal,
+      options?: { bypassPrewarm?: boolean },
+    ) => Promise<ThreadPrEntry[]>
+  >(),
+  runtimeListeners: new Set<(event: NaraRuntimeEvent) => void>(),
+}));
 
 vi.mock('./api', () => ({
   api: {
