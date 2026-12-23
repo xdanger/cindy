@@ -203,7 +203,15 @@ describe('importMcpServer', () => {
     expect(api.error).not.toHaveBeenCalled();
   });
 
-  it('clears any leftover token before an unauthenticated connection can use it', async () => {
+  it('refuses to create a connection that would inherit a token it cannot remove', async () => {
+    api.read.mockResolvedValue('leftover');
+    api.remove.mockResolvedValue({ success: false });
+    await importMcpServer({ ...incoming, headers: {} }, async () => true, t);
+    expect(api.create).not.toHaveBeenCalled();
+    expect(api.error).toHaveBeenCalledWith('settings.mcp.toast.saveFailed');
+  });
+
+  it('clears any leftover token before a new connection can use it', async () => {
     await importMcpServer({ ...incoming, headers: {} }, async () => true, t);
     expect(api.remove).toHaveBeenCalledExactlyOnceWith(tokenKey);
     expect(api.remove.mock.invocationCallOrder[0]).toBeLessThan(api.create.mock.invocationCallOrder[0]!);

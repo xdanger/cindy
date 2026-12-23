@@ -52,7 +52,7 @@ export function planMcpImport(
 
 async function removeStoredToken(id: string): Promise<void> {
   const { success } = await window.electronAPI.safeStorageRemove(customMcpSecretStorageKey(id));
-  if (!success) throw new Error('Stored MCP token was not removed');
+  if (!success && (await readCustomMcpToken(id))) throw new Error('Stored MCP token was not removed');
 }
 
 export async function importMcpServer(
@@ -102,9 +102,9 @@ export async function importMcpServer(
     if (!isOwnerCurrent()) return;
     if (latest.action !== plan.action || latest.config.id !== plan.config.id)
       throw new Error('MCP connections changed during confirmation');
-    if (!updating && !incoming.headers.Authorization) {
-      await removeStoredToken(latest.config.id)
-        .catch(() => console.warn('[mcpImport] leftover token cleanup failed'));
+    if (!updating) {
+      stage = 'prepare';
+      await removeStoredToken(latest.config.id);
       if (!isOwnerCurrent()) return;
     }
     stage = 'save';
