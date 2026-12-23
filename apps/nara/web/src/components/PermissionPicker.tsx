@@ -5,7 +5,7 @@ import {
   CodeXml,
   Hand,
   LockOpen,
-  Sparkles,
+  ShieldCheck,
 } from 'lucide-react';
 import { useI18n, type MessageKey } from '../i18n';
 import {
@@ -21,7 +21,7 @@ import { useDismissableLayer } from './useDismissableLayer';
 const PERMISSION_ICONS: Readonly<Record<PermissionDisplayMode, typeof Hand>> = {
   ask: Hand,
   acceptEdits: CodeXml,
-  auto: Sparkles,
+  auto: ShieldCheck,
   plan: ClipboardList,
   bypassPermissions: LockOpen,
 };
