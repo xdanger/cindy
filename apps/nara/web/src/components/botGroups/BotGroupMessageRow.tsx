@@ -37,6 +37,7 @@ import {
   type LightboxImageTarget,
 } from '../DesktopMediaViews';
 import { BotGroupPlanCard } from './BotGroupPlanCard';
+import { botGroupNoticeText } from './botGroupNoticeText';
 
 const DIRECT_URL_RE = /^(?:https?:\/\/|data:image\/|blob:|\/)/i;
 const DIRECT_FILE_LINK_RE = /^https?:\/\//i;
@@ -434,11 +435,12 @@ export function BotGroupMessageRow({
   }
 
   if (message.kind === 'notice') {
+    const noticeText = botGroupNoticeText(message, group.members, t);
     if (message.capabilityNoticeCode) {
       return (
         <div className="nara-bg-notice is-warn" data-bot-group-msg-id={message.id}>
           <AlertCircle size={14} aria-hidden="true" />
-          <span>{message.content.trim() || t('botGroup.notice.capability')}</span>
+          <span>{noticeText}</span>
         </div>
       );
     }
@@ -446,21 +448,14 @@ export function BotGroupMessageRow({
       return (
         <div className="nara-bg-notice is-error" data-bot-group-msg-id={message.id}>
           <AlertCircle size={14} aria-hidden="true" />
-          <span>
-            {message.runtimeFailureReason ||
-              message.content.trim() ||
-              t('botGroup.notice.generic', { name: message.authorName || 'Buddy' })}
-          </span>
+          <span>{noticeText}</span>
         </div>
       );
     }
     return (
       <div className="nara-bg-divider" data-bot-group-msg-id={message.id}>
         <span className="nara-bg-divider-line" />
-        <span className="nara-bg-divider-label">
-          {message.content.trim() ||
-            t('botGroup.notice.generic', { name: message.authorName || 'Buddy' })}
-        </span>
+        <span className="nara-bg-divider-label is-notice">{noticeText}</span>
         <span className="nara-bg-divider-line" />
       </div>
     );

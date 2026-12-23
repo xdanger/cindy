@@ -317,6 +317,26 @@ function buildInitialGroups(now: number): Map<string, DemoGroupState> {
     updatedAt: now - 35 * 60_000,
   };
 
+  const squadNotice = (
+    sequence: number,
+    overrides: Partial<BotGroupMessageView>,
+  ): BotGroupMessageView => ({
+    id: `sq-notice-${sequence}`,
+    sequence,
+    kind: 'notice',
+    authorKind: 'system',
+    authorBotId: 'bot-dash',
+    authorName: 'Dash',
+    content: '',
+    mentions: { all: false, botIds: [] },
+    noticeCode: null,
+    planId: null,
+    files: [],
+    attachments: [],
+    createdAt: now - 36 * 60_000 + sequence,
+    ...overrides,
+  });
+
   const squadMessages: BotGroupMessageView[] = [
     {
       id: 'sq-msg-1',
@@ -369,9 +389,23 @@ function buildInitialGroups(now: number): Map<string, DemoGroupState> {
       attachments: [],
       createdAt: now - 36 * 60_000,
     },
+    squadNotice(3, {
+      noticeCode: 'member-timeout',
+      runtimeFailureCode: 'RUNTIME_TIMEOUT',
+      runtimeFailureReason: 'unclaimed_timeout',
+    }),
+    squadNotice(4, {
+      noticeCode: 'member-failed',
+      runtimeFailureCode: 'MODEL_UNAVAILABLE',
+      authorBotId: 'bot-lizi',
+      authorName: 'Lizi',
+    }),
+    squadNotice(5, { noticeCode: 'member-failed', runtimeFailureCode: 'AUTH_REQUIRED' }),
+    squadNotice(6, { noticeCode: 'workdir-unavailable', planId: 'demo-plan-earlier' }),
+    squadNotice(7, { noticeCode: 'plan-stopped', planId: 'demo-plan-earlier', authorBotId: null, authorName: '' }),
     {
       id: 'sq-msg-3',
-      sequence: 3,
+      sequence: 8,
       kind: 'plan',
       authorKind: 'bot',
       authorBotId: 'bot-cindy',

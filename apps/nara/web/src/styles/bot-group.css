@@ -414,6 +414,17 @@
   white-space: nowrap;
 }
 
+.nara-bg-divider:has(> .is-notice) > .nara-bg-divider-line {
+  min-width: 16px;
+}
+
+.nara-bg-divider-label.is-notice {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
 .nara-bg-unread-divider {
   display: flex;
   align-items: center;
@@ -443,6 +454,10 @@
   border-radius: 10px;
   font-size: 0.78125rem;
   border: 1px solid var(--nara-border);
+}
+
+.nara-bg-notice > svg {
+  flex-shrink: 0;
 }
 
 .nara-bg-notice.is-warn {
