@@ -54,6 +54,7 @@ export interface ThreadViewProps {
   inputProjection?: ThreadInputProjection | null;
   modelSwitchIntent?: ThreadModelSwitchIntent | null;
   pendingCreation?: PendingThreadCreation | null;
+  onConfirmPendingCreation?: () => void;
   inTurn: boolean;
   modelRetry?: ModelRetryProgress | null;
   backgroundToolWait?: BackgroundToolWaitStatus | null;

@@ -8,6 +8,7 @@ import {
   ATTACHMENT_LOST,
   dropLocalAttachment,
   holdOutboxAfter,
+  isOutboxEntrySaved,
   isLocalAttachment,
   listOutbox,
   outboxCounts,
@@ -42,7 +43,8 @@ export interface OutboxRoute {
   ready: (entry: OutboxEntry) => boolean;
   send: (entry: OutboxEntry, stillWanted: () => boolean) => Promise<void>;
   asksBeforeRetry?: (entry: OutboxEntry) => boolean;
-  withdraw?: (entry: OutboxEntry) => Promise<boolean>;
+  target?: (entry: OutboxEntry) => string | null;
+  withdraw?: (entry: OutboxEntry) => Promise<boolean | 'unconfirmed'>;
   describeError?: (error: unknown) => string;
   onStopped?: (entry: OutboxEntry) => void;
 }
@@ -62,6 +64,7 @@ let fallbackRoute: FallbackRoute | null = null;
 const draining = new Map<string, { again: boolean }>();
 const sending = new Set<string>();
 const sendingListeners = new Set<() => void>();
+const paused = new Map<string, number>();
 const tooLateListeners = new Set<(event: TooLateWithdrawal) => void>();
 const attempts = new Map<string, { failures: number; unanswered: number; retryAt: number }>();
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -103,7 +106,23 @@ export function onTooLateWithdrawal(listener: (event: TooLateWithdrawal) => void
 }
 
 const routeOf = (scope: string, id: string): OutboxRoute | null =>
-  routes.get(conversationKey(scope, id))?.at(-1) ?? fallbackRoute?.(scope, id) ?? null;
+  paused.has(conversationKey(scope, id))
+    ? null
+    : (routes.get(conversationKey(scope, id))?.at(-1) ?? fallbackRoute?.(scope, id) ?? null);
+
+export function pauseOutbox(scope: string, id: string): () => void {
+  const key = conversationKey(scope, id);
+  paused.set(key, (paused.get(key) ?? 0) + 1);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    const left = (paused.get(key) ?? 1) - 1;
+    if (left > 0) paused.set(key, left);
+    else paused.delete(key);
+    kickOutbox(scope, id);
+  };
+}
 
 export function registerOutboxRoute(scope: string, id: string, route: OutboxRoute): () => void {
   const key = conversationKey(scope, id);
@@ -193,17 +212,17 @@ async function settleWithdrawal(
   route: OutboxRoute,
   entry: OutboxEntry,
 ): Promise<boolean> {
-  let removed: boolean;
+  let removed: boolean | 'unconfirmed';
   try {
-    removed = (await route.withdraw?.(entry)) === true;
+    removed = (await route.withdraw?.(entry)) ?? false;
   } catch (error) {
     if (isLinkError(error) || extractErrorCode(error) !== 'WITHDRAWAL_UNCONFIRMED') {
       if (retryLater(scope, id, entry.clientId, !isLinkError(error)) < UNANSWERED_LIMIT) return false;
     }
     removed = false;
   }
-  if (!removed) {
-    holdOutboxAfter(scope, id, entry.clientId);
+  if (removed !== true) {
+    if (!removed) holdOutboxAfter(scope, id, entry.clientId);
     for (const listener of [...tooLateListeners]) listener({ scope, id, entry });
   }
   drop(scope, id, entry.clientId);
@@ -229,7 +248,7 @@ async function uploadPending(
         item.path === attachment.path ? uploaded : item,
       ),
     });
-    dropLocalAttachment(scope, attachment);
+    if (isOutboxEntrySaved(scope, id, entry.clientId)) dropLocalAttachment(scope, attachment);
   }
   return current;
 }
@@ -243,14 +262,28 @@ async function attempt(
   const { clientId } = entry;
   if (entry.state === 'withdrawn') return settleWithdrawal(scope, id, route, entry);
   const uncertainBefore = entry.uncertain === true;
+  if (uncertainBefore && !entry.approved && route.asksBeforeRetry?.(entry)) {
+    fail(scope, id, clientId, { reason: '' });
+    return false;
+  }
   let dispatched = false;
   try {
-    const ready = entry.attachments.some(isLocalAttachment)
+    const uploaded = entry.attachments.some(isLocalAttachment)
       ? await uploadPending(scope, id, entry)
       : entry;
-    if (!ready || !updateOutboxEntry(scope, id, clientId, { uncertain: true })) return true;
+    if (!uploaded) return true;
+    if (!routeOf(scope, id)?.ready(uploaded) || !route.ready(uploaded)) throw outboxNotReady();
+    const ready = updateOutboxEntry(scope, id, clientId, {
+      uncertain: true,
+      approved: undefined,
+      deviceId: route.target?.(uploaded) ?? uploaded.deviceId,
+    });
+    if (!ready) return true;
     dispatched = true;
-    await route.send(ready, () => find(scope, id, clientId)?.state === 'waiting');
+    await route.send(
+      ready,
+      () => !paused.has(conversationKey(scope, id)) && find(scope, id, clientId)?.state === 'waiting',
+    );
   } catch (error) {
     const latest = find(scope, id, clientId);
     if (!latest) return true;
@@ -275,14 +308,13 @@ async function attempt(
       fail(scope, id, clientId, { uncertain, hostKept: true, reason: '' });
       return false;
     }
-    if (unanswered && route.asksBeforeRetry?.(latest)) {
-      fail(scope, id, clientId, { uncertain, reason: '' });
-      return false;
-    }
     const uploadInterrupted = !dispatched && isTransientAgentNetMediaError(error);
     if (unanswered || uploadInterrupted || isLinkError(error)) {
       if (retryLater(scope, id, clientId, unanswered || uploadInterrupted) < UNANSWERED_LIMIT) {
-        updateOutboxEntry(scope, id, clientId, { uncertain });
+        updateOutboxEntry(scope, id, clientId, {
+          uncertain,
+          approved: unanswered ? undefined : entry.approved,
+        });
         return false;
       }
       fail(scope, id, clientId, { uncertain, reason: '' });
@@ -295,28 +327,36 @@ async function attempt(
     return false;
   }
   if (find(scope, id, clientId)?.state !== 'withdrawn') drop(scope, id, clientId);
+  for (const attachment of entry.attachments) dropLocalAttachment(scope, attachment);
   return true;
 }
 
 async function drain(scope: string, id: string): Promise<void> {
   for (;;) {
-    const head = listOutbox(scope, id).find((entry) => entry.state !== 'failed');
+    const entries = listOutbox(scope, id);
+    const next = entries.findIndex((entry) => entry.state !== 'failed');
+    const head = entries[next];
     if (!head) return;
     const route = routeOf(scope, id);
     if (!route?.ready(head)) return;
+    const unanswered = entries.slice(0, next).findLast((entry) => entry.uncertain);
+    if (unanswered && route.asksBeforeRetry?.(head)) {
+      holdOutboxAfter(scope, id, unanswered.clientId);
+      return;
+    }
     const wait = (attempts.get(head.clientId)?.retryAt ?? 0) - Date.now();
     if (wait > 0) {
       scheduleDrain(scope, id, wait);
       return;
     }
     setSending(head.clientId, true);
-    let next: boolean;
+    let settled: boolean;
     try {
-      next = await attempt(scope, id, route, head);
+      settled = await attempt(scope, id, route, head);
     } finally {
       setSending(head.clientId, false);
     }
-    if (!next) return;
+    if (!settled) return;
   }
 }
 

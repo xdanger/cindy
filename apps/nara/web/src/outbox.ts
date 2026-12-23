@@ -23,13 +23,13 @@ import {
   extractCacheScope,
   getDefaultLocalStorage,
   listStorageKeys,
-  readInvalidationGenerations,
-  type CacheInvalidationGenerations,
+  registerAccountStorePrefix,
 } from './scopedStorage';
 import type { ThreadInputProjection } from './types';
 import { unsentTimelineRow, type UnsentTimelineRow } from './unsentInputs';
 
-const STORAGE_PREFIX = 'nara_failed_sends_v1::';
+const STORAGE_PREFIX = 'nara_outbox_v1::';
+const FAILED_SENDS_PREFIX = 'nara_failed_sends_v1::';
 const LOCAL_ATTACHMENT_PREFIX = 'nara-local:';
 const BLOB_SCOPE_PREFIX = 'outbox';
 export const ATTACHMENT_LOST = 'OUTBOX_ATTACHMENT_LOST';
@@ -48,6 +48,7 @@ export interface OutboxEntry {
   clientId: string;
   state: OutboxState;
   createdAt: number;
+  order?: number;
   text: string;
   attachments: NaraSerializedAttachment[];
   deviceId: string;
@@ -57,6 +58,7 @@ export interface OutboxEntry {
   hostKept?: boolean;
   steer?: boolean;
   planMode?: boolean;
+  approved?: boolean;
   group?: OutboxGroupSend;
 }
 
@@ -66,9 +68,10 @@ export interface OutboxCount {
   failed: number;
 }
 
-interface Conversation {
+interface EntryAddress {
   scope: string;
   id: string;
+  clientId: string;
 }
 
 const EMPTY_OUTBOX: readonly OutboxEntry[] = [];
@@ -111,6 +114,7 @@ function readEntry(raw: unknown): OutboxEntry | null {
     clientId: raw.clientId,
     state: raw.state === 'waiting' || raw.state === 'withdrawn' ? raw.state : 'failed',
     createdAt: raw.createdAt,
+    order: typeof raw.order === 'number' ? raw.order : raw.createdAt * 1_000,
     text: raw.text,
     attachments,
     deviceId: typeof raw.deviceId === 'string' ? raw.deviceId : '',
@@ -118,6 +122,7 @@ function readEntry(raw: unknown): OutboxEntry | null {
     ...(raw.uncertain === true ? { uncertain: true } : {}),
     ...(raw.held === true ? { held: true } : {}),
     ...(raw.hostKept === true ? { hostKept: true } : {}),
+    ...(raw.approved === true ? { approved: true } : {}),
     ...(raw.steer === true ? { steer: true } : {}),
     ...(typeof raw.planMode === 'boolean' ? { planMode: raw.planMode } : {}),
     ...(group ? { group } : {}),
@@ -130,32 +135,55 @@ const uploadedFiles = new Map<
 >();
 const localBlobs = new LocalDraftBlobStore(false, Number.POSITIVE_INFINITY);
 const unsavedBlobs = new Map<string, string | null>();
-const unsavedConversations = new Map<string, string | null>();
+const unsavedEntries = new Map<string, EntryAddress>();
 const localPreviews = new Map<string, { scope: string | null; url: string }>();
 const adoptedUploads = new Map<string, Promise<NaraSerializedAttachment>>();
 const blobScope = (scope: string): string => `${BLOB_SCOPE_PREFIX}:${extractCacheScope(scope) ?? scope}`;
 
 const withdrawing = new Set<string>();
-const memoryConversations = new Map<string, Conversation>();
+const snapshots = new Map<string, readonly OutboxEntry[]>();
+const staleSnapshots = new Set<string>();
 const changeListeners = new Set<() => void>();
 let revision = 0;
 let storageBound = false;
+let failedSendsMoved = false;
+let lastOrder = 0;
 
 function emitChange(): void {
   revision += 1;
+  for (const key of snapshots.keys()) staleSnapshots.add(key);
   for (const listener of [...changeListeners]) listener();
 }
 
-const store = createScopedStore<readonly OutboxEntry[], Conversation>({
-  key: ({ scope, id }) => (scope && id ? encodeScopedStorageKey(STORAGE_PREFIX, scope, id) : null),
+const conversationPrefix = (scope: string, id: string): string =>
+  `${encodeScopedStorageKey(STORAGE_PREFIX, scope, id)}::`;
+
+function readAddress(key: string): EntryAddress | null {
+  const cut = key.lastIndexOf('::');
+  const conversation = decodeScopedSubStorageKey(STORAGE_PREFIX, key.slice(0, cut));
+  if (!conversation) return null;
+  try {
+    const clientId = decodeURIComponent(key.slice(cut + 2));
+    return clientId ? { scope: conversation.scope, id: conversation.subKey, clientId } : null;
+  } catch {
+    return null;
+  }
+}
+
+const ownsKey = (prefix: string) => (key: string, scope: string) => {
+  const owner = decodeScopedSubStorageKey(prefix, key)?.scope;
+  return Boolean(owner && matchesAccountScopePrefix(scope, owner));
+};
+
+const store = createScopedStore<OutboxEntry | null, EntryAddress>({
+  key: ({ scope, id, clientId }) =>
+    scope && id && clientId
+      ? `${conversationPrefix(scope, id)}${encodeURIComponent(clientId)}`
+      : null,
   prefix: STORAGE_PREFIX,
   scopeOf: ({ scope }) => extractCacheScope(scope),
-  scopeFromKey: (key) =>
-    extractCacheScope(decodeScopedSubStorageKey(STORAGE_PREFIX, key)?.scope ?? null),
-  keyMatchesScope: (key, scope) => {
-    const owner = decodeScopedSubStorageKey(STORAGE_PREFIX, key)?.scope;
-    return Boolean(owner && matchesAccountScopePrefix(scope, owner));
-  },
+  scopeFromKey: (key) => extractCacheScope(readAddress(key)?.scope ?? null),
+  keyMatchesScope: ownsKey(STORAGE_PREFIX),
   accountScoped: true,
   onClear: (scope, onlyIfStale) => {
     if (onlyIfStale) return;
@@ -167,51 +195,91 @@ const store = createScopedStore<readonly OutboxEntry[], Conversation>({
       URL.revokeObjectURL?.(preview.url);
       localPreviews.delete(path);
     }
-    for (const unsaved of [unsavedBlobs, unsavedConversations]) {
-      for (const [key, owner] of unsaved) if (scope === null || owner === scope) unsaved.delete(key);
+    for (const [blobId, owner] of unsavedBlobs) {
+      if (scope === null || owner === scope) unsavedBlobs.delete(blobId);
+    }
+    for (const [key, address] of unsavedEntries) {
+      if (scope === null || extractCacheScope(address.scope) === scope) unsavedEntries.delete(key);
     }
     void localBlobs.clearScope(scope === null ? BLOB_SCOPE_PREFIX : blobScope(scope));
     queueMicrotask(emitChange);
   },
   fallbackToMemory: true,
-  defaultValue: EMPTY_OUTBOX,
+  defaultValue: null,
   versioned: true,
-  decode: (data) =>
-    Array.isArray(data)
-      ? data.flatMap((raw) => {
-          const entry = readEntry(raw);
-          return entry ? [entry] : [];
-        })
-      : EMPTY_OUTBOX,
-  encode: (entries) => (entries.length > 0 ? entries : null),
+  decode: readEntry,
+  encode: (entry) => entry,
 });
+registerAccountStorePrefix(FAILED_SENDS_PREFIX, ownsKey(FAILED_SENDS_PREFIX));
+
+function nextOrder(): number {
+  lastOrder = Math.max(lastOrder + 1, Date.now() * 1_000);
+  return lastOrder;
+}
+
+function save(scope: string, id: string, entry: OutboxEntry): void {
+  const address = { scope, id, clientId: entry.clientId };
+  const key = store.keyOf(address);
+  if (!key) return;
+  store.set(address, entry);
+  const raw = getDefaultLocalStorage()?.getItem(key) ?? '';
+  if (raw.includes(JSON.stringify(entry))) unsavedEntries.delete(key);
+  else unsavedEntries.set(key, address);
+}
+
+function erase(scope: string, id: string, clientId: string): void {
+  const address = { scope, id, clientId };
+  store.remove(address);
+  unsavedEntries.delete(store.keyOf(address) ?? '');
+}
+
+export function moveFailedSends(): void {
+  failedSendsMoved = true;
+  const storage = getDefaultLocalStorage();
+  for (const key of listStorageKeys(storage, (k) => k.startsWith(FAILED_SENDS_PREFIX))) {
+    const conversation = decodeScopedSubStorageKey(FAILED_SENDS_PREFIX, key);
+    try {
+      const parsed: unknown = JSON.parse(storage?.getItem(key) ?? '');
+      const entries = isRecord(parsed) && Array.isArray(parsed.data) ? parsed.data : [];
+      entries.forEach((raw, index) => {
+        const entry = readEntry(raw);
+        if (!entry || !conversation) return;
+        const address = { scope: conversation.scope, id: conversation.subKey };
+        if (store.get({ ...address, clientId: entry.clientId })) return;
+        save(address.scope, address.id, { ...entry, order: entry.createdAt * 1_000 + index });
+      });
+    } catch {}
+    storage?.removeItem(key);
+  }
+}
+
+function listAddresses(matches: (key: string) => boolean): EntryAddress[] {
+  if (!failedSendsMoved) moveFailedSends();
+  const keys = new Set(listStorageKeys(getDefaultLocalStorage(), matches));
+  for (const key of unsavedEntries.keys()) if (matches(key)) keys.add(key);
+  return [...keys].flatMap((key) => readAddress(key) ?? []);
+}
 
 export function listOutbox(scope: string, id: string): readonly OutboxEntry[] {
-  return store.get({ scope, id }, { fresh: true });
+  if (!scope || !id) return EMPTY_OUTBOX;
+  const prefix = conversationPrefix(scope, id);
+  return listAddresses((key) => key.startsWith(prefix))
+    .flatMap((address) => store.get(address, { fresh: true }) ?? [])
+    .sort((a, b) => a.order! - b.order! || a.clientId.localeCompare(b.clientId));
 }
 
-export const outboxGenerations = (scope: string): CacheInvalidationGenerations =>
-  readInvalidationGenerations(extractCacheScope(scope));
-
-function write(
-  scope: string,
-  id: string,
-  entries: readonly OutboxEntry[],
-  expectedGenerations?: CacheInvalidationGenerations,
-): void {
-  memoryConversations.set(`${scope}\u0000${id}`, { scope, id });
-  store.set({ scope, id }, entries, { expectedGenerations });
-  const key = store.keyOf({ scope, id });
-  if (key) {
-    const saved = getDefaultLocalStorage()?.getItem(key) ?? '';
-    if (entries.every((entry) => saved.includes(JSON.stringify(entry.clientId)))) {
-      unsavedConversations.delete(key);
-    } else {
-      unsavedConversations.set(key, extractCacheScope(scope));
-    }
-  }
-  emitChange();
+function readSnapshot(scope: string, id: string): readonly OutboxEntry[] {
+  const key = `${scope}\u0000${id}`;
+  const held = snapshots.get(key);
+  if (held && !staleSnapshots.delete(key)) return held;
+  const entries = listOutbox(scope, id);
+  const next = held && JSON.stringify(held) === JSON.stringify(entries) ? held : entries;
+  snapshots.set(key, next);
+  return next;
 }
+
+export const isOutboxEntrySaved = (scope: string, id: string, clientId: string): boolean =>
+  !unsavedEntries.has(store.keyOf({ scope, id, clientId }) ?? '');
 
 export function putOutboxEntry(
   scope: string,
@@ -220,19 +288,15 @@ export function putOutboxEntry(
   {
     files,
     first = false,
-    expectedGenerations,
-  }: {
-    first?: boolean;
-    files?: readonly StashedDraftAttachment[];
-    expectedGenerations?: CacheInvalidationGenerations;
-  } = {},
+  }: { first?: boolean; files?: readonly StashedDraftAttachment[] } = {},
 ): boolean {
-  const kept = listOutbox(scope, id).filter((other) => other.clientId !== entry.clientId);
-  write(scope, id, first ? [entry, ...kept] : [...kept, entry], expectedGenerations);
-  const saved = listOutbox(scope, id).some((other) => other.clientId === entry.clientId);
+  const head = first ? listOutbox(scope, id)[0]?.order : undefined;
+  save(scope, id, { ...entry, order: head === undefined ? nextOrder() : head - 1 });
+  const saved = store.get({ scope, id, clientId: entry.clientId }, { fresh: true }) !== null;
   if (saved && files?.some((file) => file.file)) {
     uploadedFiles.set(entry.clientId, { scope: extractCacheScope(scope), files });
   }
+  emitChange();
   return saved;
 }
 
@@ -242,11 +306,11 @@ export function updateOutboxEntry(
   clientId: string,
   patch: Partial<OutboxEntry>,
 ): OutboxEntry | null {
-  const entries = listOutbox(scope, id);
-  const current = entries.find((entry) => entry.clientId === clientId);
+  const current = store.get({ scope, id, clientId }, { fresh: true });
   if (!current) return null;
   const next = { ...current, ...patch };
-  write(scope, id, entries.map((entry) => (entry === current ? next : entry)));
+  save(scope, id, next);
+  emitChange();
   return next;
 }
 
@@ -255,28 +319,31 @@ export function removeOutboxEntries(
   id: string,
   clientIds: ReadonlySet<string>,
 ): void {
-  const current = listOutbox(scope, id);
-  const kept = current.filter((entry) => !clientIds.has(entry.clientId));
-  for (const clientId of clientIds) uploadedFiles.delete(clientId);
-  if (kept.length !== current.length) write(scope, id, kept);
+  for (const clientId of clientIds) {
+    uploadedFiles.delete(clientId);
+    erase(scope, id, clientId);
+  }
+  emitChange();
 }
 
 export function moveOutbox(scope: string, from: string, to: string, except: string): void {
-  const moving = listOutbox(scope, from).filter((entry) => entry.clientId !== except);
-  if (moving.length === 0) return;
-  write(scope, to, [...listOutbox(scope, to), ...moving]);
-  write(scope, from, listOutbox(scope, from).filter((entry) => !moving.includes(entry)));
+  for (const entry of listOutbox(scope, from)) {
+    if (entry.clientId === except) continue;
+    save(scope, to, entry);
+    erase(scope, from, entry.clientId);
+  }
+  emitChange();
 }
 
 export function holdOutboxAfter(scope: string, id: string, clientId: string): void {
   const entries = listOutbox(scope, id);
   const from = entries.findIndex((entry) => entry.clientId === clientId);
-  const next = entries.map((entry, index) =>
-    index > from && entry.state === 'waiting'
-      ? { ...entry, state: 'failed' as const, held: true, reason: '' }
-      : entry,
-  );
-  if (next.some((entry, index) => entry !== entries[index])) write(scope, id, next);
+  for (const entry of entries.slice(from + 1)) {
+    if (entry.state === 'waiting') {
+      save(scope, id, { ...entry, state: 'failed', held: true, reason: '' });
+    }
+  }
+  emitChange();
 }
 
 export function requeueOutboxEntry(
@@ -290,24 +357,27 @@ export function requeueOutboxEntry(
   if (from < 0 || entries[from]!.state !== 'failed') return false;
   let end = from + 1;
   while (entries[end]?.state === 'failed' && entries[end]?.held) end += 1;
-  const resent = entries.slice(from, end).map((entry, index): OutboxEntry => {
+  entries.slice(from, end).forEach((entry, index) => {
     const { held: _held, hostKept, uncertain, ...rest } = entry;
     const renamed = index === 0 && freshId;
     if (renamed) {
       const files = uploadedFiles.get(clientId);
       if (files) uploadedFiles.set(freshId, files);
       uploadedFiles.delete(clientId);
+      erase(scope, id, clientId);
     }
-    return {
+    save(scope, id, {
       ...rest,
       ...(uncertain && !hostKept ? { uncertain } : {}),
       ...(renamed ? { clientId: freshId } : {}),
+      ...(index === 0 ? { approved: true } : {}),
       state: 'waiting',
       reason: '',
       createdAt: now + index,
-    };
+      order: nextOrder(),
+    });
   });
-  write(scope, id, [...entries.slice(0, from), ...entries.slice(end), ...resent]);
+  emitChange();
   return true;
 }
 
@@ -402,16 +472,20 @@ export async function uploadLocalAttachment(
   return api.uploadAttachment(deviceId, file);
 }
 
-export async function takeOutboxFiles(
+export async function readOutboxFiles(
   scope: string,
   entry: OutboxEntry,
 ): Promise<StashedDraftAttachment[]> {
-  const local = entry.attachments.filter(isLocalAttachment);
-  const taken = await Promise.all(
-    local.map(async (uploaded) => ({ file: await readLocalAttachment(scope, uploaded), uploaded })),
+  const read = await Promise.all(
+    entry.attachments
+      .filter(isLocalAttachment)
+      .map(async (uploaded) => ({ file: await readLocalAttachment(scope, uploaded), uploaded })),
   );
-  for (const attachment of local) dropLocalAttachment(scope, attachment);
-  return taken.filter(({ file }) => file !== null);
+  return read.filter(({ file }) => file !== null);
+}
+
+export function dropOutboxFiles(scope: string, entry: OutboxEntry): void {
+  for (const attachment of entry.attachments) dropLocalAttachment(scope, attachment);
 }
 
 export function withLocalPreviews(
@@ -437,7 +511,7 @@ export function withLocalPreviews(
 }
 
 export const leavingLosesOutbox = (): boolean =>
-  unsavedBlobs.size > 0 || unsavedConversations.size > 0;
+  unsavedBlobs.size > 0 || unsavedEntries.size > 0;
 
 function bindStorage(): void {
   if (storageBound || typeof window === 'undefined') return;
@@ -457,7 +531,7 @@ export function subscribeOutbox(listener: () => void): () => void {
 }
 
 export function useOutbox(scope: string, id: string): readonly OutboxEntry[] {
-  const read = useCallback(() => store.get({ scope, id }), [scope, id]);
+  const read = useCallback(() => readSnapshot(scope, id), [scope, id]);
   return useSyncExternalStore(subscribeOutbox, read, read);
 }
 
@@ -468,24 +542,15 @@ export function outboxCounts(scope: string): ReadonlyMap<string, OutboxCount> {
   const owner = extractCacheScope(scope);
   const counts = new Map<string, OutboxCount>();
   if (!owner) return counts;
-  const conversations = new Map(memoryConversations);
-  for (const key of listStorageKeys(getDefaultLocalStorage(), (k) => k.startsWith(STORAGE_PREFIX))) {
-    const decoded = decodeScopedSubStorageKey(STORAGE_PREFIX, key);
-    if (decoded) {
-      conversations.set(`${decoded.scope}\u0000${decoded.subKey}`, {
-        scope: decoded.scope,
-        id: decoded.subKey,
-      });
-    }
-  }
-  for (const conversation of conversations.values()) {
-    if (extractCacheScope(conversation.scope) !== owner) continue;
-    const entries = store.get(conversation);
-    if (entries.length === 0) continue;
-    counts.set(conversation.id, {
-      scope: conversation.scope,
-      waiting: entries.filter((entry) => entry.state === 'waiting').length,
-      failed: entries.filter((entry) => entry.state === 'failed').length,
+  for (const address of listAddresses((key) => key.startsWith(STORAGE_PREFIX))) {
+    if (extractCacheScope(address.scope) !== owner) continue;
+    const entry = store.get(address);
+    if (!entry) continue;
+    const count = counts.get(address.id) ?? { scope: address.scope, waiting: 0, failed: 0 };
+    counts.set(address.id, {
+      ...count,
+      waiting: count.waiting + Number(entry.state === 'waiting'),
+      failed: count.failed + Number(entry.state === 'failed'),
     });
   }
   return counts;

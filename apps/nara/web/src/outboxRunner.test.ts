@@ -29,6 +29,7 @@ import {
   kickOutbox,
   onTooLateWithdrawal,
   outboxNotReady,
+  pauseOutbox,
   registerOutboxRoute,
   resumeOutbox,
   setFallbackOutboxRoute,
@@ -285,6 +286,74 @@ describe('outbox runner', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(send).toHaveBeenCalledTimes(1);
     expect(states()).toEqual(['a:failed', 'b:failed']);
+  });
+
+  it('asks before repeating an unsafe send that a closed page left unanswered', async () => {
+    put(waiting('a', { uncertain: true }), waiting('b'));
+    const { sent } = connect({ asksBeforeRetry: () => true });
+    await flush();
+    expect(sent).toEqual([]);
+    expect(states()).toEqual(['a:failed', 'b:failed']);
+    requeueOutboxEntry(SCOPE, THREAD, 'a');
+    kickOutbox(SCOPE, THREAD);
+    await flush();
+    expect(states()).toEqual([]);
+  });
+
+  it('holds everything while a setting is still changing, on screen or not', async () => {
+    const resume = pauseOutbox(SCOPE, THREAD);
+    put(waiting('a'));
+    const { sent } = connect();
+    await flush();
+    expect(sent).toEqual([]);
+    resume();
+    await flush();
+    expect(sent).toEqual(['a']);
+  });
+
+  it('checks again that it may send once an upload has finished', async () => {
+    let finish!: (file: NaraSerializedAttachment) => void;
+    let ready = true;
+    const local = stageLocalAttachment(
+      SCOPE,
+      new File(['x'], 'a.txt', { type: 'text/plain' }),
+      new Promise((resolve) => (finish = resolve)),
+    );
+    put(waiting('a', { attachments: [local] }));
+    const send = vi.fn(async () => undefined);
+    connect({ ready: () => ready, send });
+    await flush();
+    ready = false;
+    finish({ id: 'u', name: 'a.txt', path: '/up/a.txt' } as NaraSerializedAttachment);
+    await flush();
+    expect(send).not.toHaveBeenCalled();
+    ready = true;
+    resumeOutbox(SCOPE);
+    await flush();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('remembers which host a message went to before it goes out', async () => {
+    put(waiting('a'));
+    connect({
+      target: () => 'host-b',
+      send: async () => {
+        throw noAnswer();
+      },
+    });
+    await flush();
+    expect(listOutbox(SCOPE, THREAD)[0]).toMatchObject({ deviceId: 'host-b', uncertain: true });
+  });
+
+  it('warns without holding newer messages when nobody can confirm a withdrawal', async () => {
+    const late = vi.fn();
+    cleanups.push(onTooLateWithdrawal(late));
+    put(waiting('a', { uncertain: true }), waiting('b'));
+    withdrawOutboxEntry(SCOPE, THREAD, 'a');
+    const { sent } = connect({ withdraw: async () => 'unconfirmed' });
+    await flush();
+    expect(late).toHaveBeenCalledTimes(1);
+    expect(sent).toEqual(['b']);
   });
 
   it('falls back to the app route once the conversation is off screen', async () => {

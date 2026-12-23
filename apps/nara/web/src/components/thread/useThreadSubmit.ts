@@ -128,6 +128,7 @@ export function useThreadSubmit(params: UseThreadSubmitParams) {
       if (
         resolved.cancelled ||
         !stillWanted() ||
+        !canDeliverRef.current() ||
         !mountedRef.current ||
         activeThreadIdRef.current !== targetId ||
         accountScopeRef.current !== accountScope

@@ -22,9 +22,10 @@ import {
 } from '@cindy/maker-shared/botTimeline';
 import {
   ATTACHMENT_LOST,
+  dropOutboxFiles,
   groupConversationId,
   outboxFiles,
-  takeOutboxFiles,
+  readOutboxFiles,
   type OutboxEntry,
 } from '../../outbox';
 import { withdrawOutboxEntry } from '../../outboxRunner';
@@ -164,6 +165,8 @@ export function BotGroupChatView({
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<BotGroupComposerHandle | null>(null);
+  const groupIdRef = useRef(groupId);
+  groupIdRef.current = groupId;
   const isNearBottomRef = useRef(true);
   const hasScrolledInitialRef = useRef<string | null>(null);
   const lastTailKeyRef = useRef<string>('');
@@ -461,14 +464,15 @@ export function BotGroupChatView({
           entry.deviceId !== activeDeviceId && outboxFiles(entry).some(({ file }) => !file)
         }
         onRetry={failed ? () => resendEntry(entry) : undefined}
-        onEdit={() => {
+        onEdit={async () => {
           const files = outboxFiles(entry);
+          const local = await readOutboxFiles(outboxScope, entry);
+          if (!composerRef.current || groupIdRef.current !== groupId) return;
           const taken = withdrawOutboxEntry(outboxScope, conversation, entry.clientId);
           if (!taken) return;
-          composerRef.current?.restore(taken, files);
-          void takeOutboxFiles(outboxScope, taken).then((local) => {
-            composerRef.current?.addFiles(groupId, local.flatMap(({ file }) => file ?? []));
-          });
+          composerRef.current.restore(taken, files);
+          composerRef.current.addFiles(groupId, local.flatMap(({ file }) => file ?? []));
+          dropOutboxFiles(outboxScope, taken);
         }}
         onDelete={() =>
           withdrawOutboxEntry(outboxScope, conversation, entry.clientId, { discard: true })

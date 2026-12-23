@@ -23,7 +23,7 @@ import {
   enqueueCoordinatedModelSwitch,
   flushCoordinatedModelSwitch,
 } from '../components/thread/modelSwitchCoordinator';
-import { listOutbox, putOutboxEntry, type OutboxEntry } from '../outbox';
+import { listOutbox, putOutboxEntry, removeOutboxEntries, type OutboxEntry } from '../outbox';
 import { kickOutbox, withdrawOutboxEntry } from '../outboxRunner';
 import type { NewThreadDraftSubmission } from '../pendingThreadCreation';
 import { ThreadNotificationTracker } from '../pwa';
@@ -232,10 +232,14 @@ describe('new task without a connection', () => {
       Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true }),
     );
     const threadId = await submit({ worktree: { baseBranch: 'main' } as never });
+    followUp(threadId, 'c-second', 'and then this');
     await render(false);
     await render(true);
     expect(createThread).toHaveBeenCalledTimes(1);
-    expect(listOutbox(SCOPE, threadId)).toMatchObject([{ state: 'failed', uncertain: true }]);
+    expect(listOutbox(SCOPE, threadId)).toMatchObject([
+      { state: 'failed', uncertain: true },
+      { state: 'failed', held: true },
+    ]);
   });
 
   it('waits for a pending model switch before sending to a task that is off screen', async () => {
@@ -255,6 +259,21 @@ describe('new task without a connection', () => {
     finish();
     await flush();
     expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the task when its message shows up before the computer answers', async () => {
+    await render(false);
+    const threadId = await submit();
+    createThread.mockReturnValueOnce(new Promise(() => undefined));
+    await render(true);
+    act(() => {
+      actions.confirmWaitingCreation(threadId);
+      removeOutboxEntries(SCOPE, threadId, new Set(['c-first']));
+    });
+    await flush();
+    expect(state.pendingCreationsById).toEqual({});
+    expect(threads.map((thread) => thread.id)).toEqual([threadId]);
+    expect(store.getTargetThreadId()).toBe(threadId);
   });
 
   it('asks before repeating a separate copy started from the outbox', async () => {

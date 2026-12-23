@@ -135,6 +135,7 @@ export function groupOutboxRoute({
   };
   return {
     ready: (entry) => deviceOf(entry) !== null,
+    target: deviceOf,
     describeError: (error) => resolveBotGroupErrorKey(error, 'send'),
     send: async (entry) => {
       const deviceId = deviceOf(entry);
@@ -154,7 +155,9 @@ export function groupOutboxRoute({
       const detail = await getRemoteBotGroupOnDevice(deviceId, groupId, locale());
       if (!detail) return false;
       const sent = { pendingSends: [pendingGroupSend(scope, entry, undefined)], messageKeys: new Map() };
-      return reconcileGroupSends(sent, detail.data.messages).pendingSends.length > 0;
+      return reconcileGroupSends(sent, detail.data.messages).pendingSends.length > 0
+        ? 'unconfirmed'
+        : false;
     },
   };
 }

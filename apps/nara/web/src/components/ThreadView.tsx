@@ -258,6 +258,7 @@ export function ThreadView({
   inputProjection: inputProjectionProp = null,
   modelSwitchIntent = null,
   pendingCreation = null,
+  onConfirmPendingCreation,
   inTurn,
   modelRetry = null,
   backgroundToolWait = null,
@@ -1107,6 +1108,7 @@ export function ThreadView({
     entries: outboxEntries,
     storedPendingSends,
     isStreaming,
+    onDelivered: pendingCreation?.status === 'waiting' ? onConfirmPendingCreation : undefined,
   });
   const unsentRows = useMemo(
     () => [

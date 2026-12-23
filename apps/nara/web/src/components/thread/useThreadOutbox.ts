@@ -3,12 +3,14 @@ import { threadDraftSync } from '../../draftSync';
 import {
   awaitsComputerCopy,
   deliveredOutboxEntries,
+  dropOutboxFiles,
   failedTimelineRow,
+  isLocalAttachment,
   isWithdrawing,
   outboxFiles,
   removeOutboxEntries,
+  readOutboxFiles,
   requeueOutboxEntry,
-  takeOutboxFiles,
   withLocalPreviews,
   type OutboxEntry,
 } from '../../outbox';
@@ -22,7 +24,7 @@ import type { useThreadDraftBridge } from './useThreadDraftBridge';
 
 export interface OutboxActions {
   resend: (entry: OutboxEntry) => void;
-  edit: (entry: OutboxEntry) => void;
+  edit: (entry: OutboxEntry) => void | Promise<void>;
   discard: (entry: OutboxEntry) => void;
 }
 
@@ -34,6 +36,7 @@ export function useThreadOutbox({
   entries,
   storedPendingSends,
   isStreaming,
+  onDelivered,
 }: {
   outboxScope: string;
   activeThread: UnifiedThread;
@@ -42,6 +45,7 @@ export function useThreadOutbox({
   entries: readonly OutboxEntry[];
   storedPendingSends: readonly PendingSend[] | undefined;
   isStreaming: boolean;
+  onDelivered?: () => void;
 }) {
   const threadId = activeThread.id;
   const sendingKey = useOutboxSending(entries);
@@ -58,8 +62,10 @@ export function useThreadOutbox({
     [entries, inputProjection, historyClientIds, sending],
   );
   useEffect(() => {
-    if (delivered.size > 0) removeOutboxEntries(outboxScope, threadId, delivered);
-  }, [outboxScope, threadId, delivered]);
+    if (delivered.size === 0) return;
+    onDelivered?.();
+    removeOutboxEntries(outboxScope, threadId, delivered);
+  }, [outboxScope, threadId, delivered, onDelivered]);
 
   const failedRows = useMemo(
     () =>
@@ -141,13 +147,17 @@ export function useThreadOutboxActions({
       );
       kickOutbox(outboxScope, threadId);
     },
-    edit: (entry) => {
+    edit: async (entry) => {
       if (editsWholeTask && onEditTask) {
         onEditTask();
         return;
       }
       if (!queueEditor.composerReadyForEdit()) return;
       const files = outboxFiles(entry);
+      const local = entry.attachments.some(isLocalAttachment)
+        ? await readOutboxFiles(outboxScope, entry)
+        : [];
+      if (activeThreadIdRef.current !== threadId || !queueEditor.composerReadyForEdit()) return;
       const taken = withdrawOutboxEntry(outboxScope, threadId, entry.clientId);
       if (!taken) return;
       const reused = taken.uncertain || taken.hostKept;
@@ -161,11 +171,8 @@ export function useThreadOutboxActions({
         attachments: files,
       });
       if (reused) attachments.reuploadProtectedItems();
-      void takeOutboxFiles(outboxScope, taken).then((local) => {
-        if (local.length > 0 && activeThreadIdRef.current === threadId) {
-          attachments.addFiles(local.flatMap(({ file }) => file ?? []));
-        }
-      });
+      if (local.length > 0) attachments.addFiles(local.flatMap(({ file }) => file ?? []));
+      dropOutboxFiles(outboxScope, taken);
     },
     discard: (entry) => {
       const inFlightElsewhere = entry.attachments.some((attachment) =>

@@ -2557,6 +2557,9 @@ export function App() {
                                 ? () => void pendingActions.runPendingThreadCreation(activeThread.id)
                                 : undefined
                             }
+                            onConfirmPendingCreation={() =>
+                              pendingActions.confirmWaitingCreation(activeThread.id)
+                            }
                             onDismissPendingCreation={
                               pendingState.pendingCreationsById[activeThread.id]
                                 ? () => pendingActions.handleDismissPendingCreation(activeThread.id)

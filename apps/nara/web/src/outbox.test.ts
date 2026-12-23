@@ -19,18 +19,14 @@ vi.hoisted(() => {
 import {
   deliveredOutboxEntries,
   outboxFiles,
-  outboxGenerations,
   listOutbox,
+  moveFailedSends,
   putOutboxEntry,
   removeOutboxEntries,
   subscribeOutbox,
   type OutboxEntry,
 } from './outbox';
-import {
-  CACHE_INVALIDATION_STORAGE_KEY,
-  bumpInvalidationGeneration,
-  invalidateAccountStores,
-} from './scopedStorage';
+import { invalidateAccountStores } from './scopedStorage';
 
 const SCOPE = 'host:user-1';
 const THREAD = 'dev-1::s-1';
@@ -73,11 +69,27 @@ describe('outbox', () => {
     expect(listOutbox(SCOPE, THREAD)).toEqual([]);
   });
 
-  it('does not store a failure that arrives after the account signed out', () => {
-    const expectedGenerations = outboxGenerations(SCOPE);
-    bumpInvalidationGeneration(SCOPE, CACHE_INVALIDATION_STORAGE_KEY);
-    expect(putOutboxEntry(SCOPE, THREAD, failed('a'), { expectedGenerations })).toBe(false);
-    expect(listOutbox(SCOPE, THREAD)).toEqual([]);
+  it('keeps messages written by two tabs at once', () => {
+    putOutboxEntry(SCOPE, THREAD, failed('accepted'));
+    putOutboxEntry(SCOPE, THREAD, failed('new'));
+    removeOutboxEntries(SCOPE, THREAD, new Set(['accepted']));
+    const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!);
+    expect(keys.filter((key) => key.startsWith('nara_outbox_v1::'))).toHaveLength(1);
+    expect(listOutbox(SCOPE, THREAD).map((send) => send.clientId)).toEqual(['new']);
+  });
+
+  it('carries over messages the previous version kept as failed', () => {
+    const { state: _state, ...old } = failed('old');
+    localStorage.setItem(
+      `nara_failed_sends_v1::${encodeURIComponent(SCOPE)}::${encodeURIComponent(THREAD)}`,
+      JSON.stringify({ v: 1, data: [old, { ...old, clientId: 'older-tie' }], scopeGen: 0, globalGen: 0 }),
+    );
+    moveFailedSends();
+    expect(listOutbox(SCOPE, THREAD)).toMatchObject([
+      { clientId: 'old', state: 'failed', reason: 'Device busy' },
+      { clientId: 'older-tie', state: 'failed' },
+    ]);
+    expect(localStorage.length).toBe(2);
   });
 
   it('hands back local files while they are in memory and forgets them once removed', () => {
