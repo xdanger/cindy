@@ -641,6 +641,24 @@ describe('RemoteDesktopPane safety', () => {
       expect(viewers[0]!.inject).toHaveBeenLastCalledWith(PRESSED_CTRL_TAB);
     });
 
+    it('forgets a held modifier when the connection falls back while control is kept', () => {
+      show(true);
+      hold('MetaLeft');
+      act(() => viewers[0]!.changed({ ...SNAPSHOT, status: 'reconnecting', swapCmdCtrl: true }));
+      tap('Control');
+      tap('Tab');
+      expect(viewers[0]!.inject).toHaveBeenLastCalledWith(PRESSED_CTRL_TAB);
+    });
+
+    it('ignores a modifier pressed in the hidden text field, which the viewer does not send', () => {
+      show(true);
+      container.querySelector<HTMLElement>('#keyboard-input')!.focus();
+      hold('MetaLeft');
+      tap('Control');
+      tap('Tab');
+      expect(viewers[0]!.inject).toHaveBeenLastCalledWith(PRESSED_CTRL_TAB);
+    });
+
     it('forgets held modifiers when the swap changes, because the remote computer let go of them', () => {
       show(true);
       hold('MetaLeft');

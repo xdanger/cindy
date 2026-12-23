@@ -152,6 +152,7 @@ export function RemoteDesktopPane({
   const physicalModifiers = useRef(new Set<string>());
   const swapRef = useRef(false);
   const controllingRef = useRef(false);
+  const inputStatusRef = useRef<string | null>(null);
   const trackpadRef = useRef(trackpad);
   const keyboardOpenRef = useRef(keyboardOpen);
   const stickyRef = useRef(sticky);
@@ -167,8 +168,11 @@ export function RemoteDesktopPane({
 
   const remoteHeld = useCallback(() => remoteModifiers(physicalModifiers.current, swapRef.current), []);
 
-  const syncRemoteKeys = useCallback((controlling: boolean, swap: boolean) => {
-    if (!controlling || swapRef.current !== swap) physicalModifiers.current.clear();
+  const syncRemoteKeys = useCallback((controlling: boolean, swap: boolean, status: string | null) => {
+    if (!controlling || swapRef.current !== swap || inputStatusRef.current !== status) {
+      physicalModifiers.current.clear();
+    }
+    inputStatusRef.current = status;
     controllingRef.current = controlling;
     swapRef.current = swap;
   }, []);
@@ -188,7 +192,7 @@ export function RemoteDesktopPane({
     };
     const takesRemoteKeys = (target: EventTarget | null) =>
       target instanceof HTMLElement &&
-      (target.id === 'stage' || target.id === 'keyboard-input') &&
+      target.id === 'stage' &&
       rootRef.current?.contains(target) === true;
     const forget = () => held.clear();
     const leave = (event: FocusEvent) => {
@@ -233,7 +237,7 @@ export function RemoteDesktopPane({
       root,
       (next) => {
         followWindowRef.current = { deviceId, handoff, followWindow: next.followWindow };
-        syncRemoteKeys(next.controlling, next.swapCmdCtrl === true);
+        syncRemoteKeys(next.controlling, next.swapCmdCtrl === true, next.status);
         setState(next);
       },
       {
@@ -328,7 +332,7 @@ export function RemoteDesktopPane({
       surfaceRef.current = null;
       surface.dispose();
       viewerRef.current = null;
-      syncRemoteKeys(false, false);
+      syncRemoteKeys(false, false, null);
       const leaving =
         onlineRef.current || deviceIdRef.current !== deviceId || handoffRef.current !== handoff;
       const kept = viewer.dispose(leaving);
