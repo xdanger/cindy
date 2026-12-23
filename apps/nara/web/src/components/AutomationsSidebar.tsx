@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  PanelLeftClose,
   Plus,
   Search,
   X,
@@ -39,12 +38,10 @@ export function AutomationsSidebar({
   schedules,
   selectedScheduleId,
   loading,
-  shortcuts,
   isMobile = false,
   mobileChrome,
   desktopChrome,
   sidebarBottomSlot,
-  onToggleSidebar,
   onSelectSchedule,
   onCreate,
   runners = [],
@@ -52,14 +49,10 @@ export function AutomationsSidebar({
   schedules: readonly UnifiedSchedule[];
   selectedScheduleId: string | null;
   loading: boolean;
-  shortcuts: {
-    toggleSidebar: string;
-  };
   isMobile?: boolean;
   mobileChrome?: MobileDrawerChromeProps;
   desktopChrome?: DesktopSidebarChromeProps;
   sidebarBottomSlot?: ReactNode;
-  onToggleSidebar: () => void;
   onSelectSchedule: (schedule: UnifiedSchedule) => void;
   onCreate?: (template?: AutomationTemplateRef) => void;
   runners?: readonly RunnerDevice[];
@@ -121,9 +114,7 @@ export function AutomationsSidebar({
       if (v) setSearchQuery('');
       return !v;
     });
-  const hideSidebarLabel = t('nav.hideSidebar', { shortcut: shortcuts.toggleSidebar });
   const translateFn = t as (k: string, p?: Record<string, string | number>) => string;
-  // Schedule times can be in the future, so format against the live wall time; the clock only re-renders.
   useMinuteClock();
 
   return (
@@ -137,31 +128,7 @@ export function AutomationsSidebar({
           searchLabel={t('threads.searchShort')}
           onToggleSearch={toggleSearch}
         />
-      ) : (
-        <div className="nara-sidebar-top">
-          <button
-            type="button"
-            className="nara-icon-btn"
-            onClick={onToggleSidebar}
-            title={hideSidebarLabel}
-            aria-label={hideSidebarLabel}
-          >
-            <PanelLeftClose size={16} />
-          </button>
-
-          <div className="nara-sidebar-top-right">
-            <button
-              type="button"
-              className={`nara-icon-btn ${searchOpen ? 'active' : ''}`}
-              onClick={toggleSearch}
-              title={t('threads.searchShort')}
-              aria-label={t('threads.searchShort')}
-            >
-              <Search size={15} />
-            </button>
-          </div>
-        </div>
-      )}
+      ) : null}
 
       {!isMobile && searchOpen && (
         <div className="nara-search-wrap">

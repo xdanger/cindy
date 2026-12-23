@@ -82,8 +82,6 @@ describe('AutomationsSidebar', () => {
             schedules={schedules}
             selectedScheduleId={null}
             loading={false}
-            shortcuts={{ toggleSidebar: '⌘B' }}
-            onToggleSidebar={() => {}}
             onSelectSchedule={() => {}}
           />
         </I18nProvider>,

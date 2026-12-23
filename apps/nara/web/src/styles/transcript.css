@@ -26,19 +26,6 @@
   gap: 14px;
 }
 
-.nara-home-hint {
-  font-size: 0.75rem;
-  color: var(--nara-fg-muted);
-  text-align: center;
-  padding: 0 16px;
-}
-
-.nara-home-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
 .nara-pill-cta {
   height: 38px;
   padding: 0 18px;

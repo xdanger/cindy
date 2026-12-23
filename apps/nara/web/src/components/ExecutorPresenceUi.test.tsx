@@ -124,9 +124,8 @@ function threadSidebar({ isMobile = true }: { isMobile?: boolean } = {}) {
       initialLoading={false}
       canCreateThread={false}
       hasMoreOlder={false}
-      shortcuts={{ toggleSidebar: '⌘B', searchThreads: '⌘⇧K', newThread: '⌘⇧O' }}
+      shortcuts={{ searchThreads: '⌘⇧K', newThread: '⌘⇧O' }}
       isMobile={isMobile}
-      onToggleSidebar={() => undefined}
       onToggleSearch={() => undefined}
       onCloseSearch={() => undefined}
       onSearchChange={() => undefined}

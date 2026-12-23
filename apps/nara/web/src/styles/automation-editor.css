@@ -45,10 +45,11 @@
   justify-content: center;
 }
 
-.nara-auto-editor-save > .nara-spinner,
-.nara-auto-editor-save > svg {
+.nara-auto-editor-save > .nara-spin {
   position: absolute;
   inset: 0;
+  width: fit-content;
+  height: fit-content;
   margin: auto;
 }
 

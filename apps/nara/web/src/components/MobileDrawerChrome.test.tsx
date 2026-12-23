@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { I18nProvider } from '../i18n';
 import type { BuddyProfile } from '../types';
+import { OutboxCountsContext } from './OutboxMark';
 import { MobileDrawerDock, MobileDrawerHeader, type MobileDrawerChromeProps } from './MobileDrawerChrome';
 
 function makeBuddy(overrides: Partial<BuddyProfile> = {}): BuddyProfile {
@@ -38,7 +39,6 @@ function makeDockProps(overrides: Partial<MobileDrawerChromeProps> = {}): Mobile
     title: 'Tasks',
     navSection: 'threads',
     buddies: [makeBuddy()],
-    activeBuddyId: 'buddy:cindy',
     initials: 'YU',
     accountTitle: 'Yunjie',
     accountOpen: false,
@@ -47,13 +47,12 @@ function makeDockProps(overrides: Partial<MobileDrawerChromeProps> = {}): Mobile
     serverConnectionState: 'connected',
     onlineRunnerCount: 1,
     threadsNeedsYouCount: 0,
+    threadsRunning: false,
     automationsAlertCount: 0,
     automationsRunningCount: 0,
     canCreateThread: true,
     searchOpen: false,
     searchQuery: '',
-    onSelectBuddy: vi.fn(),
-    onSelectBuddies: vi.fn(),
     onSelectThreads: vi.fn(),
     onSelectAutomations: vi.fn(),
     onToggleAccount: vi.fn(),
@@ -113,7 +112,6 @@ describe('MobileDrawerDock', () => {
     act(() => {
       tabs[0]?.click();
     });
-    expect(props.onSelectBuddies).not.toHaveBeenCalled();
     expect(props.onSelectThreads).toHaveBeenCalledTimes(1);
     act(() => {
       tabs[1]?.click();
@@ -144,7 +142,7 @@ describe('MobileDrawerDock', () => {
   });
 
   it('omits the Buddies tab when no buddies are available', () => {
-    const props = makeDockProps({ buddies: [], activeBuddyId: null });
+    const props = makeDockProps({ buddies: [] });
     act(() => {
       root.render(
         <I18nProvider>
@@ -198,8 +196,51 @@ describe('MobileDrawerDock', () => {
     const updatedTabs = [...container.querySelectorAll<HTMLButtonElement>('.nara-mobile-dock-tab')];
     expect(updatedTabs[0]?.querySelector('.nara-mobile-dock-badge.running')).not.toBeNull();
     expect(updatedTabs[0]?.getAttribute('aria-description')).toBe('Running');
-    expect(updatedTabs[1]?.querySelector('.nara-mobile-dock-badge.offline')).not.toBeNull();
+    expect(updatedTabs[1]?.querySelector('.nara-mobile-dock-badge.failed')).not.toBeNull();
     expect(updatedTabs[1]?.getAttribute('aria-description')).toBe('Failed');
+  });
+
+  it('matches icon-rail priority across unsent failures, needs-you, unsent waiting, and non-buddy running tasks', () => {
+    const renderDock = (
+      overrides: Partial<MobileDrawerChromeProps>,
+      outbox: Map<string, { waiting: number; failed: number }> = new Map(),
+    ) => {
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <OutboxCountsContext.Provider value={outbox}>
+              <MobileDrawerDock {...makeDockProps({ buddies: [], ...overrides })} />
+            </OutboxCountsContext.Provider>
+          </I18nProvider>,
+        );
+      });
+      return container.querySelectorAll<HTMLButtonElement>('.nara-mobile-dock-tab')[0]!;
+    };
+
+    const runningTab = renderDock({ threadsRunning: true });
+    expect(runningTab.querySelector('.nara-mobile-dock-badge.running')).not.toBeNull();
+    expect(runningTab.getAttribute('aria-description')).toBe('Running');
+
+    const waitingTab = renderDock(
+      { threadsRunning: true },
+      new Map([['t1', { waiting: 2, failed: 0 }]]),
+    );
+    expect(waitingTab.querySelector('.nara-mobile-dock-badge.waiting')).not.toBeNull();
+    expect(waitingTab.getAttribute('aria-description')).toBe('2 waiting to send');
+
+    const needsTab = renderDock(
+      { threadsNeedsYouCount: 1, threadsRunning: true },
+      new Map([['t1', { waiting: 2, failed: 0 }]]),
+    );
+    expect(needsTab.querySelector('.nara-mobile-dock-badge.needs')).not.toBeNull();
+    expect(needsTab.getAttribute('aria-description')).toBe('Need you');
+
+    const failedTab = renderDock(
+      { threadsNeedsYouCount: 1, threadsRunning: true },
+      new Map([['t1', { waiting: 1, failed: 1 }]]),
+    );
+    expect(failedTab.querySelector('.nara-mobile-dock-badge.failed')).not.toBeNull();
+    expect(failedTab.getAttribute('aria-description')).toBe('1 not sent · 1 waiting to send');
   });
 
   it('tracks horizontal scroll overflow, reveals active tab on narrow resize, translates wheel deltas, and leaves zoom gestures untouched', () => {

@@ -18,6 +18,10 @@
   background: var(--nara-red);
 }
 
+.nara-rail-indicator-dot.needs {
+  background: var(--nara-blue);
+}
+
 .nara-rail-indicator-dot.waiting {
   background: var(--nara-amber);
 }

@@ -52,7 +52,8 @@ import {
   expirePresenceCheck,
   resolveExecutorPresence,
 } from './executorPresence';
-import { clearResourceCache } from './workspace/useSilentResource';
+import { formatUserCacheScope, syncAccountCacheScope } from './accountCacheReset';
+import { resolveAutomationsNavSignal, resolveThreadsNavSignal } from './navSignals';
 import { useI18n, type MessageKey } from './i18n';
 import { isImeComposing } from './ime';
 import { clearAllInteractionDrafts } from './interactionQuestionModel';
@@ -578,10 +579,12 @@ export function App() {
     unsentRetryTracker,
   ]);
 
+  const userCacheScope = formatUserCacheScope(auth);
   const prevAuthScopeKeyRef = useRef<string>(authScopeKey);
   useEffect(() => {
     const prevScope = prevAuthScopeKeyRef.current;
     prevAuthScopeKeyRef.current = authScopeKey;
+    syncAccountCacheScope(authScopeKey, userCacheScope);
     syncTagCatalogAuthScope(authScopeKey);
     pendingState.restoreCreations(authScopeKey);
     notifications.notificationTrackerRef.current.clear();
@@ -598,12 +601,12 @@ export function App() {
       session.sideChatCreatedAtByThreadRef.current.clear();
     }
     if (prevScope && prevScope !== authScopeKey) {
-      clearResourceCache();
       void closeAllNotifications();
       updateAppBadge(0);
     }
   }, [
     authScopeKey,
+    userCacheScope,
     notifications.activeAttentionThreadIdsRef,
     notifications.notificationTrackerRef,
     notifications.setActiveAttentionCount,
@@ -615,9 +618,11 @@ export function App() {
     try {
       const state = await api.getState();
       authRef.current = state.auth;
-      authScopeKeyRef.current = state.auth.authenticated
+      const nextScope = state.auth.authenticated
         ? `${state.auth.region}:${state.auth.user?.id ?? ''}:${state.auth.user?.orgId ?? ''}`
         : '';
+      authScopeKeyRef.current = nextScope;
+      syncAccountCacheScope(nextScope, formatUserCacheScope(state.auth));
       setAuth(state.auth);
       setController(state.controller);
       controllerStatusRef.current = state.controller?.status ?? null;
@@ -1636,6 +1641,7 @@ export function App() {
     session.pendingSubscribeThreadIdRef.current = null;
     diagnosticsReporter.clearPendingQueue();
     clearAllInteractionDrafts();
+    syncAccountCacheScope('', '');
     lastControllerIssueSigRef.current = null;
     setLogs([]);
     setSyncDiag(INITIAL_SYNC_DIAGNOSTICS);
@@ -1706,6 +1712,11 @@ export function App() {
           sync.resetScheduleSyncState(true);
           const state = await api.setRegion(next, opts);
           authRef.current = state.auth;
+          const nextScope = state.auth.authenticated
+            ? `${state.auth.region}:${state.auth.user?.id ?? ''}:${state.auth.user?.orgId ?? ''}`
+            : '';
+          authScopeKeyRef.current = nextScope;
+          syncAccountCacheScope(nextScope, formatUserCacheScope(state.auth));
           setAuth(state.auth);
           setController(state.controller);
         }}
@@ -1898,6 +1909,7 @@ export function App() {
     threadsNeedsYouCount > 0 || buddies.some((b) => b.needsYou) || botGroupsNeedsYouCount > 0;
   const threadsSectionRunning =
     orca.sidebarThreads.some((th) => th.running) || buddies.some((b) => b.running) || botGroupsRunning;
+  const totalUnsent = sumUnsent(outboxCounts);
   const atHome = effectiveBackgroundRoute.kind === 'threads' && !routeTargetThreadId && !activeThread;
 
   const desktopChrome: DesktopSidebarChromeProps | undefined = prefs.isMobile
@@ -1913,9 +1925,15 @@ export function App() {
         newThreadShortcut: prefs.displayShortcuts.newThread,
         toggleSidebarShortcut: prefs.displayShortcuts.toggleSidebar,
         signals: {
-          threads: threadsSectionNeedsYou ? 'needs' : threadsSectionRunning ? 'running' : null,
-          automations:
-            automationsAlertCount > 0 ? 'failed' : automationsRunningCount > 0 ? 'running' : null,
+          threads: resolveThreadsNavSignal({
+            unsent: totalUnsent,
+            needsYou: threadsSectionNeedsYou,
+            running: threadsSectionRunning,
+          }),
+          automations: resolveAutomationsNavSignal({
+            alertCount: automationsAlertCount,
+            runningCount: automationsRunningCount,
+          }),
         },
         navTitles: {
           threads: threadsRailTitle,
@@ -1972,8 +1990,6 @@ export function App() {
       botGroupsRunning={botGroupsRunning}
       activeGroupId={activeBotGroupId}
       activeBuddy={activeBuddy}
-      activeBuddyId={activeBuddyId}
-      activeBuddyThreads={activeBuddyThreads}
       threads={threads}
       authScopeKey={authScopeKey}
       buddySidebarThreads={buddySidebarThreads}
@@ -2131,11 +2147,9 @@ export function App() {
                     prefs={prefs}
                     lifecycle={lifecycle}
                     buddies={buddies}
-                    botGroups={botGroupsState.groups}
                     botGroupsNeedsYou={botGroupsNeedsYouCount > 0}
                     botGroupsRunning={botGroupsRunning}
                     workspaceNavSection={workspaceNavSection}
-                    activeBuddy={activeBuddy}
                     threadsRailTitle={threadsRailTitle}
                     automationsRailTitle={automationsRailTitle}
                     automationsAlertCount={automationsAlertCount}
@@ -2150,7 +2164,6 @@ export function App() {
                     serverConnectionState={serverConnectionState}
                     avatarOnlineRunnerCount={avatarOnlineRunnerCount}
                     connectionAlert={connectionAlert}
-                    resolvePresence={resolvePresence}
                     threadsNeedsYou={threadsNeedsYouCount > 0}
                     threadsRunning={orca.sidebarThreads.some(th => th.running)}
                     onSelectThreads={handleSelectThreadsNav}

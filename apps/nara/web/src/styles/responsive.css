@@ -247,12 +247,16 @@
   background: var(--nara-blue);
 }
 
+.nara-mobile-dock-badge.waiting {
+  background: var(--nara-amber);
+}
+
 .nara-mobile-dock-badge.running {
   background: var(--nara-green);
   animation: nara-sched-pulse 1.8s ease-in-out infinite;
 }
 
-.nara-mobile-dock-badge.offline {
+.nara-mobile-dock-badge.failed {
   background: var(--nara-red);
 }
 
@@ -434,10 +438,6 @@
   top: 100%;
   left: 0;
   right: 0;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  justify-content: space-around;
   padding: 4px max(4px, var(--nara-safe-right)) 8px max(4px, var(--nara-safe-left));
   background: var(--nara-surface);
   border-bottom: 1px solid var(--nara-border);
@@ -459,26 +459,6 @@
     opacity 0.18s ease,
     transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
     visibility 0s linear 0s;
-}
-
-.nara-mobile-tray .nara-mobile-device-pill {
-  position: relative;
-  width: 44px;
-  height: 44px;
-  color: var(--nara-fg-secondary);
-}
-
-.nara-mobile-tray .nara-mobile-device-pill .nara-dot {
-  position: absolute;
-  right: 9px;
-  bottom: 10px;
-  box-shadow: 0 0 0 2px var(--nara-surface);
-}
-
-.nara-mobile-tray .nara-icon-btn {
-  min-width: 44px;
-  height: 44px;
-  border-radius: 12px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -668,11 +648,6 @@
     padding: max(20px, var(--nara-safe-top)) max(14px, var(--nara-safe-right))
       max(28px, calc(16px + var(--nara-safe-bottom))) max(14px, var(--nara-safe-left));
   }
-  .nara-home-actions {
-    flex-wrap: wrap;
-    justify-content: center;
-    padding: 0 16px;
-  }
   .nara-thread-scroll {
     padding: 14px max(14px, var(--nara-safe-right)) 20px max(14px, var(--nara-safe-left));
   }
@@ -834,7 +809,6 @@
 
 /* Compact Phone Portrait (<= 520px) */
 @media (max-width: 520px) {
-  .nara-home-hint,
   .nara-command-shortcut {
     display: none;
   }
@@ -861,7 +835,6 @@
 
 /* Touch / Coarse-pointer ergonomics */
 @media (hover: none) and (pointer: coarse) {
-  .nara-home-hint,
   .nara-command-shortcut,
   .nara-send-tooltip {
     display: none;

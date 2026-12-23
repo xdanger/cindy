@@ -14,7 +14,7 @@ import type { DesktopSidebarChromeProps } from '../components/DesktopSidebarChro
 import type { MobileDrawerChromeProps } from '../components/MobileDrawerChrome';
 import { ThreadSidebar, type SidebarFilter } from '../components/ThreadSidebar';
 import { UpdateNoticeButton } from '../components/UpdateNoticeButton';
-import { resolveBuddyPresence, type ExecutorPresence } from '../executorPresence';
+import { resolveAutomationsNavSignal, resolveThreadsNavSignal } from '../navSignals';
 import { useI18n } from '../i18n';
 import type { buildThreadScheduleIndex } from '../schedules';
 import type { SyncDiagnosticsState } from '../syncDiagnostics';
@@ -40,11 +40,9 @@ export interface AppIconRailProps {
   prefs: ReturnType<typeof useAppPreferences>;
   lifecycle: ReturnType<typeof useAppLifecycle>;
   buddies: BuddyProfile[];
-  botGroups?: UnifiedBotGroup[];
   botGroupsNeedsYou?: boolean;
   botGroupsRunning?: boolean;
   workspaceNavSection: 'buddy' | 'threads' | 'automations' | 'projects';
-  activeBuddy: BuddyProfile | null;
   threadsRailTitle: string;
   automationsRailTitle: string;
   automationsAlertCount: number;
@@ -59,7 +57,6 @@ export interface AppIconRailProps {
   serverConnectionState: ServerConnectionState;
   avatarOnlineRunnerCount: number;
   connectionAlert: 'offline' | 'warn' | null;
-  resolvePresence: (executorId: string, executorOnline: boolean) => ExecutorPresence;
   threadsNeedsYou: boolean;
   threadsRunning: boolean;
   onSelectThreads: () => void;
@@ -72,11 +69,9 @@ export function AppIconRail({
   prefs,
   lifecycle,
   buddies,
-  botGroups = [],
   botGroupsNeedsYou = false,
   botGroupsRunning = false,
   workspaceNavSection,
-  activeBuddy,
   threadsRailTitle,
   automationsRailTitle,
   automationsAlertCount,
@@ -91,7 +86,6 @@ export function AppIconRail({
   serverConnectionState,
   avatarOnlineRunnerCount,
   connectionAlert,
-  resolvePresence,
   threadsNeedsYou,
   threadsRunning,
   onSelectThreads,
@@ -106,6 +100,15 @@ export function AppIconRail({
   const buddiesNeedsYou = buddies.some((b) => b.needsYou) || botGroupsNeedsYou;
   const buddiesRunning = buddies.some((b) => b.running) || botGroupsRunning;
   const unsent = sumUnsent(useContext(OutboxCountsContext));
+  const threadsSignal = resolveThreadsNavSignal({
+    unsent,
+    needsYou: threadsNeedsYou || buddiesNeedsYou,
+    running: threadsRunning || buddiesRunning,
+  });
+  const automationsSignal = resolveAutomationsNavSignal({
+    alertCount: automationsAlertCount,
+    runningCount: automationsRunningCount,
+  });
   const threadsTitle = [threadsRailTitle, useUnsentLabel()(unsent)].filter(Boolean).join(' · ');
   const showSidebarTitle = t('nav.showSidebar', { shortcut: displayShortcuts.toggleSidebar });
   return (
@@ -143,15 +146,9 @@ export function AppIconRail({
           aria-label={threadsTitle}
         >
           <MessageSquare size={18} />
-          {unsent.failed > 0 ? (
-            <span className="nara-rail-indicator-dot failed" />
-          ) : threadsNeedsYou || buddiesNeedsYou ? (
-            <span className="nara-rail-buddy-dot needs" />
-          ) : unsent.waiting > 0 ? (
-            <span className="nara-rail-indicator-dot waiting" />
-          ) : threadsRunning || buddiesRunning ? (
-            <span className="nara-rail-indicator-dot running" />
-          ) : null}
+          {threadsSignal && (
+            <span className={`nara-rail-indicator-dot ${threadsSignal}`} aria-hidden="true" />
+          )}
         </button>
 
         <button
@@ -162,11 +159,9 @@ export function AppIconRail({
           aria-label={automationsRailTitle}
         >
           <Clock size={18} />
-          {automationsAlertCount > 0 ? (
-            <span className="nara-rail-indicator-dot failed" />
-          ) : automationsRunningCount > 0 ? (
-            <span className="nara-rail-indicator-dot running" />
-          ) : null}
+          {automationsSignal && (
+            <span className={`nara-rail-indicator-dot ${automationsSignal}`} aria-hidden="true" />
+          )}
         </button>
       </div>
 
@@ -217,8 +212,6 @@ export interface AppSidebarSwitchProps {
   botGroupsRunning: boolean;
   activeGroupId: string | null;
   activeBuddy: BuddyProfile | null;
-  activeBuddyId: string | null;
-  activeBuddyThreads: UnifiedThread[];
   threads: UnifiedThread[];
   authScopeKey: string;
   buddySidebarThreads: UnifiedThread[];
@@ -286,8 +279,6 @@ export function AppSidebarSwitch({
   botGroupsRunning,
   activeGroupId,
   activeBuddy,
-  activeBuddyId,
-  activeBuddyThreads,
   threads,
   authScopeKey,
   buddySidebarThreads,
@@ -344,7 +335,6 @@ export function AppSidebarSwitch({
     filters,
     displayShortcuts,
     isMobile,
-    setSidebarOpen: onSetSidebarOpen,
     setMobileDrawerOpen: onSetMobileDrawerOpen,
     handleFiltersChange: onFiltersChange,
   } = prefs;
@@ -393,6 +383,7 @@ export function AppSidebarSwitch({
     serverConnectionState,
     onlineRunnerCount: avatarOnlineRunnerCount,
     threadsNeedsYouCount,
+    threadsRunning: sidebarThreads.some((th) => th.running),
     automationsAlertCount,
     automationsRunningCount,
     canCreateThread,
@@ -499,12 +490,10 @@ export function AppSidebarSwitch({
         selectedProjectId={selectedProjectId}
         loading={projectsPage.loading}
         canCreate={projectsPage.canCreate}
-        shortcuts={{ toggleSidebar: displayShortcuts.toggleSidebar }}
         isMobile={isMobile}
         mobileChrome={isMobile ? mobileChrome : undefined}
         desktopChrome={desktopChrome}
         sidebarBottomSlot={sidebarBottomSlot}
-        onToggleSidebar={() => onSetSidebarOpen(false)}
         onShowOverview={() => {
           onNavigate({ kind: 'projects' });
           if (isMobile) onSetMobileDrawerOpen(false);
@@ -524,12 +513,10 @@ export function AppSidebarSwitch({
         schedules={schedules}
         selectedScheduleId={selectedAutomationId}
         loading={schedulesLoading && !schedulesSyncedOnce}
-        shortcuts={{ toggleSidebar: displayShortcuts.toggleSidebar }}
         isMobile={isMobile}
         mobileChrome={isMobile ? mobileChrome : undefined}
         desktopChrome={desktopChrome}
         sidebarBottomSlot={sidebarBottomSlot}
-        onToggleSidebar={() => onSetSidebarOpen(false)}
         onSelectSchedule={(schedule) => {
           onNavigate({ kind: 'automations', scheduleId: schedule.id });
           closeSearchAndDrawerOnMobile();
@@ -620,7 +607,6 @@ export function AppSidebarSwitch({
         (nonBuddyThreads.length >= 20 || threads.filter((item) => !item.isBuddyThread).length >= 20)
       }
       shortcuts={{
-        toggleSidebar: displayShortcuts.toggleSidebar,
         searchThreads: displayShortcuts.searchThreads,
         newThread: displayShortcuts.newThread,
       }}
@@ -638,7 +624,6 @@ export function AppSidebarSwitch({
         const tabId = resolveActiveThreadTabId(getThreadTabsState(threadTabsByThread, thread.id));
         return tabId === THREAD_CHAT_TAB_ID ? undefined : tabId;
       }}
-      onToggleSidebar={() => onSetSidebarOpen(false)}
       onToggleSearch={() =>
         onSetSearchOpen((v) => {
           if (v) onSetSearchQuery('');

@@ -127,6 +127,10 @@ kbd.nara-ctx-meta {
     width: 100%;
   }
 
+  .nara-mobile-tray .nara-icon-btn {
+    border-radius: 12px;
+  }
+
   .nara-tray-cell .nara-icon-btn[aria-expanded],
   .nara-tray-cell > .nara-icon-btn,
   .nara-tray-cell > div > .nara-icon-btn,
@@ -136,9 +140,16 @@ kbd.nara-ctx-meta {
     padding-bottom: 16px;
   }
 
+  .nara-tray-cell .nara-mobile-device-pill {
+    position: relative;
+    color: var(--nara-fg-secondary);
+  }
+
   .nara-tray-cell .nara-mobile-device-pill .nara-dot {
+    position: absolute;
     right: calc(50% - 13px);
     bottom: 19px;
+    box-shadow: 0 0 0 2px var(--nara-surface);
   }
 
   .nara-tray-label {

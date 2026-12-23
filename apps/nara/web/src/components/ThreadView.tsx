@@ -1749,7 +1749,7 @@ export function ThreadView({
       />
     ) : activeFeatureTab?.kind === 'files' && workspaceTools.files && activeThread.workingDir ? (
       <FilesPane
-        key={activeThread.id}
+        key={`${activeThread.id}\0${activeThread.workingDir}`}
         deviceId={activeThread.executorId}
         workingDir={activeThread.workingDir}
         online={activeThread.executorOnline}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { BellOff, BellRing, CalendarClock, GitBranch, Lock, MessageSquare, MessageSquarePlus, Monitor, RefreshCw } from 'lucide-react';
 import {
   applyMobileTemplateParams,
@@ -10,6 +10,7 @@ import {
   validateMobileScheduleDraft,
   type MobileScheduleDraft,
 } from '@cindy/maker-shared/schedule-form';
+import { registerAccountCacheReset } from '../../accountCacheReset';
 import { api } from '../../api';
 import { openParameters } from '../../automationTemplates';
 import { isCronExpr } from '../../cronFires';
@@ -67,7 +68,39 @@ import { isUncertainDeliveryError } from '../../net/uncertainDelivery';
 import { WhenField } from './WhenField';
 
 const LIST_WAIT_MS = 4_000;
+const MAX_KEPT_DRAFTS = 24;
 const keptDrafts = new Map<string, AutomationSeed>();
+const draftResetListeners = new Set<() => void>();
+let draftEpoch = 0;
+
+function subscribeDraftReset(listener: () => void): () => void {
+  draftResetListeners.add(listener);
+  return () => {
+    draftResetListeners.delete(listener);
+  };
+}
+
+function getDraftEpoch(): number {
+  return draftEpoch;
+}
+
+function rememberDraft(key: string, seed: AutomationSeed): void {
+  keptDrafts.delete(key);
+  keptDrafts.set(key, seed);
+  while (keptDrafts.size > MAX_KEPT_DRAFTS) {
+    const oldest = keptDrafts.keys().next().value;
+    if (oldest === undefined) break;
+    keptDrafts.delete(oldest);
+  }
+}
+
+export function clearAutomationEditorDrafts(): void {
+  draftEpoch += 1;
+  keptDrafts.clear();
+  for (const listener of [...draftResetListeners]) listener();
+}
+
+registerAccountCacheReset(clearAutomationEditorDrafts);
 
 export interface AutomationEditorProps {
   source: AutomationSource;
@@ -83,7 +116,8 @@ export interface AutomationEditorProps {
 export function AutomationEditor(props: AutomationEditorProps) {
   const { source, threads, runners, leadingControl, onDone } = props;
   const { t } = useI18n();
-  const key = JSON.stringify([props.accountScope, source]);
+  const resetEpoch = useSyncExternalStore(subscribeDraftReset, getDraftEpoch);
+  const key = JSON.stringify([resetEpoch, props.accountScope, source]);
   const [settled, setSettled] = useState<{
     key: string;
     result: AutomationSeedResult | { status: 'error' };
@@ -229,17 +263,18 @@ function AutomationForm({
 
   const kept = useRef<AutomationSeed>(seed);
   kept.current = { ...seed, deviceId, draft, modelChosen, once };
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    const epoch = draftEpoch;
+    return () => {
+      if (epoch !== draftEpoch) return;
       const { draft: last } = kept.current;
       if (editing || done.current || !last.prompt.trim() || last.prompt === seed.draft.prompt) {
         keptDrafts.delete(draftKey);
       } else {
-        keptDrafts.set(draftKey, kept.current);
+        rememberDraft(draftKey, kept.current);
       }
-    },
-    [draftKey, editing, seed],
-  );
+    };
+  }, [draftKey, editing, seed]);
 
   useEffect(() => {
     alive.current = true;

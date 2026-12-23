@@ -197,6 +197,10 @@
   background: var(--nara-red);
 }
 
+.nara-side-switch-dot.waiting {
+  background: var(--nara-amber);
+}
+
 .nara-side-switch-dot.running {
   background: var(--nara-green);
   animation: nara-working-breathe 2.4s ease-in-out infinite;

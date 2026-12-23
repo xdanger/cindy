@@ -1,3 +1,4 @@
+import { registerAccountCacheReset } from '../accountCacheReset';
 import { isBackgroundCommandChannelMissing } from '../backgroundCommands';
 import { readRemotePush } from '../net/remoteEvents';
 import { parseThreadKey } from '../threadKey';
@@ -42,6 +43,14 @@ export const EMPTY_SUBAGENT_RUNS: SubagentRunsSnapshot = {
 };
 
 const unsupportedUntil = new Map<string, number>();
+let unsupportedEpoch = 0;
+
+export function clearSubagentUnsupportedCache(): void {
+  unsupportedEpoch += 1;
+  unsupportedUntil.clear();
+}
+
+registerAccountCacheReset(clearSubagentUnsupportedCache);
 
 export function readWorkflowTaskIds(raw: unknown): string[] {
   const tasks = (raw as { tasks?: unknown } | null)?.tasks;
@@ -71,6 +80,7 @@ export class SubagentRunsStore {
   private loaded = false;
   private stopped = true;
   private epoch = 0;
+  private resetEpoch = 0;
   private readonly olderReadAt = new Map<string, number>();
   private olderReads = 0;
 
@@ -170,6 +180,13 @@ export class SubagentRunsStore {
     this.refresh();
   }
 
+  reset(): void {
+    this.resetEpoch += 1;
+    this.invalidate();
+    this.again = false;
+    this.set(EMPTY_SUBAGENT_RUNS);
+  }
+
   private invalidate(): void {
     this.epoch += 1;
     this.loaded = false;
@@ -210,23 +227,28 @@ export class SubagentRunsStore {
 
   private async load(): Promise<void> {
     const epoch = this.epoch;
+    const resetGen = this.resetEpoch;
+    const unsupportedGen = unsupportedEpoch;
     const [runs, tasks] = await Promise.allSettled([
       this.api.listSubagentRuns(this.threadId, { limit: SUBAGENT_LIST_LIMIT }),
       this.api.listBackgroundCommands(this.threadId),
     ]);
-    if (tasks.status === 'fulfilled') {
+    if (resetGen === this.resetEpoch && tasks.status === 'fulfilled') {
       const seen = this.snapshot.workflowTaskIds;
       const fresh = readWorkflowTaskIds(tasks.value).filter((id) => !seen.includes(id));
       if (fresh.length > 0) this.set({ workflowTaskIds: [...fresh, ...seen] });
     }
     if (runs.status === 'rejected') {
-      if (isBackgroundCommandChannelMissing(runs.reason)) {
+      if (
+        unsupportedGen === unsupportedEpoch &&
+        isBackgroundCommandChannelMissing(runs.reason)
+      ) {
         unsupportedUntil.set(this.executorId, Date.now() + UNSUPPORTED_RECHECK_MS);
       }
       return;
     }
     if (epoch !== this.epoch) {
-      this.again = true;
+      if (!this.stopped) this.again = true;
       return;
     }
     const page = parseSubagentRunsPage(runs.value);

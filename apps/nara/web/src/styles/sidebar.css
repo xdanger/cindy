@@ -9,21 +9,6 @@
   min-width: 0;
 }
 
-.nara-sidebar-top {
-  height: 34px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 4px;
-  flex-shrink: 0;
-}
-
-.nara-sidebar-top-right {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
 .nara-icon-btn {
   width: 28px;
   height: 28px;

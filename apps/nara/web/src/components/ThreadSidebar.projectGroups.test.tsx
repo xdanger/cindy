@@ -65,8 +65,7 @@ describe('ThreadSidebar project groups', () => {
             initialLoading={false}
             canCreateThread={true}
             hasMoreOlder={false}
-            shortcuts={{ toggleSidebar: '⌘B', searchThreads: '⌘⇧K', newThread: '⌘⇧O' }}
-            onToggleSidebar={() => undefined}
+            shortcuts={{ searchThreads: '⌘⇧K', newThread: '⌘⇧O' }}
             onToggleSearch={() => undefined}
             onCloseSearch={() => undefined}
             onSearchChange={() => undefined}

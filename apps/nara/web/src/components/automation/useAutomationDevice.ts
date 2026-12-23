@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { registerAccountCacheReset } from '../../accountCacheReset';
 import { api } from '../../api';
 import { buildModelPickerCatalog, type ModelPickerCatalog } from '../../modelPicker';
 import type { ScheduleWriteSupport } from '../../scheduleEditing';
@@ -81,19 +82,39 @@ export function useAutomationDevice(deviceId: string): AutomationDevice {
 
 const supportByDevice = new Map<string, ScheduleWriteSupport>();
 const refreshing = new Map<string, Promise<ScheduleWriteSupport>>();
+let supportEpoch = 0;
+
+export function clearScheduleWriteSupportCache(): void {
+  supportEpoch += 1;
+  supportByDevice.clear();
+  refreshing.clear();
+}
+
+registerAccountCacheReset(clearScheduleWriteSupportCache);
 
 export async function readWriteSupport(deviceId: string): Promise<ScheduleWriteSupport> {
-  await refreshing.get(deviceId)?.catch(() => undefined);
+  const epoch = supportEpoch;
+  const pending = refreshing.get(deviceId);
+  if (pending) {
+    await pending.catch(() => undefined);
+    if (epoch !== supportEpoch) {
+      throw Object.assign(new Error('Account scope changed'), { code: 'ACCOUNT_SCOPE_CHANGED' });
+    }
+  }
   const known = supportByDevice.get(deviceId);
   if (known?.modelSelection && known.desktopNotification !== undefined) return known;
   return refreshWriteSupport(deviceId);
 }
 
 export async function refreshWriteSupport(deviceId: string): Promise<ScheduleWriteSupport> {
+  const epoch = supportEpoch;
   const request = api.getScheduleWriteSupport(deviceId);
   refreshing.set(deviceId, request);
   try {
     const support = await request;
+    if (epoch !== supportEpoch) {
+      throw Object.assign(new Error('Account scope changed'), { code: 'ACCOUNT_SCOPE_CHANGED' });
+    }
     if (refreshing.get(deviceId) === request) supportByDevice.set(deviceId, support);
     return support;
   } finally {

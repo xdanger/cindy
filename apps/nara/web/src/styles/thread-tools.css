@@ -506,11 +506,6 @@
     height: 38px;
   }
 
-  .nara-prompts-btn {
-    width: 40px;
-    height: 40px;
-  }
-
   .nara-prompts.is-open {
     z-index: var(--nara-z-modal);
   }

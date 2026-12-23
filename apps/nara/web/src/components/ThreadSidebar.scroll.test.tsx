@@ -91,9 +91,8 @@ describe('ThreadSidebar scroll position across reorders', () => {
             initialLoading={false}
             canCreateThread={true}
             hasMoreOlder={false}
-            shortcuts={{ toggleSidebar: '⌘B', searchThreads: '⌘⇧K', newThread: '⌘⇧O' }}
+            shortcuts={{ searchThreads: '⌘⇧K', newThread: '⌘⇧O' }}
             onSelectThread={() => undefined}
-            onToggleSidebar={() => undefined}
             onToggleSearch={() => undefined}
             onCloseSearch={() => undefined}
             onSearchChange={() => undefined}
