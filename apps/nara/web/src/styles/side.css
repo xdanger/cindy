@@ -13,7 +13,7 @@
 .nara-side-head-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -71,7 +71,7 @@
 .nara-side-switch {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(2, 36px);
+  grid-template-columns: repeat(2, 32px);
   padding: 3px;
   border-radius: 11px;
   flex-shrink: 0;
@@ -84,7 +84,7 @@
   top: 3px;
   bottom: 3px;
   left: 3px;
-  width: 36px;
+  width: 32px;
   border-radius: 8px;
   background: var(--nara-raised);
   box-shadow: var(--nara-shadow-control);
