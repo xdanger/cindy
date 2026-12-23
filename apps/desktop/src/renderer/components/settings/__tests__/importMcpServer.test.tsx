@@ -7,14 +7,14 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { importMcpServer, planMcpImport } from '../importMcpServer';
 
 const api = vi.hoisted(() => ({
-  list: vi.fn(), create: vi.fn(), update: vi.fn(), success: vi.fn(), error: vi.fn(),
+  list: vi.fn(), create: vi.fn(), update: vi.fn(), success: vi.fn(), info: vi.fn(), error: vi.fn(),
 }));
 vi.mock('@/lib/customMcpServers', () => ({
   listCustomMcpServers: api.list,
   createCustomMcpServer: api.create,
   updateCustomMcpServer: api.update,
 }));
-vi.mock('@/lib/toast', () => ({ toast: { success: api.success, error: api.error } }));
+vi.mock('@/lib/toast', () => ({ toast: { success: api.success, info: api.info, error: api.error } }));
 
 const t = ((key: string, params?: { names?: string }) => [key, params?.names].filter(Boolean).join(' ')) as unknown as TFunction;
 const incoming = {
@@ -49,6 +49,11 @@ describe('planMcpImport', () => {
   it('finds a renamed connection by id, and a manually added one by name', () => {
     expect(planMcpImport([{ ...existing, name: 'My tools' }], incoming).config).toMatchObject({ id: 'custom_ruk', name: 'My tools' });
     expect(planMcpImport([{ ...existing, id: 'custom_other' }], incoming)).toMatchObject({ action: 'update', config: { id: 'custom_other' } });
+  });
+
+  it('adds a separate connection instead of guessing between identical namesakes', () => {
+    const twins = [{ ...existing, id: 'custom_a' }, { ...existing, id: 'custom_b' }];
+    expect(planMcpImport(twins, incoming)).toMatchObject({ action: 'create', config: { id: 'custom_ruk' } });
   });
 
   it.each([
@@ -90,6 +95,15 @@ describe('importMcpServer', () => {
       { ...existing, headers: { 'X-Mine': 'keep', Authorization: 'Bearer new-secret' } }, '', true,
     );
     expect(api.success).toHaveBeenCalledWith('settings.mcp.toast.updated');
+  });
+
+  it('only reports an existing connection when the link carries no credentials', async () => {
+    api.list.mockResolvedValue([existing]);
+    const confirm = vi.fn(async () => true);
+    await importMcpServer({ ...incoming, headers: {} }, confirm, t);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(api.update).not.toHaveBeenCalled();
+    expect(api.info).toHaveBeenCalledWith('settings.mcp.import.exists');
   });
 
   it('keeps edits made while the confirmation was open', async () => {

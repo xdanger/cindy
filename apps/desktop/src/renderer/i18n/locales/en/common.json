@@ -11838,7 +11838,8 @@
       "import": {
         "update": "Update MCP server",
         "createNote": "This link wants to connect an external tool server. Your sessions will be able to use its tools, so only add it if you trust where the link came from.",
-        "updateNote": "This link wants to replace the saved credentials for this connection. Its name and address stay the same."
+        "updateNote": "This link wants to replace the saved credentials for this connection. Its name and address stay the same.",
+        "exists": "“{{name}}” is already connected"
       },
       "dialog": {
         "createTitle": "Add MCP server",

@@ -11942,7 +11942,8 @@
       "import": {
         "update": "Atualizar servidor MCP",
         "createNote": "Este link quer conectar um servidor de ferramentas externo. Suas tarefas poderão usar as ferramentas dele, então adicione-o somente se confiar na origem do link.",
-        "updateNote": "Este link quer substituir as credenciais salvas desta conexão. O nome e o endereço continuam os mesmos."
+        "updateNote": "Este link quer substituir as credenciais salvas desta conexão. O nome e o endereço continuam os mesmos.",
+        "exists": "“{{name}}” já está conectado"
       },
       "dialog": {
         "createTitle": "Adicionar servidor MCP",

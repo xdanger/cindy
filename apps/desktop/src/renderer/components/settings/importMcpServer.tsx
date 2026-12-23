@@ -28,15 +28,17 @@ function sameEndpoint(current: CustomMcpConfig, incoming: McpImportServer): bool
 export function planMcpImport(
   servers: readonly CustomMcpConfig[],
   incoming: McpImportServer,
-): { action: 'create' | 'update'; config: CustomMcpConfig } {
+): { action: 'create' | 'update' | 'none'; config: CustomMcpConfig } {
   const candidates = servers.filter((server) => sameEndpoint(server, incoming));
+  const namesakes = candidates.filter((server) => server.name === incoming.name);
   const current =
     candidates.find((server) => incoming.id !== undefined && server.id === customMcpServerId(incoming.id, new Set())) ??
-    candidates.find((server) => server.name === incoming.name);
+    (namesakes.length === 1 ? namesakes[0] : undefined);
   if (!current) {
     const id = customMcpServerId(incoming.id ?? incoming.name, new Set(servers.map((server) => server.id)));
     return { action: 'create', config: { ...incoming, id } };
   }
+  if (Object.keys(incoming.headers).length === 0) return { action: 'none', config: current };
   const replaced = new Set(Object.keys(incoming.headers).map((name) => name.toLowerCase()));
   const kept = Object.entries(current.headers).filter(([name]) => !replaced.has(name.toLowerCase()));
   return {
@@ -55,6 +57,11 @@ export async function importMcpServer(
   const unsubscribe = subscribeDataOwnerGeneration(() => ownerChanged.abort());
   try {
     const plan = planMcpImport(await listCustomMcpServers(), incoming);
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    if (plan.action === 'none') {
+      toast.info(t('settings.mcp.import.exists', { name: plan.config.name }));
+      return;
+    }
     const updating = plan.action === 'update';
     const action = t(updating ? 'settings.mcp.import.update' : 'settings.mcp.addCustom.title');
     const headerNames = Object.keys(incoming.headers);

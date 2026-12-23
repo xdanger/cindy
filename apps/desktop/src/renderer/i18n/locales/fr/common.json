@@ -11942,7 +11942,8 @@
       "import": {
         "update": "Mettre à jour le serveur MCP",
         "createNote": "Ce lien veut connecter un serveur d'outils externe. Vos tâches pourront utiliser ses outils : ne l'ajoutez que si vous faites confiance à l'origine du lien.",
-        "updateNote": "Ce lien veut remplacer les identifiants enregistrés pour cette connexion. Son nom et son adresse restent inchangés."
+        "updateNote": "Ce lien veut remplacer les identifiants enregistrés pour cette connexion. Son nom et son adresse restent inchangés.",
+        "exists": "« {{name}} » est déjà connecté"
       },
       "dialog": {
         "createTitle": "Ajouter un serveur MCP",

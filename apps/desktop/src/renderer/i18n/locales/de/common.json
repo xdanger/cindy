@@ -11839,7 +11839,8 @@
       "import": {
         "update": "MCP-Server aktualisieren",
         "createNote": "Dieser Link möchte einen externen Tool-Server verbinden. Deine Aufgaben können dann dessen Tools verwenden. Füge ihn nur hinzu, wenn du der Quelle des Links vertraust.",
-        "updateNote": "Dieser Link möchte die gespeicherten Zugangsdaten dieser Verbindung ersetzen. Name und Adresse bleiben unverändert."
+        "updateNote": "Dieser Link möchte die gespeicherten Zugangsdaten dieser Verbindung ersetzen. Name und Adresse bleiben unverändert.",
+        "exists": "„{{name}}“ ist bereits verbunden"
       },
       "dialog": {
         "createTitle": "MCP-Server hinzufügen",
