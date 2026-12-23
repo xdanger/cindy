@@ -474,6 +474,7 @@ const zhTW: MessageCatalog = {
   'thread.error.orcaWorkerArchivedMidTurn': 'Orca Lead 於回合中途請求封存此 Worker。',
   'thread.error.sessionClosedMidTurn': '任務在回合結束前已關閉。',
   'thread.error.sessionInterrupted': '任務在回合中途意外中斷。',
+  'thread.error.piToolResultUnknown': 'Pi 在工具傳回結果前結束，執行結果未知。',
   'thread.error.modelImageInputUnsupported': '目前模型未啟用圖片輸入，請於設定開啟或切換模型。',
   'thread.error.piImageInputUnsupported': '目前 Pi 模型未啟用圖片輸入，請切換模型或於設定開啟後新建任務。',
   'thread.error.piRestoreTimeoutQueued': '任務恢復逾時，原訊息仍保留於佇列。',

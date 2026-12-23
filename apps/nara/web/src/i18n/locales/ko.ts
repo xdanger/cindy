@@ -474,6 +474,7 @@ const ko: MessageCatalog = {
   'thread.error.orcaWorkerArchivedMidTurn': 'Orca Lead가 턴 도중 이 Worker 보관을 요청했습니다.',
   'thread.error.sessionClosedMidTurn': '턴이 끝나기 전에 작업이 닫혔습니다.',
   'thread.error.sessionInterrupted': '턴 도중 작업이 예기치 않게 중단되었습니다.',
+  'thread.error.piToolResultUnknown': '도구가 결과를 반환하기 전에 Pi가 종료되었습니다. 실행 결과를 알 수 없습니다.',
   'thread.error.modelImageInputUnsupported': '이 모델의 이미지 입력이 꺼져 있습니다. 설정에서 켜거나 모델을 바꾸세요.',
   'thread.error.piImageInputUnsupported': '이 Pi 모델의 이미지 입력이 꺼져 있습니다. 모델을 바꾸거나 설정에서 켠 뒤 새 작업을 시작하세요.',
   'thread.error.piRestoreTimeoutQueued': '작업 복원 시간이 초과되어 메시지가 대기열에 남아 있습니다.',

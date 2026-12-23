@@ -472,6 +472,7 @@ export const en = {
   'thread.error.orcaWorkerArchivedMidTurn': 'Orca Lead requested Worker archive mid-turn.',
   'thread.error.sessionClosedMidTurn': 'Task closed before this turn finished.',
   'thread.error.sessionInterrupted': 'Task stopped unexpectedly mid-turn.',
+  'thread.error.piToolResultUnknown': 'Pi exited before the tool returned a result. The outcome is unknown.',
   'thread.error.modelImageInputUnsupported': 'Image input disabled for this model; enable in settings or switch models.',
   'thread.error.piImageInputUnsupported': 'Image input disabled for this Pi model; switch models or enable in settings for a new task.',
   'thread.error.piRestoreTimeoutQueued': 'Task restore timed out; message kept in queue.',

@@ -474,6 +474,7 @@ const zhCN: MessageCatalog = {
   'thread.error.orcaWorkerArchivedMidTurn': 'Orca Lead 在回合中途请求归档此 Worker。',
   'thread.error.sessionClosedMidTurn': '任务在回合结束前已关闭。',
   'thread.error.sessionInterrupted': '任务在回合中途意外中断。',
+  'thread.error.piToolResultUnknown': 'Pi 在工具返回结果前退出，执行结果未知。',
   'thread.error.modelImageInputUnsupported': '当前模型未启用图片输入，请在设置中开启或切换模型。',
   'thread.error.piImageInputUnsupported': '当前 Pi 模型未启用图片输入，请切换模型或在设置中开启后新建任务。',
   'thread.error.piRestoreTimeoutQueued': '任务恢复超时，原消息仍在队列中。',

@@ -474,6 +474,7 @@ const zhHansLzh: MessageCatalog = {
   'thread.error.orcaWorkerArchivedMidTurn': 'Orca Lead 于回合中途请归档此 Worker。',
   'thread.error.sessionClosedMidTurn': '回合未竟而任务已闭。',
   'thread.error.sessionInterrupted': '回合中途任务骤止。',
+  'thread.error.piToolResultUnknown': '工具未报其果而 Pi 已退，成否未明。',
   'thread.error.modelImageInputUnsupported': '此模型未启图像输入，请于设置启之或另择模型。',
   'thread.error.piImageInputUnsupported': '此 Pi 模型未启图像输入，请另择模型或启设置后另起任务。',
   'thread.error.piRestoreTimeoutQueued': '任务复原逾时，原书尚留列中。',

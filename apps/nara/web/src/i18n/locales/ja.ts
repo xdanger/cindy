@@ -474,6 +474,7 @@ const ja: MessageCatalog = {
   'thread.error.orcaWorkerArchivedMidTurn': 'Orca Lead がターン途中でこの Worker のアーカイブを要求しました。',
   'thread.error.sessionClosedMidTurn': 'ターン完了前にタスクが閉じられました。',
   'thread.error.sessionInterrupted': 'ターン途中でタスクが予期せず停止しました。',
+  'thread.error.piToolResultUnknown': 'ツールが結果を返す前に Pi が終了しました。実行結果は不明です。',
   'thread.error.modelImageInputUnsupported': 'このモデルは画像入力が無効です。設定で有効にするかモデルを切り替えてください。',
   'thread.error.piImageInputUnsupported': 'この Pi モデルは画像入力が無効です。モデルを切り替えるか設定で有効にして新しいタスクを開始してください。',
   'thread.error.piRestoreTimeoutQueued': 'タスクの復元がタイムアウトしました。メッセージはキューに残っています。',

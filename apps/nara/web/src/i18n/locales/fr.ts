@@ -474,6 +474,7 @@ const fr: MessageCatalog = {
   'thread.error.orcaWorkerArchivedMidTurn': 'Orca Lead a demandé l’archivage de ce Worker en cours de tour.',
   'thread.error.sessionClosedMidTurn': 'La tâche a été fermée avant la fin du tour.',
   'thread.error.sessionInterrupted': 'La tâche s’est arrêtée de façon inattendue en cours de tour.',
+  'thread.error.piToolResultUnknown': 'Pi s’est arrêté avant que l’outil renvoie un résultat. Le résultat est inconnu.',
   'thread.error.modelImageInputUnsupported': 'Images désactivées pour ce modèle ; activez-les dans les paramètres ou changez de modèle.',
   'thread.error.piImageInputUnsupported': 'Images désactivées pour ce modèle Pi ; changez de modèle ou activez-les dans les paramètres pour une nouvelle tâche.',
   'thread.error.piRestoreTimeoutQueued': 'Délai de restauration dépassé ; message conservé en file.',

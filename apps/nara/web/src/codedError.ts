@@ -23,7 +23,10 @@ export type CodedErrorTranslate = (
 export interface LocalizeCodedErrorOptions {
   locale?: string;
   reason?: string | null;
-  projection?: Pick<ThreadInputProjection, 'pendingQueue' | 'recoveryClientId' | 'recoveryKind'> | null;
+  projection?: Pick<
+    ThreadInputProjection,
+    'pendingQueue' | 'recoveryClientId' | 'recoveryKind' | 'queueHoldPerMessage'
+  > | null;
 }
 
 export const MAINTENANCE_RETRY_WIRE_MESSAGE = '[PRECONDITION_FAILED] MAINTENANCE_RETRY: retry later';
@@ -77,6 +80,7 @@ const ERROR_REASON_KEYS: ReadonlyMap<string, MessageKey> = new Map([
   ['orca_worker_archived_mid_turn', 'thread.error.orcaWorkerArchivedMidTurn'],
   ['session_closed_mid_turn', 'thread.error.sessionClosedMidTurn'],
   ['session_event_loop_crashed', 'thread.error.sessionInterrupted'],
+  ['pi-tool-result-unknown', 'thread.error.piToolResultUnknown'],
 ]);
 
 const MODEL_IMAGE_INPUT_UNSUPPORTED_MARKER = '[MODEL_IMAGE_INPUT_UNSUPPORTED]';
@@ -87,18 +91,21 @@ const PI_GATEWAY_AUTH_ERRORS = new Set([
   'REHYDRATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable',
 ]);
 
-const CODEX_NO_OAUTH_LAZY_CREATE = 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth';
+const CODEX_STARTUP_NO_OAUTH_ERRORS = new Set([
+  'LAZY_CREATE_FAILED: codex not authenticated: no_oauth',
+  'REHYDRATE_FAILED: codex not authenticated: no_oauth',
+]);
 
 const CODEX_AUTH_ERRORS = new Set([
-  CODEX_NO_OAUTH_LAZY_CREATE,
-  'REHYDRATE_FAILED: codex not authenticated: no_oauth',
+  ...CODEX_STARTUP_NO_OAUTH_ERRORS,
   'codex not authenticated: no_oauth',
   'LAZY_CREATE_FAILED: codex not authenticated: user_disconnected',
   'REHYDRATE_FAILED: codex not authenticated: user_disconnected',
   'codex not authenticated: user_disconnected',
 ]);
 
-const PI_SWITCH_SESSION_TIMEOUT_RE = /^LAZY_CREATE_FAILED: pi rpc timeout after \d+ms: switch_session$/;
+const PI_SWITCH_SESSION_TIMEOUT_RE =
+  /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED): pi rpc timeout after \d+ms: switch_session$/;
 const REMOTE_INVOKE_PREFIX = 'Error invoking remote method ';
 const REMOTE_INVOKE_SEPARATOR = ': Error:';
 
@@ -120,11 +127,15 @@ function resolveFormatLocale(locale?: string): string | undefined {
 }
 
 function isQueueHeadRecovery(projection: LocalizeCodedErrorOptions['projection']): boolean {
-  const headClientId = projection?.pendingQueue?.[0]?.clientId;
-  return Boolean(
-    headClientId &&
-      projection?.recoveryKind === 'queue-head' &&
-      projection.recoveryClientId === headClientId,
+  if (!projection?.recoveryClientId || projection.recoveryKind !== 'queue-head') return false;
+  const failedIndex = projection.pendingQueue.findIndex(
+    (row) => row.clientId === projection.recoveryClientId,
+  );
+  return (
+    failedIndex >= 0 &&
+    projection.pendingQueue
+      .slice(0, failedIndex)
+      .every((row) => projection.queueHoldPerMessage === true && row.held === true)
   );
 }
 
@@ -209,7 +220,7 @@ export function localizeCodedError(
     if (queueHead && PI_SWITCH_SESSION_TIMEOUT_RE.test(unwrapped)) {
       return t('thread.error.piRestoreTimeoutQueued');
     }
-    if (queueHead && unwrapped === CODEX_NO_OAUTH_LAZY_CREATE) {
+    if (queueHead && CODEX_STARTUP_NO_OAUTH_ERRORS.has(unwrapped)) {
       return t('thread.error.codexStartupAuthBlocked');
     }
     if (CODEX_AUTH_ERRORS.has(unwrapped)) {

@@ -150,6 +150,71 @@ describe('localizeCodedError', () => {
     ).toBe(en['thread.error.modelWindowTargetContextUnknown']);
   });
 
+  it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])(
+    'says a %s Pi restore timeout kept the message queued when only held rows are ahead',
+    (code) => {
+      const error = `${code}: pi rpc timeout after 60000ms: switch_session`;
+      const row = (clientId: string, held?: boolean) => ({
+        clientId,
+        text: clientId,
+        ...(held ? { held } : {}),
+      });
+      const show = (
+        pendingQueue: ReturnType<typeof row>[],
+        extra: { queueHoldPerMessage?: boolean; recoveryKind?: 'active-turn' | 'queue-head' } = {},
+      ) =>
+        localizeCodedError(error, tEn, {
+          projection: {
+            pendingQueue,
+            recoveryKind: 'queue-head',
+            recoveryClientId: 'a',
+            queueHoldPerMessage: true,
+            ...extra,
+          },
+        });
+      const queued = en['thread.error.piRestoreTimeoutQueued'];
+      expect(show([row('a'), row('b')])).toBe(queued);
+      expect(show([row('a', true)])).toBe(queued);
+      expect(show([row('h1', true), row('h2', true), row('a')])).toBe(queued);
+      expect(show([row('a')], { queueHoldPerMessage: false })).toBe(queued);
+      expect(show([row('h', true), row('a')], { queueHoldPerMessage: false })).toBe(error);
+      expect(show([row('h', true), row('x'), row('a')])).toBe(error);
+      expect(show([row('h', true)])).toBe(error);
+      expect(show([])).toBe(error);
+      expect(show([row('a')], { recoveryKind: 'active-turn' })).toBe(error);
+    },
+  );
+
+  it('says a Codex rehydrate without sign-in was not sent only at the queue head', () => {
+    const error = 'REHYDRATE_FAILED: codex not authenticated: no_oauth';
+    expect(localizeCodedError(error, tEn, { projection: makeProjection('queue-head') })).toBe(
+      en['thread.error.codexStartupAuthBlocked'],
+    );
+    expect(
+      localizeCodedError(error, tEn, { projection: makeProjection('queue-head', 'cid-1', 'cid-2') }),
+    ).toBe(en['thread.error.codexAuthRequired']);
+    expect(
+      localizeCodedError(error, tEn, {
+        projection: {
+          pendingQueue: [
+            { clientId: 'held', text: 'later', held: true },
+            { clientId: 'cid-1', text: 'hello' },
+          ],
+          recoveryKind: 'queue-head',
+          recoveryClientId: 'cid-1',
+          queueHoldPerMessage: true,
+        },
+      }),
+    ).toBe(en['thread.error.codexStartupAuthBlocked']);
+    expect(localizeCodedError(error, tEn)).toBe(en['thread.error.codexAuthRequired']);
+  });
+
+  it('localizes a Pi exit that left a tool result unknown', () => {
+    expect(
+      localizeCodedError('Pi process exited (code 1)', tEn, { reason: 'pi-tool-result-unknown' }),
+    ).toBe(en['thread.error.piToolResultUnknown']);
+  });
+
   it('decodes image refusal, Pi restore timeout, Pi gateway auth, Codex OAuth, and structured reasons', () => {
     const piTimeout = 'LAZY_CREATE_FAILED: pi rpc timeout after 30000ms: switch_session';
     const codexNoOauth = 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth';

@@ -474,6 +474,7 @@ const ptPT: MessageCatalog = {
   'thread.error.orcaWorkerArchivedMidTurn': 'Orca Lead pediu para arquivar este Worker a meio do turno.',
   'thread.error.sessionClosedMidTurn': 'A tarefa foi fechada antes de o turno terminar.',
   'thread.error.sessionInterrupted': 'A tarefa parou inesperadamente a meio do turno.',
+  'thread.error.piToolResultUnknown': 'O Pi terminou antes de a ferramenta devolver um resultado. O resultado é desconhecido.',
   'thread.error.modelImageInputUnsupported': 'Entrada de imagens desativada para este modelo; ative nas definições ou mude de modelo.',
   'thread.error.piImageInputUnsupported': 'Entrada de imagens desativada para este modelo Pi; mude de modelo ou ative nas definições para uma nova tarefa.',
   'thread.error.piRestoreTimeoutQueued': 'Tempo esgotado ao restaurar; mensagem mantida na fila.',
