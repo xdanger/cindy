@@ -50,8 +50,7 @@ export function planMcpImport(
   };
 }
 
-async function removeStoredToken(id: string, isOwnerCurrent: () => boolean): Promise<void> {
-  if (!(await readCustomMcpToken(id)) || !isOwnerCurrent()) return;
+async function removeStoredToken(id: string): Promise<void> {
   const { success } = await window.electronAPI.safeStorageRemove(customMcpSecretStorageKey(id));
   if (!success) throw new Error('Stored MCP token was not removed');
 }
@@ -105,19 +104,19 @@ export async function importMcpServer(
       throw new Error('MCP connections changed during confirmation');
     if (!updating) {
       stage = 'prepare';
-      await removeStoredToken(latest.config.id, isOwnerCurrent);
+      await removeStoredToken(latest.config.id);
       if (!isOwnerCurrent()) return;
     }
     stage = 'save';
     if (updating) await window.electronAPI.maker.updateCustomMcpServer(latest.config);
     else await window.electronAPI.maker.createCustomMcpServer(latest.config);
     if (!isOwnerCurrent()) return;
-    if (updating && incoming.headers.Authorization) {
-      await removeStoredToken(latest.config.id, isOwnerCurrent).catch(() => {
-        console.warn('[mcpImport] superseded token was not removed');
-      });
-      if (!isOwnerCurrent()) return;
+    if (updating && incoming.headers.Authorization && (await readCustomMcpToken(latest.config.id)) && isOwnerCurrent()) {
+      await removeStoredToken(latest.config.id)
+        .then(() => window.electronAPI.maker.refreshCustomMcpCodex())
+        .catch(() => console.warn('[mcpImport] superseded token cleanup failed'));
     }
+    if (!isOwnerCurrent()) return;
     toast.success(t(updating ? 'settings.mcp.toast.updated' : 'settings.mcp.toast.created'));
   } catch (error) {
     if (!isOwnerCurrent()) return;

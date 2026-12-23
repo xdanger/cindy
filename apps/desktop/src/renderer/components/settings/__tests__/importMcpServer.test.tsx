@@ -8,7 +8,7 @@ import { customMcpSecretStorageKey } from '../../../../shared/providerSecrets';
 import { importMcpServer, planMcpImport } from '../importMcpServer';
 
 const api = vi.hoisted(() => ({
-  list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), read: vi.fn(), success: vi.fn(), info: vi.fn(), error: vi.fn(),
+  list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), read: vi.fn(), refresh: vi.fn(), success: vi.fn(), info: vi.fn(), error: vi.fn(),
 }));
 vi.mock('@/lib/customMcpServers', () => ({ listCustomMcpServers: api.list, readCustomMcpToken: api.read }));
 vi.mock('@/lib/toast', () => ({ toast: { success: api.success, info: api.info, error: api.error } }));
@@ -35,7 +35,7 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.stubGlobal('electronAPI', {
     safeStorageRemove: api.remove,
-    maker: { createCustomMcpServer: api.create, updateCustomMcpServer: api.update },
+    maker: { createCustomMcpServer: api.create, updateCustomMcpServer: api.update, refreshCustomMcpCodex: api.refresh },
   });
 });
 
@@ -89,7 +89,6 @@ describe('importMcpServer', () => {
     await importMcpServer(incoming, confirm, t);
     expect(confirm).toHaveBeenCalledOnce();
     expect(api.create).toHaveBeenCalledExactlyOnceWith({ ...incoming, id: 'custom_ruk' });
-    expect(api.remove).not.toHaveBeenCalled();
     expect(api.success).toHaveBeenCalledWith('settings.mcp.toast.created');
   });
 
@@ -117,6 +116,7 @@ describe('importMcpServer', () => {
     await importMcpServer(incoming, async () => true, t);
     expect(api.remove).toHaveBeenCalledExactlyOnceWith(tokenKey);
     expect(api.update.mock.invocationCallOrder[0]).toBeLessThan(api.remove.mock.invocationCallOrder[0]!);
+    expect(api.remove.mock.invocationCallOrder[0]).toBeLessThan(api.refresh.mock.invocationCallOrder[0]!);
   });
 
   it('still reports the saved update when the superseded token cannot be removed', async () => {
@@ -191,8 +191,7 @@ describe('importMcpServer', () => {
     expect(api.error).not.toHaveBeenCalled();
   });
 
-  it('clears a leftover token before a new connection can use it', async () => {
-    api.read.mockResolvedValue('leftover');
+  it('clears any leftover token, even an unreadable one, before a new connection can use it', async () => {
     await importMcpServer({ ...incoming, headers: {} }, async () => true, t);
     expect(api.remove).toHaveBeenCalledExactlyOnceWith(tokenKey);
     expect(api.remove.mock.invocationCallOrder[0]).toBeLessThan(api.create.mock.invocationCallOrder[0]!);
