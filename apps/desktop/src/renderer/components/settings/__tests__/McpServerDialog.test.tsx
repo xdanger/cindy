@@ -105,6 +105,23 @@ it('blocks duplicate submit, Cancel, Escape and outside only while saving, then 
   expect(api.update).toHaveBeenCalledTimes(2);
 });
 
+it.each([
+  ['keeps', undefined, { 'X-Test': 'value', Authorization: 'Bearer imported' }, false],
+  ['replaces', ' rotated ', { 'X-Test': 'value', Authorization: 'Bearer rotated' }, false],
+  ['removes', '', { 'X-Test': 'value' }, true],
+])('%s an imported Bearer header through the masked token field', async (_label, draft, headers, clearToken) => {
+  const onSaved = vi.fn();
+  const imported = { ...initial, headers: { ...initial.headers, Authorization: 'Bearer imported' } };
+  render(<McpServerDialog initial={imported} onSaved={onSaved} onClose={vi.fn()} />);
+  expect(field('token').value).toBe('imported');
+  expect(field('token').type).toBe('password');
+  expect(screen.queryByDisplayValue('Bearer imported')).toBeNull();
+  if (draft !== undefined) change('token', draft);
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(api.update).toHaveBeenCalledExactlyOnceWith({ ...initial, headers }, '', clearToken);
+});
+
 it('retains existing token when saved before hydration and clears only after a loaded token is emptied', async () => {
   let hydrate!: (value: string) => void;
   api.read.mockReturnValue(

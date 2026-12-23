@@ -167,6 +167,15 @@ describe('cloud data management uses isolated domain fixtures', () => {
     });
     expect(tokens.get('example')).toBe('SECRET-NOT-RETURNED');
   });
+  it('replaces an imported Authorization header when a new token is set', async () => {
+    servers[0]!.headers = { Authorization: 'Bearer imported', 'X-Team': 'a' };
+    const entry = (await listMcpManagement(caller)).find((item) => item.label === 'Example')!;
+    await entry.actions
+      .find((action) => action.label === 'management.setToken')!
+      .run({ bearerToken: 'rotated' }, execution);
+    expect(tokens.get('example')).toBe('rotated');
+    expect(servers[0]!.headers).toEqual({ 'X-Team': 'a' });
+  });
   it('requires clearing credentials before changing an MCP destination', async () => {
     let entries = await listMcpManagement(caller),
       entry = entries.find((item) => item.label === 'Example')!;

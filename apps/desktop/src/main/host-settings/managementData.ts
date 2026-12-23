@@ -183,7 +183,12 @@ export async function listMcpManagement(caller: ManagementCaller): Promise<Manag
         async run(values, execution) {
           await check(execution);
           credentials.set(server.id, values.bearerToken!);
-          await invoke('maker:mcp:custom:refresh', [], execution);
+          const headers = Object.fromEntries(
+            Object.entries(server.headers).filter(([name]) => name.toLowerCase() !== 'authorization'),
+          );
+          if (Object.keys(headers).length === Object.keys(server.headers).length)
+            await invoke('maker:mcp:custom:refresh', [], execution);
+          else await invoke('maker:mcp:custom:update', [{ ...server, headers }], execution);
         },
       },
     ];
