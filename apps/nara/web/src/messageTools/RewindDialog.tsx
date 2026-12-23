@@ -16,6 +16,7 @@ import {
 
 const VISIBLE_FILES = 4;
 const STOP_SETTLE_MS = 8_000;
+const IDLE_STOP_RETRY_MS = 1_000;
 
 type Phase =
   | { kind: 'loading' }
@@ -57,6 +58,11 @@ export function RewindDialog({
   const [error, setError] = useState<MessageKey | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   const requestRef = useRef(0);
+  const runningRef = useRef(running);
+  runningRef.current = running;
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  const aliveRef = useRef(false);
   const stopTimerRef = useRef<number | undefined>(undefined);
 
   const loadPreview = useCallback(async () => {
@@ -95,17 +101,26 @@ export function RewindDialog({
     );
   }, [running, committing]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
       requestRef.current += 1;
       window.clearTimeout(stopTimerRef.current);
-    },
-    [],
-  );
+    };
+  }, []);
 
   const stop = async () => {
     setPhase({ kind: 'running', stopping: true });
     await onStop();
+    if (!aliveRef.current) return;
+    window.clearTimeout(stopTimerRef.current);
+    if (!runningRef.current) {
+      stopTimerRef.current = window.setTimeout(() => {
+        if (!runningRef.current && phaseRef.current.kind === 'running') void loadPreview();
+      }, IDLE_STOP_RETRY_MS);
+      return;
+    }
     stopTimerRef.current = window.setTimeout(
       () =>
         setPhase((current) =>

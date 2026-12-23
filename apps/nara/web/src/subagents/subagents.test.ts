@@ -96,9 +96,11 @@ describe('run list refresh', () => {
   function setup(changePush: boolean) {
     let emit: (event: { type: string; data?: unknown }) => void = () => undefined;
     const listSubagentRuns = vi.fn(async () => ({ supported: true, runs: [run('a')], nextCursor: null, changePush }));
+    const readSubagentRun = vi.fn(async (): Promise<unknown> => ({ supported: true, run: null }));
     const store = new SubagentRunsStore(
       {
         listSubagentRuns,
+        readSubagentRun,
         listBackgroundCommands: async () => ({ tasks: [] }),
         subscribeEvents: (listener) => {
           emit = listener;
@@ -112,7 +114,7 @@ describe('run list refresh', () => {
         type: 'remote-push',
         data: { deviceId: 'dev', channel: 'local-db:subagent-runs:changed', payload: { sessionId, runId } },
       });
-    return { store, listSubagentRuns, push };
+    return { store, listSubagentRuns, readSubagentRun, push };
   }
 
   it('follows pushes for its own thread and does not poll', async () => {
@@ -127,6 +129,33 @@ describe('run list refresh', () => {
     await vi.advanceTimersByTimeAsync(SUBAGENT_REFRESH_DEBOUNCE_MS + 1);
     expect(listSubagentRuns).toHaveBeenCalledTimes(2);
     unwatch();
+    stop();
+  });
+
+  it('settles an older agent that finished outside the first page', async () => {
+    const { store, listSubagentRuns, readSubagentRun, push } = setup(true);
+    const page = (id: string, patch: Partial<SubagentRun>) => ({
+      supported: true,
+      runs: [run(id, patch)],
+      nextCursor: 'older',
+      changePush: true,
+    });
+    const statusOf = (id: string) =>
+      store.getSnapshot().runs.find((item) => item.id === id)?.status;
+    listSubagentRuns.mockResolvedValueOnce(page('old', { status: 'running' }) as never);
+    const stop = store.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    const refresh = async () => {
+      listSubagentRuns.mockResolvedValueOnce(page('new', {}) as never);
+      push('s1');
+      await vi.advanceTimersByTimeAsync(SUBAGENT_REFRESH_DEBOUNCE_MS + 1);
+    };
+    readSubagentRun.mockRejectedValueOnce(new Error('timed out'));
+    await refresh();
+    expect(statusOf('old')).toBe('running');
+    readSubagentRun.mockResolvedValueOnce({ supported: true, run: run('old', { updatedAt: 2 }) });
+    await refresh();
+    expect(statusOf('old')).toBe('completed');
     stop();
   });
 

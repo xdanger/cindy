@@ -207,6 +207,18 @@ describe('saving', () => {
     });
   });
 
+  it('starts fresh even when the first run picked a task while editing', async () => {
+    const opened = record({ persistentSession: true });
+    const latest = record({ persistentSession: true, targetSessionId: 's9' });
+    const write = vi.fn(async () => undefined);
+    const baseline = draftFromRecord(opened);
+    await saveScheduleEdit(
+      { read: async () => latest, write },
+      { record: opened, baseline, draft: { ...baseline, persistentSession: false }, support },
+    );
+    expect(write).toHaveBeenCalledWith({ persistentSession: false, targetSessionId: null, workspaceKind: 'project' }, latest);
+  });
+
   it('reports a schedule that is gone', async () => {
     await expect(
       saveScheduleEdit({ read: async () => null, write: vi.fn() }, edit(record())),
@@ -217,16 +229,29 @@ describe('saving', () => {
 describe('an automation whose creation got no answer', () => {
   const listed = (names: string[]) => async () =>
     ({
-      schedules: names.map((name, index) => ({ id: `dev::${index}`, executorId: 'dev', name })),
+      schedules: names.map((name, index) => ({
+        id: `dev::${index}`,
+        scheduleId: String(index),
+        executorId: 'dev',
+        name,
+      })),
     }) as never;
-  const wanted = { deviceId: 'dev', name: 'Nightly', knownIds: new Set(['dev::0']) };
+  const input = scheduleCreateInput(draftFromRecord(record({ name: 'Nightly' })), support);
+  const wanted = { deviceId: 'dev', input, knownIds: new Set(['dev::0']) };
+  const same = async () => record({ name: 'Nightly' });
 
   it('is recognised when the device did create it', async () => {
-    await expect(findCreatedSchedule(wanted, listed(['Nightly', 'Nightly']))).resolves.toBe('dev::1');
+    await expect(findCreatedSchedule(wanted, listed(['Nightly', 'Nightly']), same)).resolves.toBe('dev::1');
   });
 
   it('is not confused with one of the same name that was there before', async () => {
-    await expect(findCreatedSchedule(wanted, listed(['Nightly']))).resolves.toBeNull();
+    await expect(findCreatedSchedule(wanted, listed(['Nightly']), same)).resolves.toBeNull();
+    const unknown = { ...wanted, knownIds: new Set<string>() };
+    const other = async () => record({ name: 'Nightly', prompt: 'Something else' });
+    await expect(findCreatedSchedule(unknown, listed(['Nightly']), other)).resolves.toBeNull();
+    await expect(
+      findCreatedSchedule(unknown, listed(['Nightly', 'Nightly']), same),
+    ).resolves.toBeNull();
   });
 });
 

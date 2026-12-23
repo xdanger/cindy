@@ -3,6 +3,7 @@ import { readRemotePush } from '../net/remoteEvents';
 import { parseThreadKey } from '../threadKey';
 import {
   mergeSubagentRuns,
+  parseSubagentRunDetail,
   parseSubagentRunsPage,
   readSubagentRunsChanged,
   type SubagentRun,
@@ -11,10 +12,15 @@ import {
 export const SUBAGENT_LIST_LIMIT = 25;
 export const SUBAGENT_REFRESH_DEBOUNCE_MS = 250;
 export const SUBAGENT_POLL_MS = 5_000;
+const MAX_OLDER_READS = 8;
 const UNSUPPORTED_RECHECK_MS = 10 * 60_000;
 
 export interface SubagentRunsApi {
   listSubagentRuns(threadId: string, page?: { cursor?: string; limit?: number }): Promise<unknown>;
+  readSubagentRun(
+    threadId: string,
+    run: { provider: string; runIdOrAlias: string },
+  ): Promise<unknown>;
   listBackgroundCommands(threadId: string): Promise<unknown>;
   subscribeEvents(listener: (event: { type: string; data?: unknown }) => void): () => void;
 }
@@ -225,12 +231,40 @@ export class SubagentRunsStore {
     this.syncPoll();
     if (!this.pagedPastHead) this.nextCursor = page.nextCursor;
     const keep = this.loaded && (this.pagedPastHead || page.nextCursor !== null);
+    const older = keep ? await this.readOlderRunning(page.runs) : null;
+    if (epoch !== this.epoch) {
+      this.again = true;
+      return;
+    }
     this.loaded = true;
+    const known = keep ? this.snapshot.runs.filter((run) => !older?.gone.has(run.id)) : [];
     this.set({
-      runs: mergeSubagentRuns(keep ? this.snapshot.runs : [], page.runs),
+      runs: mergeSubagentRuns(known, [...page.runs, ...(older?.runs ?? [])]),
       hasMore: this.nextCursor !== null,
       revision: this.snapshot.revision + 1,
     });
+  }
+
+  private async readOlderRunning(
+    head: readonly SubagentRun[],
+  ): Promise<{ runs: SubagentRun[]; gone: Set<string> }> {
+    const inHead = new Set(head.map((run) => run.id));
+    const runs: SubagentRun[] = [];
+    const gone = new Set<string>();
+    await Promise.all(
+      this.snapshot.runs
+        .filter((run) => run.status === 'running' && !inHead.has(run.id))
+        .slice(0, MAX_OLDER_READS)
+        .map(async ({ id, provider }) => {
+          const raw = await this.api
+            .readSubagentRun(this.threadId, { provider, runIdOrAlias: id })
+            .catch(() => null);
+          const detail = parseSubagentRunDetail(raw);
+          if (detail.run) runs.push(detail.run);
+          else if (detail.supported) gone.add(id);
+        }),
+    );
+    return { runs, gone };
   }
 
   private set(patch: Partial<SubagentRunsSnapshot>): void {

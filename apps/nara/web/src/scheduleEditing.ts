@@ -261,6 +261,9 @@ export function scheduleUpdatePatch(
   support: ScheduleWriteSupport,
 ): SchedulePatch {
   const patch = buildSchedulePatch(record, baseline, edited);
+  if (patch.persistentSession === false && !isBlank(record.targetSessionId)) {
+    patch.targetSessionId ??= null;
+  }
   const targetSessionId = buildMobileScheduleInput(edited).targetSessionId;
   const wire = compatible({ ...patch, targetSessionId }, support) as SchedulePatch;
   if (!('targetSessionId' in patch)) delete wire.targetSessionId;
@@ -307,15 +310,30 @@ export async function saveScheduleEdit(
 }
 
 export async function findCreatedSchedule(
-  wanted: { deviceId: string; name: string; knownIds: ReadonlySet<string> },
+  wanted: { deviceId: string; input: RemoteScheduleWriteInput; knownIds: ReadonlySet<string> },
   listSchedules: (force: boolean, deviceIds: readonly string[]) => Promise<SchedulesResponse>,
+  readRecord: (deviceId: string, scheduleId: string) => Promise<ScheduleRecord | null>,
 ): Promise<string | null> {
   const listed = await listSchedules(true, [wanted.deviceId]).catch(() => null);
-  const match = listed?.schedules.find(
+  const { input } = wanted;
+  const named = (listed?.schedules ?? []).filter(
     (item) =>
       item.executorId === wanted.deviceId &&
-      item.name === wanted.name &&
+      item.name === input.name &&
       !wanted.knownIds.has(item.id),
   );
-  return match?.id ?? null;
+  const matches = await Promise.all(
+    named.map(async (item) => {
+      const record = await readRecord(wanted.deviceId, item.scheduleId).catch(() => null);
+      return record &&
+        record.prompt === input.prompt &&
+        record.cronExpr === input.cronExpr &&
+        sameValue(record.workingDir, input.workingDir) &&
+        sameValue(record.targetSessionId, input.targetSessionId)
+        ? item.id
+        : null;
+    }),
+  );
+  const found = matches.filter((id) => id !== null);
+  return found.length === 1 ? found[0]! : null;
 }

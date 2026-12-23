@@ -1163,6 +1163,7 @@ export function App() {
   creationNoticeRef.current = actions.showToast;
   const bulk = useBulkTaskActions({
     shared,
+    authScopeKey,
     actions,
     isPendingCreation: (threadId) => Boolean(pendingState.pendingCreationsRef.current[threadId]),
     sidebarThreads: orca.sidebarThreads,

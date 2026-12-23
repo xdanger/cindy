@@ -47,6 +47,7 @@ describe('archiving a project', () => {
   let root: Root;
   let bulk: BulkTaskActions;
   let schedulesChecked = true;
+  let render: (scope: string) => void;
   const executeArchiveThread = vi.fn(
     async (
       _thread: UnifiedThread,
@@ -81,20 +82,22 @@ describe('archiving a project', () => {
       t: (key: string) => key,
       tp: (_count: number, one: string) => one,
     } as unknown as Parameters<typeof useBulkTaskActions>[0];
-    function Harness() {
-      bulk = useBulkTaskActions(props);
+    function Harness({ scope }: { scope: string }) {
+      bulk = useBulkTaskActions({ ...props, authScopeKey: scope });
       return <TaskOpsModals bulk={bulk} onOpenThread={vi.fn()} onProjectChanged={vi.fn()} />;
     }
     host = document.createElement('div');
     document.body.appendChild(host);
     root = createRoot(host);
-    act(() =>
-      root.render(
-        <I18nProvider>
-          <Harness />
-        </I18nProvider>,
-      ),
-    );
+    render = (scope) =>
+      act(() =>
+        root.render(
+          <I18nProvider>
+            <Harness scope={scope} />
+          </I18nProvider>,
+        ),
+      );
+    render('a');
     await act(async () =>
       bulk.openProjectArchive({ deviceId: 'dev-1', directory: '/repo', name: 'repo' }),
     );
@@ -103,6 +106,12 @@ describe('archiving a project', () => {
   afterEach(() => {
     act(() => root.unmount());
     host.remove();
+  });
+
+  it('forgets the opened project when another account signs in', () => {
+    expect(bulk.projectArchive).not.toBeNull();
+    render('b');
+    expect(bulk.projectArchive).toBeNull();
   });
 
   it('keeps a listed task when its automations could not be read', async () => {

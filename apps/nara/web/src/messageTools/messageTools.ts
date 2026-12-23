@@ -1,3 +1,6 @@
+import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
+import { isSyntheticTriggerContent } from '@cindy/maker-shared/synthetic-trigger';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { createContext } from 'react';
 import type { ThreadFeatureTab } from '../threadTabs';
@@ -83,10 +86,17 @@ export function threadSupportsRewind(
   return true;
 }
 
+function isEditablePrompt({ role, content, clientId, agentMeta }: RawMessage): boolean {
+  if (role !== 'user' || agentMeta?.autoResume === true) return false;
+  if (isAnsweredAsyncQuestionClientId(clientId) || isSyntheticTriggerContent(content)) return false;
+  const parent = agentMeta?.parentToolUseId || agentMeta?.parentUuid;
+  return !(typeof parent === 'string' && isSubagentParentToolUseId(parent));
+}
+
 export function lastUserMessageClientId(messages: readonly RawMessage[]): string | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
-    if (message.role === 'user') return message.id && message.clientId ? message.clientId : null;
+    if (isEditablePrompt(message)) return message.id && message.clientId ? message.clientId : null;
   }
   return null;
 }

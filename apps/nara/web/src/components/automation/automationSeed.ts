@@ -96,9 +96,9 @@ export async function readAutomationSeed(
     const template = localizeTemplate(found, context.t);
     return { status: 'ready', seed: { ...blank, draft: draftFromTemplate(blank.draft, template), template } };
   }
-  const bound = source.threadId ? parseThreadKey(source.threadId) : null;
+  const thread = context.threads.find((item) => item.id === source.threadId);
+  const bound = source.threadId && thread?.source !== 'review' ? parseThreadKey(source.threadId) : null;
   if (bound) {
-    const thread = context.threads.find((item) => item.id === source.threadId);
     const draft = newScheduleDraft(thread?.projectDir ?? thread?.workingDir ?? null);
     return {
       status: 'ready',

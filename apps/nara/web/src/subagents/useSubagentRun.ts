@@ -87,6 +87,10 @@ export function useSubagentRun(
       );
       if (!isCurrent()) return;
       if (!detail.run) {
+        cursorRef.current = undefined;
+        setRun(null);
+        setEntries([]);
+        setReadingTranscript(true);
         setState(detail.supported ? 'missing' : 'outdated');
         return;
       }

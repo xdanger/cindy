@@ -15,6 +15,7 @@ export function bindableThreads(threads: readonly UnifiedThread[], deviceId: str
       thread.executorId === deviceId &&
       thread.status === 'active' &&
       !thread.isBuddyThread &&
+      thread.source !== 'review' &&
       thread.orcaRole !== 'worker',
   );
 }

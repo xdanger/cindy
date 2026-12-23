@@ -234,6 +234,34 @@ describe('AutomationEditor safeguards', () => {
     expect(host.textContent).toContain('Worktree');
   });
 
+  it('shows the draft of the page it is on, not of the one before', async () => {
+    vi.spyOn(api, 'readScheduleRecord').mockResolvedValue(record);
+    const text = () => find<HTMLTextAreaElement>('textarea').value;
+    await render(editor({ accountScope: 'pages' }));
+    await type('textarea', 'Half-written');
+    await render(editor({ accountScope: 'pages', source: { copyId: 'dev-1::sch-1' } }));
+    expect(text()).toBe(record.prompt);
+    await render(editor({ accountScope: 'pages' }));
+    expect(text()).toBe('Half-written');
+  });
+
+  it('leaves the page alone when a save finishes after it was left', async () => {
+    let answer: (value: ScheduleRecord) => void = () => undefined;
+    const create = vi
+      .spyOn(api, 'createSchedule')
+      .mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    await render(editor({ accountScope: 'left' }));
+    await type('textarea', 'Summarize');
+    await click('[type=submit]');
+    expect(create).toHaveBeenCalledOnce();
+    expect(find<HTMLButtonElement>('.nara-auto-editor-head .nara-btn-secondary').disabled).toBe(true);
+    await render(<div />);
+    await act(async () => answer({ ...record, id: 'new' }));
+    expect(onDone).not.toHaveBeenCalled();
+    await render(editor({ accountScope: 'left' }));
+    expect(find<HTMLTextAreaElement>('textarea').value).toBe('');
+  });
+
   it('opens a template on the device it was listed from', async () => {
     const list = vi.spyOn(api, 'listScheduleTemplates').mockResolvedValue([]);
     await render(

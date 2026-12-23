@@ -5,7 +5,7 @@
 // Minimal failing input: new thread with image + PDF attachments where local-db:messages:created
 // arrives with matching clientId and materialized cindy-media:// URLs.
 // Tier: unit
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildUploadedAttachment } from './attachments';
 import {
   buildOptimisticThread,
@@ -16,6 +16,7 @@ import {
   replaceWithSettledRow,
   upsertPushedMessage,
   type PendingThreadCreation,
+  resendFirstMessage,
 } from './pendingThreadCreation';
 import type { RawMessage, UnifiedThread } from './types';
 
@@ -327,3 +328,22 @@ describe('pendingThreadCreation helpers', () => {
 
 });
 
+
+describe('sending the first message again', () => {
+  it('keeps plan mode for that message only', async () => {
+    const client = {
+      sendMessage: vi.fn(async () => null),
+      setThreadPlanMode: vi.fn(async () => undefined),
+    };
+    const entry = { threadId: 'dev::s1', clientId: 'c1', payload: { executorId: 'dev', prompt: 'go' } };
+    await resendFirstMessage(client, entry);
+    expect(client.sendMessage).toHaveBeenLastCalledWith('dev::s1', 'go', 'send', [], { clientId: 'c1' });
+    expect(client.setThreadPlanMode).not.toHaveBeenCalled();
+    await resendFirstMessage(client, { ...entry, payload: { ...entry.payload, planMode: true } });
+    expect(client.sendMessage).toHaveBeenLastCalledWith('dev::s1', 'go', 'send', [], {
+      clientId: 'c1',
+      planMode: true,
+    });
+    expect(client.setThreadPlanMode).toHaveBeenCalledWith('dev::s1', false);
+  });
+});

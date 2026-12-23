@@ -1,3 +1,4 @@
+import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { describe, expect, it, vi } from 'vitest';
 import type { RawMessage } from '../types';
 import { editAndResend, type EditAndResendPorts } from './editAndResend';
@@ -76,6 +77,11 @@ describe('message actions', () => {
   it('finds what a rewind removes', () => {
     const list = [message('u1', 'user'), message('a1', 'assistant'), message('u2', 'user'), message('a2', 'assistant')];
     expect(lastUserMessageClientId(list)).toBe('u2');
+    const hidden = [
+      { ...message('u3', 'user'), agentMeta: { autoResume: true } },
+      { ...message('u4', 'user'), content: `${UI_ACTION_TRIGGER_PREFIX} go` },
+    ];
+    expect(lastUserMessageClientId([...list, ...hidden])).toBe('u2');
     expect(clientIdsFrom(list, 'u2')).toEqual(['u2', 'a2']);
     expect(clientIdsFrom(list, 'gone')).toEqual(['gone']);
   });

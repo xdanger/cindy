@@ -13,6 +13,7 @@ import {
 import { api } from '../../api';
 import { openParameters } from '../../automationTemplates';
 import { isCronExpr } from '../../cronFires';
+import type { RemoteScheduleWriteInput } from '@cindy/maker-shared/schedule-types';
 import { useI18n } from '../../i18n';
 import {
   formatFallbackModelDisplay,
@@ -78,9 +79,11 @@ export function AutomationEditor(props: AutomationEditorProps) {
   const { source, threads, runners, leadingControl, onDone } = props;
   const { t } = useI18n();
   const key = JSON.stringify([props.accountScope, source]);
-  const [result, setResult] = useState<AutomationSeedResult | { status: 'loading' } | { status: 'error' }>(
-    { status: 'loading' },
-  );
+  const [settled, setSettled] = useState<{
+    key: string;
+    result: AutomationSeedResult | { status: 'error' };
+  } | null>(null);
+  const result = settled?.key === key ? settled.result : null;
   const online = useMemo(() => runners.filter(isRunnerReady), [runners]);
   const firstDevice = resolveInitialExecutorId(online, null, null);
   const needsDevice = !source.scheduleId && !source.copyId && !source.threadId;
@@ -92,11 +95,11 @@ export function AutomationEditor(props: AutomationEditorProps) {
     if (waiting) return;
     const kept = keptDrafts.get(key);
     if (kept) {
-      setResult({ status: 'ready', seed: kept });
+      setSettled({ key, result: { status: 'ready', seed: kept } });
       return;
     }
     let active = true;
-    setResult({ status: 'loading' });
+    setSettled(null);
     const { firstDevice, ...context } = latest.current;
     const deviceId = source.deviceId ?? firstDevice;
     readAutomationSeed(source, {
@@ -104,8 +107,8 @@ export function AutomationEditor(props: AutomationEditorProps) {
       deviceId,
       workingDir: deviceId ? (readSavedWorkingDir(deviceId) ?? '') : '',
     }).then(
-      (next) => active && setResult(next),
-      () => active && setResult({ status: 'error' }),
+      (next) => active && setSettled({ key, result: next }),
+      () => active && setSettled({ key, result: { status: 'error' } }),
     );
     return () => {
       active = false;
@@ -121,7 +124,7 @@ export function AutomationEditor(props: AutomationEditorProps) {
       </button>
     </div>
   );
-  if (!waiting && result.status === 'ready') {
+  if (!waiting && result?.status === 'ready') {
     return <AutomationForm key={key} {...props} seed={result.seed} draftKey={key} online={online} />;
   }
   return (
@@ -130,11 +133,11 @@ export function AutomationEditor(props: AutomationEditorProps) {
       <div className="nara-home">
         {waiting ? (
           <div className="nara-empty-muted">{t('automationEditor.noDevices')}</div>
-        ) : result.status === 'blocked' ? (
+        ) : result?.status === 'blocked' ? (
           fallback(t(`automationEditor.blocked.${result.reason}`))
-        ) : result.status === 'missing' ? (
+        ) : result?.status === 'missing' ? (
           fallback(t('automations.unavailableTitle'))
-        ) : result.status === 'error' ? (
+        ) : result?.status === 'error' ? (
           fallback(t('automationEditor.loadFailed'))
         ) : null}
       </div>
@@ -172,6 +175,7 @@ function AutomationForm({
   const [revision, setRevision] = useState(0);
   const [createdId, setCreatedId] = useState<string | null>(null);
   const done = useRef(false);
+  const alive = useRef(false);
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
   const device = useAutomationDevice(deviceId);
@@ -225,6 +229,13 @@ function AutomationForm({
     },
     [draftKey, editing, seed],
   );
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!createdId) return;
@@ -305,18 +316,24 @@ function AutomationForm({
   const extras = record ? scheduleExtras(record) : [];
   const listed = source.scheduleId ? schedules.find((item) => item.id === source.scheduleId) : undefined;
 
+  const settleCreated = (id: string | null) => {
+    done.current = true;
+    if (!alive.current) keptDrafts.delete(draftKey);
+    else if (id) setCreatedId(id);
+    else onDoneRef.current(null);
+  };
+
   const save = async () => {
     setSaving(true);
     setNotice(null);
+    let input: RemoteScheduleWriteInput | null = null;
     try {
       const support = await readWriteSupport(deviceId);
+      if (!alive.current) return;
       if (!editing) {
-        const created = await api.createSchedule(deviceId, scheduleCreateInput(finalDraft, support, runsOnce));
-        if (created) setCreatedId(makeThreadKey(deviceId, created.id));
-        else {
-          done.current = true;
-          onDone(null);
-        }
+        input = scheduleCreateInput(finalDraft, support, runsOnce);
+        const created = await api.createSchedule(deviceId, input);
+        settleCreated(created ? makeThreadKey(deviceId, created.id) : null);
         return;
       }
       const target = parseThreadKey(source.scheduleId!)!;
@@ -328,6 +345,7 @@ function AutomationForm({
         },
         { record: record!, baseline, draft: finalDraft, support },
       );
+      if (!alive.current) return;
       setSaving(false);
       if (saved.status === 'saved') return onDone(source.scheduleId!);
       if (saved.status === 'missing') {
@@ -338,12 +356,13 @@ function AutomationForm({
       setRevision((value) => value + 1);
       setNotice({ tone: 'info', text: t('automationEditor.conflict') });
     } catch (error) {
-      if (!editing && isUncertainDeliveryError(error)) {
+      if (input && isUncertainDeliveryError(error)) {
         const found = await findCreatedSchedule(
-          { deviceId, name: finalDraft.name, knownIds: new Set(schedules.map((item) => item.id)) },
+          { deviceId, input, knownIds: new Set(schedules.map((item) => item.id)) },
           api.listSchedules,
+          api.readScheduleRecord,
         );
-        if (found) return setCreatedId(found);
+        if (found) return settleCreated(found);
         setSaving(false);
         return setNotice({ tone: 'error', text: t('automationEditor.unconfirmed') });
       }
@@ -391,7 +410,7 @@ function AutomationForm({
             maxLength={120}
             onChange={(event) => edit({ name: event.target.value })}
           />
-          <button type="button" className="nara-btn-secondary" onClick={cancel}>
+          <button type="button" className="nara-btn-secondary" disabled={saving} onClick={cancel}>
             {t('common.cancel')}
           </button>
           <button type="submit" className="nara-btn-primary nara-auto-editor-save" disabled={!ready || saving} aria-busy={saving}>

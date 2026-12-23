@@ -11,6 +11,7 @@ import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import {
   buildOptimisticThread,
   buildOptimisticUserMessage,
+  resendFirstMessage,
   type NewThreadDraftRestore,
   type NewThreadDraftSubmission,
   type PendingThreadCreation,
@@ -189,18 +190,7 @@ export function usePendingThreadCreations({
         let resolvedThreadId = threadId;
         if (entry.sessionCreated) {
           if (entry.optimisticMessage) {
-            await api.sendMessage(
-              threadId,
-              entry.payload.prompt ?? '',
-              'send',
-              entry.payload.attachments ?? [],
-              {
-                clientId: entry.clientId,
-                ...(entry.payload.slashCommandRanges
-                  ? { slashCommandRanges: entry.payload.slashCommandRanges }
-                  : {}),
-              },
-            );
+            await resendFirstMessage(api, entry);
           }
         } else {
           const res = await api.createThread({

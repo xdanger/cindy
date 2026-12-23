@@ -78,6 +78,7 @@ async function mapInLanes<T, R>(
 
 export function useBulkTaskActions({
   shared,
+  authScopeKey,
   actions,
   isPendingCreation,
   sidebarThreads,
@@ -85,6 +86,7 @@ export function useBulkTaskActions({
   tp,
 }: {
   shared: AppSharedState;
+  authScopeKey: string;
   actions: Pick<
     ReturnType<typeof useThreadActions>,
     | 'describeArchiveFailure'
@@ -355,6 +357,7 @@ export function useBulkTaskActions({
             readWorktreeBlock(await api.getWorktreeRemovalPreview(id)) ??
             (await readTaskActivity(id, null, api));
           if (block) return { reason: block };
+          if (!isCurrent()) return { reason: 'changed' };
           const outcome = await api.applyProjectArchive(
             target.deviceId,
             target.directory,
@@ -364,7 +367,10 @@ export function useBulkTaskActions({
         },
       });
       onChanged?.();
-      if (!result) return;
+      if (!result) {
+        if (projectRunRef.current === seq) setProjectArchive(null);
+        return;
+      }
       const count = result.done.length;
       if (count > 0) {
         latest.current.actions.offerArchiveUndo(
@@ -404,7 +410,15 @@ export function useBulkTaskActions({
   }, []);
   const closeReport = useCallback(() => setReport(null), []);
 
-  useEffect(() => () => taskSelection.stop(), []);
+  useEffect(
+    () => () => {
+      projectRunRef.current += 1;
+      setProjectArchive(null);
+      setReport(null);
+      taskSelection.stop();
+    },
+    [authScopeKey],
+  );
   useEffect(
     () =>
       api.subscribeEvents((event) => {
