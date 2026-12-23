@@ -95,6 +95,16 @@ it('delivers cindy://plugins links through the live bridge and cold-start buffer
   expect(takePendingDeepLink()).toEqual({ type: 'installed-plugin', ghostId: 'my-browser' });
 });
 
+it('wakes the renderer for an MCP import without credentials and leaves them for a single pull', () => {
+  const { received, deliver } = connect();
+  const server = { id: 'ruk', name: 'ruk', transport: 'http', url: 'http://127.0.0.1:43180/mcp', headers: { Authorization: 'Bearer FAKE' } };
+  handleIncomingDeepLink(`cindy://mcp/import?v=1&data=${Buffer.from(JSON.stringify(server)).toString('base64url')}`, 'open-url');
+  deliver({ type: 'mcp-import', server });
+  expect(received).toEqual([{ type: 'mcp-import' }, { type: 'mcp-import' }]);
+  expect(takePendingDeepLink()).toEqual({ type: 'mcp-import', server });
+  expect(takePendingDeepLink()).toBeNull();
+});
+
 describe('Agent Island click id across the preload deep-link bridge', () => {
   it('preserves a remote task and message through live delivery and cold start', () => {
     const href = 'cindy://session/same?device=other-mac&message=m-1';

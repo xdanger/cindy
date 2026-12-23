@@ -47,6 +47,8 @@ vi.mock('@/cindy-brain/PluginUiContributions', () => ({
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   readInstalledGhostsSnapshot: () => emptyArray,
 }));
+const importMcpServer = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/components/settings/importMcpServer', () => ({ importMcpServer }));
 vi.mock('@/layout/PanelDragController', () => ({ PanelDragController: () => null }));
 vi.mock('@/features/right-sidebar/TabDragController', () => ({
   TabDragController: ({ sessionId, onPopOut }: {
@@ -412,6 +414,39 @@ it.each(['saved', 'rejected'] as const)('opens a persisted preview only after it
     handoff: null,
   })));
   expect(observedUrls).toEqual([result === 'saved' ? nextUrl : initialUrl]);
+});
+
+it('opens the MCP confirmation once per link by pulling it after a bare wake', async () => {
+  const server = { name: 'ruk', transport: 'http', url: 'http://127.0.0.1:43180/mcp', headers: {} };
+  let pending: unknown = null;
+  let wake: ((payload: unknown) => void) | undefined;
+  const api = installElectronApi('darwin');
+  Object.assign(api, {
+    onDeepLinkNavigate: (callback: (payload: unknown) => void) => {
+      wake = callback;
+      return () => {};
+    },
+    takePendingDeepLink: async () => {
+      const taken = pending;
+      pending = null;
+      return taken;
+    },
+  });
+  const router = createMemoryRouter([{
+    element: <MainLayout />,
+    children: [{ path: '*', element: <div /> }],
+  }], { initialEntries: ['/cc-agent/new'] });
+  render(<RouterProvider router={router} />);
+  await act(async () => {});
+  expect(importMcpServer).not.toHaveBeenCalled();
+
+  pending = { type: 'mcp-import', server };
+  await act(async () => {
+    wake?.({ type: 'mcp-import' });
+    wake?.({ type: 'mcp-import' });
+  });
+  await waitFor(() => expect(importMcpServer).toHaveBeenCalledExactlyOnceWith(server, expect.any(Function), expect.any(Function)));
+  expect(router.state.location.pathname + router.state.location.search).toBe('/settings?tab=builtin-tools');
 });
 
 describe('MainLayout Windows new-chat right-sidebar fixed trigger DOM order', () => {

@@ -16,7 +16,8 @@ const payloadSchema = z.object({
 
 function parseUrl(raw: string): string {
   const url = new URL(raw);
-  if (url.username || url.password || url.hash) throw new Error('url cannot contain credentials or a fragment');
+  if (url.username || url.password || url.search || url.hash)
+    throw new Error('url cannot contain credentials, a query or a fragment');
   if (url.protocol !== 'https:' && !isLoopbackProviderUrl(url.href))
     throw new Error('url must use https unless it is a loopback address');
   return url.href;
@@ -33,7 +34,9 @@ function parseHeaders(raw: unknown): Record<string, string> {
     const key = name.toLowerCase();
     if (!name || name !== name.trim() || name.length > 128 || isUnsafeMcpServerId(key) || seen.has(key))
       throw new Error('header names must be unique HTTP tokens');
-    if (typeof value !== 'string' || value.length > 4096) throw new Error('header values must be bounded strings');
+    if (typeof value !== 'string' || !value.trim() || value.length > 4096)
+      throw new Error('header values must be non-empty bounded strings');
+    if (key === 'authorization' && !/^\S+ +\S/.test(value)) throw new Error('authorization needs a scheme and credentials');
     seen.add(key);
     headers[key === 'authorization' ? 'Authorization' : name] = value;
   }

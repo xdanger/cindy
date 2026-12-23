@@ -16,7 +16,7 @@ describe('parseMcpImport', () => {
     'http://127.0.0.1:43180/mcp',
     'http://localhost:8080/mcp',
     'http://[::1]:8080/mcp',
-    'https://mcp.example.test/v1?team=a',
+    'https://mcp.example.test/v1',
   ])('accepts %s', (url) => {
     expect(parseMcpImport({ ...base, url }).url).toBe(url);
   });
@@ -28,6 +28,7 @@ describe('parseMcpImport', () => {
     'http://127.0.0.1@example.test/mcp',
     'https://user:pass@example.test/mcp',
     'https://example.test/mcp#fragment',
+    'https://example.test/mcp?access_token=secret',
     'stdio://ruk',
     'file:///bin/sh',
     'javascript:alert(1)',
@@ -52,6 +53,9 @@ describe('parseMcpImport', () => {
     ['a non-string header', { headers: { 'X-Test': 1 } }],
     ['duplicate headers', { headers: { Authorization: 'a', authorization: 'b' } }],
     ['too many headers', { headers: Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`X-${i}`, 'a'])) }],
+    ['a blank header', { headers: { 'X-Test': ' ' } }],
+    ['a blank Authorization header', { headers: { Authorization: '' } }],
+    ['a Bearer scheme without a token', { headers: { Authorization: 'Bearer ' } }],
     ['header arrays', { headers: ['a'] }],
   ])('rejects %s', (_label, patch) => {
     expect(() => parseMcpImport({ ...base, ...patch })).toThrow();
