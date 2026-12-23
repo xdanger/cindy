@@ -7,7 +7,7 @@ import {
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { customMcpServerId } from '@/lib/customMcpServerId';
-import { listCustomMcpServers, readCustomMcpToken } from '@/lib/customMcpServers';
+import { listCustomMcpServers } from '@/lib/customMcpServers';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type { CustomMcpConfig } from '@/../shared/customMcp';
@@ -17,7 +17,12 @@ import { customMcpSecretStorageKey } from '@/../shared/providerSecrets';
 interface McpImportPlan {
   action: 'create' | 'update' | 'none';
   config: CustomMcpConfig;
+  token?: string | null;
+  steps: Array<'write' | 'storeToken' | 'removeToken' | 'refresh'>;
 }
+
+const hasAuthorization = (headers: Record<string, string>) =>
+  Object.keys(headers).some((name) => name.toLowerCase() === 'authorization');
 
 function sameEndpoint(current: CustomMcpConfig, incoming: McpImportServer): boolean {
   if (current.transport !== incoming.transport) return false;
@@ -32,6 +37,9 @@ export function planMcpImport(
   servers: readonly CustomMcpConfig[],
   incoming: McpImportServer,
 ): McpImportPlan {
+  const { Authorization: authorization, ...otherHeaders } = incoming.headers;
+  const token = /^Bearer (\S+)$/.exec(authorization ?? '')?.[1] ?? null;
+  const headers = token ? otherHeaders : incoming.headers;
   const candidates = servers.filter((server) => sameEndpoint(server, incoming));
   const namesakes = candidates.filter((server) => server.name === incoming.name);
   const current =
@@ -39,20 +47,43 @@ export function planMcpImport(
     (namesakes.length === 1 ? namesakes[0] : undefined);
   if (!current) {
     const id = customMcpServerId(incoming.id ?? incoming.name, new Set(servers.map((server) => server.id)));
-    return { action: 'create', config: { ...incoming, id } };
+    return {
+      action: 'create',
+      config: { ...incoming, id, headers },
+      token,
+      steps: ['removeToken', 'write', ...(token ? (['storeToken', 'refresh'] as const) : [])],
+    };
   }
   const replaced = new Set(Object.keys(incoming.headers).map((name) => name.toLowerCase()));
-  if (replaced.size === 0) return { action: 'none', config: current };
+  if (replaced.size === 0) return { action: 'none', config: current, steps: [] };
   const kept = Object.entries(current.headers).filter(([name]) => !replaced.has(name.toLowerCase()));
-  return {
-    action: 'update',
-    config: { ...current, headers: { ...Object.fromEntries(kept), ...incoming.headers } },
-  };
+  const config = { ...current, headers: { ...Object.fromEntries(kept), ...headers } };
+  if (!authorization) return { action: 'update', config, steps: ['write'] };
+  if (!token) return { action: 'update', config, token, steps: ['write', 'removeToken', 'refresh'] };
+  if (hasAuthorization(current.headers)) return { action: 'update', config, token, steps: ['storeToken', 'write'] };
+  const steps: McpImportPlan['steps'] = ['storeToken', 'refresh'];
+  return { action: 'update', config, token, steps: replaced.size > 1 ? ['write', ...steps] : steps };
 }
 
-async function removeStoredToken(id: string): Promise<void> {
-  const { success } = await window.electronAPI.safeStorageRemove(customMcpSecretStorageKey(id));
-  if (!success) throw new Error('Stored MCP token was not removed');
+async function saveMcpImport({ action, config, token, steps }: McpImportPlan, isOwnerCurrent: () => boolean): Promise<void> {
+  const { maker, safeStorageStore, safeStorageRemove } = window.electronAPI;
+  const key = customMcpSecretStorageKey(config.id);
+  const run = {
+    write: () => (action === 'create' ? maker.createCustomMcpServer(config) : maker.updateCustomMcpServer(config)),
+    refresh: () => maker.refreshCustomMcpCodex(),
+    storeToken: async () => {
+      if (!token || !(await safeStorageStore(key, token))) throw new Error('MCP token was not stored');
+    },
+    removeToken: async () => {
+      if ((await safeStorageRemove(key)).success) return;
+      if (action === 'create') throw new Error('Leftover MCP token was not removed');
+      console.warn('[mcpImport] superseded token was not removed');
+    },
+  };
+  for (const step of steps) {
+    if (!isOwnerCurrent()) return;
+    await run[step]();
+  }
 }
 
 export async function importMcpServer(
@@ -102,20 +133,8 @@ export async function importMcpServer(
     if (!isOwnerCurrent()) return;
     if (latest.action !== plan.action || latest.config.id !== plan.config.id)
       throw new Error('MCP connections changed during confirmation');
-    if (!updating) {
-      stage = 'prepare';
-      await removeStoredToken(latest.config.id);
-      if (!isOwnerCurrent()) return;
-    }
     stage = 'save';
-    if (updating) await window.electronAPI.maker.updateCustomMcpServer(latest.config);
-    else await window.electronAPI.maker.createCustomMcpServer(latest.config);
-    if (!isOwnerCurrent()) return;
-    if (updating && incoming.headers.Authorization && (await readCustomMcpToken(latest.config.id)) && isOwnerCurrent()) {
-      await removeStoredToken(latest.config.id)
-        .then(() => (isOwnerCurrent() ? window.electronAPI.maker.refreshCustomMcpCodex() : undefined))
-        .catch(() => console.warn('[mcpImport] superseded token cleanup failed'));
-    }
+    await saveMcpImport(latest, isOwnerCurrent);
     if (!isOwnerCurrent()) return;
     toast.success(t(updating ? 'settings.mcp.toast.updated' : 'settings.mcp.toast.created'));
   } catch (error) {

@@ -54,6 +54,7 @@ describe('parseMcpImport', () => {
     ['duplicate headers', { headers: { Authorization: 'Basic a', authorization: 'Basic b' } }],
     ['too many headers', { headers: Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`X-${i}`, 'a'])) }],
     ['a header the transport negotiates', { headers: { 'Mcp-Session-Id': 'stale' } }],
+    ['a header fetch cannot send', { headers: { Upgrade: 'websocket' } }],
     ['a blank header', { headers: { 'X-Test': ' ' } }],
     ['a blank Authorization header', { headers: { Authorization: '' } }],
     ['a Bearer scheme without a token', { headers: { Authorization: 'Bearer ' } }],

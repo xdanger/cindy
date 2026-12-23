@@ -6,8 +6,8 @@ import { isUnsafeMcpServerId, validateCustomMcpConfig } from '../maker-host/cust
 
 const MAX_HEADERS = 24;
 const TRANSPORT_HEADERS = new Set([
-  'accept', 'connection', 'content-length', 'content-type', 'host',
-  'last-event-id', 'mcp-protocol-version', 'mcp-session-id', 'transfer-encoding',
+  'accept', 'connection', 'content-length', 'content-type', 'expect', 'host', 'keep-alive',
+  'last-event-id', 'mcp-protocol-version', 'mcp-session-id', 'te', 'trailer', 'transfer-encoding', 'upgrade',
 ]);
 
 const payloadSchema = z.object({

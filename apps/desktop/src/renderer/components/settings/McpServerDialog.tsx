@@ -45,14 +45,6 @@ interface HeaderRow {
   _key: number;
 }
 
-function findBearerHeader(headers: Record<string, string>): { name: string; token: string } | null {
-  for (const [name, value] of Object.entries(headers)) {
-    const token = name.toLowerCase() === 'authorization' && /^Bearer +(\S+)$/i.exec(value.trim())?.[1];
-    if (token) return { name, token };
-  }
-  return null;
-}
-
 export function McpServerDialog({ initial, proposal, embedded, teammate, existingIds, onSaved, onClose, persistence }: McpServerDialogProps) {
   const { t } = useTranslation();
   const editing = !!initial;
@@ -60,14 +52,15 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
   const [name, setName] = useState(initial?.name ?? proposal?.name ?? '');
   const [transport, setTransport] = useState<McpTransport>(initial?.transport ?? proposal?.transport ?? 'http');
   const [url, setUrl] = useState(initial?.url ?? proposal?.url ?? '');
-  const [bearerHeader] = useState(() => (initial && !persistence ? findBearerHeader(initial.headers) : null));
-  const [storedToken, setStoredToken] = useState<string | null>(bearerHeader?.token ?? null);
+  const [storedToken, setStoredToken] = useState<string | null>(null);
   const [tokenDraft, setTokenDraft] = useState<string | null>(null);
   const hasToken = storedToken != null;
   const headerKeyRef = useRef(0);
   const [headers, setHeaders] = useState<HeaderRow[]>(() => {
-    const shown = Object.entries(initial?.headers ?? {}).filter(([n]) => n !== bearerHeader?.name);
-    const initRows = shown.length > 0 ? shown.map(([n, v]) => ({ name: n, value: v })) : [{ name: '', value: '' }];
+    const initRows =
+      initial && Object.keys(initial.headers).length > 0
+        ? Object.entries(initial.headers).map(([n, v]) => ({ name: n, value: v }))
+        : [{ name: '', value: '' }];
     return initRows.map((r) => ({ ...r, _key: headerKeyRef.current++ }));
   });
   const [saving, setSaving] = useState(false);
@@ -84,7 +77,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
   };
 
   useEffect(() => {
-    if (!editing || !initial || persistence || bearerHeader) return;
+    if (!editing || !initial || persistence) return;
     let cancelled = false;
     void (async () => {
       const k = await readCustomMcpToken(initial.id);
@@ -94,7 +87,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
     return () => {
       cancelled = true;
     };
-  }, [editing, initial, persistence, bearerHeader]);
+  }, [editing, initial, persistence]);
 
   const handleSave = useCallback(async () => {
     if (savingRef.current) return;
@@ -123,9 +116,6 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
       const n = h.name.trim();
       if (n) headerMap[n] = h.value.trim();
     }
-    const bearer = bearerHeader && (tokenDraft ?? bearerHeader.token).trim();
-    if (bearer && !Object.keys(headerMap).some((n) => n.toLowerCase() === 'authorization'))
-      headerMap[bearerHeader.name] = `Bearer ${bearer}`;
     const configId =
       editing && initial ? initial.id : customMcpServerId(trimmedName, new Set(existingIds ?? []));
     const config: CustomMcpConfig = {
@@ -145,7 +135,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
         toast.success(t(editing ? 'settings.mcp.toast.updated' : 'settings.mcp.toast.created'));
       } else if (editing) {
         const clearToken = hasToken && tokenDraft != null && !token.trim();
-        await updateCustomMcpServer(config, bearerHeader ? '' : token, clearToken);
+        await updateCustomMcpServer(config, token, clearToken);
         toast.success(t('settings.mcp.toast.updated'));
       } else {
         await createCustomMcpServer(config, token);
@@ -165,7 +155,6 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
     transport,
     tokenDraft,
     hasToken,
-    bearerHeader,
     headers,
     editing,
     initial,
