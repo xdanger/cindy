@@ -4118,7 +4118,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
     // Near-expiry certificate (within 24 h renewal window) must invoke ensureAgentNetMember instead of returning cache
     const renewed = {
-      api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
+      api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 }, clockOffsetMs: () => 0 },
       identity: { deviceId: 'web-self' },
     };
     internal.agentNetApi = { certificate: { expiresAt: Date.now() + 60_000 } };
@@ -4720,7 +4720,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       return fakeAnSocket as unknown as AgentNetSocket;
     });
     (controller.state as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => ({
-      api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
+      api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 }, clockOffsetMs: () => 0 },
       identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) },
     }));
     return {
@@ -10569,7 +10569,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       });
       const controller1 = makeLiveController();
       (controller1.state as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => ({
-        api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
+        api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 }, clockOffsetMs: () => 0 },
         identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) },
       }));
       let sock1!: ReturnType<typeof makeFakeSocket>;
@@ -10662,7 +10662,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       });
       const controller2 = makeLiveController();
       (controller2.state as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => ({
-        api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
+        api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 }, clockOffsetMs: () => 0 },
         identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) },
       }));
       let sockA!: ReturnType<typeof makeFakeSocket>;
@@ -11025,7 +11025,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         toBase64Url(new Uint8Array(32).fill(0x63)),
         'web-self',
       );
-      const api3 = { rootPublicKey: rootPub3, certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } };
+      const api3 = { rootPublicKey: rootPub3, certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 }, clockOffsetMs: () => 0 };
       (controller3.state as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => {
         (controller3.state as unknown as { agentNetApi: unknown; agentNetIdentity: unknown }).agentNetApi = api3;
         (controller3.state as unknown as { agentNetApi: unknown; agentNetIdentity: unknown }).agentNetIdentity = webSelfId3;
@@ -11242,7 +11242,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       });
       const controller4 = makeLiveController();
       (controller4.state as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => ({
-        api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
+        api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 }, clockOffsetMs: () => 0 },
         identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) },
       }));
       const firstAttemptEntered4 = createBarrier();
