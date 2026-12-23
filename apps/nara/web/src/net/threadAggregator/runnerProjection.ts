@@ -676,6 +676,7 @@ function buildUnifiedThread(
     effort: asTrimmedStringOrNull(row.effort),
     fastMode: asFastMode(row.fastMode),
     permissionMode: asTrimmedStringOrNull(row.permissionMode),
+    ...(typeof row.planModeEnabled === 'boolean' ? { planModeEnabled: row.planModeEnabled } : {}),
     remoteHostId,
     source,
     ...(pluginSession ? { pluginSession } : {}),

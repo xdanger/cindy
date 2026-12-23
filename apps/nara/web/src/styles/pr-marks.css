@@ -1,0 +1,409 @@
+body {
+  --pr-bad: var(--nara-red);
+  --pr-act: var(--nara-amber);
+  --pr-busy: var(--nara-blue);
+  --pr-good: var(--nara-green);
+  --pr-done: var(--nara-tag-purple);
+}
+
+:is([class*='nara-pr-'], .nara-pr-detail-reviewers > li, .nara-gcard-pr-glyph-wrap)[data-tone] {
+  --pr-tone: var(--nara-fg-muted);
+  --pr-ink: color-mix(in srgb, var(--pr-tone) 72%, var(--nara-fg));
+}
+
+:is([class*='nara-pr-'], .nara-pr-detail-reviewers > li, .nara-gcard-pr-glyph-wrap)[data-tone='bad'] {
+  --pr-tone: var(--pr-bad);
+}
+
+:is([class*='nara-pr-'], .nara-pr-detail-reviewers > li, .nara-gcard-pr-glyph-wrap)[data-tone='act'] {
+  --pr-tone: var(--pr-act);
+}
+
+:is([class*='nara-pr-'], .nara-pr-detail-reviewers > li, .nara-gcard-pr-glyph-wrap)[data-tone='busy'] {
+  --pr-tone: var(--pr-busy);
+}
+
+:is([class*='nara-pr-'], .nara-pr-detail-reviewers > li, .nara-gcard-pr-glyph-wrap)[data-tone='good'] {
+  --pr-tone: var(--pr-good);
+}
+
+:is([class*='nara-pr-'], .nara-pr-detail-reviewers > li, .nara-gcard-pr-glyph-wrap)[data-tone='done'] {
+  --pr-tone: var(--pr-done);
+}
+
+.nara-pr-glyph-figure {
+  display: block;
+  overflow: visible;
+  fill: none;
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.nara-pr-glyph-figure stop {
+  stop-color: currentColor;
+}
+
+.nara-pr-signal {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--pr-ink);
+}
+
+.nara-pr-signal:is([data-tone='wait'], [data-tone='neutral'], [data-tone='done']) {
+  color: var(--nara-fg-secondary);
+}
+
+.nara-pr-signal > .nara-pr-signal-icon {
+  height: 1lh;
+}
+
+.nara-pr-signal-icon {
+  flex-shrink: 0;
+  color: var(--pr-tone);
+}
+
+.nara-pr-signal-icon[data-signal='checksRunning'] {
+  animation: nara-dot-breathe 1.6s ease-in-out infinite;
+}
+
+.nara-pr-signal-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nara-pr-figure {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--pr-tone, currentColor);
+}
+
+.nara-pr-mark {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  color: var(--pr-tone);
+}
+
+.nara-pr-mark-doubt {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-pr-spot {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+:is(.nara-thread-title-row, .nara-desk-card-foot):has(> .nara-pr-spot) {
+  position: relative;
+}
+
+.nara-pr-flat {
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.nara-pr-flat-solid {
+  fill: currentColor;
+  stroke: none;
+}
+
+.nara-pr-chip {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  max-width: 300px;
+  padding: 0 8px 0 6px;
+  border: 1px solid var(--nara-border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--nara-fg-secondary);
+  font: inherit;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition:
+    border-color var(--nara-t-state) ease,
+    color var(--nara-t-state) ease;
+}
+
+button.nara-pr-chip {
+  cursor: pointer;
+}
+
+button.nara-pr-chip:hover {
+  border-color: var(--nara-border-strong);
+  color: var(--nara-fg);
+}
+
+button.nara-pr-chip:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: 1px;
+}
+
+.nara-pr-chip-signal {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  color: var(--pr-ink);
+}
+
+.nara-pr-chip-words {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nara-pr-chip-signal > .nara-pr-signal-icon + span:not(.nara-pr-chip-words) {
+  display: none;
+}
+
+.nara-pr-chip-others {
+  color: var(--nara-fg-muted);
+}
+
+@media (max-width: 1279px) {
+  .nara-pr-chip:not(.is-compact) .nara-pr-chip-words {
+    display: none;
+  }
+  .nara-pr-chip-signal > .nara-pr-signal-icon + span:not(.nara-pr-chip-words) {
+    display: inline;
+  }
+}
+
+.nara-pr-chip.is-compact {
+  height: auto;
+  gap: 3px;
+  padding: 0;
+  border: none;
+  font-size: inherit;
+}
+
+button.nara-pr-chip.is-compact {
+  position: relative;
+}
+
+button.nara-pr-chip.is-compact::after {
+  content: '';
+  position: absolute;
+  inset: -24px -8px -12px;
+}
+
+.nara-pr-chip.is-compact::before {
+  content: '·';
+  margin-right: 2px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-mobile-topbar-sub:has(> .nara-pr-chip) > .nara-mobile-topbar-project {
+  display: none;
+}
+
+.nara-pr-hover {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 8px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--nara-border);
+  list-style: none;
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.nara-pr-hover > li:not(.nara-pr-hover-others) {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 7px;
+}
+
+.nara-pr-hover .nara-pr-figure {
+  color: var(--nara-fg-muted);
+}
+
+.nara-pr-hover-unread {
+  margin: 8px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--nara-border);
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+}
+
+.nara-pr-hover-title {
+  overflow: hidden;
+  color: var(--nara-fg-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-pr-hover-number,
+.nara-pr-hover-others {
+  color: var(--nara-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-pr-hover .nara-pr-signal {
+  grid-column: 2 / -1;
+}
+
+.nara-pr-hover-others {
+  padding-left: 21px;
+}
+
+a.nara-pr-inline,
+.nara-prose a.nara-pr-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0 6px 0 4px;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 6px;
+  color: inherit;
+  font-size: 0.9em;
+  line-height: 1.5;
+  text-decoration: none;
+  vertical-align: -0.2em;
+  transition: border-color var(--nara-t-state) ease;
+}
+
+a.nara-pr-inline:hover {
+  border-color: color-mix(in srgb, currentColor 34%, transparent);
+}
+
+a.nara-pr-inline:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: 1px;
+}
+
+.nara-pr-inline > .nara-pr-figure {
+  opacity: 0.75;
+}
+
+.nara-pr-inline-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-pr-inline-signal {
+  display: inline-flex;
+}
+
+.nara-desk-card-foot > .nara-pr-mark {
+  margin-left: auto;
+}
+
+.nara-pr-lead {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  margin-bottom: 6px;
+  padding: 0 4px 0 2px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--nara-fg-secondary);
+  font: inherit;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+  cursor: pointer;
+  transition: color var(--nara-t-state) ease;
+}
+
+.nara-pr-lead > .nara-pr-signal {
+  flex: 1 1 auto;
+}
+
+.nara-pr-lead-go {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-pr-lead:hover,
+.nara-pr-lead:hover > .nara-pr-lead-go {
+  color: var(--nara-fg);
+}
+
+.nara-pr-lead:focus-visible {
+  outline: 1.5px solid var(--nara-ring);
+}
+
+@media (pointer: coarse) {
+  .nara-pr-lead {
+    min-height: 40px;
+  }
+
+  a.nara-pr-inline,
+  .nara-prose a.nara-pr-inline {
+    position: relative;
+  }
+
+  a.nara-pr-inline::after {
+    content: '';
+    position: absolute;
+    inset: -11px -4px;
+  }
+
+  .nara-pr-card-link::before {
+    inset: -13px -10px;
+  }
+
+  .nara-pr-detail-branch > button {
+    position: relative;
+    padding-block: 13px;
+    margin-block: -13px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-pr-signal-icon[data-signal='checksRunning'] {
+    animation: none;
+  }
+}
+
+.nara-gcard-pr-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.nara-gcard-pr-number {
+  color: var(--nara-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-gcard-pr-checks {
+  display: flex;
+  flex: 1 1 90px;
+  max-width: 220px;
+  padding-block: 6px;
+}
+
+.nara-gcard-pr-glyph-wrap[data-state][data-tone] {
+  color: var(--pr-tone);
+}

@@ -22,6 +22,7 @@ import {
   InternalLinkCatalogProvider,
   createInternalLinkCatalog,
 } from './components/InternalLinkChip';
+import type { DesktopSidebarChromeProps } from './components/DesktopSidebarChrome';
 import { SidebarToggleButton } from './components/MobileDrawerChrome';
 import { NaraLinkNavigationProvider } from './components/NaraLink';
 import { NewsButton } from './components/NewsButton';
@@ -50,6 +51,7 @@ import {
   expirePresenceCheck,
   resolveExecutorPresence,
 } from './executorPresence';
+import { clearResourceCache } from './workspace/useSilentResource';
 import { useI18n, type MessageKey } from './i18n';
 import { isImeComposing } from './ime';
 import { clearAllInteractionDrafts } from './interactionQuestionModel';
@@ -80,6 +82,7 @@ import {
 import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
+  shouldAutoOpenMobileDrawer,
 } from './responsive';
 import {
   isOverlayRoute,
@@ -130,6 +133,7 @@ import { AppIconRail, AppSidebarSwitch } from './app/AppSidebarSwitch';
 import {
   AppLoadingShell,
   AutomationDetailView,
+  AutomationEditor,
   LAZY_VIEWS,
   LoginView,
   MAX_THREADS_PER_RUNNER,
@@ -148,12 +152,14 @@ import {
 } from './app/useAppNotifications';
 import { useAppPreferences } from './app/useAppPreferences';
 import { useAppRouting, useRouteThreadReconciliation } from './app/useAppRouting';
+import { useBackLayer } from './app/useBackLayer';
 import { useOrcaCollab } from './app/useOrcaCollab';
 import {
   usePendingCreationsState,
   usePendingThreadCreations,
 } from './app/usePendingThreadCreations';
 import { useRuntimeEvents } from './app/useRuntimeEvents';
+import { useBulkTaskActions } from './app/useBulkTaskActions';
 import { useThreadActions } from './app/useThreadActions';
 import { useThreadsAndSchedulesSync } from './app/useThreadsAndSchedulesSync';
 
@@ -319,6 +325,7 @@ export function App() {
   const accountTriggerRef = useRef<HTMLButtonElement | null>(null);
   const mobileAccountTriggerRef = useRef<HTMLButtonElement | null>(null);
   const mobileDrawerRef = useRef<HTMLDivElement | null>(null);
+  const mainSurfaceRef = useRef<HTMLElement | null>(null);
   const lastFocusedBeforeDrawerRef = useRef<HTMLElement | null>(null);
   const prevAccountOpenRef = useRef<boolean>(false);
   const shellSwipeBlockedRef = useRef<boolean>(false);
@@ -590,6 +597,7 @@ export function App() {
       session.sideChatCreatedAtByThreadRef.current.clear();
     }
     if (prevScope && prevScope !== authScopeKey) {
+      clearResourceCache();
       void closeAllNotifications();
       updateAppBadge(0);
     }
@@ -1030,6 +1038,19 @@ export function App() {
     routeActions.leaveActiveThread(targetThreadId, buddyFallback, { replace: true });
   };
 
+  const [homeComposerHost, setHomeComposerHost] = useState<HTMLElement | null>(null);
+  const [homeComposerMounted, setHomeComposerMounted] = useState(false);
+  if (homeComposerHost && !homeComposerMounted) setHomeComposerMounted(true);
+  const [homeComposerFocus, setHomeComposerFocus] = useState(0);
+  const homeComposerHostRef = useRef(homeComposerHost);
+  homeComposerHostRef.current = homeComposerHost;
+  const { isMobile: isMobileLayout } = prefs;
+  const focusHomeComposer = useCallback(() => {
+    if (!homeComposerHostRef.current || isMobileLayout) return false;
+    setHomeComposerFocus((request) => request + 1);
+    return true;
+  }, [isMobileLayout]);
+
   const lifecycle = useAppLifecycle({
     shared,
     store: sessionStore,
@@ -1047,6 +1068,7 @@ export function App() {
     activeBuddyId,
     buddies,
     threadById,
+    focusHomeComposer,
   });
 
   useEffect(() => {
@@ -1098,7 +1120,9 @@ export function App() {
     routing.isOverlayOpen ||
     mobileRightDrawerActive;
 
+  const creationNoticeRef = useRef<(message: string) => void>(() => undefined);
   const pendingActions = usePendingThreadCreations({
+    noticeRef: creationNoticeRef,
     shared,
     store: sessionStore,
     state: pendingState,
@@ -1132,6 +1156,17 @@ export function App() {
     runners,
     scheduleIndex,
     setActiveAnnouncementSlug: lifecycle.setActiveAnnouncementSlug,
+    t,
+    tp,
+  });
+
+  creationNoticeRef.current = actions.showToast;
+  const bulk = useBulkTaskActions({
+    shared,
+    authScopeKey,
+    actions,
+    isPendingCreation: (threadId) => Boolean(pendingState.pendingCreationsRef.current[threadId]),
+    sidebarThreads: orca.sidebarThreads,
     t,
     tp,
   });
@@ -1215,6 +1250,7 @@ export function App() {
 
   useDismissableLayer({
     enabled: accountOpen,
+    closeOnBack: !routing.isOverlayOpen,
     refs: [accountMenuRef, accountTriggerRef, mobileAccountTriggerRef],
     escapeTarget: 'document',
     ignoreDefaultPrevented: true,
@@ -1270,6 +1306,11 @@ export function App() {
       return () => window.cancelAnimationFrame(raf);
     }
   }, [accountOpen, prefs.isMobile, prefs.mobileDrawerOpen]);
+
+  useBackLayer(
+    prefs.isMobile && prefs.mobileDrawerOpen && !shouldAutoOpenMobileDrawer(routing.route),
+    () => prefs.setMobileDrawerOpen(false),
+  );
 
   useEffect(() => {
     if (!prefs.isMobile || !prefs.mobileDrawerOpen) return;
@@ -1364,11 +1405,13 @@ export function App() {
 
   const openNewThread = useCallback(
     (executorId: string | null = null, workingDir: string | null = null) => {
+      if (executorId === null && workingDir === null && focusHomeComposer()) return;
       pendingState.setNewThreadExecutorId(executorId);
       pendingState.setNewThreadWorkingDir(workingDir);
       pendingState.setNewThreadOpen(true);
     },
     [
+      focusHomeComposer,
       pendingState.setNewThreadExecutorId,
       pendingState.setNewThreadOpen,
       pendingState.setNewThreadWorkingDir,
@@ -1679,6 +1722,16 @@ export function App() {
     effectiveBackgroundRoute.kind === 'automations'
       ? (effectiveBackgroundRoute.scheduleId ?? null)
       : null;
+  const automationSource =
+    effectiveBackgroundRoute.kind === 'automations' && effectiveBackgroundRoute.view
+      ? {
+          scheduleId: effectiveBackgroundRoute.scheduleId,
+          templateId: effectiveBackgroundRoute.templateId,
+          deviceId: effectiveBackgroundRoute.deviceId,
+          copyId: effectiveBackgroundRoute.copyId,
+          threadId: effectiveBackgroundRoute.threadId,
+        }
+      : null;
   const requestedScheduleExecutorId = requestedScheduleId
     ? (parseThreadKey(requestedScheduleId)?.executorId ?? null)
     : null;
@@ -1800,7 +1853,7 @@ export function App() {
     );
 
   const sidebarToggleControl =
-    prefs.isMobile || !prefs.sidebarOpen ? (
+    prefs.isMobile ? (
       <SidebarToggleButton
         needsYouCount={totalNeedsYouCount}
         shortcutLabel={prefs.displayShortcuts.toggleSidebar}
@@ -1808,7 +1861,7 @@ export function App() {
       />
     ) : undefined;
 
-  const renderNewsButton = (placement: 'rail' | 'drawer') => (
+  const renderNewsButton = (placement: 'rail' | 'drawer' | 'footer') => (
     <NewsButton
       key={placement === 'drawer' && !prefs.mobileDrawerOpen ? 'drawer-closed' : placement}
       announcements={lifecycle.allAnnouncements}
@@ -1818,6 +1871,64 @@ export function App() {
       onOpen={lifecycle.handleOpenAnnouncement}
     />
   );
+
+  const threadsSectionNeedsYou =
+    threadsNeedsYouCount > 0 || buddies.some((b) => b.needsYou) || botGroupsNeedsYouCount > 0;
+  const threadsSectionRunning =
+    orca.sidebarThreads.some((th) => th.running) || buddies.some((b) => b.running) || botGroupsRunning;
+  const atHome = effectiveBackgroundRoute.kind === 'threads' && !routeTargetThreadId && !activeThread;
+
+  const desktopChrome: DesktopSidebarChromeProps | undefined = prefs.isMobile
+    ? undefined
+    : {
+        section:
+          workspaceNavSection === 'automations' || workspaceNavSection === 'projects'
+            ? workspaceNavSection
+            : 'threads',
+        atHome,
+        working: threadsSectionRunning,
+        canCreateThread: onlineRunnerCount > 0,
+        newThreadShortcut: prefs.displayShortcuts.newThread,
+        toggleSidebarShortcut: prefs.displayShortcuts.toggleSidebar,
+        signals: {
+          threads: threadsSectionNeedsYou ? 'needs' : threadsSectionRunning ? 'running' : null,
+          automations:
+            automationsAlertCount > 0 ? 'failed' : automationsRunningCount > 0 ? 'running' : null,
+          projects: null,
+        },
+        navTitles: {
+          threads: threadsRailTitle,
+          automations: automationsRailTitle,
+          projects: projectsRailTitle,
+        },
+        newsSlot: renderNewsButton('footer'),
+        initials,
+        accountAvatarUrl: auth.user?.avatarUrl ?? null,
+        accountDisplayName: auth.user?.displayName || t('account.menu'),
+        accountOpen,
+        accountTriggerRef,
+        serverConnectionState,
+        onlineRunnerCount: avatarOnlineRunnerCount,
+        partialSyncWarning: connectionAlert === 'warn',
+        updateNotice: lifecycle.versionUpdate.noticeVisible
+          ? {
+              updating: lifecycle.versionUpdate.updating,
+              shortcutLabel: lifecycle.reloadShortcutLabel,
+              onTrigger: lifecycle.handleTriggerReload,
+            }
+          : null,
+        onHome: () => {
+          routing.navigate({ kind: 'threads', statusMode: 'active' });
+          setHomeComposerFocus((request) => request + 1);
+        },
+        onNewThread: () => openNewThread(null, null),
+        onNavigate: (section) => {
+          if (section === 'threads') handleSelectThreadsNav();
+          else routing.navigate({ kind: section });
+        },
+        onToggleSidebar: () => prefs.setSidebarOpen(false),
+        onToggleAccount: () => setAccountOpen((v) => !v),
+      };
 
   const sidebarContent = (
     <AppSidebarSwitch
@@ -1831,6 +1942,7 @@ export function App() {
       session={session}
       sync={sync}
       actions={actions}
+      bulk={bulk}
       workspaceNavSection={workspaceNavSection}
       buddies={creation.roster}
       botGroups={botGroupsState.groups}
@@ -1879,6 +1991,7 @@ export function App() {
       automationsAlertCount={automationsAlertCount}
       automationsRunningCount={automationsRunningCount}
       drawerNewsSlot={renderNewsButton('drawer')}
+      desktopChrome={desktopChrome}
       onSelectThreadsNav={handleSelectThreadsNav}
       onSelectBotGroup={handleSelectBotGroup}
       onOpenBuddySettings={handleOpenBuddySettings}
@@ -1963,12 +2076,21 @@ export function App() {
               <ExecutorPresenceContext.Provider value={resolvePresence}>
             <ProviderUsageScopeContext.Provider value={providerUsageScope}>
               <div
-                className={`nara-shell ${prefs.isMobile ? 'is-mobile' : 'is-desktop'} ${prefs.resizingSidebar || prefs.resizingRightSidebar ? 'is-resizing' : ''}`}
+                className={`nara-shell ${prefs.isMobile ? 'is-mobile' : 'is-desktop'} ${!prefs.isMobile && prefs.desktopSidebarOpen ? 'has-sidebar' : ''} ${prefs.resizingSidebar || prefs.resizingRightSidebar ? 'is-resizing' : ''}`}
                 style={shellStyle}
                 onTouchStart={prefs.handleShellTouchStart}
                 onTouchEnd={prefs.handleShellTouchEnd}
               >
-                {!prefs.isMobile && (
+                {!prefs.isMobile && !routing.isOverlayOpen && (
+                  <button
+                    type="button"
+                    className="nara-skip-link"
+                    onClick={() => mainSurfaceRef.current?.focus({ preventScroll: true })}
+                  >
+                    {t('threadBar.skip')}
+                  </button>
+                )}
+                {!prefs.isMobile && !prefs.desktopSidebarOpen && (
                   <AppIconRail
                     routing={routing}
                     prefs={prefs}
@@ -2059,7 +2181,7 @@ export function App() {
                     routing.isOverlayOpen
                   }
                 >
-                  <main className="nara-main-surface">
+                  <main ref={mainSurfaceRef} tabIndex={-1} className="nara-main-surface">
                     {controller?.issue?.kind === 'device-removed' && (
                       <div
                         className={`nara-device-removed-banner is-global${
@@ -2173,13 +2295,50 @@ export function App() {
                           if (!onlineRunnerIds.has(project.deviceId)) return;
                           openNewThread(project.deviceId, project.dir);
                         }}
+                        onArchiveFinished={(project) =>
+                          void bulk.openProjectArchive({
+                            deviceId: project.deviceId,
+                            directory: project.dir,
+                            name: project.name,
+                          })
+                        }
                         onChanged={projectsPage.reload}
+                      />
+                    ) : workspaceNavSection === 'automations' && automationSource ? (
+                      <AutomationEditor
+                        source={automationSource}
+                        schedules={schedules}
+                        threads={threads}
+                        runners={runners}
+                        accountScope={authScopeKey}
+                        isMobile={prefs.isMobile}
+                        leadingControl={sidebarToggleControl}
+                        onDone={(scheduleId) =>
+                          routing.navigate({ kind: 'automations', ...(scheduleId ? { scheduleId } : {}) })
+                        }
                       />
                     ) : workspaceNavSection === 'automations' ? (
                       <AutomationDetailView
+                        runners={runners}
+                        onCreate={(template) =>
+                          routing.navigate({ kind: 'automations', view: 'new', ...template })
+                        }
+                        onEdit={(schedule) =>
+                          routing.navigate({ kind: 'automations', view: 'edit', scheduleId: schedule.id })
+                        }
+                        onDuplicate={(schedule) =>
+                          routing.navigate({ kind: 'automations', view: 'new', copyId: schedule.id })
+                        }
+                        schedules={schedules}
+                        onSelectSchedule={(schedule) =>
+                          routing.navigate({ kind: 'automations', scheduleId: schedule.id })
+                        }
                         schedule={selectedAutomation}
                         scheduleNotFound={selectedAutomationNotFound}
-                        loading={schedulesLoading && !schedulesSyncedOnce}
+                        loading={
+                          schedulesLoading &&
+                          (!schedulesSyncedOnce || (Boolean(requestedScheduleId) && !selectedAutomation))
+                        }
                         allowMarkRead={Boolean(requestedScheduleId) && !routing.isOverlayOpen}
                         isMobile={prefs.isMobile}
                         leadingControl={sidebarToggleControl}
@@ -2352,7 +2511,6 @@ export function App() {
                             }}
                             shortcutBindings={prefs.shortcutBindings}
                             sendMode={prefs.sendMode}
-                            defaultPermissionMode={prefs.defaultPermissionMode}
                             onSetPermissionMode={commands.handleSetPermissionMode}
                             onSelectTab={routeActions.handleSelectThreadTab}
                             onCloseTab={routeActions.handleCloseFeatureTab}
@@ -2469,10 +2627,20 @@ export function App() {
                       </div>
                     ) : (
                       <HomeView
+                        threads={orca.sidebarThreads}
+                        schedules={schedules}
+                        runners={runners}
+                        buddies={buddies}
                         onlineRunnerCount={onlineRunnerCount}
-                        newThreadShortcut={prefs.displayShortcuts.newThread}
                         leadingControl={sidebarToggleControl}
+                        composerSlotRef={setHomeComposerHost}
+                        canCreateThread={onlineRunnerCount > 0}
                         onNewThread={() => openNewThread(null, null)}
+                        onOpenThread={(thread) => void session.openThread(thread, 'threads')}
+                        onOpenSchedule={(schedule) =>
+                          routing.navigate({ kind: 'automations', scheduleId: schedule.id })
+                        }
+                        onOpenAutomations={() => routing.navigate({ kind: 'automations' })}
                         onOpenRunners={() => routing.navigate({ kind: 'status', tab: 'devices' })}
                       />
                     )}
@@ -2513,6 +2681,7 @@ export function App() {
                   pendingState={pendingState}
                   pendingActions={pendingActions}
                   actions={actions}
+                  bulk={bulk}
                   sync={sync}
                   auth={auth}
                   authScopeKey={authScopeKey}
@@ -2549,6 +2718,11 @@ export function App() {
                     void (sync.syncSchedulerRef.current
                       ? sync.syncSchedulerRef.current.trackExternal(work)
                       : work());
+                  }}
+                  homeComposer={{
+                    host: homeComposerHost,
+                    mounted: homeComposerMounted,
+                    focusRequest: homeComposerFocus,
                   }}
                   onCloseNewThread={closeNewThread}
                   commandPaletteOpen={commandPaletteOpen}

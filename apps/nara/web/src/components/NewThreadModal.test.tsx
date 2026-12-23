@@ -239,6 +239,7 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
       root.unmount();
     });
     container.remove();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -343,6 +344,41 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
       );
     });
   }
+
+  it('moves one draft between the dialog and the Home slot without losing it', async () => {
+    const slot = document.createElement('div');
+    container.appendChild(slot);
+    renderModal();
+    await flushMicrotasks();
+    await selectWorkdirByText('repo-a');
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+
+    renderModal({ open: false, inlineHost: slot });
+    await flushMicrotasks();
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(slot.querySelectorAll('.nara-command-card')).toHaveLength(1);
+    expect(slot.textContent).toContain('repo-a');
+
+    renderModal({ open: false });
+    await flushMicrotasks();
+    expect(container.querySelector('.nara-command-card')).toBeNull();
+  });
+
+  it('closes on Escape while the prompt has focus', async () => {
+    const onClose = vi.fn();
+    renderModal({ onClose });
+    await flushMicrotasks();
+    const press = (init: KeyboardEventInit) =>
+      act(() => {
+        container
+          .querySelector('.ProseMirror')!
+          .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init }));
+      });
+    press({ isComposing: true });
+    expect(onClose).not.toHaveBeenCalled();
+    press({});
+    expect(onClose).toHaveBeenCalledOnce();
+  });
 
   it('remembers and restores distinct model, harness, and effort per directory (including Dialogue) across switches and modal reopens', async () => {
     const onSubmitDraft = vi.fn();
@@ -1453,19 +1489,15 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     expect(modelPillText()).toContain('Low');
   });
 
-  // Test value:
-  // - Production entry & observable result: `NewThreadModal` permission menu visibility, submission `permissionMode`, and per-directory permission memory across directory switches and reopens.
-  // - Rule basis: Default `auto` hides the composer permission menu and submits `auto`; non-auto defaults reveal the compact icon menu and remember permission mode per working directory alongside model/harness/effort.
-  // - Coverage gap: Existing NewThreadModal tests only covered model/harness/effort per directory and did not verify permission menu visibility or per-directory permission persistence.
-  // - Minimal failing input: Rendering with `defaultPermissionMode="auto"` showing the permission icon, or switching from `repo-a` (`ask`) to `repo-b` (`bypassPermissions`) losing the per-directory permission mode.
-  // - Tier: unit
-  it('hides permission menu under auto default and remembers per-directory permission mode when non-auto default is active', async () => {
+  it('shows the permission menu under auto default and remembers per-directory permission mode when non-auto default is active', async () => {
     const onSubmitDraft = vi.fn();
 
-    // 1. Default `auto`: no permission icon trigger, submits `permissionMode: 'auto'`.
     renderModal({ onSubmitDraft, defaultPermissionMode: 'auto' });
     await flushMicrotasks();
-    expect(container.querySelector('[data-testid="nara-permission-trigger"]')).toBeNull();
+    const autoTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="nara-permission-trigger"]',
+    );
+    expect(autoTrigger?.getAttribute('aria-label')).toContain('Auto');
     clickButton('.nara-send-circle');
     await flushMicrotasks();
     await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
@@ -1535,6 +1567,56 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
       workingDir: '/workspace/repo-b',
       permissionMode: 'acceptEdits',
     });
+  });
+
+  it('never applies or overwrites a remembered Full access directory while auto approval is the default', async () => {
+    const onSubmitDraft = vi.fn();
+    const remembered = {
+      workingDir: '/workspace/repo-a',
+      permissionMode: 'bypassPermissions',
+    };
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-a',
+      lastPermissionMode: 'bypassPermissions',
+      lastPermissionModeByDir: { [remembered.workingDir]: remembered.permissionMode },
+      updatedAt: 1,
+    });
+    const savePrefs = vi.mocked(api.saveExecutorComposerPrefs);
+    renderModal({ onSubmitDraft, defaultPermissionMode: 'auto' });
+    await flushMicrotasks();
+    const label = () =>
+      container
+        .querySelector('[data-testid="nara-permission-trigger"]')
+        ?.getAttribute('aria-label');
+    expect(label()).toContain('Auto');
+
+    savePrefs.mockClear();
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
+    expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({
+      workingDir: '/workspace/repo-a',
+      permissionMode: 'auto',
+    });
+    expect(savePrefs).toHaveBeenCalled();
+    for (const [, prefs] of savePrefs.mock.calls) {
+      expect(prefs).not.toHaveProperty('lastPermissionMode');
+      expect(prefs).not.toHaveProperty('lastPermissionModeForDir');
+    }
+
+    onSubmitDraft.mockClear();
+    renderModal({ open: false, onSubmitDraft, defaultPermissionMode: 'auto' });
+    renderModal({ open: true, onSubmitDraft, defaultPermissionMode: 'auto' });
+    await flushMicrotasks();
+    clickButton('[data-testid="nara-permission-trigger"]');
+    await flushMicrotasks();
+    clickButton('[data-permission-mode="ask"]');
+    await flushMicrotasks();
+    expect(label()).toContain('Default permissions');
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
+    expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({ permissionMode: 'ask' });
   });
 
   // Test value:
@@ -1691,6 +1773,101 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({
       permissionMode: 'bypassPermissions',
     });
+  });
+
+  it('keeps the branch choice and plan mode with the draft they were made for', async () => {
+    vi.spyOn(api, 'detectWorktreeRepo').mockImplementation(async (_device, directory) => ({
+      repoRoot: directory,
+      currentBranch: 'main',
+    }));
+    vi.spyOn(api, 'listWorktreeBranches').mockResolvedValue({
+      branches: ['main', 'feature-a', 'feature-b'],
+      current: 'main',
+      defaultBranch: 'main',
+    });
+    const meta = metaByDevice.get('dev-mac')!;
+    metaByDevice.set('dev-mac', {
+      ...meta,
+      agentCapabilities: { 'claude-code': { planMode: true }, pi: { planMode: true } },
+    } as RunnerMetaResponse);
+    const pill = () =>
+      container.querySelector<HTMLElement>('.nara-branch-pill')?.textContent?.trim();
+    const planOn = () => container.querySelector('.nara-plan-toggle')?.getAttribute('aria-pressed');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const settle = async () => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(140);
+      });
+      await flushMicrotasks();
+    };
+    const type = (text: string) =>
+      act(() => {
+        newThreadDraftStore.updateDraft('acct-dir-mem', { prompt: text });
+      });
+    const visit = async (directory: string | null) => {
+      renderModal({ open: false, preferredExecutorId: null, preferredWorkingDir: null });
+      await flushMicrotasks();
+      renderModal({
+        open: true,
+        preferredExecutorId: directory ? 'dev-mac' : null,
+        preferredWorkingDir: directory,
+      });
+      await settle();
+    };
+    const choose = async (branch: string) => {
+      clickButton('.nara-branch-pill');
+      await flushMicrotasks();
+      const row = [...container.querySelectorAll<HTMLElement>('.nara-branch-popover button')].find(
+        (item) => item.textContent?.includes(branch),
+      );
+      clickButton(row!);
+      await flushMicrotasks();
+    };
+
+    type('global draft');
+    renderModal({ open: true });
+    await settle();
+    await selectWorkdirByText('repo-c');
+    await settle();
+    await choose('feature-a');
+    expect(pill()).toBe('feature-a');
+    clickButton('.nara-plan-toggle');
+    expect(planOn()).toBe('true');
+
+    await visit('/workspace/repo-a');
+    expect(pill()).toBe('main');
+    expect(planOn()).toBe('false');
+    await choose('feature-b');
+
+    await visit(null);
+    expect(pill()).toBe('feature-a');
+    expect(planOn()).toBe('true');
+
+    const onSubmitDraft = vi.fn();
+    const target = { preferredExecutorId: 'dev-mac', preferredWorkingDir: '/workspace/repo-b' };
+    const press = async () => {
+      renderModal({ open: true, ...target, onSubmitDraft });
+      act(() => {
+        container.querySelector('.ProseMirror')!.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Enter',
+            ctrlKey: true,
+            metaKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      await settle();
+    };
+    await visit(target.preferredWorkingDir);
+    await choose('feature-b');
+    await press();
+    expect(onSubmitDraft).not.toHaveBeenCalled();
+    expect(pill()).toBe('feature-b');
+    await choose('main');
+    await press();
+    expect(onSubmitDraft).toHaveBeenCalledOnce();
   });
 
   // Test value:

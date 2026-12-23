@@ -41,7 +41,7 @@ const CONFIRM_MS = 65_000;
 const RETURN_REREAD_MS = 60_000;
 /** Unanswered first reads are tried again a few times, then left until the next cue. */
 const RETRY_DELAYS_MS = [5_000, 20_000, 60_000] as const;
-const MAX_CACHED_THREADS = 64;
+const MAX_CACHED_THREADS = 256;
 const EMPTY: ThreadPrEntry[] = [];
 const { entries: cache, inflight } = threadPrCache;
 
@@ -159,6 +159,18 @@ function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean
       if (aborters.get(threadId) === aborter) aborters.delete(threadId);
     });
   });
+}
+
+const PRIMED_FRESH_MS = 5 * 60_000;
+
+export async function primeThreadPrStatus(
+  threadId: string,
+  freshFor: number = PRIMED_FRESH_MS,
+): Promise<boolean> {
+  if (document.hidden || arePrReadsUnsupported(threadId, 'status')) return false;
+  const cached = cache.get(threadId);
+  if (cached && !cached.expired && Date.now() - cached.fetchedAt < freshFor) return true;
+  return readThreadPrStatus(threadId, true);
 }
 
 export function useThreadPrStatus({

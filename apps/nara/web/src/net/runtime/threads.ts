@@ -27,10 +27,14 @@ import {
 import type { ThreadLiveSnapshot } from '../threadLiveState';
 import type { BrowserThreadAggregator } from '../threads';
 import { makeThreadKey, parseThreadKey } from '../../threadKey';
+import { endPlanModeAfterFirstMessage } from './sessionReset';
+import { createWorktreeThread } from './worktreeThreads';
+import { randomUuid } from '../browserCrypto';
 import { markClaudeSessionRouteStaleForThread } from '../../threadUsageCache';
 import { removeDeletedMessages, unwrapMessages } from '../../messageOrder';
 import type {
   CreateThreadPayload,
+  CreateThreadResult,
   DeleteMessageResult,
   RawMessage,
   RunnerDevice,
@@ -525,13 +529,14 @@ export async function listThreadsForCaller(
   return work;
 }
 
-export async function createThread(runtime: BrowserRuntimeContext, payload: CreateThreadPayload): Promise<{ threadId: string | null; executorId: string; sessionId: string }> {
+export async function createThread(runtime: BrowserRuntimeContext, payload: CreateThreadPayload): Promise<CreateThreadResult> {
   const typedWorkingDir = payload.workingDir?.trim() ?? '';
   const createTimeoutMs =
     (typedWorkingDir && !isAbsoluteDevicePath(typedWorkingDir) ? RUNNER_INVOKE_BUDGET_MS : 0) +
     120_000 +
     Math.max(60_000, attachmentInvokeTimeoutMs(payload.attachments ?? [])) +
-    15_000;
+    15_000 +
+    (payload.worktree ? RUNNER_INVOKE_BUDGET_MS : 0);
   const located =
     payload.uiLanguage !== undefined ? payload : { ...payload, uiLanguage: readRuntimeLocale() };
   return runtime.runOrProxy(
@@ -566,7 +571,7 @@ async function resolveCreateWorkingDir(runtime: BrowserRuntimeContext, executorI
   }
 }
 
-async function createThreadLocal(runtime: BrowserRuntimeContext, payload: CreateThreadPayload): Promise<{ threadId: string | null; executorId: string; sessionId: string }> {
+async function createThreadLocal(runtime: BrowserRuntimeContext, payload: CreateThreadPayload): Promise<CreateThreadResult> {
   const executorId = payload.executorId.trim();
   if (!executorId) throw new Error(translateRuntime('runtime.errSelectDevice'));
   const agentKind = payload.agentKind?.trim() || 'claude-code';
@@ -608,6 +613,14 @@ async function createThreadLocal(runtime: BrowserRuntimeContext, payload: Create
   ).finally(() => {
     if (requestedThreadId) assertNotStopped(requestedThreadId);
   });
+  if (payload.worktree) {
+    return createWorktreeThread(runtime, payload, {
+      executorId,
+      sessionId: requestedSessionId ?? randomUuid(),
+      workingDir,
+      assertNotStopped,
+    });
+  }
   const createPayload: Record<string, unknown> = {
     ...(requestedSessionId ? { id: requestedSessionId } : {}),
     agentKind,
@@ -617,6 +630,7 @@ async function createThreadLocal(runtime: BrowserRuntimeContext, payload: Create
     ...(effort ? { effort } : {}),
     ...(fastMode !== undefined ? { fastMode } : {}),
     ...(permissionMode ? { permissionMode } : {}),
+    ...(payload.planMode ? { planMode: true } : {}),
     ...(workingDir ? { workingDir, workspaceKind: 'project' } : { workspaceKind: 'dialogue' }),
   };
   const created = (await runtime.controller
@@ -660,6 +674,7 @@ async function createThreadLocal(runtime: BrowserRuntimeContext, payload: Create
       slashCommandRanges: payload.slashCommandRanges,
       clientId: payload.clientId,
       uiLanguage: payload.uiLanguage ?? readRuntimeLocale(),
+      ...(payload.planMode ? { planMode: true } : {}),
     });
     const invokeOpts = {
       ...(attachments.length > 0 ? { timeoutMs: attachmentInvokeTimeoutMs(attachments) } : {}),
@@ -713,6 +728,7 @@ async function createThreadLocal(runtime: BrowserRuntimeContext, payload: Create
     } finally {
       untrackPending();
     }
+    if (payload.planMode) await endPlanModeAfterFirstMessage(runtime, executorId, sessionId);
   }
   return {
     threadId: sessionId ? makeThreadKey(executorId, sessionId) : null,

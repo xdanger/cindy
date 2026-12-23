@@ -11,6 +11,7 @@ import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import {
   buildOptimisticThread,
   buildOptimisticUserMessage,
+  resendFirstMessage,
   type NewThreadDraftRestore,
   type NewThreadDraftSubmission,
   type PendingThreadCreation,
@@ -121,6 +122,7 @@ export interface UsePendingThreadCreationsParams {
   routeActions: ReturnType<typeof useRouteThreadReconciliation>;
   t: (key: MessageKey, params?: Record<string, string | number>) => string;
   notificationTrackerRef: MutableRefObject<ThreadNotificationTracker>;
+  noticeRef?: MutableRefObject<(message: string) => void>;
 }
 
 export function usePendingThreadCreations({
@@ -133,6 +135,7 @@ export function usePendingThreadCreations({
   routeActions,
   t,
   notificationTrackerRef,
+  noticeRef,
 }: UsePendingThreadCreationsParams) {
   const {
     messageLoadSeqRef,
@@ -187,18 +190,7 @@ export function usePendingThreadCreations({
         let resolvedThreadId = threadId;
         if (entry.sessionCreated) {
           if (entry.optimisticMessage) {
-            await api.sendMessage(
-              threadId,
-              entry.payload.prompt ?? '',
-              'send',
-              entry.payload.attachments ?? [],
-              {
-                clientId: entry.clientId,
-                ...(entry.payload.slashCommandRanges
-                  ? { slashCommandRanges: entry.payload.slashCommandRanges }
-                  : {}),
-              },
-            );
+            await resendFirstMessage(api, entry);
           }
         } else {
           const res = await api.createThread({
@@ -208,6 +200,9 @@ export function usePendingThreadCreations({
           });
           if (res.threadId && res.threadId !== threadId) {
             resolvedThreadId = res.threadId;
+          }
+          if (entry.payload.worktree && res.workspace !== 'worktree') {
+            noticeRef?.current(t('taskWorktree.ranInFolder'));
           }
         }
         if (shared.authScopeKeyRef.current !== startScope) return;
@@ -430,6 +425,8 @@ export function usePendingThreadCreations({
       store,
       subscribeActiveThread,
       subscribedThreadIdRef,
+      noticeRef,
+      t,
       updatePendingCreations,
     ],
   );
@@ -567,6 +564,8 @@ export function usePendingThreadCreations({
         prompt: entry.payload.prompt,
         modelSelection: entry.modelSelection,
         permissionMode: entry.payload.permissionMode ?? null,
+        worktree: entry.payload.worktree,
+        planMode: entry.payload.planMode,
         attachments: entry.draftFiles,
         keepProtected: entry.uncertainTimeout,
         error: entry.error,

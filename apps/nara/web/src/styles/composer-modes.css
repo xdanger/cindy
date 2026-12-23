@@ -1,0 +1,304 @@
+.nara-plan-toggle svg {
+  transition: transform var(--nara-t-spring) var(--nara-ease-spring);
+}
+
+.nara-dock .nara-plan-toggle.is-on {
+  background: color-mix(in srgb, var(--nara-ring) 14%, transparent);
+  color: var(--nara-ring);
+}
+
+.nara-plan-toggle:active:not(:disabled) svg {
+  transform: scale(0.86);
+}
+
+.nara-composer-outer > .nara-dock.is-planning {
+  border-color: color-mix(in srgb, var(--nara-ring) 46%, var(--nara-composer-outline));
+}
+
+.nara-dock-action:has(> .nara-steer-btn) {
+  position: relative;
+  margin-left: calc(var(--nara-dock-control) + 8px);
+}
+
+.nara-steer-btn {
+  position: absolute;
+  right: calc(100% + 4px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--nara-dock-control);
+  height: var(--nara-dock-control);
+  border-radius: 9999px;
+  color: var(--nara-fg-secondary);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--nara-fg) 11%, transparent);
+  transition:
+    transform var(--nara-t-spring) var(--nara-ease-spring),
+    opacity var(--nara-t-state) linear,
+    color var(--nara-t-press) linear;
+}
+
+.nara-steer-btn:hover:not(:disabled) {
+  color: var(--nara-blue);
+}
+
+.nara-steer-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.nara-steer-btn.is-idle {
+  opacity: 0;
+  transform: translateX(10px) scale(0.6);
+  pointer-events: none;
+}
+
+.nara-goal-bar {
+  --goal-tone: var(--nara-ring);
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  margin: 0 16px 8px;
+  padding-right: 5px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--nara-composer-outline) 55%, transparent);
+  border-radius: 14px;
+  background: var(--nara-background);
+  font-size: 0.78125rem;
+}
+
+.nara-goal-bar.is-quiet {
+  --goal-tone: var(--nara-fg-muted);
+}
+
+.nara-goal-bar.is-attention {
+  --goal-tone: var(--nara-amber);
+}
+
+.nara-goal-bar.is-done {
+  --goal-tone: var(--nara-green);
+}
+
+.nara-goal-bar::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--goal-tone);
+  opacity: 0.55;
+  transform: scaleX(var(--nara-goal-progress, 0));
+  transform-origin: left;
+  transition: transform var(--nara-t-stage) var(--nara-ease-out);
+  pointer-events: none;
+}
+
+.nara-goal-main {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 8px 6px 8px 10px;
+  color: var(--nara-fg-secondary);
+  font: inherit;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nara-goal-main:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -3px;
+  border-radius: 12px;
+}
+
+.nara-goal-glyph {
+  display: inline-flex;
+  flex-shrink: 0;
+  height: 18px;
+  align-items: center;
+  color: var(--goal-tone);
+}
+
+.nara-goal-bar.is-active .nara-goal-glyph {
+  animation: nara-dot-breathe 2.4s ease-in-out infinite;
+}
+
+.nara-goal-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nara-goal-objective {
+  overflow: hidden;
+  color: var(--nara-fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-goal-bar.is-expanded .nara-goal-objective {
+  max-height: 30vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.nara-goal-detail {
+  overflow-wrap: anywhere;
+}
+
+.nara-goal-status {
+  flex-shrink: 0;
+  color: var(--goal-tone);
+}
+
+.nara-goal-bar.is-active .nara-goal-status {
+  color: var(--nara-fg-muted);
+}
+
+.nara-goal-turns {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-goal-actions {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: 34px;
+}
+
+.nara-goal-input {
+  width: 100%;
+  min-height: 84px;
+  padding: 10px 12px;
+  border: 1px solid var(--nara-border);
+  border-radius: 12px;
+  background: var(--nara-background);
+  color: var(--nara-fg);
+  font: inherit;
+  line-height: 1.5;
+  resize: none;
+  field-sizing: content;
+  max-height: 40vh;
+}
+
+.nara-goal-input:focus {
+  outline: none;
+  border-color: var(--nara-border-strong);
+}
+
+.nara-goal-limit {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 12px;
+}
+
+.nara-goal-limit-label {
+  margin-right: auto;
+  color: var(--nara-fg-secondary);
+  font-size: 0.8125rem;
+}
+
+.nara-goal-limit-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 9999px;
+  color: var(--nara-fg-secondary);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  transition:
+    background-color var(--nara-t-state) linear,
+    color var(--nara-t-state) linear;
+}
+
+.nara-goal-limit-chip:hover {
+  color: var(--nara-fg);
+}
+
+.nara-goal-limit-chip[aria-checked='true'] {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+  font-weight: 600;
+}
+
+.nara-at-palette {
+  max-height: min(300px, 44vh);
+}
+
+.nara-at-row {
+  justify-content: flex-start;
+}
+
+.nara-at-row svg {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-at-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-at-parent {
+  flex: 1 1 0;
+  min-width: 48px;
+  overflow: hidden;
+  color: var(--nara-fg-muted);
+  font-size: 12px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-queue-held-mark {
+  flex-shrink: 0;
+  color: var(--nara-amber);
+}
+
+.nara-input-queue-item.is-held .nara-input-queue-item-text {
+  opacity: 0.6;
+}
+
+.nara-input-queue-item.is-held > .nara-input-queue-item-body::after {
+  display: none;
+  animation: none;
+}
+
+@media (max-width: 640px) {
+  .nara-live-meter + .nara-dock-action:has(> .nara-steer-btn) {
+    margin-left: 2px;
+  }
+  .nara-live-meter {
+    transition: opacity var(--nara-t-state) linear;
+  }
+  .nara-live-meter:has(+ .nara-dock-action > .nara-steer-btn:not(.is-idle)) {
+    opacity: 0;
+  }
+  .nara-goal-actions .nara-input-icon-btn {
+    width: 28px;
+    height: 32px;
+  }
+  .nara-goal-status {
+    display: none;
+  }
+  .nara-goal-bar.is-attention .nara-goal-status {
+    display: inline;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-goal-bar.is-active .nara-goal-glyph {
+    animation: none;
+  }
+}

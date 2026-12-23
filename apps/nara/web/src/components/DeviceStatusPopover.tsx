@@ -14,6 +14,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Cloud,
+  Laptop,
   Link2,
   Loader2,
   ShieldCheck,
@@ -254,6 +255,7 @@ export function DeviceStatusPopover({
         aria-expanded={open}
         aria-controls={open ? cardId : undefined}
       >
+        {compact && <Laptop size={17} aria-hidden="true" />}
         <span className={`nara-dot ${online ? 'online' : checking ? 'pulsing' : ''}`} />
         {!compact && <span className="nara-device-trigger-name">{name}</span>}
       </button>

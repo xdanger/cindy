@@ -40,6 +40,7 @@ import {
   createAssistantKeyTracker,
   resolveStableAssistantKeys,
 } from './stableAssistantKeys';
+import { useUnseenMessages } from '../../threadNav/unseenMessages';
 import { TranscriptItemRow } from './TranscriptItemRow';
 import type { useFailedSends } from './useFailedSends';
 import type { useQueuedItemEditor } from './useQueuedItemEditor';
@@ -105,6 +106,7 @@ export interface ThreadTranscriptPaneProps {
   composerLocked: boolean;
   helpers: ReturnType<typeof useThreadTranscriptHelpers>;
   scroll: ReturnType<typeof useThreadScrollPagination>;
+  overlay?: ReactNode;
 }
 
 function FilteredWorkMediaStrip({
@@ -250,6 +252,7 @@ export function ThreadTranscriptPane({
   composerLocked,
   helpers,
   scroll,
+  overlay,
 }: ThreadTranscriptPaneProps) {
   const { switchingModel, switchingPermission, threadRunnerMeta } = modelQueue;
   const { executorId } = activeThread;
@@ -288,7 +291,7 @@ export function ThreadTranscriptPane({
     handleTranscriptTouchMove: onTouchMove,
     handleTranscriptTouchEnd: onTouchEnd,
   } = scroll;
-  const { t, locale } = useI18n();
+  const { t, tp, locale } = useI18n();
   const assistantKeyTrackerRef = useRef(createAssistantKeyTracker(activeThread.id));
   const stableAssistantKeys = resolveStableAssistantKeys(
     assistantKeyTrackerRef.current,
@@ -297,6 +300,22 @@ export function ThreadTranscriptPane({
   );
   const stableRowKeyForItem = (item: TranscriptItem): string =>
     item.kind === 'assistant' ? (stableAssistantKeys.get(item.key) ?? item.key) : item.key;
+  const unseen = useUnseenMessages(
+    activeThread.id,
+    displayRows.map((row) =>
+      row.kind === 'item'
+        ? {
+            key: stableRowKeyForItem(row.item),
+            counts: row.item.kind === 'assistant' || row.item.kind === 'user',
+          }
+        : { key: row.key, counts: false },
+    ),
+    showScrollToBottom,
+  );
+  const unseenLabel =
+    unseen > 0
+      ? tp(unseen, 'thread.newMessagesOne', 'thread.newMessages', { count: unseen })
+      : t('thread.scrollToBottom');
   const previousTail = useRef<readonly PendingSend[]>([]);
   useLayoutEffect(() => {
     const previous = previousTail.current;
@@ -432,6 +451,8 @@ export function ThreadTranscriptPane({
               mediaContext={threadMediaContext}
               onLoadDetail={turnChanges.loadDetail}
               onOpenFile={onOpenFile}
+              busy={inTurn}
+              onApplyAction={activeThread.remoteHostId ? undefined : turnChanges.applyAction}
             />
           ))}
       </>
@@ -658,12 +679,18 @@ export function ThreadTranscriptPane({
           type="button"
           className="nara-scroll-bottom-btn"
           onClick={() => onScrollToBottom('smooth')}
-          title={t('thread.scrollToBottom')}
-          aria-label={t('thread.scrollToBottom')}
+          title={unseenLabel}
+          aria-label={unseenLabel}
         >
           <ArrowDown size={15} />
+          {unseen > 0 && (
+            <span key={unseen} className="nara-scroll-bottom-count nara-m-pop">
+              {unseen > 99 ? '99+' : unseen}
+            </span>
+          )}
         </button>
       )}
+      {overlay}
     </div>
   );
 }

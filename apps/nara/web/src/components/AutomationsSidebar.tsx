@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   PanelLeftClose,
+  Plus,
   Search,
   X,
 } from 'lucide-react';
-import type { UnifiedSchedule } from '../types';
+import type { RunnerDevice, UnifiedSchedule } from '../types';
+import { MarkAllRunsRead } from './automation/MarkAllRunsRead';
+import { ProjectImports } from './automation/ProjectImports';
+import { TemplateCards, type AutomationTemplateRef } from './automation/TemplateCards';
+import { isRunnerReady } from './automation/useAutomationDevice';
 import { formatAutomationDisplayName, useI18n } from '../i18n';
 import { useMinuteClock } from '../useMinuteClock';
 import {
@@ -13,6 +18,11 @@ import {
   isScheduleInFailedState,
 } from '../schedules';
 import { isImeComposing } from '../ime';
+import {
+  DesktopSidebarFooter,
+  DesktopSidebarHeader,
+  type DesktopSidebarChromeProps,
+} from './DesktopSidebarChrome';
 import {
   MobileDrawerDock,
   MobileDrawerHeader,
@@ -32,9 +42,12 @@ export function AutomationsSidebar({
   shortcuts,
   isMobile = false,
   mobileChrome,
+  desktopChrome,
   sidebarBottomSlot,
   onToggleSidebar,
   onSelectSchedule,
+  onCreate,
+  runners = [],
 }: {
   schedules: readonly UnifiedSchedule[];
   selectedScheduleId: string | null;
@@ -44,9 +57,12 @@ export function AutomationsSidebar({
   };
   isMobile?: boolean;
   mobileChrome?: MobileDrawerChromeProps;
+  desktopChrome?: DesktopSidebarChromeProps;
   sidebarBottomSlot?: ReactNode;
   onToggleSidebar: () => void;
   onSelectSchedule: (schedule: UnifiedSchedule) => void;
+  onCreate?: (template?: AutomationTemplateRef) => void;
+  runners?: readonly RunnerDevice[];
 }) {
   const { t } = useI18n();
   const [statusFilter, setStatusFilter] = useState<AutomationsStatusFilter>('all');
@@ -98,6 +114,13 @@ export function AutomationsSidebar({
     `${counts.active}:${counts.paused}:${counts.failed}:${activeLabel}:${pausedLabel}:${failedLabel}:${isMobile}`,
   );
 
+  const templateDevice = runners.find(isRunnerReady)?.deviceId;
+
+  const toggleSearch = () =>
+    setSearchOpen((v) => {
+      if (v) setSearchQuery('');
+      return !v;
+    });
   const hideSidebarLabel = t('nav.hideSidebar', { shortcut: shortcuts.toggleSidebar });
   const translateFn = t as (k: string, p?: Record<string, string | number>) => string;
   // Schedule times can be in the future, so format against the live wall time; the clock only re-renders.
@@ -107,6 +130,13 @@ export function AutomationsSidebar({
     <aside className={`nara-sidebar ${isMobile ? 'is-mobile' : ''}`} aria-label={t('automations.title')}>
       {isMobile && mobileChrome ? (
         <MobileDrawerHeader {...mobileChrome} title={t('automations.title')} />
+      ) : desktopChrome ? (
+        <DesktopSidebarHeader
+          chrome={desktopChrome}
+          searchOpen={searchOpen}
+          searchLabel={t('threads.searchShort')}
+          onToggleSearch={toggleSearch}
+        />
       ) : (
         <div className="nara-sidebar-top">
           <button
@@ -123,12 +153,7 @@ export function AutomationsSidebar({
             <button
               type="button"
               className={`nara-icon-btn ${searchOpen ? 'active' : ''}`}
-              onClick={() => {
-                setSearchOpen((v) => {
-                  if (v) setSearchQuery('');
-                  return !v;
-                });
-              }}
+              onClick={toggleSearch}
               title={t('threads.searchShort')}
               aria-label={t('threads.searchShort')}
             >
@@ -240,6 +265,18 @@ export function AutomationsSidebar({
             </button>
           )}
         </div>
+        {isMobile && <MarkAllRunsRead schedules={schedules} />}
+        {onCreate && (
+          <button
+            type="button"
+            className="nara-icon-btn nara-auto-sidebar-new"
+            title={t('automationEditor.new')}
+            aria-label={t('automationEditor.new')}
+            onClick={() => onCreate()}
+          >
+            <Plus size={16} />
+          </button>
+        )}
       </div>
 
       {/* Flat, device-agnostic Automations list */}
@@ -270,6 +307,7 @@ export function AutomationsSidebar({
           });
         }}
       >
+        {isMobile && !effectiveQuery && <ProjectImports runners={runners} />}
         {visibleSchedules.length === 0 ? (
           <div className="nara-empty-muted">
             {loading && schedules.length === 0
@@ -347,9 +385,13 @@ export function AutomationsSidebar({
             })}
           </div>
         )}
+        {isMobile && onCreate && templateDevice && !effectiveQuery && (
+          <TemplateCards deviceId={templateDevice} onSelect={onCreate} />
+        )}
       </div>
 
       {sidebarBottomSlot}
+      {!isMobile && desktopChrome && <DesktopSidebarFooter chrome={desktopChrome} />}
 
       {isMobile && mobileChrome && (
         <MobileDrawerDock

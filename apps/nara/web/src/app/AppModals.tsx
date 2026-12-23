@@ -42,6 +42,11 @@ import {
   ThreadTagManagerModal,
   UsageSettings,
 } from './lazyViews';
+import { ToastNotice } from '../components/ToastNotice';
+import { TaskOpsModals } from '../components/taskOps/TaskOpsModals';
+import { taskSelection } from '../taskOps/taskSelection';
+import { formatTaskTitle } from '../taskOps/taskTitle';
+import type { BulkTaskActions } from './useBulkTaskActions';
 import type { AppSharedState } from './types';
 import type { useAppLifecycle } from './useAppLifecycle';
 import type { useAppNotifications } from './useAppNotifications';
@@ -65,6 +70,7 @@ export interface AppModalsProps {
   pendingState: ReturnType<typeof usePendingCreationsState>;
   pendingActions: ReturnType<typeof usePendingThreadCreations>;
   actions: ReturnType<typeof useThreadActions>;
+  bulk: BulkTaskActions;
   sync: ReturnType<typeof useThreadsAndSchedulesSync>;
   auth: AuthState;
   authScopeKey: string;
@@ -90,6 +96,7 @@ export interface AppModalsProps {
   onRenameRunner: (deviceId: string, name: string) => Promise<void>;
   onBuddyDeleted: (buddyId: string, deviceId: string, botId: string) => void;
   onForceSync: () => void;
+  homeComposer: { host: HTMLElement | null; mounted: boolean; focusRequest: number };
   onCloseNewThread: () => void;
   commandPaletteOpen: boolean;
   paletteActiveThread: UnifiedThread | null;
@@ -147,6 +154,8 @@ export function AppModals(props: AppModalsProps) {
     taskMoveNotices,
     verifyingInternalLink,
     toastNotice,
+    holdToast,
+    closeToast,
     showToast,
   } = actions;
 
@@ -376,9 +385,11 @@ export function AppModals(props: AppModalsProps) {
         />
       )}
 
-      {pendingState.newThreadModalMounted && (
+      {(pendingState.newThreadModalMounted || props.homeComposer.mounted) && (
         <NewThreadModal
           open={pendingState.newThreadOpen}
+          inlineHost={props.homeComposer.host}
+          focusRequest={props.homeComposer.focusRequest}
           accountScope={authScopeKey}
           runners={runners}
           threads={threads}
@@ -428,6 +439,7 @@ export function AppModals(props: AppModalsProps) {
           onOpenCustomSnooze={(th) => setThreadModal({ kind: 'custom-snooze', threadId: th.id })}
           onStartRename={(th) => actions.setRenamingThreadId(th.id)}
           onFork={(th) => setThreadModal({ kind: 'fork', threadId: th.id })}
+          onAutomate={(th) => navigate({ kind: 'automations', view: 'new', threadId: th.id })}
           onTagsChanged={actions.handleThreadTagsChanged}
           onOpenTagManager={(th) => setThreadModal({ kind: 'tags', threadId: th.id })}
           onCopyLink={(th) =>
@@ -435,6 +447,16 @@ export function AppModals(props: AppModalsProps) {
           }
           onOpenInNewTab={(th) =>
             actions.handleOpenThreadInNewTab(th, actions.threadContextMenu?.buddyId)
+          }
+          onSelect={
+            actions.threadContextMenu?.isMainBuddyThread ||
+            !orca.sidebarThreads.some((item) => item.id === contextMenuTarget.id)
+              ? undefined
+              : (th) => {
+                  taskSelection.start(th.id);
+                  if (prefs.isMobile) prefs.setMobileDrawerOpen(true);
+                  else prefs.setSidebarOpen(true);
+                }
           }
           onOpenShareModal={(th, initialState) =>
             setThreadModal({ kind: 'share', threadId: th.id, initialState })
@@ -462,6 +484,7 @@ export function AppModals(props: AppModalsProps) {
       {threadModal && modalTarget && threadModal.kind === 'delete' && (
         <ThreadDeleteConfirmModal
           thread={modalTarget}
+          title={formatTaskTitle(modalTarget, orca.sidebarThreads, t)}
           preflight={threadModal.preflight}
           onClose={() => setThreadModal(null)}
           onConfirm={() => actions.executeDeleteThread(modalTarget)}
@@ -471,6 +494,7 @@ export function AppModals(props: AppModalsProps) {
       {threadModal && modalTarget && threadModal.kind === 'archive' && (
         <ThreadArchiveConfirmModal
           thread={modalTarget}
+          title={formatTaskTitle(modalTarget, orca.sidebarThreads, t)}
           preflight={threadModal.preflight}
           schedules={threadModal.schedules}
           onClose={() => setThreadModal((prev) => (prev === threadModal ? null : prev))}
@@ -492,7 +516,10 @@ export function AppModals(props: AppModalsProps) {
               .executeArchiveThread(
                 modalTarget,
                 'archived',
-                opts?.discardWorktreeChanges ? { discardWorktreeChanges: true } : undefined,
+                {
+                  ...(opts?.discardWorktreeChanges ? { discardWorktreeChanges: true as const } : {}),
+                  final: Boolean(opts?.deleteSchedules?.length),
+                },
               )
               .catch((err: unknown) => {
                 throw err instanceof OrcaWorkerArchiveKeptError
@@ -629,6 +656,33 @@ export function AppModals(props: AppModalsProps) {
           setThreadModal({ kind: 'share', threadId: th.id, initialState: null })
         }
         onDeleteThread={(th) => void actions.handleRequestDeleteThread(th)}
+        onMarkReadThread={
+          props.paletteActiveThread &&
+          canMarkThreadRead(props.paletteActiveThread, runners, actions.markReadUnsupportedKeys)
+            ? (th) => void actions.handleMarkThreadRead(th)
+            : undefined
+        }
+        onMarkUnreadThread={
+          props.paletteActiveThread &&
+          canMarkThreadUnread(
+            props.paletteActiveThread,
+            runners,
+            actions.markUnreadUnsupportedKeys,
+            { isBusyOrError: Boolean(props.activeThreadBusyOrError) },
+          )
+            ? (th) => void actions.handleMarkThreadUnread(th)
+            : undefined
+        }
+        onSelectTasks={
+          orca.sidebarThreads.length > 1
+            ? () => {
+                props.onPaletteGoThreads();
+                taskSelection.start();
+                if (prefs.isMobile) prefs.setMobileDrawerOpen(true);
+                else prefs.setSidebarOpen(true);
+              }
+            : undefined
+        }
       />
 
       {taskMoveNotices.length > 0 && (
@@ -661,18 +715,20 @@ export function AppModals(props: AppModalsProps) {
         </div>
       )}
 
+      <TaskOpsModals
+        bulk={props.bulk}
+        onOpenThread={(threadId) => void actions.handleOpenThreadById(threadId)}
+        onProjectChanged={props.projectsPage.reload}
+      />
+
       {toastNotice?.kind === 'error' ? (
-        <div key={toastNotice.id} className="nara-toast error" role="status" aria-live="polite">
-          {toastNotice.message}
-        </div>
+        <ToastNotice key={toastNotice.id} notice={toastNotice} onHold={holdToast} onClose={closeToast} />
       ) : verifyingInternalLink ? (
         <div className="nara-toast pending" role="status" aria-live="polite">
           {t('route.loadingTarget')}
         </div>
       ) : toastNotice ? (
-        <div key={toastNotice.id} className="nara-toast" role="status" aria-live="polite">
-          {toastNotice.message}
-        </div>
+        <ToastNotice key={toastNotice.id} notice={toastNotice} onHold={holdToast} onClose={closeToast} />
       ) : null}
     </>
   );

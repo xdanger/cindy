@@ -1,5 +1,6 @@
 import { answeredAsyncQuestionRequestId } from '@cindy/maker-shared/interaction';
 import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
+import { failedImageDeliveryId } from './imageDelivery';
 import { GENERATE_IMAGE_TOOL_NAME } from '@cindy/maker-shared/tool-process-media';
 import {
   cloneAutoResumeInfo,
@@ -914,6 +915,9 @@ function handleToolResultEvent(
       recordGroupTimestamp(targetEntry.group, ev.timestampMs, ev.clock ?? 'host', true);
     }
     targetEntry.step.outputText = ev.outputText;
+    const failedImageId = failedImageDeliveryId(ev.rawResult);
+    if (failedImageId) targetEntry.step.failedImageId = failedImageId;
+    else delete targetEntry.step.failedImageId;
     targetEntry.step.isError = ev.isError || resultSaysFailed(ev, targetEntry);
     targetEntry.step.running = false;
     const startedTask =

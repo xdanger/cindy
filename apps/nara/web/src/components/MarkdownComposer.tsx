@@ -16,6 +16,12 @@ import {
 } from '../markdownComposerSchema';
 import { quoteMarkdown } from '../selectionContent';
 import { DEFAULT_COMPOSER_SEND_MODE, type ComposerSendMode } from '../shortcuts';
+import {
+  NO_AT_TRIGGER,
+  atTriggersEqual,
+  detectAtTrigger,
+  type AtTriggerState,
+} from '../atMentionEditor';
 import { isSlashCommandUnavailable, type NaraSlashCommand } from '../slashCommands';
 import {
   commandPaletteReplacementNames,
@@ -114,6 +120,9 @@ export interface MarkdownComposerHandle {
     trigger: { from: number; query: string },
     command: NaraSlashCommand,
   ) => boolean;
+  replaceRun: (run: { from: number; query: string }, text: string) => boolean;
+  replaceText: (markdown: string) => string | null;
+  isCaretAtEdge: (direction: 'up' | 'down') => boolean;
 }
 
 export interface MarkdownComposerChangeMeta {
@@ -144,6 +153,7 @@ export interface MarkdownComposerProps {
   onCompositionEnd?: (result: MarkdownComposerCompositionEnd) => boolean | void;
   onPlainEnterSendChange?: (plainEnterSends: boolean) => void;
   onSlashTriggerChange?: (trigger: SlashTriggerState) => void;
+  onAtTriggerChange?: (trigger: AtTriggerState) => void;
   onKeyDownIntercept?: (event: KeyboardEvent) => boolean;
   onSubmit?: () => void;
   onPasteFiles?: (files: File[]) => void;
@@ -205,6 +215,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       onCompositionEnd,
       onPlainEnterSendChange,
       onSlashTriggerChange,
+      onAtTriggerChange,
       onKeyDownIntercept,
       onSubmit,
       onPasteFiles,
@@ -229,6 +240,8 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
     onPlainEnterSendChangeRef.current = onPlainEnterSendChange;
     const onSlashTriggerChangeRef = useRef(onSlashTriggerChange);
     onSlashTriggerChangeRef.current = onSlashTriggerChange;
+    const onAtTriggerChangeRef = useRef(onAtTriggerChange);
+    onAtTriggerChangeRef.current = onAtTriggerChange;
     const onKeyDownInterceptRef = useRef(onKeyDownIntercept);
     onKeyDownInterceptRef.current = onKeyDownIntercept;
     const onSubmitRef = useRef(onSubmit);
@@ -252,6 +265,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
     const compositionBaselineMdRef = useRef<string | null>(null);
     const lastPlainEnterSendsRef = useRef<boolean | null>(null);
     const lastSlashTriggerRef = useRef<SlashTriggerState>({ kind: 'none' });
+    const lastAtTriggerRef = useRef<AtTriggerState>(NO_AT_TRIGGER);
     const suppressUpdateRef = useRef(false);
     const pendingExternalRef = useRef<{ value: string; force: boolean } | null>(null);
     const compositionActiveRef = useRef(false);
@@ -329,7 +343,16 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       }
     };
 
+    const syncAtTrigger = (state: Parameters<typeof detectAtTrigger>[0]) => {
+      if (!onAtTriggerChangeRef.current) return;
+      const next = disabledRef.current ? NO_AT_TRIGGER : detectAtTrigger(state);
+      if (atTriggersEqual(lastAtTriggerRef.current, next)) return;
+      lastAtTriggerRef.current = next;
+      onAtTriggerChangeRef.current(next);
+    };
+
     const syncSlashTrigger = (state: Parameters<typeof detectSlashTrigger>[0]) => {
+      syncAtTrigger(state);
       if (!onSlashTriggerChangeRef.current) return;
       const next = disabledRef.current ? ({ kind: 'none' } as const) : detectSlashTrigger(state);
       if (!slashTriggersEqual(lastSlashTriggerRef.current, next)) {
@@ -931,6 +954,10 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
           lastSlashTriggerRef.current = { kind: 'none' };
           onSlashTriggerChangeRef.current?.({ kind: 'none' });
         }
+        if (lastAtTriggerRef.current.kind !== 'none') {
+          lastAtTriggerRef.current = NO_AT_TRIGGER;
+          onAtTriggerChangeRef.current?.(NO_AT_TRIGGER);
+        }
         if (wasActive) {
           const committed =
             wasSettling && settledMarkdown !== null && settledMarkdown !== baselineMarkdown;
@@ -1054,6 +1081,43 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
             syncSlashTrigger(editor.state);
           }
           return applied;
+        },
+        replaceRun(run, text) {
+          if (!hasMountedView(editor) || disabledRef.current || isExternalSyncBlocked(editor)) {
+            return false;
+          }
+          const to = run.from + 1 + run.query.length;
+          if (run.from < 0 || to > editor.state.doc.content.size) return false;
+          return editor
+            .chain()
+            .focus()
+            .command(({ tr }) => {
+              if (text) tr.replaceWith(run.from, to, editor.schema.text(text));
+              else tr.delete(run.from, to);
+              return true;
+            })
+            .run();
+        },
+        replaceText(markdown) {
+          if (!hasMountedView(editor) || disabledRef.current || isExternalSyncBlocked(editor)) {
+            return null;
+          }
+          const next = parseMarkdownToDoc(markdown, editor.schema);
+          const tr = editor.state.tr.replaceWith(0, editor.state.doc.content.size, next.content);
+          tr.setSelection(TextSelection.atEnd(tr.doc)).scrollIntoView();
+          editor.view.dispatch(tr);
+          editor.view.focus();
+          return serializeDocToMarkdown(editor.state.doc);
+        },
+        isCaretAtEdge(direction) {
+          if (!hasMountedView(editor)) return false;
+          const { doc, selection } = editor.state;
+          const edge = direction === 'up' ? TextSelection.atStart(doc) : TextSelection.atEnd(doc);
+          return (
+            selection.empty &&
+            selection.$from.sameParent(edge.$from) &&
+            editor.view.endOfTextblock(direction)
+          );
         },
       }),
       [editor],

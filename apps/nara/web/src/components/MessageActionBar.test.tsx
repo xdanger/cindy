@@ -90,7 +90,7 @@ describe('MessageActionBar and ForkSessionConfirmModal', () => {
     });
     expect(writeText).toHaveBeenCalledWith('Assistant answer');
 
-    const forkBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Start a new session"]')!;
+    const forkBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Continue from here in a new session"]')!;
     act(() => {
       forkBtn.click();
     });

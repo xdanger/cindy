@@ -116,6 +116,7 @@ export interface ThreadMenuCapabilities {
   canSnooze: boolean;
   canRename: boolean;
   canFork: boolean;
+  canAutomate: boolean;
   canTag: boolean;
   canShare: boolean;
   canMoveProject: boolean;
@@ -147,6 +148,12 @@ export function resolveThreadMenuCapabilities(
     canSnooze: !archived && !isBuddy,
     canRename: !isMainBuddy,
     canFork: !isBuddy && !isMainBuddy && !thread.remoteHostId,
+    canAutomate:
+      !archived &&
+      !isBuddy &&
+      !isMainBuddy &&
+      thread.source !== 'review' &&
+      thread.orcaRole !== 'worker',
     canTag: !isBuddy,
     canShare: !archived && !isBuddy,
     canMoveProject:

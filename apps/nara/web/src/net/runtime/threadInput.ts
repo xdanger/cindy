@@ -268,6 +268,7 @@ export async function sendMessage(
         clientId?: string;
         slashCommandRanges?: readonly SlashCommandRange[];
         uiLanguage?: string | null;
+        planMode?: boolean;
       },
 ): Promise<ThreadInputProjection | null> {
   const stopGenBeforeBarrier = runtime.threadStopGeneration?.get(threadId) ?? 0;
@@ -324,6 +325,7 @@ async function sendMessageLocal(
         clientId?: string;
         slashCommandRanges?: readonly SlashCommandRange[];
         uiLanguage?: string | null;
+        planMode?: boolean;
       },
   initialStopGen?: number,
 ): Promise<ThreadInputProjection | null> {
@@ -348,6 +350,7 @@ async function sendMessageLocal(
     clientId: opts?.clientId,
     slashCommandRanges: opts?.slashCommandRanges,
     uiLanguage: opts?.uiLanguage ?? readRuntimeLocale(),
+    planMode: opts?.planMode,
     ...ctx,
   });
   const invokeOpts = {

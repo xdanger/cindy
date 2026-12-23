@@ -1,5 +1,7 @@
 import {
+  useEffect,
   useMemo,
+  useRef,
   type Dispatch,
   type MutableRefObject,
   type PointerEvent as ReactPointerEvent,
@@ -10,6 +12,7 @@ import {
   ArrowRightLeft,
   ArrowUp,
   ArrowUpRight,
+  CornerDownRight,
   FileText,
   MonitorUp,
   Paperclip,
@@ -46,6 +49,7 @@ import type {
   ThreadModelSwitchIntent,
   UnifiedThread,
 } from '../../types';
+import type { UseAtMentionsResult } from '../../useAtMentions';
 import type { useSlashCommands } from '../../useSlashCommands';
 import { AutoContinueWaitText, type useAutoContinueWait } from '../AutoContinueWaitLabel';
 import {
@@ -53,6 +57,10 @@ import {
   type LightboxImageTarget,
   type useComposerAttachments,
 } from '../ComposerAttachments';
+import { AtMentionPalette } from '../composer/AtMentionPalette';
+import { GoalBar } from '../composer/GoalBar';
+import { PlanModeToggle } from '../composer/PlanModeToggle';
+import { SessionDialogs } from '../composer/SessionDialogs';
 import { CollapsedInteractionBar, InteractionCard } from '../InteractionCard';
 import { LiveTokenRate } from '../LiveTokenRate';
 import {
@@ -77,6 +85,8 @@ import {
 import { ThreadQueuedInputsStrip, type QueueMoveController } from './ThreadQueueStrip';
 import { formatErrorMessage } from './types';
 import type { useQueuedItemEditor } from './useQueuedItemEditor';
+import type { QueueHoldControl } from './useQueueHold';
+import type { SessionControls } from './useSessionControls';
 import type { SafetyRefusalRecoveryState } from './useSafetyRefusalRecovery';
 import type { useThreadDraftBridge } from './useThreadDraftBridge';
 import type { useThreadModelSwitchQueue } from './useThreadModelSwitchQueue';
@@ -163,9 +173,16 @@ export interface ThreadComposerDockProps {
   telemetrySource?: ThreadLiveTelemetrySource | null;
   recoveryProgress: ModelRetryProgress | null;
   actionButton: ComposerActionButtonState;
+  stopButton: ComposerActionButtonState | null;
   sendTooltipId: string;
   sendTooltip: { label: string; shortcut: string | null; ariaShortcut: string | null };
   onSubmit: () => Promise<void>;
+  onComposerKeyDown: (event: KeyboardEvent) => boolean;
+  session: SessionControls;
+  mentions: UseAtMentionsResult;
+  queueHold: QueueHoldControl;
+  steer: { offered: boolean; ready: boolean; shortcut: string; onSteer: () => void };
+  planShortcut: string | null;
   onAbort: () => Promise<void>;
   draftBridge: ReturnType<typeof useThreadDraftBridge>;
   queueEditor: ReturnType<typeof useQueuedItemEditor>;
@@ -281,6 +298,8 @@ export function ThreadInteractionDock({
   );
 }
 
+const STOP_TO_SEND_GUARD_MS = 500;
+
 export function ThreadComposerDock({
   activeThread,
   acceptsInput,
@@ -352,9 +371,16 @@ export function ThreadComposerDock({
   telemetrySource = null,
   recoveryProgress,
   actionButton,
+  stopButton,
   sendTooltipId,
   sendTooltip,
   onSubmit,
+  onComposerKeyDown,
+  session,
+  mentions,
+  queueHold,
+  steer,
+  planShortcut,
   onAbort,
   draftBridge,
   queueEditor,
@@ -379,7 +405,6 @@ export function ThreadComposerDock({
     handleRemoveQueuedItem: onRemoveQueuedItem,
   } = queueEditor;
   const {
-    showPermissionMenu,
     supportedPermissionModes,
     displayedPermissionMode,
     switchingPermission,
@@ -405,6 +430,15 @@ export function ThreadComposerDock({
     handleSelectModel: onSelectModel,
   } = modelQueue;
   const { locale, t, tp } = useI18n();
+  const queueIdle = stopButton !== null && actionButton.kind === 'stop';
+  const stopping = stopButton !== null;
+  const stopGoneAtRef = useRef(0);
+  useEffect(() => {
+    if (!stopping) return;
+    return () => {
+      stopGoneAtRef.current = Date.now();
+    };
+  }, [stopping]);
 
   const hasSelectableModel = modelCatalog.allItems.some((item) => !item.offline);
   const canOpenModelPicker =
@@ -485,9 +519,11 @@ export function ThreadComposerDock({
     hasRecoveryAlternative;
 
   const composerPlaceholder = activeThread.executorOnline
-    ? isStreaming
-      ? t('thread.composerInTurnPlaceholder')
-      : t('thread.composerPlaceholder')
+    ? session.plan.enabled
+      ? t('composerMode.planPlaceholder')
+      : isStreaming
+        ? t('thread.composerInTurnPlaceholder')
+        : t('thread.composerPlaceholder')
     : executorPresence === 'checking'
       ? t('thread.composerCheckingPlaceholder', { device: activeThread.executorName })
       : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName });
@@ -530,6 +566,13 @@ export function ThreadComposerDock({
         aria-hidden={hideComposerForInteraction && !hasComposerAuxStrip ? true : undefined}
         onPointerMove={onComposerPointerMove}
       >
+        <GoalBar
+          key={`goal:${activeThread.id}`}
+          control={session.goal}
+          hidden={hideComposerForInteraction || Boolean(taskMoveFence)}
+          disabled={!acceptsInput}
+          onEdit={session.actions.openGoalDialog}
+        />
         <PlanDock
           key={activeThread.id}
           plan={threadPlan}
@@ -814,6 +857,7 @@ export function ThreadComposerDock({
             openQueueMenu={openQueueMenu}
             setOpenQueueMenu={setOpenQueueMenu}
             queueMove={queueMove}
+            queueHold={queueHold}
             onResumeQueue={onResumeQueue}
             onEditQueuedItem={onEditQueuedItem}
             onSteerQueuedItem={onSteerQueuedItem}
@@ -823,10 +867,11 @@ export function ThreadComposerDock({
         )}
         <div
           ref={composerBoxRef}
-          className={`nara-composer-box nara-dock ${
+          className={`nara-composer-box nara-dock ${session.plan.enabled ? 'is-planning' : ''} ${
             permissionPickerOpen ||
             modelPickerOpen ||
             slash.open ||
+            mentions.open ||
             switchingModel ||
             switchingPermission
               ? 'is-engaged'
@@ -859,6 +904,9 @@ export function ThreadComposerDock({
               onClose={slash.onClosePalette}
               composerContainerRef={composerBoxRef}
             />
+          )}
+          {!slash.open && (mentions.open || mentions.noMatch) && (
+            <AtMentionPalette mentions={mentions} composerContainerRef={composerBoxRef} />
           )}
           {isDragOver && (
             <div className="nara-composer-drop-overlay is-card" aria-hidden="true">
@@ -903,12 +951,15 @@ export function ThreadComposerDock({
               disabled={!acceptsInput || composerLocked}
               sendMode={sendMode}
               hasAttachments={attachments.readyAttachments.length > 0}
-              ariaExpanded={slash.open}
-              ariaControls={slash.open ? slash.listboxId : undefined}
-              ariaActiveDescendant={slash.activeOptionId}
+              ariaExpanded={slash.open || mentions.open}
+              ariaControls={
+                slash.open ? slash.listboxId : mentions.open ? mentions.listboxId : undefined
+              }
+              ariaActiveDescendant={slash.activeOptionId ?? mentions.activeOptionId}
               slashCommands={slash.availableCommands}
               onSlashTriggerChange={slash.onTriggerChange}
-              onKeyDownIntercept={slash.onKeyDownIntercept}
+              onAtTriggerChange={mentions.onTriggerChange}
+              onKeyDownIntercept={onComposerKeyDown}
               onChange={onDraftChange}
               onCompositionStart={onDraftCompositionStart}
               onCompositionEnd={onDraftCompositionEnd}
@@ -935,23 +986,29 @@ export function ThreadComposerDock({
               >
                 <Paperclip size={15} />
               </button>
-              {showPermissionMenu && (
-                <PermissionPicker
-                  modes={supportedPermissionModes}
-                  value={displayedPermissionMode}
-                  switching={switchingPermission}
-                  disabled={!canSwitchPermission}
-                  disabledTitle={
-                    isReviewThread ? t('thread.permissionSwitchLockedReview') : null
-                  }
-                  open={permissionPickerOpen}
-                  onOpenChange={(next) => {
-                    setPermissionPickerOpen(next);
-                    if (next) setModelPickerOpen(false);
-                  }}
-                  onSelect={onSelectPermissionMode}
+              {session.plan.available && (
+                <PlanModeToggle
+                  enabled={session.plan.enabled}
+                  disabled={composerLocked}
+                  shortcut={planShortcut}
+                  onToggle={session.plan.toggle}
                 />
               )}
+              <PermissionPicker
+                modes={supportedPermissionModes}
+                value={displayedPermissionMode}
+                switching={switchingPermission}
+                disabled={!canSwitchPermission}
+                disabledTitle={
+                  isReviewThread ? t('thread.permissionSwitchLockedReview') : null
+                }
+                open={permissionPickerOpen}
+                onOpenChange={(next) => {
+                  setPermissionPickerOpen(next);
+                  if (next) setModelPickerOpen(false);
+                }}
+                onSelect={onSelectPermissionMode}
+              />
               <ModelPicker
                 catalog={modelCatalog}
                 selection={displayedModelSelection}
@@ -999,7 +1056,9 @@ export function ThreadComposerDock({
 
             <div
               className={`nara-dock-action ${
-                actionButton.kind === 'send' &&
+                stopButton ? 'is-running ' : ''
+              }${
+                !stopButton &&
                 !actionButton.loading &&
                 !awaitingTurnStart &&
                 !composerHasInput
@@ -1007,50 +1066,71 @@ export function ThreadComposerDock({
                   : ''
               }`}
             >
-              {actionButton.kind === 'stop' ? (
+              {steer.offered && (
+                <button
+                  type="button"
+                  className={`nara-steer-btn ${steer.ready ? '' : 'is-idle'}`}
+                  disabled={!steer.ready}
+                  aria-hidden={steer.ready ? undefined : true}
+                  aria-label={t('thread.queueSteer')}
+                  aria-keyshortcuts="Alt+Enter"
+                  title={`${t('thread.queueSteer')} (${steer.shortcut})`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={steer.onSteer}
+                >
+                  <CornerDownRight size={15} />
+                </button>
+              )}
+              <div
+                className={`nara-send-tooltip-wrap${stopButton ? ' is-aside' : ''}${queueIdle ? ' is-idle' : ''}`}
+                aria-hidden={queueIdle || undefined}
+              >
+                <button
+                  type="button"
+                  className="nara-send-circle"
+                  onClick={() => {
+                    if (!stopButton && Date.now() - stopGoneAtRef.current < STOP_TO_SEND_GUARD_MS) return;
+                    void onSubmit();
+                  }}
+                  disabled={queueIdle || actionButton.disabled}
+                  aria-label={
+                    actionButton.mode === 'enqueue' ? t('thread.queueSend') : t('thread.send')
+                  }
+                  aria-describedby={sendTooltipId}
+                  aria-keyshortcuts={sendTooltip.ariaShortcut ?? undefined}
+                >
+                  {actionButton.loading ? <Spinner size={14} /> : <ArrowUp size={15} />}
+                </button>
+                <div id={sendTooltipId} className="nara-send-tooltip" role="tooltip">
+                  <span>{sendTooltip.label}</span>
+                  {sendTooltip.shortcut && (
+                    <kbd className="nara-update-kbd" aria-hidden="true">
+                      {sendTooltip.shortcut}
+                    </kbd>
+                  )}
+                </div>
+              </div>
+              {stopButton && (
                 <button
                   type="button"
                   className="nara-stop-circle"
                   onClick={() => void onAbort()}
-                  disabled={actionButton.disabled}
-                  title={actionButton.loading ? t('thread.stoppingTitle') : t('thread.stopTitle')}
+                  disabled={stopButton.disabled}
+                  title={stopButton.loading ? t('thread.stoppingTitle') : t('thread.stopTitle')}
                   aria-label={t('thread.stop')}
                 >
-                  {actionButton.loading ? (
+                  {stopButton.loading ? (
                     <Spinner size={14} />
                   ) : (
                     <Square size={9} fill="currentColor" />
                   )}
                 </button>
-              ) : (
-                <div className="nara-send-tooltip-wrap">
-                  <button
-                    type="button"
-                    className="nara-send-circle"
-                    onClick={() => void onSubmit()}
-                    disabled={actionButton.disabled}
-                    aria-label={
-                      actionButton.mode === 'enqueue' ? t('thread.queueSend') : t('thread.send')
-                    }
-                    aria-describedby={sendTooltipId}
-                    aria-keyshortcuts={sendTooltip.ariaShortcut ?? undefined}
-                  >
-                    {actionButton.loading ? <Spinner size={14} /> : <ArrowUp size={15} />}
-                  </button>
-                  <div id={sendTooltipId} className="nara-send-tooltip" role="tooltip">
-                    <span>{sendTooltip.label}</span>
-                    {sendTooltip.shortcut && (
-                      <kbd className="nara-update-kbd" aria-hidden="true">
-                        {sendTooltip.shortcut}
-                      </kbd>
-                    )}
-                  </div>
-                </div>
               )}
             </div>
           </div>
         </div>
       </div>
+      <SessionDialogs actions={session.actions} goal={session.goal} />
     </>
   );
 }

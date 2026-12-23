@@ -88,6 +88,23 @@ describe('Nara URL router', () => {
       },
       { route: { kind: 'status', tab: 'devices' }, expected: '/status/devices' },
       { route: { kind: 'automations' }, expected: '/automations' },
+      { route: { kind: 'automations', view: 'new' }, expected: '/automations/new' },
+      {
+        route: { kind: 'automations', view: 'new', templateId: 'domain-radar' },
+        expected: '/automations/new?template=domain-radar',
+      },
+      {
+        route: { kind: 'automations', view: 'new', templateId: 'mine', deviceId: 'dev-mac' },
+        expected: '/automations/new?template=mine&device=dev-mac',
+      },
+      {
+        route: { kind: 'automations', view: 'new', copyId: 'dev-mac::sch-daily' },
+        expected: '/automations/new?copy=dev-mac%3A%3Asch-daily',
+      },
+      {
+        route: { kind: 'automations', view: 'edit', scheduleId: 'dev-mac::sch-daily' },
+        expected: '/automations/dev-mac/sch-daily/edit',
+      },
       {
         route: { kind: 'automations', scheduleId: 'dev-mac::sch-daily' },
         expected: '/automations/dev-mac/sch-daily',

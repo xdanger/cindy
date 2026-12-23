@@ -33,8 +33,6 @@ import {
 import {
   getSupportedPermissionModes,
   normalizeStoredPermissionMode,
-  shouldShowPermissionMenu,
-  type DefaultPermissionMode,
   type SharedPermissionMode,
 } from '../../permissionMode';
 import { CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE } from '../../runtimeErrorCodes';
@@ -96,7 +94,6 @@ export interface UseThreadModelSwitchQueueParams {
   creationPending: boolean;
   covered: boolean;
   isChatTabActive: boolean;
-  defaultPermissionMode: DefaultPermissionMode;
   modelSwitchIntent: ThreadModelSwitchIntent | null;
   onSwitchModel?: (
     threadId: string,
@@ -176,7 +173,6 @@ export function useThreadModelSwitchQueue({
   creationPending,
   covered,
   isChatTabActive,
-  defaultPermissionMode,
   modelSwitchIntent,
   onSwitchModel,
   onModelSwitchSucceeded,
@@ -256,9 +252,6 @@ export function useThreadModelSwitchQueue({
   const optimisticPermissionMode = optimisticPermissionByThread[activeThread.id] ?? null;
   const displayedPermissionMode: SharedPermissionMode =
     optimisticPermissionMode ?? rawCommittedPermissionMode ?? 'ask';
-  const showPermissionMenu =
-    shouldShowPermissionMenu(defaultPermissionMode, displayedPermissionMode) ||
-    switchingPermission;
   const isCommittedAcpThread =
     isPluginEngineProviderId(activeThread.providerId) || activeThread.agentKind === 'acp';
 
@@ -272,8 +265,7 @@ export function useThreadModelSwitchQueue({
       !covered &&
       activeThread.executorOnline &&
       !creationPending &&
-      isChatTabActive &&
-      (!isSshCodexThread || showPermissionMenu),
+      isChatTabActive,
     pickerOpen:
       !covered &&
       (modelPickerOpen || permissionPickerOpen) &&
@@ -742,10 +734,10 @@ export function useThreadModelSwitchQueue({
     ],
   );
   useEffect(() => {
-    if ((!showPermissionMenu || !canSwitchPermission) && permissionPickerOpen) {
+    if (!canSwitchPermission && permissionPickerOpen) {
       setPermissionPickerOpen(false);
     }
-  }, [showPermissionMenu, canSwitchPermission, permissionPickerOpen]);
+  }, [canSwitchPermission, permissionPickerOpen]);
 
   const handleSelectPermissionMode = useCallback(
     (next: SharedPermissionMode) => {
@@ -814,7 +806,6 @@ export function useThreadModelSwitchQueue({
     canSwitchModel,
     canSwitchPermission,
     displayedPermissionMode,
-    showPermissionMenu,
     modelCatalog,
     loadingModelCatalog,
     threadRunnerMeta,

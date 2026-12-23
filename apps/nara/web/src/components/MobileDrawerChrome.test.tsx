@@ -24,7 +24,7 @@ vi.hoisted(() => {
 
 import { I18nProvider } from '../i18n';
 import type { BuddyProfile } from '../types';
-import { MobileDrawerDock, type MobileDrawerChromeProps } from './MobileDrawerChrome';
+import { MobileDrawerDock, MobileDrawerHeader, type MobileDrawerChromeProps } from './MobileDrawerChrome';
 
 function makeBuddy(overrides: Partial<BuddyProfile> = {}): BuddyProfile {
   return {
@@ -293,5 +293,29 @@ describe('MobileDrawerDock', () => {
     expect(nav.classList.contains('can-scroll-right')).toBe(true);
 
     vi.unstubAllGlobals();
+  });
+});
+
+describe('MobileDrawerHeader', () => {
+  it('reaches Home from the list and offers Close only when a page sits beneath it', () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const onHome = vi.fn();
+    const render = (hasPageBeneath: boolean) =>
+      act(() =>
+        root.render(
+          <I18nProvider>
+            <MobileDrawerHeader {...makeDockProps({ onHome, hasPageBeneath })} />
+          </I18nProvider>,
+        ),
+      );
+    render(false);
+    expect(container.querySelector('.nara-mobile-drawer-close')).toBeNull();
+    act(() => container.querySelector<HTMLElement>('[aria-label="Home"]')!.click());
+    expect(onHome).toHaveBeenCalledOnce();
+    render(true);
+    expect(container.querySelector('.nara-mobile-drawer-close')).not.toBeNull();
+    act(() => root.unmount());
   });
 });

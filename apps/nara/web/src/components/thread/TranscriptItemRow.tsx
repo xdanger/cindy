@@ -47,6 +47,7 @@ import {
 import { MarkdownResizedContext, UserMessageMarkdown, linkifyBareUrls } from '../MarkdownProse';
 import { GhostToolCard } from '../ghostCards/GhostToolCard';
 import { McpAppCard } from '../McpAppCard';
+import { EditableUserMessage } from '../../messageTools/MessageEditor';
 import { MessageActionBar } from '../MessageActionBar';
 import { FallbackRouteNotice, RouteDividerRow } from '../RouteDivider';
 import { Spinner } from '../Spinner';
@@ -801,6 +802,12 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
         }
         onDelete={canDelete && clientId && onDelete ? () => onDelete(clientId) : undefined}
         onCopiedLink={onCopiedLink}
+        subject={{
+          clientId,
+          author: sender || origin || item.hookSource || item.ghostDirective ? 'other-user' : 'user',
+          hasAttachments,
+          queuedBatchHeadClientId: item.queuedBatchHeadClientId,
+        }}
       />
     ) : null;
     if (sender) {
@@ -892,17 +899,19 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
       >
         {fallbackNotice}
         {item.ghostDirective && <GhostSummonCard directive={item.ghostDirective} />}
-        {(item.text || hasAttachments) && (
-          <div className={`nara-msg-user-bubble ${hasAttachments ? 'has-attachments' : ''}`}>
-            {attachments}
-            {item.text && (
-              <div className="nara-msg-user-text">
-                <UserMessageMarkdown text={item.text} />
-              </div>
-            )}
-          </div>
-        )}
-        {actionBar}
+        <EditableUserMessage clientId={clientId} text={item.text}>
+          {(item.text || hasAttachments) && (
+            <div className={`nara-msg-user-bubble ${hasAttachments ? 'has-attachments' : ''}`}>
+              {attachments}
+              {item.text && (
+                <div className="nara-msg-user-text">
+                  <UserMessageMarkdown text={item.text} />
+                </div>
+              )}
+            </div>
+          )}
+          {actionBar}
+        </EditableUserMessage>
       </div>
     );
   }
@@ -1246,6 +1255,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
           onFork={canFork && clientId && onFork ? () => onFork(clientId) : undefined}
           onDelete={canDelete && clientId && onDelete ? () => onDelete(clientId) : undefined}
           onCopiedLink={onCopiedLink}
+          subject={{ clientId, author: 'agent' }}
         />
       )}
     </div>

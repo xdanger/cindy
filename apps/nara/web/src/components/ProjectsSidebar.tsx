@@ -7,6 +7,11 @@ import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListN
 import { useMinuteClock } from '../useMinuteClock';
 import { isImeComposing } from '../ime';
 import {
+  DesktopSidebarFooter,
+  DesktopSidebarHeader,
+  type DesktopSidebarChromeProps,
+} from './DesktopSidebarChrome';
+import {
   MobileDrawerDock,
   MobileDrawerHeader,
   type MobileDrawerChromeProps,
@@ -21,6 +26,7 @@ export function ProjectsSidebar({
   shortcuts,
   isMobile = false,
   mobileChrome,
+  desktopChrome,
   sidebarBottomSlot,
   onToggleSidebar,
   onShowOverview,
@@ -34,6 +40,7 @@ export function ProjectsSidebar({
   shortcuts: { toggleSidebar: string };
   isMobile?: boolean;
   mobileChrome?: MobileDrawerChromeProps;
+  desktopChrome?: DesktopSidebarChromeProps;
   sidebarBottomSlot?: ReactNode;
   onToggleSidebar: () => void;
   onShowOverview: () => void;
@@ -55,11 +62,35 @@ export function ProjectsSidebar({
   const visible = useMemo(() => filterProjects(projects, query), [projects, query]);
   const translate = t as (key: string, params?: Record<string, string | number>) => string;
   const hideSidebarLabel = t('nav.hideSidebar', { shortcut: shortcuts.toggleSidebar });
+  const toggleSearch = () =>
+    setSearchOpen((open) => {
+      if (open) setSearchQuery('');
+      return !open;
+    });
+  const newProjectButton = (
+    <button
+      type="button"
+      className="nara-icon-btn"
+      disabled={!canCreate}
+      onClick={onNewProject}
+      title={t('projects.new')}
+      aria-label={t('projects.new')}
+    >
+      <FolderPlus size={15} />
+    </button>
+  );
 
   return (
     <aside className={`nara-sidebar ${isMobile ? 'is-mobile' : ''}`} aria-label={t('projects.title')}>
       {isMobile && mobileChrome ? (
         <MobileDrawerHeader {...mobileChrome} title={t('projects.title')} />
+      ) : desktopChrome ? (
+        <DesktopSidebarHeader
+          chrome={desktopChrome}
+          searchOpen={searchOpen}
+          searchLabel={t('threads.searchShort')}
+          onToggleSearch={toggleSearch}
+        />
       ) : (
         <div className="nara-sidebar-top">
           <button
@@ -75,27 +106,13 @@ export function ProjectsSidebar({
             <button
               type="button"
               className={`nara-icon-btn ${searchOpen ? 'active' : ''}`}
-              onClick={() => {
-                setSearchOpen((open) => {
-                  if (open) setSearchQuery('');
-                  return !open;
-                });
-              }}
+              onClick={toggleSearch}
               title={t('threads.searchShort')}
               aria-label={t('threads.searchShort')}
             >
               <Search size={15} />
             </button>
-            <button
-              type="button"
-              className="nara-icon-btn"
-              disabled={!canCreate}
-              onClick={onNewProject}
-              title={t('projects.new')}
-              aria-label={t('projects.new')}
-            >
-              <FolderPlus size={15} />
-            </button>
+            {newProjectButton}
           </div>
         </div>
       )}
@@ -181,6 +198,7 @@ export function ProjectsSidebar({
               <span className="nara-group-meta">
                 <span className="nara-group-count">{visible.length}</span>
               </span>
+              {desktopChrome && newProjectButton}
             </div>
             {visible.map((project) => {
               const lastActive = formatRelativeScheduleTime(project.lastActiveAt, translate, now);
@@ -221,6 +239,7 @@ export function ProjectsSidebar({
       </div>
 
       {sidebarBottomSlot}
+      {!isMobile && desktopChrome && <DesktopSidebarFooter chrome={desktopChrome} />}
 
       {isMobile && mobileChrome && (
         <MobileDrawerDock

@@ -127,6 +127,19 @@
   }
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .nara-thread-row-wrap.has-action .nara-thread-title-row:has(> .nara-thread-age) {
+    margin-right: 0;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
+  .nara-thread-row-wrap.has-action:hover .nara-thread-age,
+  .nara-thread-row-wrap.has-action:has(:focus-visible) .nara-thread-age {
+    opacity: 0;
+  }
+}
+
 @media (hover: none), (pointer: coarse) {
   .nara-thread-row-action {
     display: none;
@@ -249,7 +262,7 @@
   background: transparent;
   outline: none;
   font-size: 0.8125rem;
-  line-height: 20px;
+  line-height: 1.25rem;
   font-weight: 400;
   color: var(--nara-fg);
 }

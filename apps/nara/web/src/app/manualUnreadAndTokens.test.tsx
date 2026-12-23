@@ -406,7 +406,7 @@ describe('manual unread hold-while-viewed, completion tokens, and unsupported fa
     expect(h.primaryGate.isManualUnreadHeld(threadA.id)).toBe(true);
 
     await act(async () => {
-      await h.getActions().handleMarkThreadRead(h.getThreads()[0]!);
+      await expect(h.getActions().handleMarkThreadRead(h.getThreads()[0]!)).resolves.toBe('done');
     });
     expect(apiMocks.clearThreadAttention).toHaveBeenCalledWith(
       threadA.id,
@@ -453,7 +453,7 @@ describe('manual unread hold-while-viewed, completion tokens, and unsupported fa
 
     const h = mountHarness({ threads: [threadA], viewedThreadId: null });
     await act(async () => {
-      await h.getActions().handleMarkThreadRead(threadA);
+      await expect(h.getActions().handleMarkThreadRead(threadA)).resolves.toBe('changed');
     });
 
     expect(apiMocks.clearThreadAttention).toHaveBeenCalledWith(

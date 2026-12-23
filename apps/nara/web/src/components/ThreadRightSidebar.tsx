@@ -24,13 +24,17 @@ import {
   writeCollapsedSidebarSections,
   type RightSidebarSectionId,
 } from '../threadSidebarUsage';
+import type { ThreadFeatureTab } from '../threadTabs';
 import type { UnifiedThread } from '../types';
 import { FileGlyph } from './FileGlyph';
 import { SidebarSection } from './SidebarSection';
 import { ThreadPrSection } from './ThreadPrSection';
 import { ThreadUsageSection, type ThreadSidebarUsageInput } from './ThreadUsageSection';
 import { tagSwatchColor } from './threadMenu/ThreadTagDots';
+import { useBackLayer } from '../app/useBackLayer';
 import { useDismissableLayer } from './useDismissableLayer';
+import { useSidePanelFocus } from './useSidePanelFocus';
+import { WorkspaceEntrances } from './workspace/WorkspaceEntrances';
 
 export interface ThreadRightSidebarController {
   open: boolean;
@@ -60,6 +64,7 @@ export interface ThreadRightSidebarProps {
   omittedFileCount?: number;
   mediaContext: DesktopMediaContext;
   onOpenFile: (target: FilePreviewTarget) => void;
+  onOpenFeatureTab?: (tab: ThreadFeatureTab) => void;
   onClose: () => void;
   onStartResize: (e: ReactPointerEvent<HTMLDivElement>, maxWidth?: number) => void;
   onResetWidth: () => void;
@@ -367,6 +372,8 @@ function SidebarBody({
   collapsedSections,
   onToggleSection,
   onOpenFile,
+  open,
+  onOpenFeatureTab,
   onClose,
   onModalOpenChange,
 }: {
@@ -383,11 +390,23 @@ function SidebarBody({
   collapsedSections: ReadonlySet<RightSidebarSectionId>;
   onToggleSection: (id: RightSidebarSectionId) => void;
   onOpenFile: (target: FilePreviewTarget) => void;
+  open: boolean;
+  onOpenFeatureTab?: (tab: ThreadFeatureTab) => void;
   onClose: () => void;
   onModalOpenChange: (open: boolean) => void;
 }) {
   return (
     <div className="nara-right-sidebar-scroll">
+      {onOpenFeatureTab && (
+        <WorkspaceEntrances
+          thread={thread}
+          open={open}
+          onOpen={(tab) => {
+            onOpenFeatureTab(tab);
+            if (isMobile) onClose();
+          }}
+        />
+      )}
       <ThreadPrSection
         threadId={thread.id}
         entries={prEntries}
@@ -443,6 +462,7 @@ export function ThreadRightSidebar({
   omittedFileCount = 0,
   mediaContext,
   onOpenFile,
+  onOpenFeatureTab,
   onClose,
   onStartResize,
   onResetWidth,
@@ -451,6 +471,7 @@ export function ThreadRightSidebar({
 }: ThreadRightSidebarProps) {
   const { t } = useI18n();
   const drawerRef = useRef<HTMLElement | null>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const [collapsedSections, setCollapsedSections] = useState<ReadonlySet<RightSidebarSectionId>>(
     () => readCollapsedSidebarSections(),
@@ -474,7 +495,9 @@ export function ThreadRightSidebar({
     enabled: isMobile && open && !modalOpen,
     refs: [drawerRef],
     onDismiss: onClose,
+    closeOnBack: false,
   });
+  useBackLayer(isMobile && open, onClose);
 
   useEffect(() => {
     const prev = wasOpenRef.current;
@@ -486,6 +509,8 @@ export function ThreadRightSidebar({
       triggerRef.current?.focus({ preventScroll: true });
     }
   }, [isMobile, open, triggerRef]);
+
+  useSidePanelFocus(panelRef, !isMobile && open, triggerRef);
 
   if (isMobile) {
     if (typeof document === 'undefined') return null;
@@ -536,6 +561,8 @@ export function ThreadRightSidebar({
               collapsedSections={collapsedSections}
               onToggleSection={handleToggleSection}
               onOpenFile={onOpenFile}
+              open={open}
+              onOpenFeatureTab={onOpenFeatureTab}
               onClose={onClose}
               onModalOpenChange={setModalOpen}
             />
@@ -554,7 +581,9 @@ export function ThreadRightSidebar({
 
   return (
     <aside
+      ref={panelRef}
       id={id}
+      tabIndex={-1}
       className="nara-right-sidebar"
       aria-label={t('thread.sidebar.label')}
       style={{ '--nara-right-sidebar-width': `${width}px` } as CSSProperties}
@@ -586,6 +615,8 @@ export function ThreadRightSidebar({
         collapsedSections={collapsedSections}
         onToggleSection={handleToggleSection}
         onOpenFile={onOpenFile}
+        open={open}
+        onOpenFeatureTab={onOpenFeatureTab}
         onClose={onClose}
         onModalOpenChange={setModalOpen}
       />

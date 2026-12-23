@@ -1,4 +1,4 @@
-import { FileText, FolderOpen, Globe, Layers, Monitor, Terminal } from 'lucide-react';
+import { Bot, FileText, FolderOpen, FileDiff, Globe, Layers, Monitor, Terminal } from 'lucide-react';
 import type { ThreadFeatureTabKind } from '../../threadTabs';
 
 export function FeatureTabIcon({ kind, size = 12 }: { kind: ThreadFeatureTabKind; size?: number }) {
@@ -10,10 +10,14 @@ export function FeatureTabIcon({ kind, size = 12 }: { kind: ThreadFeatureTabKind
       return <Terminal size={size} style={style} />;
     case 'files':
       return <FolderOpen size={size} style={style} />;
+    case 'changes':
+      return <FileDiff size={size} style={style} />;
     case 'remote-desktop':
       return <Monitor size={size} style={style} />;
     case 'artifacts':
       return <Layers size={size} style={style} />;
+    case 'subagent':
+      return <Bot size={size} style={style} />;
     case 'file':
       return <FileText size={size} style={style} />;
   }

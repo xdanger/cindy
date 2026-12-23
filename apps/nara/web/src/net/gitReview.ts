@@ -88,7 +88,7 @@ const VALID_CHANGE_KINDS = new Set<TurnChangeKind>([
   'unknown',
 ]);
 
-function readChangeKind(value: unknown): TurnChangeKind {
+export function readChangeKind(value: unknown): TurnChangeKind {
   return typeof value === 'string' && VALID_CHANGE_KINDS.has(value as TurnChangeKind)
     ? (value as TurnChangeKind)
     : 'modified';
@@ -191,7 +191,7 @@ function parseDiffHunk(raw: unknown, fallbackIndex: number): TurnDiffHunk | null
   };
 }
 
-function parseFileDiff(raw: unknown): TurnFileDiff | null {
+export function parseFileDiff(raw: unknown): TurnFileDiff | null {
   const rec = asRecord(raw);
   if (!rec || typeof rec.path !== 'string' || !rec.path.trim()) return null;
   const path = rec.path.trim();
@@ -228,6 +228,24 @@ export function hasReviewableTurnChanges(summary: TurnChangeSetSummary): boolean
   return summary.fileCount > 0 || summary.files.length > 0;
 }
 
+export class GitReviewError extends Error {
+  readonly code: string | null;
+
+  constructor(message: string, code: string | null) {
+    super(message);
+    this.name = 'GitReviewError';
+    this.code = code;
+  }
+}
+
+function readFailure(rec: Record<string, unknown>): GitReviewError {
+  const text = [rec.message, rec.error].find(
+    (value): value is string => typeof value === 'string' && value.trim().length > 0,
+  );
+  const code = typeof rec.code === 'string' && rec.code ? rec.code : null;
+  return new GitReviewError(text ?? code ?? 'git-review remote op failed', code);
+}
+
 async function gunzipBase64ToJson<T>(base64: string): Promise<T | null> {
   if (typeof DecompressionStream === 'undefined' || typeof atob !== 'function') return null;
   const binary = atob(base64);
@@ -244,7 +262,7 @@ export async function unwrapGitReviewRemoteResponse<T>(raw: unknown): Promise<T 
   const rec = asRecord(raw);
   if (!rec) return null;
   if (rec.ok === false) {
-    throw new Error(typeof rec.error === 'string' ? rec.error : 'git-review remote op failed');
+    throw readFailure(rec);
   }
   if (rec.ok === true) {
     if (typeof rec.resultGz === 'string' && rec.resultGz) {

@@ -95,8 +95,10 @@ import type {
   TaskMoveNoticeEntry,
   ThreadContextMenuState,
   ThreadModalState,
+  ToastAction,
   ToastNoticeState,
 } from './types';
+import { archivedTaskOf, canUndoArchive, undoArchive, type ArchivedTask } from './archiveUndo';
 import type { useActiveThreadSession } from './useActiveThreadSession';
 import type { useAppNotifications } from './useAppNotifications';
 import type { useAppPreferences } from './useAppPreferences';
@@ -160,6 +162,9 @@ export interface UseThreadActionsParams {
   ) => string;
 }
 
+const TOAST_MS = 2_800;
+const ACTION_TOAST_MS = 8_000;
+
 export function useThreadActions({
   shared,
   store,
@@ -209,19 +214,33 @@ export function useThreadActions({
   const [forkingMessageClientId, setForkingMessageClientId] = useState<string | null>(null);
   const [toastNotice, setToastNotice] = useState<ToastNoticeState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const toastMsRef = useRef(TOAST_MS);
 
-  const showToast = useCallback((message: string, kind: 'info' | 'error' = 'info') => {
+  const holdToast = useCallback((held: boolean) => {
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
       toastTimerRef.current = null;
     }
-    const id = Date.now() + Math.random();
-    setToastNotice({ id, message, kind });
+    if (held) return;
     toastTimerRef.current = window.setTimeout(() => {
-      setToastNotice((cur) => (cur?.id === id ? null : cur));
+      setToastNotice(null);
       toastTimerRef.current = null;
-    }, 2800);
+    }, toastMsRef.current);
   }, []);
+
+  const closeToast = useCallback(() => {
+    holdToast(true);
+    setToastNotice(null);
+  }, [holdToast]);
+
+  const showToast = useCallback(
+    (message: string, kind: 'info' | 'error' = 'info', action?: ToastAction) => {
+      setToastNotice({ id: Date.now() + Math.random(), message, kind, ...(action ? { action } : {}) });
+      toastMsRef.current = action ? ACTION_TOAST_MS : TOAST_MS;
+      holdToast(false);
+    },
+    [holdToast],
+  );
 
   useEffect(() => {
     return () => {
@@ -488,10 +507,8 @@ export function useThreadActions({
     [shared],
   );
 
-  const handleTogglePinThread = useCallback(
-    async (thread: UnifiedThread) => {
-      if (!thread.executorOnline) return;
-      const nextPinned = !thread.pinned;
+  const setThreadPinned = useCallback(
+    async (thread: UnifiedThread, nextPinned: boolean) => {
       const nextPinnedAt = nextPinned ? new Date().toISOString() : null;
       const prevPinned = thread.pinned;
       const prevPinnedAt = thread.pinnedAt ?? null;
@@ -502,17 +519,30 @@ export function useThreadActions({
       }));
       try {
         await api.patchThreadMeta(thread.id, { pinnedAt: nextPinnedAt });
-        showToast(t(nextPinned ? 'threadMenu.toast.pinned' : 'threadMenu.toast.unpinned'));
-      } catch {
+      } catch (err) {
         patchThreadInUiState(thread.id, (th) => ({
           ...th,
           pinned: prevPinned,
           pinnedAt: prevPinnedAt,
         }));
+        throw err;
+      }
+    },
+    [patchThreadInUiState],
+  );
+
+  const handleTogglePinThread = useCallback(
+    async (thread: UnifiedThread) => {
+      if (!thread.executorOnline) return;
+      const nextPinned = !thread.pinned;
+      try {
+        await setThreadPinned(thread, nextPinned);
+        showToast(t(nextPinned ? 'threadMenu.toast.pinned' : 'threadMenu.toast.unpinned'));
+      } catch {
         showToast(t('threadMenu.toast.pinFailed'), 'error');
       }
     },
-    [patchThreadInUiState, showToast, t],
+    [setThreadPinned, showToast, t],
   );
 
   const [markReadUnsupportedKeys, setMarkReadUnsupportedKeys] = useState<ReadonlySet<string>>(
@@ -671,8 +701,12 @@ export function useThreadActions({
   );
 
   const handleMarkThreadRead = useCallback(
-    async (thread: UnifiedThread) => {
-      if (!thread.executorOnline) return;
+    async (
+      thread: UnifiedThread,
+      opts?: { quiet?: boolean },
+    ): Promise<'done' | 'changed' | 'unsupported' | 'failed'> => {
+      if (!thread.executorOnline) return 'failed';
+      let outcome: 'done' | 'changed' | 'unsupported' | 'failed' = 'changed';
       const scope = shared.authScopeKeyRef.current;
       const supportKey = markReadSupportKey(thread, runners);
       const deviceEpoch = supportEpochByDeviceRef.current.get(thread.executorId) ?? 0;
@@ -735,13 +769,15 @@ export function useThreadActions({
             if ((supportEpochByDeviceRef.current.get(thread.executorId) ?? 0) === deviceEpoch) {
               setMarkReadUnsupportedKeys((prev) => new Set(prev).add(supportKey));
             }
-            showToast(t('threadMenu.toast.markReadUnsupported'), 'error');
+            outcome = 'unsupported';
+            if (!opts?.quiet) showToast(t('threadMenu.toast.markReadUnsupported'), 'error');
             return;
           }
           if (cleared === 'stale-token' || cleared === 'unconfirmed') {
             scheduleThreadsSync('mark-read', true, [thread.executorId]);
             return;
           }
+          outcome = 'done';
           if (unreadActionSeqByThreadRef.current.get(thread.id) === actionSeq) {
             const entriesSinceStart = activityJournalRef.current.readSince(thread.id, rpcStartSeq);
             const liveThread = findLiveThreadById(thread.id);
@@ -782,7 +818,8 @@ export function useThreadActions({
           }
           scheduleThreadsSync('mark-read', true, [thread.executorId]);
         } catch {
-          if (shared.authScopeKeyRef.current === scope) {
+          outcome = 'failed';
+          if (shared.authScopeKeyRef.current === scope && !opts?.quiet) {
             showToast(t('threadMenu.toast.markReadFailed'), 'error');
           }
         } finally {
@@ -798,6 +835,7 @@ export function useThreadActions({
         }
       });
       await run;
+      return outcome;
     },
     [
       findLiveThreadById,
@@ -1651,13 +1689,30 @@ export function useThreadActions({
     [openOrcaWorker, openThread, routeRef],
   );
 
+  const offerArchiveUndoRef = useRef<
+    (
+      tasks: readonly ArchivedTask[],
+      message: string,
+      view?: { reopen: string; from: string | null },
+    ) => void
+  >(() => undefined);
+
   const executeArchiveThread = useCallback(
     async (
       thread: UnifiedThread,
       nextStatus: 'active' | 'archived',
-      opts?: { discardWorktreeChanges?: true },
+      opts?: {
+        discardWorktreeChanges?: true;
+        quiet?: boolean;
+        final?: boolean;
+        write?: () => Promise<boolean>;
+      },
     ) => {
+      const archiveOpts = opts?.discardWorktreeChanges
+        ? ({ discardWorktreeChanges: true } as const)
+        : undefined;
       const targetId = thread.id;
+      const wasOpen = store.getTargetThreadId() === targetId;
       const orderBefore = sidebarThreadOrderRef.current;
       const scope = shared.authScopeKeyRef.current;
       const sessionGen = shared.authSessionGenRef.current;
@@ -1669,7 +1724,14 @@ export function useThreadActions({
         return false;
       }
       try {
-        await setThreadArchiveStatus(thread, nextStatus, opts, api);
+        if (opts?.write) {
+          if (!(await opts.write())) {
+            scheduleThreadsSync('archive-refused', true, [thread.executorId]);
+            return false;
+          }
+        } else {
+          await setThreadArchiveStatus(thread, nextStatus, archiveOpts, api);
+        }
       } catch (err) {
         if (err instanceof OrcaWorkerArchiveKeptError) {
           scheduleThreadsSync('archive-refused', true, [thread.executorId]);
@@ -1708,9 +1770,24 @@ export function useThreadActions({
             : null;
         leaveActiveThread(targetId, buddyFallback);
       }
-      showToast(
-        t(nextStatus === 'archived' ? 'threadMenu.toast.archived' : 'threadMenu.toast.restored'),
-      );
+      if (!opts?.quiet) {
+        const undoable =
+          nextStatus === 'archived' &&
+          !opts?.discardWorktreeChanges &&
+          !opts?.final &&
+          canUndoArchive(thread);
+        if (undoable) {
+          offerArchiveUndoRef.current(
+            [archivedTaskOf(thread)],
+            t('threadMenu.toast.archived'),
+            wasOpen ? { reopen: targetId, from: store.getTargetThreadId() } : undefined,
+          );
+        } else {
+          showToast(
+            t(nextStatus === 'archived' ? 'threadMenu.toast.archived' : 'threadMenu.toast.restored'),
+          );
+        }
+      }
       scheduleThreadsSync('archive-toggle', true, [thread.executorId]);
       return true;
     },
@@ -1729,6 +1806,56 @@ export function useThreadActions({
     ],
   );
 
+  const offerArchiveUndo = useCallback(
+    (
+      tasks: readonly ArchivedTask[],
+      message: string,
+      view?: { reopen: string; from: string | null },
+    ) => {
+      const scope = shared.authScopeKeyRef.current;
+      const sessionGen = shared.authSessionGenRef.current;
+      const isCurrent = () =>
+        shared.authScopeKeyRef.current === scope && shared.authSessionGenRef.current === sessionGen;
+      const run = async () => {
+        const report = await undoArchive(tasks, {
+          isCurrent,
+          restoreWorktree: api.restoreThreadWorktree,
+          readWorktree: api.getWorktreeRestoreState,
+          unarchive: async ({ id, thread }) => {
+            if (!thread) {
+              await api.archiveThread(id, 'active');
+              return true;
+            }
+            const restored = await executeArchiveThread({ ...thread, status: 'archived' }, 'active', {
+              quiet: true,
+            });
+            if (restored && shared.statusModeRef.current === 'active') {
+              shared.setThreads((prev) => {
+                if (prev.some((item) => item.id === id)) return prev;
+                const next = [...prev, { ...thread, status: 'active' as const, archivedAt: null }];
+                shared.threadsRef.current = next;
+                return next;
+              });
+            }
+            return restored;
+          },
+        });
+        if (!report) return;
+        const count = report.restored.length;
+        if (report.failed.length > 0) showToast(t('threadMenu.toast.archiveFailed'), 'error');
+        else if (report.withoutWorktree.length > 0) showToast(t('worktreeRestore.failed'), 'error');
+        else showToast(tp(count, 'taskBulk.restoredOne', 'taskBulk.restored', { count }));
+        const back = view && tasks.find((task) => task.id === view.reopen)?.thread;
+        if (back && report.restored.includes(back.id) && store.getTargetThreadId() === view.from) {
+          void openThread({ ...back, status: 'active', archivedAt: null }, 'threads');
+        }
+      };
+      showToast(message, 'info', { label: t('taskBulk.undo'), run: () => void run() });
+    },
+    [executeArchiveThread, openThread, shared, showToast, store, t, tp],
+  );
+  offerArchiveUndoRef.current = offerArchiveUndo;
+
   const scheduleIndexRef = useRef(scheduleIndex);
   scheduleIndexRef.current = scheduleIndex;
 
@@ -1738,6 +1865,44 @@ export function useThreadActions({
         ? t(ORCA_WORKER_ARCHIVE_REFUSAL_KEYS[err.refusal])
         : t('threadMenu.toast.archiveFailed'),
     [t],
+  );
+
+  const inspectThreadArchive = useCallback(
+    async (thread: UnifiedThread, preflightHint?: WorktreeRemovalPreflight | null) => {
+      const activeLead = activeLeadWorkersRef.current;
+      const readArchiveBindings = async () => {
+        const roster = await readLeadRosterWorkerIds(thread, api.listOrcaWorkers);
+        const workerIds = listArchiveWorkerThreadIds(
+          thread,
+          shared.threadsRef.current,
+          roster,
+          activeLead.leadId === thread.id ? activeLead.workers.map((worker) => worker.id) : [],
+        );
+        const { index, complete } = await readArchiveScheduleIndex(
+          listArchiveScheduleExecutorIds(thread, workerIds, shared.threadsRef.current),
+          scheduleIndexRef.current,
+          api.listSchedules,
+        );
+        return { workerIds, index, complete, roster };
+      };
+      const [preflight, bindings] = await Promise.all([
+        preflightHint && isDirtyWorktreePreflight(preflightHint)
+          ? preflightHint
+          : api.getWorktreeRemovalPreview(thread.id),
+        readArchiveBindings(),
+      ]);
+      return {
+        preflight,
+        schedulesChecked: bindings.complete,
+        boundSchedules: collectArchiveBoundSchedules(
+          thread,
+          bindings.workerIds,
+          bindings.index,
+          bindings.roster,
+        ),
+      };
+    },
+    [shared],
   );
 
   const handleRequestArchiveToggle = useCallback(
@@ -1762,35 +1927,8 @@ export function useThreadActions({
         return;
       }
       const scope = shared.authScopeKeyRef.current;
-      const activeLead = activeLeadWorkersRef.current;
-      const readArchiveBindings = async () => {
-        const roster = await readLeadRosterWorkerIds(thread, api.listOrcaWorkers);
-        const workerIds = listArchiveWorkerThreadIds(
-          thread,
-          shared.threadsRef.current,
-          roster,
-          activeLead.leadId === thread.id ? activeLead.workers.map((worker) => worker.id) : [],
-        );
-        const index = await readArchiveScheduleIndex(
-          listArchiveScheduleExecutorIds(thread, workerIds, shared.threadsRef.current),
-          scheduleIndexRef.current,
-          api.listSchedules,
-        );
-        return { workerIds, index, roster };
-      };
-      const [preflight, bindings] = await Promise.all([
-        preflightHint && isDirtyWorktreePreflight(preflightHint)
-          ? preflightHint
-          : api.getWorktreeRemovalPreview(thread.id),
-        readArchiveBindings(),
-      ]);
+      const { preflight, boundSchedules } = await inspectThreadArchive(thread, preflightHint);
       if (shared.authScopeKeyRef.current !== scope) return;
-      const boundSchedules = collectArchiveBoundSchedules(
-        thread,
-        bindings.workerIds,
-        bindings.index,
-        bindings.roster,
-      );
       if (!archivesWithoutWorktreeNotice(preflight) || boundSchedules.length > 0) {
         setThreadModal(
           (prev) =>
@@ -1810,7 +1948,7 @@ export function useThreadActions({
         showToast(describeArchiveFailure(err), 'error');
       }
     },
-    [describeArchiveFailure, executeArchiveThread, shared, showToast, t],
+    [describeArchiveFailure, executeArchiveThread, inspectThreadArchive, shared, showToast, t],
   );
 
   const deleteSchedulesAfterArchive = useCallback(
@@ -1929,6 +2067,9 @@ export function useThreadActions({
     verifyingInternalLink,
     toastNotice,
     showToast,
+    holdToast,
+    closeToast,
+    offerArchiveUndo,
     handleToggleSchedulePause,
     handleRunScheduleNow,
     handleDeleteSchedule,
@@ -1946,6 +2087,8 @@ export function useThreadActions({
     markReadUnsupportedKeys,
     markUnreadUnsupportedKeys,
     handleTogglePinThread,
+    setThreadPinned,
+    inspectThreadArchive,
     handleMarkThreadRead,
     handleMarkThreadUnread,
     handleSnoozeThread,

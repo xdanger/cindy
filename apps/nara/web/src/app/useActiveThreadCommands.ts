@@ -7,7 +7,7 @@ import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import type { SharedPermissionMode } from '../permissionMode';
 import type { ThreadNotificationTracker } from '../pwa';
 import type { ReadReceiptGate } from '../readReceipt';
-import type { SlashCommandRange } from '../slashCommands';
+import type { ThreadSendOptions } from '../components/thread/types';
 import {
   createSharedThreadInputActions,
   dismissPendingInteraction,
@@ -372,7 +372,7 @@ export function useActiveThreadCommands({
       text: string,
       mode: 'send' | 'steer' | 'enqueue',
       attachments?: readonly NaraSerializedAttachment[],
-      opts?: { clientId?: string; slashCommandRanges?: readonly SlashCommandRange[] },
+      opts?: ThreadSendOptions,
     ) => {
       const threadAtSend = activeThread;
       if (!threadAtSend) return;

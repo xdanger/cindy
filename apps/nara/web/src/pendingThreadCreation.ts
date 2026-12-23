@@ -1,6 +1,7 @@
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import { parseMcpAppHistory, parseMcpAppRecord } from '@cindy/maker-shared/mcp-apps';
 import { readToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
+import type { api } from './api';
 import { stringifyPersistedUserContent, type NaraSerializedAttachment } from './attachments';
 import type { ModelSelectionState } from './modelPicker';
 import type { CreateThreadPayload, RawMessage, UnifiedThread } from './types';
@@ -17,6 +18,8 @@ export interface NewThreadDraftRestore {
   prompt?: string;
   modelSelection?: ModelSelectionState | null;
   permissionMode?: string | null;
+  worktree?: CreateThreadPayload['worktree'];
+  planMode?: boolean;
   attachments?: readonly PreservedDraftAttachment[];
   keepProtected?: boolean;
   error?: string | null;
@@ -39,6 +42,18 @@ export interface PendingThreadCreation {
   uncertainTimeout: boolean;
   error: string | null;
   createdAt: number;
+}
+
+export async function resendFirstMessage(
+  client: Pick<typeof api, 'sendMessage' | 'setThreadPlanMode'>,
+  { threadId, clientId, payload }: Pick<PendingThreadCreation, 'threadId' | 'clientId' | 'payload'>,
+): Promise<void> {
+  await client.sendMessage(threadId, payload.prompt ?? '', 'send', payload.attachments ?? [], {
+    clientId,
+    ...(payload.slashCommandRanges ? { slashCommandRanges: payload.slashCommandRanges } : {}),
+    ...(payload.planMode ? { planMode: true } : {}),
+  });
+  if (payload.planMode) await client.setThreadPlanMode(threadId, false).catch(() => undefined);
 }
 
 export interface NewThreadDraftSubmission extends CreateThreadPayload {

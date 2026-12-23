@@ -26,6 +26,7 @@ import { extractDeletedMessageIds, parseMessageTimestamp } from '../messageOrder
 import { isBackgroundMakerEvent, settlesMakerTurn } from '../modelRetry';
 import { classifyActivityPhase, type ClassifiedActivityPhase } from '../pwa';
 import { asRecord } from '../record';
+import { parseThreadGoal, type ThreadGoal } from '../sessionControl';
 import { makeThreadKey } from '../threadKey';
 import {
   buildModelMismatchAgentMetaPatch,
@@ -95,6 +96,7 @@ export type DecodedRemotePush =
       }
     >
   | ThreadPush<'session-tokens-changed', { readonly totalTokens: number }>
+  | ThreadPush<'goal-status-changed', { readonly goal: ThreadGoal | null }>
   | ThreadPush<'claude-session-route-changed', { readonly route: 'gateway' | 'subscription' | null }>
   | ThreadPush<'history-work-patch', { readonly patch: HistoryWorkPatch }>
   | ThreadPush<'history-view-changed'>
@@ -391,6 +393,10 @@ export function decodeRemotePush(
         ? makePush('claude-session-route-changed', deviceId, channel, sid, { route })
         : unknown();
     }
+    case 'maker:goal:status-changed':
+      return p && sid
+        ? makePush('goal-status-changed', deviceId, channel, sid, { goal: parseThreadGoal(p.goal) })
+        : unknown();
     case HISTORY_WORK_PATCH_CHANNEL:
       return isHistoryWorkPatch(payload)
         ? makePush('history-work-patch', deviceId, channel, payload.sessionId, { patch: payload })

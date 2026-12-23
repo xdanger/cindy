@@ -75,11 +75,13 @@ function mapTagError(error: unknown, action: Parameters<typeof taskTagErrorKey>[
 
 export function ThreadDeleteConfirmModal({
   thread,
+  title,
   preflight,
   onClose,
   onConfirm,
 }: {
   thread: UnifiedThread;
+  title?: string;
   preflight: WorktreeRemovalPreflight;
   onClose: () => void;
   onConfirm: () => Promise<void>;
@@ -141,7 +143,7 @@ export function ThreadDeleteConfirmModal({
       }
     >
       <p className="nara-action-modal-desc">
-        {t('threadMenu.deleteModal.body', { title: formatThreadDisplayTitle(thread.title, t) })}
+        {t('threadMenu.deleteModal.body', { title: title ?? formatThreadDisplayTitle(thread.title, t) })}
       </p>
       {warningKey && (
         <div className="nara-action-modal-warn" role="alert">
@@ -161,12 +163,14 @@ export interface ThreadArchiveConfirmOptions {
 
 export function ThreadArchiveConfirmModal({
   thread,
+  title,
   preflight,
   schedules = [],
   onClose,
   onConfirm,
 }: {
   thread: UnifiedThread;
+  title?: string;
   preflight: WorktreeRemovalPreflight;
   schedules?: readonly ArchiveBoundSchedule[];
   onClose: () => void;
@@ -290,7 +294,7 @@ export function ThreadArchiveConfirmModal({
       }
     >
       <p className="nara-action-modal-desc">
-            {t('threadMenu.archiveModal.body', { title: formatThreadDisplayTitle(thread.title, t) })}
+            {t('threadMenu.archiveModal.body', { title: title ?? formatThreadDisplayTitle(thread.title, t) })}
           </p>
           {warningKey && (
             <div className="nara-action-modal-warn" role="alert">

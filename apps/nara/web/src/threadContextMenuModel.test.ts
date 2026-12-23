@@ -102,6 +102,7 @@ describe('threadContextMenuModel', () => {
       canSnooze: true,
       canRename: true,
       canFork: true,
+      canAutomate: true,
       canTag: true,
       canShare: true,
       canMoveProject: true,

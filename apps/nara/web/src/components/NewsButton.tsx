@@ -54,7 +54,7 @@ function CoverImage({ src, className }: { src: string; className?: string }) {
 export interface NewsButtonProps {
   announcements: readonly NaraAnnouncement[];
   seenSlugs: ReadonlySet<string>;
-  placement: 'rail' | 'drawer';
+  placement: 'rail' | 'drawer' | 'footer';
   onSeen: (slug: string) => void;
   onOpen: (card: NaraAnnouncement) => void;
 }

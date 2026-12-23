@@ -17,6 +17,7 @@ import type {
   PermissionSelectionSource,
   ProjectAttachmentUploadMeta,
   StashedModalDraft,
+  ThreadLaunchChoice,
 } from './types';
 
 export interface NewThreadSnapshot {
@@ -38,6 +39,8 @@ export interface NewThreadSnapshot {
   onDraftBusyChange: ((busy: boolean) => void) | undefined;
   onConsumeRestoreDraft: (() => void) | undefined;
 }
+
+export const EMPTY_LAUNCH_CHOICE: ThreadLaunchChoice = { branch: null, planMode: false };
 
 const noop: (...args: never[]) => void = () => {};
 const noopFalse = () => false;
@@ -116,6 +119,10 @@ function createNewThreadRefs(initial: NewThreadSnapshot) {
     lastPersistedAttachmentsSig: '',
     wasOpen: initial.open,
     stashedDraft: null as StashedModalDraft | null,
+    launchChoice: EMPTY_LAUNCH_CHOICE,
+    launchBeforeRestore: EMPTY_LAUNCH_CHOICE,
+    globalLaunchChoice: EMPTY_LAUNCH_CHOICE,
+    applyLaunchChoice: noop as (choice: ThreadLaunchChoice) => void,
     restoreStashedOnNextOpen: false,
     hydrateDraftAttachments: noop as ComposerAttachmentsController['hydrateDraftAttachments'],
     attachResolvedFile: noop as ComposerAttachmentsController['attachResolvedFile'],

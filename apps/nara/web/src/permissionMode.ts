@@ -85,22 +85,6 @@ export function saveDefaultPermissionMode(
   defaultPermissionModeStore.set(accountScope, mode);
 }
 
-/**
- * Show the compact permission menu in composers when:
- * 1. The user changed Personal Settings -> Default permission away from `auto`, OR
- * 2. Fallback: the conversation's effective permission mode is not `auto` (e.g. an
- *    existing/legacy thread running in Default permissions / Plan / Full access, or a
- *    new thread whose selected engine does not support `auto`), so the user can always
- *    see and change it.
- */
-export function shouldShowPermissionMenu(
-  defaultMode: DefaultPermissionMode,
-  effectiveMode?: SharedPermissionMode | null,
-): boolean {
-  if (defaultMode !== 'auto') return true;
-  return effectiveMode !== undefined && effectiveMode !== null && effectiveMode !== 'auto';
-}
-
 export function normalizeStoredPermissionMode(raw: unknown): SharedPermissionMode | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  Archive,
   Bell,
   BellOff,
   Check,
@@ -12,7 +13,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
-import { formatThreadDisplayTitle, useI18n } from '../i18n';
+import { useI18n } from '../i18n';
+import { formatTaskTitle } from '../taskOps/taskTitle';
 import { filterProjects, type ProjectSummary } from '../projects';
 import { formatRelativeScheduleTime } from '../schedules';
 import { getThreadRecencyTimestamp } from '../threadFilters';
@@ -107,6 +109,7 @@ function ProjectDetail({
   now,
   onOpenThread,
   onNewThread,
+  onArchiveFinished,
   onChanged,
   onRemoved,
   renderHeader,
@@ -115,6 +118,7 @@ function ProjectDetail({
   now: number;
   onOpenThread: (threadId: string) => void;
   onNewThread: (project: ProjectSummary) => void;
+  onArchiveFinished?: (project: ProjectSummary) => void;
   onChanged: (deviceId: string) => void;
   onRemoved: () => void;
   renderHeader: (title: ReactNode, controls: ReactNode) => ReactNode;
@@ -205,7 +209,7 @@ function ProjectDetail({
   );
 
   const controls = (
-    <div className="nara-auto-header-controls">
+    <div className="nara-auto-header-controls nara-project-controls">
       {project.canRename && !renaming && (
         <button
           type="button"
@@ -238,6 +242,18 @@ function ProjectDetail({
           ) : (
             <Bell size={14} />
           )}
+        </button>
+      )}
+      {onArchiveFinished && project.threads.some((thread) => !thread.running) && (
+        <button
+          type="button"
+          className="nara-icon-btn"
+          disabled={!online}
+          onClick={() => onArchiveFinished(project)}
+          title={whenOffline(t('taskBulk.project'))}
+          aria-label={t('taskBulk.project')}
+        >
+          <Archive size={14} />
         </button>
       )}
       {project.listed && (
@@ -355,7 +371,7 @@ function ProjectDetail({
                     </span>
                     <span className="nara-project-thread-body">
                       <span className="nara-project-thread-title">
-                        {formatThreadDisplayTitle(thread.title, t)}
+                        {formatTaskTitle(thread, project.threads, t)}
                       </span>
                       {thread.preview && <span className="nara-project-thread-preview">{thread.preview}</span>}
                     </span>
@@ -402,6 +418,7 @@ export function ProjectsView({
   onNewProject,
   onOpenThread,
   onNewThread,
+  onArchiveFinished,
   onChanged,
 }: {
   projects: readonly ProjectSummary[];
@@ -420,6 +437,7 @@ export function ProjectsView({
   onNewProject: () => void;
   onOpenThread: (threadId: string) => void;
   onNewThread: (project: ProjectSummary) => void;
+  onArchiveFinished?: (project: ProjectSummary) => void;
   /** A device's projects changed here; its list should be read again. */
   onChanged: (deviceId: string) => void;
 }) {
@@ -467,6 +485,7 @@ export function ProjectsView({
           now={now}
           onOpenThread={onOpenThread}
           onNewThread={onNewThread}
+          onArchiveFinished={onArchiveFinished}
           onChanged={onChanged}
           onRemoved={onShowOverview}
           renderHeader={renderHeader}
@@ -566,7 +585,9 @@ export function ProjectsView({
                           </span>
                           <span className="nara-projects-table-sub" title={project.dir}>
                             <span className={`nara-dot ${project.deviceOnline ? 'online' : ''}`} />
-                            {project.deviceName} · {formatWorkdirDisplay(project.dir).shortPath}
+                            <span>
+                              {project.deviceName} · {formatWorkdirDisplay(project.dir).shortPath}
+                            </span>
                           </span>
                         </span>
                         <span

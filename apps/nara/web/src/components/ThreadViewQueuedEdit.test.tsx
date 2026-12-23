@@ -952,27 +952,32 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     expect(synced.stashedDrafts.map((d) => d.text)).toEqual(['second recovered prompt']);
   });
 
-  // Test value:
-  // - Production entry & observable result: `ThreadView` composer `PermissionPicker` visibility, `onSetPermissionMode` invocation, and per-directory permission persistence via `api.saveExecutorComposerPrefs`.
-  // - Rule basis: Conversation composer hides the permission icon under `auto` default and exposes it when a non-auto default is chosen, remembering mid-session switches per working directory.
-  // - Coverage gap: ThreadView composer permission menu and directory persistence had no DOM integration test.
-  // - Minimal failing input: Rendering ThreadView with `defaultPermissionMode="bypassPermissions"` missing the trigger or failing to persist `lastPermissionModeForDir` after switching.
-  // - Tier: unit
-  it('hides permission icon under auto default and switches + remembers directory permission when non-auto default is active', async () => {
+  it('shows the permission icon on auto-approve threads and switches + remembers directory permission', async () => {
     const savePrefsSpy = vi.spyOn(api, 'saveExecutorComposerPrefs').mockResolvedValue(undefined);
     const onSetPermissionMode = vi.fn(async () => {});
 
-    // 1. Default `auto`: permission icon menu is hidden
     renderView({
       activeThread: makeThread({ agentKind: 'claude-code', permissionMode: 'auto' }),
-      defaultPermissionMode: 'auto',
       onSetPermissionMode,
     });
     await flushMicrotasks();
-    expect(container.querySelector('[data-testid="nara-permission-trigger"]')).toBeNull();
+    const autoTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="nara-permission-trigger"]',
+    );
+    expect(autoTrigger?.disabled).toBe(false);
+    expect(autoTrigger?.getAttribute('aria-label')).toContain('Auto');
+    act(() => autoTrigger!.click());
+    await flushMicrotasks();
+    expect(
+      container
+        .querySelector('[data-permission-mode="auto"]')
+        ?.getAttribute('aria-selected'),
+    ).toBe('true');
+    act(() => container.querySelector<HTMLButtonElement>('[data-permission-mode="ask"]')!.click());
+    await flushMicrotasks();
+    expect(onSetPermissionMode).toHaveBeenCalledWith(expect.any(String), 'ask');
+    savePrefsSpy.mockClear();
 
-    // 2. Non-auto default (`ask`): permission icon menu is rendered next to attach,
-    //    blocks sends while a permission change is in flight, and saves under `projectDir` for worktrees.
     let resolveSwitch!: () => void;
     const pendingSwitch = new Promise<void>((resolve) => {
       resolveSwitch = resolve;
@@ -991,7 +996,6 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
         running: false,
       }),
       inTurn: false,
-      defaultPermissionMode: 'ask',
       onSetPermissionMode: slowSetPermission,
       onSend,
     });
@@ -1040,20 +1044,12 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     });
   });
 
-  // Test value:
-  // - Production entry & observable result: `ThreadView` permission visibility for non-auto threads under `auto` default, truthful display on unverified remote ACP catalogs, and skipping plugin refreshes for built-in permission menus.
-  // - Rule basis: User-control rule (Full access threads remain inspectable/reducible under `auto` default), ACP degradation rule (missing remote catalog disables switching without mislabeling Full access), and server-channel rule (built-in permission menu skips `refreshRunnerPluginsForPicker`).
-  // - Coverage gap: Existing ThreadView permission test did not cover non-auto thread under `auto` default, missing remote ACP catalog, or plugin refresh gating.
-  // - Minimal failing input: Full access thread under `defaultPermissionMode="auto"` hiding the trigger, or remote ACP Full access thread displaying `Default permissions` while catalog is missing, or built-in permission menu triggering `refreshRunnerPluginsForPicker`.
-  // - Tier: unit
-  it('shows non-auto thread permission under auto default, displays actual remote ACP mode while catalog is missing, and skips plugin refresh for built-in permission menus', async () => {
+  it('shows non-auto thread permission, displays actual remote ACP mode while catalog is missing, and skips plugin refresh for built-in permission menus', async () => {
     const refreshPluginsSpy = vi
       .spyOn(api, 'refreshRunnerPluginsForPicker')
       .mockResolvedValue(undefined);
     const onSetPermissionMode = vi.fn(async () => {});
 
-    // 1. Existing Full access thread under `auto` default still shows trigger, and opening it
-    //    on a built-in Claude Code thread does NOT refresh plugin catalogs.
     renderView({
       activeThread: makeThread({
         id: 'dev-1::s-full-under-auto',
@@ -1061,7 +1057,6 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
         agentKind: 'claude-code',
         permissionMode: 'bypassPermissions',
       }),
-      defaultPermissionMode: 'auto',
       onSetPermissionMode,
     });
     await flushMicrotasks();
@@ -1090,7 +1085,6 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
         agentDeviceId: 'remote-dev-9',
         permissionMode: 'bypassPermissions',
       }),
-      defaultPermissionMode: 'ask',
       onSetPermissionMode,
     });
     await flushMicrotasks();
@@ -1101,8 +1095,6 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     expect(remoteTrigger!.getAttribute('aria-label')).toContain('Full access');
     expect(remoteTrigger!.disabled).toBe(true);
 
-    // 3. Fallback rule: a legacy/unset thread (permissionMode undefined -> effective Default permissions)
-    //    under `defaultPermissionMode="auto"` is NOT auto approve, so the permission icon must still appear.
     renderView({
       activeThread: makeThread({
         id: 'dev-1::s-legacy-unset',
@@ -1110,7 +1102,6 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
         agentKind: 'claude-code',
         permissionMode: undefined,
       }),
-      defaultPermissionMode: 'auto',
       onSetPermissionMode,
     });
     await flushMicrotasks();
@@ -1129,7 +1120,6 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
         agentKind: 'claude-code',
         permissionMode: 'bypassPermissions',
       }),
-      defaultPermissionMode: 'ask',
       modelSwitchIntent: {
         targetAgentKind: 'acp',
         model: 'gemini-4-neon',

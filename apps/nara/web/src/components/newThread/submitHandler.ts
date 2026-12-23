@@ -9,7 +9,7 @@ import { isUncertainDeliveryError } from '../../net/tabSyncHub';
 import { newThreadDraftStore } from '../../newThreadDraftStore';
 import type { NewThreadDraftSubmission } from '../../pendingThreadCreation';
 import type { SharedPermissionMode } from '../../permissionMode';
-import type { RunnerDevice } from '../../types';
+import type { CreateThreadResult, RunnerDevice } from '../../types';
 import type { UseSlashCommandsResult } from '../../useSlashCommands';
 import type { IdempotentSendController } from '../useIdempotentSend';
 import { writeModelSelectionToStorage, writeSavedExecutorId } from './prefs';
@@ -21,6 +21,7 @@ import type {
   TranslateFn,
   NewThreadSetters,
 } from './types';
+import type { ThreadLaunchOptions } from './useThreadLaunchOptions';
 import { readGlobalDraftTargetFields, type NewThreadSharedRefs } from './sharedRefs';
 
 export function createNewThreadSubmitHandler({
@@ -33,7 +34,7 @@ export function createNewThreadSubmitHandler({
   modelNameGenerations,
   prompt,
   workingDir,
-  showPermissionMenu,
+  rememberPermissionMode,
   effectivePermissionMode,
   selectedRunner,
   resolveDirName,
@@ -41,6 +42,7 @@ export function createNewThreadSubmitHandler({
   pendingSend,
   slash,
   isRetainedAttachmentExpired,
+  launch,
   t,
   refs,
   onClose,
@@ -57,7 +59,7 @@ export function createNewThreadSubmitHandler({
   modelNameGenerations: ModelNameInvalidationGenerations;
   prompt: string;
   workingDir: string;
-  showPermissionMenu: boolean;
+  rememberPermissionMode: boolean;
   effectivePermissionMode: SharedPermissionMode;
   selectedRunner: RunnerDevice | null;
   resolveDirName: (dir: string) => string | null;
@@ -65,6 +67,7 @@ export function createNewThreadSubmitHandler({
   pendingSend: IdempotentSendController;
   slash: UseSlashCommandsResult;
   isRetainedAttachmentExpired: RetainedAttachmentExpiryCheck;
+  launch: Pick<ThreadLaunchOptions, 'fields' | 'reset' | 'worktree'>;
   t: TranslateFn;
   refs: NewThreadSharedRefs;
   onClose: () => void;
@@ -86,6 +89,7 @@ export function createNewThreadSubmitHandler({
     }
     pendingSend.clear();
     refs.pendingCreatedThread = null;
+    launch.reset();
     if (options.restoreStashedOnSuccess && !keepGlobalDraft) {
       refs.restoreStashedOnNextOpen = Boolean(refs.stashedDraft);
     }
@@ -173,6 +177,7 @@ export function createNewThreadSubmitHandler({
     const submittedAccountScope = accountScope;
     const submittedExecutorId = executorId;
     const rawTrimmedPrompt = prompt.trim();
+    if (launch.worktree && !rawTrimmedPrompt && attachments.readyAttachments.length === 0) return;
     setSubmitting(true);
     setError(null);
     const resolvedSend = rawTrimmedPrompt
@@ -203,7 +208,7 @@ export function createNewThreadSubmitHandler({
         workingDir: trimmedWorkingDir,
         model: effectiveModelSelection,
       },
-      ...(showPermissionMenu
+      ...(rememberPermissionMode
         ? {
             lastPermissionMode: effectivePermissionMode,
             lastPermissionModeForDir: {
@@ -235,6 +240,7 @@ export function createNewThreadSubmitHandler({
       effort: resolvedModel.effort || undefined,
       fastMode: resolvedModel.item.kind === 'plugin' ? false : resolvedModel.speed,
       permissionMode: effectivePermissionMode,
+      ...launch.fields,
     };
     if (onSubmitDraft) {
       const draftFiles = attachments.items
@@ -264,7 +270,7 @@ export function createNewThreadSubmitHandler({
     const configKey = JSON.stringify(createConfig);
     attachments.beginSubmission(readyAttachments);
     try {
-      let res: { threadId: string | null; executorId: string; sessionId: string };
+      let res: CreateThreadResult;
       const existingCreated = refs.pendingCreatedThread;
       if (existingCreated && existingCreated.configKey === configKey) {
         await api.sendMessage(

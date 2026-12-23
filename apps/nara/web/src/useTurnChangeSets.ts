@@ -8,6 +8,9 @@ import {
   type TurnChangeSetDetail,
   type TurnChangeSetSummary,
 } from './net/gitReview';
+import { asRecord } from './record';
+import type { TurnChangeAction } from './workspace/turnChangeAction';
+import { makeThreadKey } from './threadKey';
 import { readRemotePush } from './net/remoteEvents';
 
 export interface TurnChangeSetsController {
@@ -16,6 +19,7 @@ export interface TurnChangeSetsController {
   loadingDetailById: Readonly<Record<string, boolean>>;
   detailErrorById: Readonly<Record<string, boolean>>;
   loadDetail: (changeSetId: string) => Promise<TurnChangeSetDetail | null>;
+  applyAction: (changeSetId: string, action: TurnChangeAction) => Promise<void>;
 }
 
 const EMPTY_SUMMARIES: readonly TurnChangeSetSummary[] = [];
@@ -476,6 +480,38 @@ export function useTurnChangeSets({
     [canQuery, deviceId, scopeKey, sessionId, state.detailsById, state.scopeKey],
   );
 
+  const applyAction = useCallback(
+    async (changeSetId: string, action: TurnChangeAction): Promise<void> => {
+      if (!canQuery || !sessionId) throw new Error('UNSUPPORTED_CAPABILITY');
+      const commit = (summary: TurnChangeSetSummary) => {
+        if (scopeRef.current !== scopeKey) return;
+        setState((prev) =>
+          prev.scopeKey === scopeKey
+            ? {
+                ...prev,
+                summaries: prev.summaries.map((item) => (item.id === summary.id ? summary : item)),
+              }
+            : prev,
+        );
+      };
+      try {
+        const raw = await api.applyTurnChangeSet(makeThreadKey(deviceId, sessionId), changeSetId, action);
+        const summary = parseTurnChangeSetSummary(asRecord(raw)?.summary);
+        if (summary) commit(summary);
+        else recoverListRef.current?.();
+      } catch (error) {
+        const reached = action === 'undo' ? 'undone' : 'applied';
+        const latest = await listTurnChangeSets(deviceId, sessionId).then(
+          (items) => items.find((item) => item.id === changeSetId),
+          () => undefined,
+        );
+        if (latest) commit(latest);
+        if (latest?.workspaceState !== reached) throw error;
+      }
+    },
+    [canQuery, deviceId, scopeKey, sessionId],
+  );
+
   const sameScope = state.scopeKey === scopeKey;
   return {
     summaries: sameScope ? state.summaries : EMPTY_SUMMARIES,
@@ -483,5 +519,6 @@ export function useTurnChangeSets({
     loadingDetailById: sameScope ? loadingDetailById : EMPTY_LOADING,
     detailErrorById: sameScope ? state.detailErrorById : EMPTY_ERRORS,
     loadDetail,
+    applyAction,
   };
 }

@@ -13,8 +13,10 @@ import { getEffortLabelKey } from '../effortLabel';
 import { useI18n, type MessageKey } from '../i18n';
 import { useExecutorPresence } from '../executorPresence';
 import { getThreadRecencyTimestamp } from '../threadFilters';
+import { useKnownThreadPrs } from '../usePrMarks';
 import { BuddyAvatar } from './BuddyAvatar';
 import { formatRelativeMessageTime } from './MessageActionBar';
+import { PrHoverLines } from './PrMarks';
 import { useDismissableLayer } from './useDismissableLayer';
 
 const SHOW_DELAY_MS = 400;
@@ -229,6 +231,7 @@ export function ThreadHoverCard({
   const { t, tp } = useI18n();
   const resolvedPresence = useExecutorPresence()(thread.executorId, thread.executorOnline);
   const offline = thread.orcaWorkerState === 'unreachable' || resolvedPresence === 'offline';
+  const prs = useKnownThreadPrs(thread.id);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [top, setTop] = useState(anchor.top);
   const left = anchor.right + ANCHOR_GAP;
@@ -241,7 +244,7 @@ export function ThreadHoverCard({
     setTop(
       Math.max(VIEWPORT_MARGIN, Math.min(anchor.top, window.innerHeight - height - VIEWPORT_MARGIN)),
     );
-  }, [anchor.top, availableWidth, canShow, creatorBuddy, displayTitle, scheduleHint, thread]);
+  }, [anchor.top, availableWidth, canShow, creatorBuddy, displayTitle, prs, scheduleHint, thread]);
 
   useLayoutEffect(() => {
     if (!canShow || !describedEl) return;
@@ -326,6 +329,7 @@ export function ThreadHoverCard({
           </>
         )}
       </dl>
+      <PrHoverLines threadId={thread.id} online={!offline} />
     </div>,
     document.body,
   );

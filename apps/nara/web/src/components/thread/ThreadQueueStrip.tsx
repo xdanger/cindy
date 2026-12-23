@@ -5,6 +5,7 @@ import {
   ChevronDown,
   CornerDownRight,
   Paperclip,
+  Pause,
   Pencil,
   Play,
   Trash2,
@@ -18,6 +19,7 @@ import type { resolveQueuePauseState } from '../../queuePauseState';
 import type { QueuedInputItem, ThreadInputProjection } from '../../types';
 import { Spinner } from '../Spinner';
 import { formatErrorMessage, type OpenQueueMenuState } from './types';
+import { queueMoveLimit, type QueueHoldControl } from './useQueueHold';
 import type { useQueuedItemEditor } from './useQueuedItemEditor';
 
 type QueuePauseState = ReturnType<typeof resolveQueuePauseState>;
@@ -53,6 +55,7 @@ export interface ThreadQueuedInputsStripProps {
   openQueueMenu: OpenQueueMenuState | null;
   setOpenQueueMenu: Dispatch<SetStateAction<OpenQueueMenuState | null>>;
   queueMove: QueueMoveController;
+  queueHold: QueueHoldControl;
   onResumeQueue?: () => Promise<void>;
   onEditQueuedItem: (item: QueuedInputItem) => Promise<void>;
   onSteerQueuedItem: (item: QueuedInputItem) => Promise<void>;
@@ -80,6 +83,7 @@ export function ThreadQueuedInputsStrip({
   openQueueMenu,
   setOpenQueueMenu,
   queueMove,
+  queueHold,
   onResumeQueue,
   onEditQueuedItem,
   onSteerQueuedItem,
@@ -90,8 +94,7 @@ export function ThreadQueuedInputsStrip({
   const visibleQueue = inputProjection.pendingQueue;
   const queueCount = visibleQueue.length + queuedPendingSends.length;
   if (queueCount === 0 && !queuePause.showPausedStrip) return null;
-  const heldIndex = visibleQueue.findIndex((entry) => entry.held);
-  const moveLimit = heldIndex >= 0 ? heldIndex : visibleQueue.length;
+  const moveLimit = queueMoveLimit(inputProjection);
   return (
     <div
       className={`nara-input-queue-strip ${queuePause.showPausedStrip ? 'is-paused' : ''}`}
@@ -144,11 +147,14 @@ export function ThreadQueuedInputsStrip({
               withdrawingEditClientId !== null ||
               removingClientId !== null ||
               steeringClientId !== null;
+            const canHoldItem = queueHold.available && !item.synthetic;
+            const holdLabel = t(item.held ? 'composerMode.release' : 'composerMode.hold');
             const canAct =
               acceptsInput &&
-              (canEditItem || canSteerItem || canInlineRemoveEditable || canMoveItem);
+              (canHoldItem || canEditItem || canSteerItem || canInlineRemoveEditable || canMoveItem);
             const steerDisabled =
               !canSteerItem ||
+              item.held === true ||
               Boolean(inputProjection.steerUnsupported) ||
               queuePause.executionPaused ||
               queuePause.rowsLocked ||
@@ -190,9 +196,18 @@ export function ThreadQueuedInputsStrip({
               <div
                 key={item.clientId}
                 role="listitem"
-                className={`nara-input-queue-item ${isBusyThis ? 'is-busy' : ''} ${isMenuOpen ? 'is-menu-open' : ''}`}
+                className={`nara-input-queue-item ${isBusyThis ? 'is-busy' : ''} ${isMenuOpen ? 'is-menu-open' : ''} ${item.held ? 'is-held' : ''}`}
               >
                 <div className="nara-input-queue-item-body">
+                  {item.held && (
+                    <Pause
+                      size={10}
+                      fill="currentColor"
+                      className="nara-queue-held-mark"
+                      role="img"
+                      aria-label={t('composerMode.held')}
+                    />
+                  )}
                   <span
                     className="nara-input-queue-item-text"
                     onPointerEnter={(e) => syncTruncatedTitle(e.currentTarget, displayText)}
@@ -289,6 +304,20 @@ export function ThreadQueuedInputsStrip({
                             </button>
                           );
                         })}
+                      {canHoldItem && (
+                        <button
+                          type="button"
+                          className={`nara-queue-action-btn ${queueHold.pendingId === item.clientId ? 'is-pending' : ''}`}
+                          disabled={
+                            queueHold.pendingId !== null || queuePause.rowsLocked || isBusyThis
+                          }
+                          onClick={() => queueHold.toggle(item)}
+                          data-tooltip={holdLabel}
+                          aria-label={holdLabel}
+                        >
+                          {item.held ? <Play size={12} /> : <Pause size={12} />}
+                        </button>
+                      )}
                       {canEditItem && (
                         <button
                           type="button"
@@ -390,6 +419,7 @@ export interface ThreadQueueItemMenuProps {
   inputProjection: ThreadInputProjection | null;
   queuePause: QueuePauseState;
   queueMove: QueueMoveController;
+  queueHold: QueueHoldControl;
   sending: boolean;
   withdrawingEditClientId: string | null;
   hasUploadingAttachments: boolean;
@@ -405,6 +435,7 @@ export function ThreadQueueItemMenu({
   inputProjection,
   queuePause,
   queueMove,
+  queueHold,
   sending,
   withdrawingEditClientId,
   hasUploadingAttachments,
@@ -432,8 +463,7 @@ export function ThreadQueueItemMenu({
   const canRemoveItem = !menuItem.nonEditable && canRemoveQueuedInput;
   const menuQueue = inputProjection?.pendingQueue ?? [];
   const menuIndex = menuQueue.indexOf(menuItem);
-  const menuHeldIndex = menuQueue.findIndex((entry) => entry.held);
-  const menuMoveLimit = menuHeldIndex >= 0 ? menuHeldIndex : menuQueue.length;
+  const menuMoveLimit = inputProjection ? queueMoveLimit(inputProjection) : 0;
   const canMoveItem = queueMove.available && menuIndex >= 0 && menuIndex < menuMoveLimit;
   const canMoveUp = canMoveItem && menuIndex > 0;
   const canMoveDown = canMoveItem && menuIndex < menuMoveLimit - 1;
@@ -449,9 +479,20 @@ export function ThreadQueueItemMenu({
     steeringClientId !== null ||
     withdrawingEditClientId !== null ||
     removingClientId !== null;
-  if (!canEditItem && !canSteerItem && !canRemoveItem && !canMoveUp && !canMoveDown) return null;
+  const canHoldItem = queueHold.available;
+  if (
+    !canEditItem &&
+    !canSteerItem &&
+    !canRemoveItem &&
+    !canMoveUp &&
+    !canMoveDown &&
+    !canHoldItem
+  ) {
+    return null;
+  }
   const steerDisabled =
     !canSteerItem ||
+    menuItem.held === true ||
     Boolean(inputProjection?.steerUnsupported) ||
     queuePause.executionPaused ||
     queuePause.rowsLocked ||
@@ -514,6 +555,23 @@ export function ThreadQueueItemMenu({
         >
           <CornerDownRight size={13} />
           <span>{t('thread.queueSteer')}</span>
+        </button>
+      )}
+      {canHoldItem && (
+        <button
+          type="button"
+          role="menuitem"
+          className="nara-queue-menu-item"
+          disabled={
+            queueHold.pendingId !== null || queuePause.rowsLocked || isEditLocked || isSteeringItem
+          }
+          onClick={() => {
+            setOpenQueueMenu(null);
+            queueHold.toggle(menuItem);
+          }}
+        >
+          {menuItem.held ? <Play size={13} /> : <Pause size={13} />}
+          <span>{t(menuItem.held ? 'composerMode.release' : 'composerMode.hold')}</span>
         </button>
       )}
       {(['up', 'down'] as const)

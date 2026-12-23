@@ -309,7 +309,7 @@ describe('demoRuntime', () => {
 
       await offline.bootstrap();
       const offlineSchedules = await offline.listSchedules();
-      expect(offlineSchedules.schedules).toHaveLength(3);
+      expect(offlineSchedules.schedules).toHaveLength(4);
       expect(offlineSchedules.schedules.every((item) => !item.executorOnline)).toBe(true);
     } finally {
       rt.dispose();

@@ -65,6 +65,7 @@ export interface OutgoingSend {
   text: string;
   files: readonly StashedDraftAttachment[];
   uncertain?: boolean;
+  steer?: boolean;
 }
 
 export type SendOutcome = 'accepted' | 'failed' | 'cancelled';
@@ -133,7 +134,7 @@ export function useThreadSubmit({
     const threadId = activeThread.id;
     const scope = accountScopeRef.current;
     const expectedGenerations = scope ? failedSendGenerations(scope) : undefined;
-    const mode = isStreaming ? 'enqueue' : 'send';
+    const mode = !isStreaming ? 'send' : send.steer ? 'steer' : 'enqueue';
     const ready = send.files.map((entry) => entry.uploaded);
     const createdAt = Date.now();
     const pendingKey = `${scope ?? ''}\u0000${threadId}`;
@@ -245,7 +246,7 @@ export function useThreadSubmit({
       endSendDispatch?.(threadId);
     }
   };
-  const handleSubmit = async () => {
+  const handleSubmit = async (options: { steer?: boolean } = {}) => {
     if (sendBlocked()) return;
     if (actionButton.kind !== 'send' || actionButton.disabled) return;
     const rawText = draft.trim();
@@ -391,7 +392,12 @@ export function useThreadSubmit({
     lastSyncedAttachmentsKeyRef.current = '';
     attachments.clearAll({ discardRemote: false });
     try {
-      const outcome = await deliver({ clientId, text: rawText, files: submittedAttachments });
+      const outcome = await deliver({
+        clientId,
+        text: rawText,
+        files: submittedAttachments,
+        ...(options.steer ? { steer: true } : {}),
+      });
       if (outcome === 'cancelled') {
         restoreSubmittedDraft();
         return;

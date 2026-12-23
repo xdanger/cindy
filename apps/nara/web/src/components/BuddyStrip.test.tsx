@@ -579,7 +579,7 @@ describe('BuddyStrip', () => {
       Array.from(container.querySelectorAll('.nara-project-group'), (group) => [
         group.querySelector('.nara-group-label')?.textContent,
         group.querySelector('.nara-group-count')?.textContent,
-        ...Array.from(group.querySelectorAll('a.nara-thread-row'), (row) => row.textContent),
+        ...Array.from(group.querySelectorAll('a.nara-thread-row'), (row) => row.querySelector('.nara-thread-title')?.textContent),
       ]);
     const counts = () =>
       Array.from(container.querySelectorAll('.nara-status-count, [data-buddy-exit]'), (el) => el.textContent);

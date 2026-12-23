@@ -1819,7 +1819,7 @@ describe('MarkdownComposer IME draft sync guard', () => {
         modelNameGenerations: new Map(),
         prompt: 'edited 你好',
         workingDir: '/workspace/cindy',
-        showPermissionMenu: false,
+        rememberPermissionMode: false,
         effectivePermissionMode: 'default',
         selectedRunner: null,
         resolveDirName: () => 'cindy',

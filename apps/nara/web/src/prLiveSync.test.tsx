@@ -13,7 +13,8 @@ import {
 } from '@cindy/device-link';
 import type { PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
 import type { NaraRuntimeEvent } from './net/runtimeContract';
-import { mergePrEntries, resolvePrAttentionTone, type ThreadPrEntry } from './prStatus';
+import { resolvePrAttentionTone } from './prSignal';
+import { mergePrEntries, type ThreadPrEntry } from './prStatus';
 
 const { getThreadPrStatus, runtimeListeners } = vi.hoisted(() => {
   const store = new Map<string, string>();

@@ -65,6 +65,12 @@ export interface ToastNoticeState {
   id: number;
   message: string;
   kind: 'info' | 'error';
+  action?: ToastAction;
+}
+
+export interface ToastAction {
+  label: string;
+  run: () => void;
 }
 
 export interface RunningMovePromptState {

@@ -422,7 +422,6 @@ export function SettingsView({
                     <Globe size={14} />
                     <span>{t('settings.general.languageTitle')}</span>
                   </div>
-                  <div className="nara-shortcut-desc">{t('settings.general.languageDesc')}</div>
                   {localeLoadError && (
                     <div
                       role="alert"
@@ -469,7 +468,6 @@ export function SettingsView({
                 <div className="nara-settings-row">
                   <div className="nara-shortcut-info">
                     <div className="nara-shortcut-label">{t('settings.general.classicalScriptTitle')}</div>
-                    <div className="nara-shortcut-desc">{t('settings.general.classicalScriptDesc')}</div>
                   </div>
                   <select
                     className="nara-settings-select"
@@ -626,7 +624,6 @@ export function SettingsView({
                     <AppWindow size={14} />
                     <span>{t('settings.general.installTitle')}</span>
                   </div>
-                  <div className="nara-shortcut-desc">{t('settings.general.installDesc')}</div>
                 </div>
                 <div className="nara-settings-control-group">
                   {installHintKind === 'installed' ? (

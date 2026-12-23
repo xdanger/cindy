@@ -52,6 +52,7 @@ import {
   type ThreadTabsMap,
 } from '../threadTabs';
 import type { BuddyProfile, RunnerDevice, ThreadMessagesResponse, UnifiedThread } from '../types';
+import { backLayers } from './backLayers';
 import { buildBuddyCanonicalStub, synthesizeDeepLinkThread } from './lazyViews';
 import type { AppSharedState, NavSection } from './types';
 import type { useActiveThreadSession } from './useActiveThreadSession';
@@ -202,7 +203,7 @@ export function useAppRouting({
         },
       };
       const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-      window.history.replaceState(nextState, '', currentUrl);
+      backLayers().write('replace', nextState, currentUrl);
     }
   }, []);
 
@@ -216,7 +217,7 @@ export function useAppRouting({
       meta.backgroundUrl === formatNaraUrl(backgroundRouteRef.current, window.location.search) &&
       window.history.length > 1
     ) {
-      window.history.back();
+      backLayers().back();
       return;
     }
     navigate(backgroundRouteRef.current, true);
@@ -346,6 +347,7 @@ export function useAppRouting({
         fragmentScrollCleanupRef.current = scrollToDomFragment(window.location.hash);
       }
     };
+    backLayers();
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, [

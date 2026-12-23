@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => {
   const listeners = new Set<(event: { type: string; data: unknown }) => void>();
   return {
     gitReviewRemoteOp: vi.fn(),
+    applyTurnChangeSet: vi.fn(),
     subscribeEvents: vi.fn((cb: (event: { type: string; data: unknown }) => void) => {
       listeners.add(cb);
       return () => {
@@ -23,6 +24,7 @@ const mocks = vi.hoisted(() => {
 vi.mock('./api', () => ({
   api: {
     gitReviewRemoteOp: mocks.gitReviewRemoteOp,
+    applyTurnChangeSet: mocks.applyTurnChangeSet,
     subscribeEvents: mocks.subscribeEvents,
   },
 }));
@@ -65,6 +67,7 @@ function Harness({
 
 beforeEach(() => {
   mocks.gitReviewRemoteOp.mockReset();
+  mocks.applyTurnChangeSet.mockReset();
   mocks.subscribeEvents.mockClear();
   mocks.clear();
   latestController = null;
@@ -76,6 +79,48 @@ afterEach(() => {
   activeRoot = null;
   activeContainer?.remove();
   activeContainer = null;
+});
+
+async function renderLoaded() {
+  mocks.gitReviewRemoteOp.mockResolvedValue({ ok: true, result: [makeSummary('cs-1', 100)] });
+  activeContainer = document.createElement('div');
+  document.body.appendChild(activeContainer);
+  activeRoot = createRoot(activeContainer);
+  await act(async () => activeRoot!.render(<Harness />));
+}
+
+describe('undoing a change set', () => {
+  it('takes the new state from the reply', async () => {
+    await renderLoaded();
+    mocks.applyTurnChangeSet.mockResolvedValue({
+      action: 'undo',
+      changed: true,
+      summary: { ...makeSummary('cs-1', 100), workspaceState: 'undone' },
+    });
+    await act(async () => latestController!.applyAction('cs-1', 'undo'));
+    expect(mocks.applyTurnChangeSet).toHaveBeenCalledWith('dev-1::sess-1', 'cs-1', 'undo');
+    expect(latestController!.summaries[0]?.workspaceState).toBe('undone');
+  });
+
+  it('rejects and keeps the state when the device refused', async () => {
+    await renderLoaded();
+    mocks.applyTurnChangeSet.mockRejectedValue(new Error('[STALE_DIFF] changed since'));
+    await act(async () => {
+      await expect(latestController!.applyAction('cs-1', 'undo')).rejects.toThrow('STALE_DIFF');
+    });
+    expect(latestController!.summaries[0]?.workspaceState).toBe('applied');
+  });
+
+  it('accepts a lost reply when the device reports the wanted state', async () => {
+    await renderLoaded();
+    mocks.applyTurnChangeSet.mockRejectedValue(new Error('RPC timeout'));
+    mocks.gitReviewRemoteOp.mockResolvedValue({
+      ok: true,
+      result: [{ ...makeSummary('cs-1', 100), workspaceState: 'undone' }],
+    });
+    await act(async () => latestController!.applyAction('cs-1', 'undo'));
+    expect(latestController!.summaries[0]?.workspaceState).toBe('undone');
+  });
 });
 
 describe('useTurnChangeSets', () => {

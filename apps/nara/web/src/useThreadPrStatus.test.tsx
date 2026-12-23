@@ -579,17 +579,17 @@ describe('ThreadPrSection', () => {
     expect(card.querySelector('.nara-pr-card-title')!.textContent).toBe('add the thing');
     expect(card.querySelector('.nara-pr-card-id')!.textContent).toBe('#7');
     expect([...card.querySelectorAll('.nara-pr-card-mark')].map((mark) => mark.textContent)).toEqual([
-      '2',
       '3',
     ]);
+    expect(card.querySelector('.nara-pr-signal')!.textContent).toBe('2 checks failed');
     expect(
       [...card.querySelectorAll<HTMLElement>('.nara-pr-meter-part')].map((part) => [
         part.dataset.kind,
         part.style.flexGrow,
       ]),
     ).toEqual([
-      ['passed', '3'],
       ['failed', '2'],
+      ['passed', '3'],
       ['pending', '1'],
     ]);
     expect(toggle.getAttribute('aria-label')).toBe(
@@ -628,11 +628,54 @@ describe('ThreadPrSection', () => {
       status: first.status,
     }));
     render(fifteen);
-    expect(cards()).toHaveLength(15);
+    expect(cards()).toHaveLength(2);
     expect(container.querySelector('.nara-rside-section-count')!.textContent).toBe('15');
+    const fold = container.querySelector<HTMLButtonElement>('.nara-pr-fold')!;
+    expect(fold.textContent).toContain('13');
+    act(() => fold.click());
+    expect(cards()).toHaveLength(15);
+
+    render(fifteen.map((item) => ({ ...item, status: entry('open').status })));
+    expect(cards()).toHaveLength(15);
+    expect(container.querySelector('.nara-pr-fold')).toBeNull();
 
     render([]);
     expect(container.querySelector('.nara-pr-panel')).toBeNull();
+  });
+
+  it('holds the order while a pointer is over the cards and applies the latest one after it leaves', () => {
+    vi.useFakeTimers();
+    getPrDetails.mockResolvedValue({ checks: null, reviewers: null });
+    try {
+      const at = (prNumber: number, state: 'open' | 'draft' = 'open'): ThreadPrEntry => {
+        const base = entry(state);
+        return { ...base, ref: { ...base.ref, id: `r${prNumber}`, prNumber } as SessionPrRef };
+      };
+      const shown = () => cards().map((card) => card.querySelector('.nara-pr-card-id')!.textContent);
+      const point = (type: string, target: Element) =>
+        act(() => {
+          const event = new MouseEvent(type, { bubbles: true, relatedTarget: null });
+          Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+          target.dispatchEvent(event);
+        });
+      render([at(1), at(2)]);
+      point('pointerover', cards()[0]!);
+      render([at(2, 'draft'), at(1)]);
+      expect(shown()).toEqual(['#1', '#2']);
+      expect(cards()[1]!.dataset.state).toBe('draft');
+      point('pointerout', cards()[0]!);
+      expect(shown()).toEqual(['#1', '#2']);
+      act(() => vi.advanceTimersByTime(500));
+      expect(shown()).toEqual(['#2', '#1']);
+
+      act(() => cards()[0]!.querySelector<HTMLButtonElement>('.nara-pr-card-toggle')!.click());
+      render([at(1), at(2, 'draft')]);
+      expect(shown()).toEqual(['#2', '#1']);
+      act(() => cards()[0]!.querySelector<HTMLButtonElement>('.nara-pr-card-toggle')!.click());
+      expect(shown()).toEqual(['#1', '#2']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows a request whose address cannot be built without a link', () => {
@@ -742,15 +785,13 @@ describe('ThreadPrSection inline details', () => {
     ]);
     expect(toggleBtn().getAttribute('aria-expanded')).toBe('true');
 
-    expect(detailBody()!.querySelector('.nara-pr-detail-full-title')!.textContent).toBe(
-      'feat(app): add the thing and everything that goes with it',
+    expect(container.querySelector('.nara-pr-card-title')!.textContent).toBe(
+      'add the thing and everything that goes with it',
     );
     expect(detailBody()!.querySelector('.nara-pr-detail-sub')!.textContent).toBe(
       'acme/appfeat/thing→ main',
     );
-    expect(detailBody()!.querySelector('.nara-pr-detail-headline')!.textContent).toBe(
-      '1 check running',
-    );
+    expect(container.querySelector('.nara-pr-signal')!.textContent).toBe('1 check running');
     expect(
       [...detailBody()!.querySelectorAll<HTMLElement>('.nara-pr-detail-check')].map((row) => [
         row.dataset.state,
@@ -765,13 +806,15 @@ describe('ThreadPrSection inline details', () => {
     ]);
     expect(
       [...detailBody()!.querySelectorAll('.nara-pr-detail-value')].map((value) => value.textContent),
-    ).toEqual(['2/3', 'None open', 'Approved']);
+    ).toEqual(['Running 1 · Passed 2', 'None open', 'Approved']);
     expect(detailBody()!.querySelector('.nara-pr-detail-reviewers')!.textContent).toBe('mia');
 
     await advance(3_000);
     expect(detailBody()!.querySelector('.nara-pr-detail-check-time')!.textContent).toBe('2m 8s');
 
     clickToggle();
+    expect(toggleBtn().getAttribute('aria-expanded')).toBe('false');
+    await advance(500);
     expect(detailBody()).toBeNull();
     clickToggle();
     await advance(0);
@@ -878,7 +921,7 @@ describe('ThreadPrSection inline details', () => {
     fail(new Error('offline'));
     await advance(0);
     expect(detailBody()!.querySelector('.nara-pr-detail-check')).toBeNull();
-    expect(detailBody()!.querySelector('.nara-pr-detail-note')!.textContent).toBe('Passed 3');
+    expect(detailBody()!.querySelector('.nara-pr-detail-value')!.textContent).toBe('3/3');
   });
 
   it('stops reading details from a computer without GitHub reads until its link is reset', async () => {
@@ -889,7 +932,7 @@ describe('ThreadPrSection inline details', () => {
     clickToggle();
     await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(1);
-    expect(detailBody()!.querySelector('.nara-pr-detail-note')!.textContent).toBe(
+    expect(detailBody()!.querySelector('.nara-pr-detail-value')!.textContent).toBe(
       'Running 1 · Passed 2',
     );
     clickToggle();
@@ -954,7 +997,7 @@ describe('ThreadPrSection inline details', () => {
     await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(1);
     expect(detailBody()!.querySelector('.nara-pr-detail-check')).toBeNull();
-    expect(detailBody()!.querySelector('.nara-pr-detail-note')!.textContent).toBe(
+    expect(detailBody()!.querySelector('.nara-pr-detail-value')!.textContent).toBe(
       'Running 1 · Passed 2',
     );
     clickToggle();

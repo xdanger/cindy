@@ -1,5 +1,7 @@
 import { DAY, HOUR, type DemoScenario } from './demoSeed';
 import type { ScheduleRunEntry, UnifiedSchedule } from '../types';
+import { nextFires } from '../cronFires';
+import { browserTimezone } from '../scheduleEditing';
 import { sortUnifiedSchedules } from '../schedules';
 
 export function buildDemoSchedules(
@@ -50,6 +52,7 @@ export function buildDemoSchedules(
       triggerSource: null,
       readAt: now - 20 * 60 * 1000,
       totalTokens: 12_400,
+      costMoney: { amount: 0.38, currency: 'USD', approximate: false, kind: 'actual-cost' },
     },
     {
       id: 'run-mpr-3',
@@ -65,6 +68,7 @@ export function buildDemoSchedules(
       triggerSource: null,
       readAt: now - DAY,
       totalTokens: 6_450,
+      costMoney: { amount: 0.17, currency: 'USD', approximate: false, kind: 'actual-cost' },
     },
     {
       id: 'run-mpr-2',
@@ -153,9 +157,43 @@ export function buildDemoSchedules(
       resultText: 'Audited 14 outdated packages; prepared changelog summary.',
       triggerSource: null,
       readAt: now - 5 * DAY,
+      totalTokens: 41_800,
+      costMoney: { amount: 1.24, currency: 'USD', approximate: false, kind: 'actual-cost' },
     },
   ];
   runsByScheduleId.set(sch3Id, sch3Runs);
+
+  const sch4Id = 'runner-office::sch-inbox-triage';
+  const sch4Runs = [
+    { hoursAgo: 1.4, status: 'success' as const, resultText: 'Sorted 6 new issues; 1 needs a decision.' },
+    { hoursAgo: 3.4, status: 'success' as const, resultText: 'No new issues since the last pass.' },
+    { hoursAgo: 5.4, status: 'interrupted' as const, resultText: null },
+    { hoursAgo: 7.4, status: 'success' as const, resultText: 'Sorted 11 new issues.' },
+    { hoursAgo: 9.4, status: 'skipped' as const, resultText: null },
+    { hoursAgo: 11.4, status: 'success' as const, resultText: 'Sorted 2 new issues.' },
+  ].map(
+    (run, index): ScheduleRunEntry => ({
+      id: `run-triage-${6 - index}`,
+      scheduleId: 'sch-inbox-triage',
+      executorId: 'runner-office',
+      sessionId: null,
+      threadId: null,
+      firedAt: now - run.hoursAgo * HOUR,
+      finishedAt: now - run.hoursAgo * HOUR + 70_000,
+      status: run.status,
+      errorMsg: null,
+      resultText: run.resultText,
+      triggerSource: null,
+      readAt: now - run.hoursAgo * HOUR + 5 * 60 * 1000,
+      ...(run.status === 'success'
+        ? {
+            totalTokens: 3_100 + index * 420,
+            costMoney: { amount: 0.05 + index * 0.01, currency: 'USD', approximate: false, kind: 'actual-cost' },
+          }
+        : {}),
+    }),
+  );
+  runsByScheduleId.set(sch4Id, sch4Runs);
 
   const schedules: UnifiedSchedule[] = [
     {
@@ -171,7 +209,7 @@ export function buildDemoSchedules(
       source: 'user',
       projectConfigId: null,
       cronExpr: '0 9 * * 1-5',
-      timezone: 'Asia/Shanghai',
+      timezone: browserTimezone(),
       recurring: true,
       manual: false,
       intervalMs: null,
@@ -186,7 +224,7 @@ export function buildDemoSchedules(
       silentWhenIdle: true,
       hasWebhook: false,
       hasPreRunHook: true,
-      nextFireAt: now + 3 * HOUR + 15 * 60 * 1000,
+      nextFireAt: nextFires({ cronExpr: '0 9 * * 1-5', timezone: browserTimezone(), intervalMs: null, manual: false }, now, 1)[0] ?? null,
       lastFiredAt: now - 5 * 60 * 1000,
       lastFinishedAt: now - 5 * 60 * 1000 + 2_000,
       expireAt: null,
@@ -312,6 +350,56 @@ export function buildDemoSchedules(
         sessionId: r.sessionId,
         threadId: r.threadId,
         readAt: r.readAt,
+      })),
+    },
+    {
+      id: sch4Id,
+      scheduleId: 'sch-inbox-triage',
+      executorId: 'runner-office',
+      executorName: 'Windows · Office',
+      executorOnline: !allOffline,
+      name: 'Issue inbox triage',
+      prompt: 'Sort new issues on `cindy` by area and flag the ones that need a decision.',
+      status: 'active',
+      source: 'user',
+      projectConfigId: null,
+      cronExpr: '0 */2 * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      manual: false,
+      intervalMs: 2 * HOUR,
+      targetSessionId: null,
+      targetThreadId: null,
+      persistentSession: false,
+      workingDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      executionMode: 'agent',
+      silentWhenIdle: true,
+      hasWebhook: false,
+      hasPreRunHook: false,
+      nextFireAt: now + 0.6 * HOUR,
+      lastFiredAt: sch4Runs[0]!.firedAt,
+      lastFinishedAt: sch4Runs[0]!.finishedAt,
+      expireAt: null,
+      createdAt: now - 14 * DAY,
+      updatedAt: sch4Runs[0]!.firedAt,
+      running: false,
+      unreadCount: 0,
+      unreadFailedCount: 0,
+      latestRunStatus: 'success',
+      latestRunAt: sch4Runs[0]!.firedAt,
+      latestRunSessionId: null,
+      latestRunThreadId: null,
+      recentRuns: sch4Runs.map(({ id, status, firedAt, finishedAt, sessionId, threadId, readAt }) => ({
+        id,
+        status,
+        firedAt,
+        finishedAt,
+        sessionId,
+        threadId,
+        readAt,
       })),
     },
   ];

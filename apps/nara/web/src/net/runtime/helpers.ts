@@ -347,6 +347,7 @@ export function buildQueuedMessagePayload(opts: {
   clientId?: string;
   createdAt?: string;
   uiLanguage?: string | null;
+  planMode?: boolean;
 }): QueuedMessagePayload {
   const trimmed = opts.text.trim();
   const uiLanguage = opts.uiLanguage?.trim() || undefined;
@@ -422,6 +423,7 @@ export function buildQueuedMessagePayload(opts: {
       ...(resumeSessionId ? { resumeSessionId } : {}),
       ...(providerId ? { providerId } : {}),
       ...(remoteHostId ? { remoteHostId } : {}),
+      ...(opts.planMode !== undefined ? { planMode: opts.planMode } : {}),
     },
   };
 }

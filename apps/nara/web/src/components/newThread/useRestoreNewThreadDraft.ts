@@ -94,6 +94,7 @@ export function useRestoreNewThreadDraft({
         refs.preserveGlobalDraftDuringRestore = true;
       } else if (hasExistingDraft && differsFromRestore && !refs.stashedDraft) {
         refs.stashedDraft = {
+          launch: refs.launchBeforeRestore,
           executorId,
           prompt,
           workingDir,
@@ -177,6 +178,7 @@ export function useRestoreNewThreadDraft({
       refs.stashedDraft = null;
       refs.restoreStashedOnNextOpen = false;
       setExternalPrompt(stashed.prompt);
+      refs.applyLaunchChoice(stashed.launch);
       refs.workingDir = stashed.workingDir;
       setWorkingDir(stashed.workingDir);
       refs.draftExecutorId = executorId;

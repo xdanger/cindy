@@ -134,6 +134,7 @@ import {
   demoMailBannerPng,
 } from './demoFiles';
 import { DEMO_GHOST_CARDS_SESSION_ID, createDemoGhostCardController } from './demoGhostCards';
+import { demoWorkspaceFileText, invokeDemoFileBrowser, invokeDemoGitReview } from './demoWorkspace';
 import { failDemoSendOnce } from './demoSendFailure';
 import { createDemoMcpManagement } from './demoMcpManagement';
 import { createDemoMcpAppsHost } from './demoMcpApps';
@@ -142,13 +143,27 @@ import { createDemoPluginOauthHost } from './demoPluginOauth';
 import { DEMO_USAGE_PROVIDERS, createDemoUsageInvoke } from './demoProviderUsage';
 import { buildDemoProviders } from './demoProviders';
 import { applyDemoQueueMove, applyDemoTailRecovery, applyDemoUnsentMutation } from './demoQueue';
+import { removeDemoQueuedInput, setDemoQueueEditLock } from './demoQueueEdit';
 import { buildDemoSchedules } from './demoSchedules';
+import { DEMO_SCHEDULE_CHANNELS, createDemoScheduleEditing } from './demoScheduleEditing';
+import { DEMO_SESSION_CONTROL_CHANNELS, createDemoSessionControl } from './demoSessionControl';
 import { DAY, HOUR, buildDemoSeed, type DemoScenario, type DemoThreadRecord } from './demoSeed';
+import { DEMO_TASK_OPS_CHANNELS, createDemoTaskOps } from './demoTaskOps';
 import {
   DEMO_SYSTEM_CARDS_SESSION_ID,
   buildDemoTurnChangeSet,
   createDemoSessionResources,
 } from './demoSystemCards';
+import {
+  DEMO_PR_LIVE_SESSION_ID,
+  allDemoPrRefs,
+  createDemoPrLiveStory,
+  demoPrGithubRead,
+  demoPrRefs,
+  demoPrStatuses,
+  isDemoPrSession,
+} from './demoPrStates';
+import { createDemoAgents, DEMO_AGENTS_THREAD_ID, DEMO_WORKFLOW_TASK_ID } from './demoAgents';
 import {
   DEMO_WORK_FOLD_SESSION_ID,
   buildDemoWorkScript,
@@ -753,6 +768,10 @@ function createDemoController(
   });
   const backgroundCommands = new Map<string, Array<Record<string, unknown>>>([
     [
+      DEMO_AGENTS_THREAD_ID,
+      [{ taskId: DEMO_WORKFLOW_TASK_ID, taskType: 'local_workflow', provider: 'claude-code', title: 'settings-audit' }],
+    ],
+    [
       'runner-studio::sess-stream',
       [
         {
@@ -910,6 +929,10 @@ function createDemoController(
     emit({ type: 'remote-push', data: { deviceId, channel, payload } });
   };
 
+  const prLiveStory = createDemoPrLiveStory((status) =>
+    pushRemote('runner-studio', PR_STATUS_CHANGED_CHANNEL, status),
+  );
+
   const pluginOauthHost = createDemoPluginOauthHost({
     records,
     peerDeviceId: 'demo-web-device-01',
@@ -1047,7 +1070,7 @@ function createDemoController(
     },
     buddySettings.listRawBots,
   );
-  const demoTurnChangeSet = buildDemoTurnChangeSet(Date.now());
+  let demoTurnChangeSet = buildDemoTurnChangeSet(Date.now());
 
   const clearThreadTimers = (threadId: string) => {
     const timers = activeTimers.get(threadId);
@@ -1059,6 +1082,7 @@ function createDemoController(
   const clearAllTimers = () => {
     for (const threadId of [...activeTimers.keys()]) clearThreadTimers(threadId);
     demoBotGroups.dispose();
+    prLiveStory.stop();
   };
 
   const scheduleGenerationTicks = (rec: DemoThreadRecord, timers: Array<ReturnType<typeof setTimeout>>) => {
@@ -1643,11 +1667,29 @@ function createDemoController(
     return { tags: [...catalog], sessions };
   };
 
-  const serializeScheduleRow = (sched: UnifiedSchedule) => ({
-    ...sched,
-    id: sched.scheduleId,
-    ...(sched.hasWebhook ? { webhookTrigger: {} } : {}),
-    ...(sched.hasPreRunHook ? { preRunHook: {} } : {}),
+  const demoScheduleEditing = createDemoScheduleEditing({
+    empty: scenario === 'empty',
+    list: () => schedules,
+    save: (next) => {
+      schedules = next;
+    },
+    runs: runsByScheduleId,
+    runnerName: (deviceId) => runners.find((runner) => runner.deviceId === deviceId)?.name ?? deviceId,
+  });
+  const serializeScheduleRow = demoScheduleEditing.serialize;
+  const demoSessionControl = createDemoSessionControl({
+    empty: scenario === 'empty',
+    recordOf: (deviceId, sessionId) =>
+      typeof sessionId === 'string' ? records.get(makeThreadKey(deviceId, sessionId)) : undefined,
+    push: pushRemote,
+  });
+
+  const demoTaskOps = createDemoTaskOps({
+    threads: () => [...records.values()].map((rec) => rec.thread),
+    thread: (deviceId, sessionId) => records.get(makeThreadKey(deviceId, sessionId))?.thread,
+    appVersion: (deviceId) =>
+      runners.find((runner) => runner.deviceId === deviceId)?.appVersion ?? null,
+    call: (deviceId, channel, args) => dispatch(deviceId, channel, args),
   });
 
   const updateOrcaWorkers = (
@@ -1667,9 +1709,23 @@ function createDemoController(
     return null;
   };
 
+  const demoAgents = createDemoAgents({
+    now: Date.now,
+    recordOf: (deviceId, sessionId) => records.get(makeThreadKey(deviceId, sessionId)),
+    push: pushRemote,
+    error: (message, code) => demoError(message, { code }),
+  });
+
   const dispatch = async (deviceId: string, channel: string, args: unknown[] = []): Promise<unknown> => {
+    if (demoAgents.owns(channel)) return demoAgents.invoke(deviceId, channel, args);
     const recOf = (sessionId: unknown) =>
       typeof sessionId === 'string' ? records.get(makeThreadKey(deviceId, sessionId)) : undefined;
+
+    if (DEMO_SESSION_CONTROL_CHANNELS.has(channel)) {
+      return demoSessionControl.invoke(deviceId, channel, args);
+    }
+    if (DEMO_TASK_OPS_CHANNELS.has(channel)) return demoTaskOps.invoke(deviceId, channel, args);
+    if (DEMO_SCHEDULE_CHANNELS.has(channel)) return demoScheduleEditing.invoke(deviceId, channel, args);
 
     if (USAGE_CHANNELS.has(channel)) {
       if (scenario === 'empty') {
@@ -1910,7 +1966,22 @@ function createDemoController(
             result: matched,
           };
         }
-        return { ok: true, result: null };
+        return invokeDemoGitReview(
+          req.op ?? '',
+          req.payload ?? {},
+          records.get(makeThreadKey(deviceId, sessionId))?.thread.workingDir ?? null,
+        );
+      }
+      case 'file-browser:remote-op':
+        return invokeDemoFileBrowser((args[0] ?? {}) as Record<string, unknown>);
+      case 'maker:turn-change-set:apply': {
+        const [sessionId, , action] = args as [string, string, 'undo' | 'reapply'];
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        const workspaceState = action === 'undo' ? 'undone' : 'applied';
+        const summary = { ...demoTurnChangeSet.summary, workspaceState } as typeof demoTurnChangeSet.summary;
+        demoTurnChangeSet = { summary, detail: { ...demoTurnChangeSet.detail, workspaceState } as typeof demoTurnChangeSet.detail };
+        pushRemote(deviceId, 'maker:turn-change-set:updated', { sessionId, summary });
+        return { action, changed: true, summary };
       }
       case 'maker:create-session': {
         const body = (args[0] ?? {}) as Record<string, unknown>;
@@ -2128,7 +2199,24 @@ function createDemoController(
           rec.inputProjection = applyDemoUnsentMutation(rec.inputProjection, opts.unsentInput);
           return rec.inputProjection;
         }
-        return opts?.durableDelivery ? { inputDeliveryCancelled: false } : null;
+        const rec = recOf(args[0]);
+        if (!rec?.inputProjection) return opts?.durableDelivery ? { inputDeliveryCancelled: false } : null;
+        const taken = removeDemoQueuedInput(rec.inputProjection, String(args[1] ?? ''));
+        rec.inputProjection = taken.projection;
+        return opts?.durableDelivery
+          ? { ...rec.inputProjection, inputDeliveryCancelled: taken.removed }
+          : rec.inputProjection;
+      }
+      case 'maker:input:set-edit-lock': {
+        const rec = recOf(args[0]);
+        if (!rec?.inputProjection) return null;
+        rec.inputProjection = setDemoQueueEditLock(
+          rec.inputProjection,
+          String(args[1] ?? ''),
+          args[2] === true,
+        );
+        const { editLockId } = (args[3] ?? {}) as { editLockId?: string };
+        return { ...rec.inputProjection, ...(editLockId ? { editLockId } : {}) };
       }
       case 'maker:input:retry-last-error':
       case 'maker:input:clear-error': {
@@ -2160,7 +2248,6 @@ function createDemoController(
       }
       case 'maker:input:resume':
       case 'maker:input:cancel-usage-limit-wait':
-      case 'maker:input:set-edit-lock':
       case 'sidebar-settings:get-project-icon-image':
       case 'maker:refresh-plugin-engines':
         return null;
@@ -2239,8 +2326,6 @@ function createDemoController(
         const rec = recOf(req.sessionId);
         return { title: rec ? `${rec.thread.title} (AI)` : null };
       }
-      case 'worktree:removal-preview':
-        return { hasWorktree: false, dirty: false };
       case PLUGIN_OAUTH_CHANNEL:
         if (demoPluginsHost.ownsPluginOauthRequest(args[0])) {
           return demoPluginsHost.handlePluginOauth(deviceId, args[0]);
@@ -2503,7 +2588,13 @@ function createDemoController(
         return {
           hasFastMode: agent !== 'pi',
           manualCompact: { supported: true },
+          rewind: { supported: agent !== 'acp' },
+          planMode: { supported: agent !== 'acp' },
           supportsSessionAgentSwitch: true,
+          supportsScheduleIntervalNullClear: true,
+          supportsSchedulePreRunHook: true,
+          supportsScheduleModelSelection: true,
+          supportsScheduleAgentDeviceSelection: true,
           supportsOrcaWorkerPermissionMode: true,
           supportsOrcaWorkerUpdate: true,
           supportsOrcaWorkerAgentDevice: true,
@@ -2544,7 +2635,10 @@ function createDemoController(
       case 'maker:list-agent-commands':
         return {
           success: true,
-          commands: [{ name: 'compact', description: 'Compact the current conversation context to free up space.' }],
+          commands:
+            args[0] === 'claude-code'
+              ? [{ name: 'compact', description: 'Compact the current conversation context to free up space.' }]
+              : [],
         };
       case 'maker:list-agent-skills': {
         const isPi = args[0] === 'pi';
@@ -2660,11 +2754,14 @@ function createDemoController(
           firstSeenAt: now - 2 * HOUR,
           lastSeenAt: now - 5 * 60_000,
         } as SessionPrRef;
-        return [...workFoldRefs, ghostPrRef];
+        return [...workFoldRefs, ghostPrRef, ...allDemoPrRefs(now)];
       }
       case 'git-context:pr-refs:list': {
         const sessionId = String(args[0] ?? '');
         const now = Date.now();
+        if (deviceId === 'runner-studio' && isDemoPrSession(sessionId)) {
+          return demoPrRefs(sessionId, now);
+        }
         if (deviceId === 'runner-studio' && sessionId === DEMO_GHOST_CARDS_SESSION_ID) {
           return [
             {
@@ -2686,6 +2783,10 @@ function createDemoController(
       }
       case 'git-context:pr-status': {
         const req = (args[0] ?? {}) as { sessionId: string; queries: PrIdentity[] };
+        if (deviceId === 'runner-studio' && isDemoPrSession(req.sessionId)) {
+          if (req.sessionId === DEMO_PR_LIVE_SESSION_ID) prLiveStory.start();
+          return demoPrStatuses(req.sessionId, req.queries, Date.now());
+        }
         const baseStatuses: PrStatusResult[] =
           deviceId === 'runner-studio' && req.sessionId === DEMO_GHOST_CARDS_SESSION_ID
             ? [ghostCards.getPrStatus()]
@@ -2703,10 +2804,22 @@ function createDemoController(
         const allowed = new Set(req.queries.slice(0, 10).map((q) => prStatusKey(q)));
         return allStatuses.filter((status) => allowed.has(prStatusKey(status)));
       }
+      case 'git-context:mr-status': {
+        const req = (args[0] ?? {}) as { sessionId?: string; queries?: PrIdentity[] };
+        return deviceId === 'runner-studio' && req.sessionId
+          ? demoPrStatuses(req.sessionId, req.queries, Date.now())
+          : [];
+      }
       case 'git-context:github-read': {
         await new Promise((resolve) => setTimeout(resolve, 700));
         const req = (args[0] ?? {}) as { args?: { pr?: { number?: number }; prNumber?: number; kind?: string } };
         const prNumber = Number(req.args?.pr?.number ?? req.args?.prNumber ?? 0);
+        const statesAnswer = demoPrGithubRead(
+          { ...req.args?.pr, number: prNumber },
+          String(req.args?.kind ?? ''),
+          Date.now(),
+        );
+        if (statesAnswer) return statesAnswer;
         const read = Math.max(0, (prReads.get(makeThreadKey(deviceId, DEMO_WORK_FOLD_SESSION_ID)) ?? 1) - 1);
         return demoPrDetailAnswer(prNumber, String(req.args?.kind ?? ''), read, Date.now());
       }
@@ -3073,6 +3186,7 @@ function createDemoController(
     projectsOf,
     buddiesForSnapshot: (at: number) => buddySettings.listBuddyProfiles(runners, records, at),
     dispose: () => {
+      demoAgents.dispose();
       pluginOauthHost.dispose();
       clearAllTimers();
     },
@@ -3226,7 +3340,7 @@ function createDemoController(
         const objectUrl = URL.createObjectURL(blob);
         return { url: objectUrl, mimeType: blob.type || effectiveMimeType, size: blob.size, revoke: () => URL.revokeObjectURL(objectUrl) };
       }
-      const text = demoFileText(url);
+      const text = demoFileText(url) ?? demoWorkspaceFileText(url);
       if (text !== null) {
         const blob = new Blob([text], { type: demoFileMimeType(url) });
         const objectUrl = URL.createObjectURL(blob);

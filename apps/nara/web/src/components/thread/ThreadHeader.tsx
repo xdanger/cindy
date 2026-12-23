@@ -1,9 +1,14 @@
-import { memo, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type ReactNode } from 'react';
+import { memo, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type ReactNode } from 'react';
 import {
   Archive,
   ArchiveRestore,
   ArrowUpRight,
+  Ellipsis,
+  ListTree,
+  Search,
   FolderClosed,
+  FolderOpen,
+  FileDiff,
   Monitor,
   PanelRight,
   ShieldCheck,
@@ -12,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { AgentNetPromptMode } from '../../agentNetPrompt';
 import { formatThreadDisplayTitle, useI18n } from '../../i18n';
+import type { ThreadPrEntry } from '../../prStatus';
 import type { StatusTab } from '../../router';
 import type { RightSidebarAttention } from '../../threadSidebarUsage';
 import { THREAD_CHAT_TAB_ID, type ThreadFeatureTab } from '../../threadTabs';
@@ -22,14 +28,34 @@ import type {
   UnifiedSchedule,
   UnifiedThread,
 } from '../../types';
+import { useBackLayer } from '../../app/useBackLayer';
+import { SubagentsIndicator } from '../../subagents/SubagentsIndicator';
 import { BackgroundCommandsIndicator } from '../BackgroundCommandsIndicator';
 import { DeviceStatusPopover } from '../DeviceStatusPopover';
 import { FileGlyph } from '../FileGlyph';
+import { requestThreadNav, type ThreadNavTarget } from '../../threadNav/navRequest';
+import { PrHeaderChip } from '../PrMarks';
 import { Spinner } from '../Spinner';
 import { ThreadCrystal } from '../ThreadCrystal';
 import { ThreadSchedulePopover } from '../ThreadSchedulePopover';
+import type { WorkspaceTools } from '../workspace/WorkspacePanels';
+import { HeaderMoreMenu, type HeaderMenuItem } from './HeaderMoreMenu';
+import { useCompactHeader } from './useCompactHeader';
 import { FeatureTabIcon } from './FeatureTabIcon';
 import { featureTabLabel, isDesktopPlatform } from './types';
+
+type TrayLabelKey =
+  | 'threadBar.new'
+  | 'threadBar.changes'
+  | 'threadBar.files'
+  | 'threadBar.remote'
+  | 'threadBar.team'
+  | 'threadBar.schedule'
+  | 'threadBar.device'
+  | 'threadBar.find'
+  | 'threadBar.prompts'
+  | 'threadBar.archive'
+  | 'threadBar.restore';
 
 export interface ThreadHeaderProps {
   isMobile: boolean;
@@ -52,7 +78,10 @@ export interface ThreadHeaderProps {
     buttonRef: MutableRefObject<HTMLButtonElement | null>;
     onToggle: () => void;
   };
+  prEntries?: readonly ThreadPrEntry[];
+  onOpenPr?: (prKey: string) => void;
   projectBadgeLabel: string | null;
+  workspaceTools?: WorkspaceTools;
   executorDevice: RunnerDevice | null;
   executorPresence: string;
   executorHasSyncError: boolean;
@@ -70,6 +99,7 @@ export interface ThreadHeaderProps {
   shortcuts: {
     newThread?: string;
     closeTab: string;
+    find?: string;
   };
   threadSchedules?: readonly UnifiedSchedule[];
   onToggleSchedulePause?: (schedule: UnifiedSchedule) => Promise<void>;
@@ -100,7 +130,10 @@ export const ThreadHeader = memo(function ThreadHeader({
   leadingControl,
   headerExtraAction,
   rightSidebarButton,
+  prEntries,
+  onOpenPr,
   projectBadgeLabel,
+  workspaceTools,
   executorDevice,
   executorPresence,
   executorHasSyncError,
@@ -134,6 +167,37 @@ export const ThreadHeader = memo(function ThreadHeader({
   const displayTitle = headerTitle ?? formatThreadDisplayTitle(activeThread.title, t);
   const archiveLabel =
     activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive');
+
+  const headerRef = useRef<HTMLElement | null>(null);
+  const compactHeader = useCompactHeader(headerRef, !isMobile);
+  const mobileHeaderRef = useRef<HTMLElement | null>(null);
+  const trayId = useId();
+  const [trayThreadId, setTrayThreadId] = useState<string | null>(null);
+  const trayOpen = isMobile && trayThreadId === activeThread.id;
+  useBackLayer(trayOpen, () => setTrayThreadId(null));
+  useEffect(() => {
+    if (!trayOpen) return;
+    const closeOnOutsidePress = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (mobileHeaderRef.current?.contains(target)) return;
+      if (target.closest('[role="dialog"], [role="menu"]')) return;
+      setTrayThreadId(null);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (mobileHeaderRef.current?.querySelector('.nara-mobile-tray [aria-expanded="true"]')) return;
+      event.preventDefault();
+      setTrayThreadId(null);
+      mobileHeaderRef.current?.querySelector<HTMLElement>('.nara-mobile-more-btn')?.focus();
+    };
+    document.addEventListener('pointerdown', closeOnOutsidePress);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsidePress);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [trayOpen]);
 
   const renderRightSidebarToggle = (compact: boolean) => {
     if (!rightSidebarButton) return null;
@@ -178,19 +242,54 @@ export const ThreadHeader = memo(function ThreadHeader({
     );
   };
 
-  const renderRemoteDesktopAction = (compact: boolean) =>
+  const trayLabel = (key: TrayLabelKey) => (
+    <span className="nara-tray-label" aria-hidden="true">
+      {t(key)}
+    </span>
+  );
+
+  const renderRemoteDesktopAction = () =>
     onOpenFeatureTab && isDesktopPlatform(executorDevice?.platform) ? (
       <button
         type="button"
-        className={compact ? 'nara-icon-btn nara-mobile-icon-btn' : 'nara-icon-btn'}
+        className="nara-icon-btn nara-mobile-icon-btn"
         disabled={!activeThread.executorOnline}
         onClick={() => onOpenFeatureTab({ id: 'remote-desktop', kind: 'remote-desktop' })}
         title={t('thread.tab.remoteDesktop')}
         aria-label={t('thread.tab.remoteDesktop')}
       >
-        <Monitor size={compact ? 16 : 14} />
+        <Monitor size={17} />
+        {trayLabel('threadBar.remote')}
       </button>
     ) : null;
+
+  const openNav = (target: ThreadNavTarget) => {
+    setTrayThreadId(null);
+    if (!isChatTabActive) onSelectTab(THREAD_CHAT_TAB_ID);
+    requestThreadNav(activeThread.id, target);
+  };
+
+  const openWorkspaceTab = (kind: 'changes' | 'files') => onOpenFeatureTab?.({ id: kind, kind });
+  const renderWorkspaceAction = (kind: 'changes' | 'files', compact: boolean) => {
+    if (!onOpenFeatureTab || !workspaceTools?.[kind]) return null;
+    const label = t(kind === 'changes' ? 'workspace.changes.title' : 'thread.tab.files');
+    const Icon = kind === 'changes' ? FileDiff : FolderOpen;
+    return (
+      <button
+        type="button"
+        className={compact ? 'nara-icon-btn nara-mobile-icon-btn' : 'nara-icon-btn'}
+        onClick={() => {
+          setTrayThreadId(null);
+          openWorkspaceTab(kind);
+        }}
+        title={label}
+        aria-label={label}
+      >
+        <Icon size={compact ? 17 : 14} />
+        {compact && trayLabel(kind === 'changes' ? 'threadBar.changes' : 'threadBar.files')}
+      </button>
+    );
+  };
 
   const renderSchedulesPopover = (compact: boolean) =>
     threadSchedules &&
@@ -216,7 +315,7 @@ export const ThreadHeader = memo(function ThreadHeader({
         tablistRef.current = el;
         tabStripRef.current = el;
       }}
-      className={`nara-tabs ${tabStripEdgeClassName}`.trim()}
+      className={`nara-tabs ${featureTabs.length === 0 ? 'is-solo' : ''} ${tabStripEdgeClassName}`.trim()}
       onScroll={onTabStripScroll}
       role="tablist"
       onFocus={() => {
@@ -299,65 +398,84 @@ export const ThreadHeader = memo(function ThreadHeader({
   );
 
   if (isMobile) {
+    const presenceTone = !activeThread.executorOnline
+      ? executorPresence === 'checking'
+        ? 'checking'
+        : 'offline'
+      : 'online';
     return (
       <>
-        <header className="nara-mobile-topbar">
-          <div className="nara-mobile-topbar-left">
-            {leadingControl}
-            <span
-              className={`nara-mobile-topbar-glyph nara-thread-glyph ${activeThread.running ? 'running' : ''}`}
-            >
-              <ThreadCrystal key={activeThread.id} running={activeThread.running} />
-            </span>
-            <h1 className="nara-mobile-topbar-title" title={displayTitle}>
-              {displayTitle}
-            </h1>
-          </div>
+        <header ref={mobileHeaderRef} className="nara-mobile-head">
+          <div className="nara-mobile-topbar">
+            <div className="nara-mobile-topbar-left">
+              {leadingControl}
+              <div className="nara-mobile-topbar-text">
+                <h1 className="nara-mobile-topbar-title" title={displayTitle}>
+                  {displayTitle}
+                </h1>
+                <span className="nara-mobile-topbar-sub">
+                  <span
+                    className={`nara-mobile-topbar-glyph nara-thread-glyph ${activeThread.running ? 'running' : ''}`}
+                  >
+                    <ThreadCrystal key={activeThread.id} running={activeThread.running} size={12} />
+                  </span>
+                  <span className={`nara-mobile-topbar-device ${presenceTone}`}>
+                    {activeThread.executorName}
+                  </span>
+                  {projectBadgeLabel && (
+                    <span className="nara-mobile-topbar-project">{projectBadgeLabel}</span>
+                  )}
+                  {prEntries && (
+                    <PrHeaderChip
+                      entries={prEntries}
+                      compact
+                      onOpen={rightSidebarButton ? onOpenPr : undefined}
+                    />
+                  )}
+                </span>
+              </div>
+            </div>
 
-          <div className="nara-mobile-topbar-right">
-            <BackgroundCommandsIndicator
-              threadId={activeThread.id}
-              executorOnline={activeThread.executorOnline}
-              messages={messages}
-              canStop={!hasTaskMoveFence}
-              visible={chatSurfaceVisible}
-              agentKind={activeThread.agentKind}
-              remoteExecution={Boolean(activeThread.remoteHostId || activeThread.agentDeviceId)}
-              outputReadable={!activeThread.remoteHostId}
-              compact={true}
-            />
-            {renderRemoteDesktopAction(true)}
-            {headerExtraAction}
-            {renderSchedulesPopover(true)}
-            <DeviceStatusPopover
-              compact={true}
-              name={activeThread.executorName}
-              online={activeThread.executorOnline}
-              checking={executorPresence === 'checking'}
-              device={executorDevice ?? null}
-              hasSyncError={executorHasSyncError}
-              covered={covered}
-              agentNetPromptMode={legacyAgentNetPromptMode}
-              openingAgentNetSettings={openingAgentNetSettings}
-              onOpenAgentNetSettings={
-                hasAgentNetSettingsTarget ? onOpenAgentNetSettings : undefined
-              }
-              onOpenStatus={onOpenDeviceStatus}
-            />
-            <button
-              type="button"
-              className="nara-icon-btn nara-mobile-icon-btn"
-              disabled={archiveDisabled}
-              onClick={() => void onArchiveToggle()}
-              title={archiveLabel}
-              aria-label={archiveLabel}
-            >
-              {activeThread.status === 'archived' ? (
-                <ArchiveRestore size={16} />
-              ) : (
-                <Archive size={16} />
-              )}
-            </button>
+            <div className="nara-mobile-topbar-right">
+              <SubagentsIndicator
+                threadId={activeThread.id}
+                online={activeThread.executorOnline}
+                visible={chatSurfaceVisible}
+                compact={true}
+                onOpenTab={onOpenFeatureTab}
+              />
+              <BackgroundCommandsIndicator
+                threadId={activeThread.id}
+                executorOnline={activeThread.executorOnline}
+                messages={messages}
+                canStop={!hasTaskMoveFence}
+                visible={chatSurfaceVisible}
+                agentKind={activeThread.agentKind}
+                remoteExecution={Boolean(activeThread.remoteHostId || activeThread.agentDeviceId)}
+                outputReadable={!activeThread.remoteHostId}
+                compact={true}
+              />
+              <button
+                type="button"
+                className={`nara-icon-btn nara-mobile-icon-btn nara-mobile-more-btn ${trayOpen ? 'open' : ''}`}
+                aria-expanded={trayOpen}
+                aria-controls={trayId}
+                aria-label={t('nav.moreActions')}
+                title={t('nav.moreActions')}
+                onClick={() => setTrayThreadId(trayOpen ? null : activeThread.id)}
+              >
+                <Ellipsis size={18} />
+              </button>
+              {renderRightSidebarToggle(true)}
+            </div>
+          </div>
+          <div
+            id={trayId}
+            className={`nara-mobile-tray ${trayOpen ? 'is-open' : ''}`}
+            role="toolbar"
+            aria-label={t('nav.moreActions')}
+            inert={!trayOpen}
+          >
             {onNewThread && (
               <button
                 type="button"
@@ -370,10 +488,80 @@ export const ThreadHeader = memo(function ThreadHeader({
                 }
                 aria-label={t('newThread.title')}
               >
-                <SquarePen size={16} />
+                <SquarePen size={17} />
+                {trayLabel('threadBar.new')}
               </button>
             )}
-            {renderRightSidebarToggle(true)}
+            {renderWorkspaceAction('changes', true)}
+            {renderWorkspaceAction('files', true)}
+            {renderRemoteDesktopAction()}
+            {headerExtraAction && (
+              <span className="nara-tray-cell">
+                {headerExtraAction}
+                {trayLabel('threadBar.team')}
+              </span>
+            )}
+            {threadSchedules && threadSchedules.length > 0 && (
+              <span className="nara-tray-cell">
+                {renderSchedulesPopover(true)}
+                {trayLabel('threadBar.schedule')}
+              </span>
+            )}
+            <button
+              type="button"
+              className="nara-icon-btn nara-mobile-icon-btn"
+              onClick={() => openNav('find')}
+              title={t('threadFind.open')}
+              aria-label={t('threadFind.open')}
+            >
+              <Search size={17} />
+              {trayLabel('threadBar.find')}
+            </button>
+            <button
+              type="button"
+              className="nara-icon-btn nara-mobile-icon-btn"
+              onClick={() => openNav('prompts')}
+              title={t('promptNav.title')}
+              aria-label={t('promptNav.title')}
+            >
+              <ListTree size={17} />
+              {trayLabel('threadBar.prompts')}
+            </button>
+            <span className="nara-tray-cell">
+              <DeviceStatusPopover
+                compact={true}
+                name={activeThread.executorName}
+                online={activeThread.executorOnline}
+                checking={executorPresence === 'checking'}
+                device={executorDevice ?? null}
+                hasSyncError={executorHasSyncError}
+                covered={covered}
+                agentNetPromptMode={legacyAgentNetPromptMode}
+                openingAgentNetSettings={openingAgentNetSettings}
+                onOpenAgentNetSettings={
+                  hasAgentNetSettingsTarget ? onOpenAgentNetSettings : undefined
+                }
+                onOpenStatus={onOpenDeviceStatus}
+              />
+              {trayLabel('threadBar.device')}
+            </span>
+            <button
+              type="button"
+              className="nara-icon-btn nara-mobile-icon-btn"
+              disabled={archiveDisabled}
+              onClick={() => void onArchiveToggle()}
+              title={archiveLabel}
+              aria-label={archiveLabel}
+            >
+              {activeThread.status === 'archived' ? (
+                <ArchiveRestore size={17} />
+              ) : (
+                <Archive size={17} />
+              )}
+              {trayLabel(
+                activeThread.status === 'archived' ? 'threadBar.restore' : 'threadBar.archive',
+              )}
+            </button>
           </div>
         </header>
         {featureTabs.length > 0 && <div className="nara-mobile-subtabbar">{renderTablist()}</div>}
@@ -381,8 +569,63 @@ export const ThreadHeader = memo(function ThreadHeader({
     );
   }
 
+  const openTab = (kind: 'changes' | 'files' | 'remote-desktop') =>
+    onOpenFeatureTab?.({ id: kind, kind } as ThreadFeatureTab);
+  const hasRemoteDesktop = onOpenFeatureTab && isDesktopPlatform(executorDevice?.platform);
+  const menuItems: HeaderMenuItem[] = [
+    {
+      id: 'find',
+      icon: <Search size={14} />,
+      label: t('threadFind.open'),
+      shortcut: shortcuts.find,
+      onSelect: () => openNav('find'),
+    },
+  ];
+  if (compactHeader) {
+    menuItems.push({
+      id: 'prompts',
+      icon: <ListTree size={14} />,
+      label: t('promptNav.title'),
+      onSelect: () => openNav('prompts'),
+    });
+  }
+  if (compactHeader && onOpenFeatureTab && workspaceTools?.changes) {
+    menuItems.push({
+      id: 'changes',
+      icon: <FileDiff size={14} />,
+      label: t('workspace.changes.title'),
+      onSelect: () => openTab('changes'),
+    });
+  }
+  if (compactHeader && onOpenFeatureTab && workspaceTools?.files) {
+    menuItems.push({
+      id: 'files',
+      icon: <FolderOpen size={14} />,
+      label: t('thread.tab.files'),
+      onSelect: () => openTab('files'),
+    });
+  }
+  if (hasRemoteDesktop) {
+    menuItems.push({
+      id: 'remote-desktop',
+      icon: <Monitor size={14} />,
+      label: t('thread.tab.remoteDesktop'),
+      disabled: !activeThread.executorOnline,
+      onSelect: () => openTab('remote-desktop'),
+    });
+  }
+  menuItems.push({
+    id: 'archive',
+    icon:
+      activeThread.status === 'archived' ? <ArchiveRestore size={14} /> : <Archive size={14} />,
+    label: archiveLabel,
+    disabled: archiveDisabled,
+    separated: true,
+    onSelect: () => void onArchiveToggle(),
+  });
+
   return (
-    <header className="nara-tabbar">
+    <header ref={headerRef} className={`nara-tabbar${compactHeader ? ' is-compact' : ''}`}>
       <div className="nara-tabbar-left">
         {leadingControl && (
           <div className="nara-tabbar-leading">
@@ -394,6 +637,15 @@ export const ThreadHeader = memo(function ThreadHeader({
       </div>
 
       <div className="nara-tabbar-meta">
+        {prEntries && rightSidebarButton && (
+          <PrHeaderChip entries={prEntries} onOpen={onOpenPr} />
+        )}
+        <SubagentsIndicator
+          threadId={activeThread.id}
+          online={activeThread.executorOnline}
+          visible={chatSurfaceVisible}
+          onOpenTab={onOpenFeatureTab}
+        />
         <BackgroundCommandsIndicator
           threadId={activeThread.id}
           executorOnline={activeThread.executorOnline}
@@ -405,17 +657,27 @@ export const ThreadHeader = memo(function ThreadHeader({
           outputReadable={!activeThread.remoteHostId}
         />
         {renderSchedulesPopover(false)}
-        {projectBadgeLabel && (
-          <span
-            className="nara-meta-chip nara-meta-project"
-            title={activeThread.workingDir ?? activeThread.projectDir ?? undefined}
-          >
-            <FolderClosed size={12} style={{ flexShrink: 0 }} />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {projectBadgeLabel}
+        {projectBadgeLabel &&
+          (onOpenFeatureTab && workspaceTools?.files ? (
+            <button
+              type="button"
+              className="nara-meta-chip nara-meta-project is-link"
+              title={`${t('thread.tab.files')} · ${activeThread.workingDir ?? projectBadgeLabel}`}
+              aria-label={`${t('thread.tab.files')} · ${projectBadgeLabel}`}
+              onClick={() => openWorkspaceTab('files')}
+            >
+              <FolderClosed size={12} style={{ flexShrink: 0 }} />
+              <span className="nara-meta-project-name">{projectBadgeLabel}</span>
+            </button>
+          ) : (
+            <span
+              className="nara-meta-chip nara-meta-project"
+              title={activeThread.workingDir ?? activeThread.projectDir ?? undefined}
+            >
+              <FolderClosed size={12} style={{ flexShrink: 0 }} />
+              <span className="nara-meta-project-name">{projectBadgeLabel}</span>
             </span>
-          </span>
-        )}
+          ))}
         <DeviceStatusPopover
           name={activeThread.executorName}
           online={activeThread.executorOnline}
@@ -428,18 +690,10 @@ export const ThreadHeader = memo(function ThreadHeader({
           onOpenAgentNetSettings={hasAgentNetSettingsTarget ? onOpenAgentNetSettings : undefined}
           onOpenStatus={onOpenDeviceStatus}
         />
-        {renderRemoteDesktopAction(false)}
+        {!compactHeader && renderWorkspaceAction('changes', false)}
+        {!compactHeader && !projectBadgeLabel && renderWorkspaceAction('files', false)}
         {headerExtraAction}
-        <button
-          type="button"
-          className="nara-icon-btn"
-          disabled={archiveDisabled}
-          onClick={() => void onArchiveToggle()}
-          title={archiveLabel}
-          aria-label={archiveLabel}
-        >
-          {activeThread.status === 'archived' ? <ArchiveRestore size={14} /> : <Archive size={14} />}
-        </button>
+        <HeaderMoreMenu items={menuItems} />
         {renderRightSidebarToggle(false)}
       </div>
     </header>

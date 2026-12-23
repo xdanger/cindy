@@ -32,6 +32,8 @@ import {
   DEMO_SYSTEM_CARDS_SESSION_ID,
   buildDemoSystemCardsMessages,
 } from './demoSystemCards';
+import { DEMO_PR_THREADS, buildDemoPrMessages } from './demoPrStates';
+import { buildDemoAgentsRecord } from './demoAgents';
 import { DEMO_WORK_FOLD_SESSION_ID, buildDemoWorkFoldMessages } from './demoWorkFold';
 
 export type DemoScenario = 'default' | 'empty' | 'offline' | 'login' | 'legacy';
@@ -596,7 +598,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
     executorName: 'MacBook Pro · Studio',
     executorOnline: !allOffline,
     title: 'Rework the checkout flow',
-    preview: 'Two reviewers are reading the new payment form.',
+    preview: 'Both reviewers signed off on the new payment form.',
     workingDir: '/workspace/cindy',
     projectDir: '/workspace/cindy',
     projectName: 'cindy',
@@ -618,8 +620,8 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
   const checkoutTeam = [
     { role: 'developer', label: 'developer', preview: 'Payment form moved to the new layout.' },
     { role: 'developer', label: 'developer-2', preview: 'Order summary now updates as you type.' },
-    { role: 'reviewer', label: 'frontend', preview: 'Reading the form validation.' },
-    { role: 'reviewer', label: 'backend', preview: 'Reading the payment webhook.' },
+    { role: 'reviewer', label: 'frontend', preview: 'Form validation reads well.' },
+    { role: 'reviewer', label: 'backend', preview: 'Payment webhook reads well.' },
     { role: 'tester', label: 'tester', buddyName: 'Clara', preview: 'Checked three declined cards.' },
   ];
   const checkoutThreads: UnifiedThread[] = checkoutTeam.map(({ role, label, preview }, index) => ({
@@ -663,6 +665,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
   addRecord({
     thread: {
       id: 'runner-studio::sess-stream',
+      permissionMode: 'auto',
       sessionId: 'sess-stream',
       executorId: 'runner-studio',
       executorName: 'MacBook Pro · Studio',
@@ -870,8 +873,9 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
           toolName: 'Edit',
           input: {
             file_path: 'apps/nara/web/src/styles.css',
-            old_string: 'gap: 4px;',
-            new_string: 'gap: 6px;',
+            old_string: '.nara-activity-file {\n  display: inline-flex;\n  gap: 4px;\n}',
+            new_string:
+              '.nara-activity-file {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}',
           },
         },
         createdAt: now - 40_000,
@@ -940,6 +944,41 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
     },
     messages: buildDemoWorkFoldMessages(now),
   });
+
+  for (const item of DEMO_PR_THREADS) {
+    const updatedAt = now - item.hoursAgo * 60 * 60 * 1000;
+    addRecord({
+      thread: {
+        id: `runner-studio::${item.sessionId}`,
+        sessionId: item.sessionId,
+        executorId: 'runner-studio',
+        executorName: 'MacBook Pro · Studio',
+        executorOnline: !allOffline,
+        title: item.title,
+        preview: item.preview,
+        workingDir: '/workspace/atlas',
+        projectDir: '/workspace/atlas',
+        projectName: 'atlas',
+        agentKind: 'cc',
+        model: 'claude-fable-5-2',
+        providerId: 'anthropic',
+        effort: 'high',
+        status: 'active',
+        pinned: false,
+        running: false,
+        needsYou: false,
+        waitingOn: 'none',
+        pendingInteractionCount: 0,
+        createdAt: updatedAt - 60 * 60 * 1000,
+        updatedAt,
+      },
+      inTurn: false,
+      pendingInteractions: [],
+      messages: buildDemoPrMessages(item.sessionId, now, item.hoursAgo),
+    });
+  }
+
+  addRecord(buildDemoAgentsRecord(now, !allOffline));
 
   addRecord({
     thread: {

@@ -10,6 +10,7 @@ import { createPortal } from 'react-dom';
 import {
   Archive,
   ArchiveRestore,
+  CalendarClock,
   CheckCheck,
   ChevronRight,
   CircleDot,
@@ -17,6 +18,7 @@ import {
   ExternalLink,
   FolderInput,
   Link2,
+  ListChecks,
   Pencil,
   Pin,
   PinOff,
@@ -62,10 +64,12 @@ export interface ThreadContextMenuProps {
   onOpenCustomSnooze: (thread: UnifiedThread) => void;
   onStartRename: (thread: UnifiedThread) => void;
   onFork?: (thread: UnifiedThread) => void;
+  onAutomate?: (thread: UnifiedThread) => void;
   onTagsChanged: (thread: UnifiedThread, nextTags: TaskTag[], catalog: TaskTag[]) => void;
   onOpenTagManager: (thread: UnifiedThread) => void;
   onCopyLink: (thread: UnifiedThread) => void;
   onOpenInNewTab: (thread: UnifiedThread) => void;
+  onSelect?: (thread: UnifiedThread) => void;
   onOpenShareModal: (thread: UnifiedThread, state: SharedTaskHostState | null) => void;
   onCopyShareInvite: (thread: UnifiedThread, sharedTaskId: string, title: string) => void;
   onRequestStopSharing: (thread: UnifiedThread, state: SharedTaskHostState | null) => void;
@@ -173,10 +177,12 @@ export function ThreadContextMenu({
   onOpenCustomSnooze,
   onStartRename,
   onFork,
+  onAutomate,
   onTagsChanged,
   onOpenTagManager,
   onCopyLink,
   onOpenInNewTab,
+  onSelect,
   onOpenShareModal,
   onCopyShareInvite,
   onRequestStopSharing,
@@ -405,6 +411,19 @@ export function ThreadContextMenu({
                 }}
               />
             )}
+
+            {onAutomate && caps.canAutomate && (
+              <MenuActionItem
+                icon={<CalendarClock size={14} />}
+                label={t('automationEditor.automate')}
+                disabled={caps.writesBlocked}
+                onMouseEnter={() => scheduleSubmenuClose()}
+                onClick={() => {
+                  onClose();
+                  onAutomate(thread);
+                }}
+              />
+            )}
           </>
         )}
 
@@ -447,6 +466,18 @@ export function ThreadContextMenu({
             onOpenInNewTab(thread);
           }}
         />
+
+        {onSelect && (
+          <MenuActionItem
+            icon={<ListChecks size={14} />}
+            label={t('taskBulk.selectOne')}
+            onMouseEnter={() => scheduleSubmenuClose()}
+            onClick={() => {
+              onClose();
+              onSelect(thread);
+            }}
+          />
+        )}
 
         {(showShareRow || showMoveRow) && (
           <>

@@ -16,11 +16,12 @@ import type {
   RunnerProjectAliasesSnapshot,
   UnifiedThread,
 } from '../../types';
+import type { WorktreeLaunchRequest } from '../../worktreeLaunch';
 import type { useComposerAttachments, LightboxImageTarget } from '../ComposerAttachments';
 
 export type ResolvedModelSelection = NonNullable<ReturnType<typeof resolveSelectedModel>>;
 
-export type OpenComposerPicker = 'device' | 'workdir' | 'model' | 'permission' | null;
+export type OpenComposerPicker = 'device' | 'workdir' | 'branch' | 'model' | 'permission' | null;
 
 export type ModelSelectionSource = 'explicit' | 'dir-saved' | 'dir-thread' | 'fallback' | null;
 
@@ -65,7 +66,13 @@ export interface PendingProjectAttachmentRestore {
   pendingFiles: File[];
 }
 
+export interface ThreadLaunchChoice {
+  branch: { place: string; request: WorktreeLaunchRequest } | null;
+  planMode: boolean;
+}
+
 export interface ParkedProjectLaunchDraft {
+  launch: ThreadLaunchChoice;
   prompt: string;
   executorId: string;
   manualRunnerId: string | null;
@@ -87,6 +94,7 @@ export interface DraftAttachmentMeta {
 }
 
 export interface StashedModalDraft {
+  launch: ThreadLaunchChoice;
   executorId: string;
   prompt: string;
   workingDir: string;
@@ -109,6 +117,8 @@ export interface CreatedThreadResult {
 
 export interface NewThreadModalProps {
   open: boolean;
+  inlineHost?: HTMLElement | null;
+  focusRequest?: number;
   accountScope?: string;
   runners: RunnerDevice[];
   threads?: readonly UnifiedThread[];

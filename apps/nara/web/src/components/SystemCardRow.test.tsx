@@ -344,7 +344,9 @@ describe('Chat origin & summary cards', () => {
 
     const diffToggle = container.querySelector('.nara-turnchanges-toggle') as HTMLButtonElement;
     act(() => diffToggle.click());
-    expect(container.textContent).toContain('src/app.ts');
+    expect(
+      container.querySelector('.nara-turnchanges-file-toggle')?.getAttribute('title'),
+    ).toBe('src/app.ts');
     expect(container.textContent).toContain('newLine()');
   });
 
@@ -501,8 +503,11 @@ describe('Chat origin & summary cards', () => {
     expect(singleContainer.textContent).toContain('export const x = 1;');
 
     const fileToggle = singleContainer.querySelector('.nara-turnchanges-file-toggle') as HTMLButtonElement;
+    vi.useFakeTimers();
     act(() => fileToggle.click());
     expect(fileToggle.getAttribute('aria-expanded')).toBe('false');
+    act(() => vi.advanceTimersByTime(1_000));
+    vi.useRealTimers();
     expect(singleContainer.textContent).not.toContain('export const x = 1;');
 
     const truncatedSummary: TurnChangeSetSummary = {
@@ -569,9 +574,11 @@ describe('Chat origin & summary cards', () => {
     );
     const truncHead = truncContainer.querySelector('.nara-turnchanges-toggle') as HTMLButtonElement;
     act(() => truncHead.click());
-    expect(truncContainer.textContent).toContain('src/a.ts');
-    expect(truncContainer.textContent).toContain('src/b.ts');
-    expect(truncContainer.textContent).toContain('src/c.ts');
+    expect(
+      [...truncContainer.querySelectorAll('.nara-turnchanges-file-toggle')].map((row) =>
+        row.getAttribute('title'),
+      ),
+    ).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts']);
   });
 
   it('reloads invalidated detail while TurnChangesCard stays expanded', () => {
@@ -911,7 +918,7 @@ describe('Chat origin & summary cards', () => {
     );
     const toggle = container.querySelector('.nara-turnchanges-toggle') as HTMLButtonElement;
     act(() => toggle.click());
-    const hunkHeader = container.querySelector('.nara-turnchanges-hunk-head');
+    const hunkHeader = container.querySelector('.nara-diff-hunk-head');
     expect(hunkHeader?.textContent).toBe('@@ -1,2 +1,3 @@ function run()');
   });
 

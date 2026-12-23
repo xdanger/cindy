@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { prefersReducedMotion } from '../frameClock';
 import { ChevronRight, FileText, Image as ImageIcon } from 'lucide-react';
 import { Spinner } from './Spinner';
+import { StepExtras } from '../subagents/StepExtras';
+import { ToolStepDetail, useToolStepView } from './workspace/ToolStepDetail';
 import type { FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
 import type { HistoryWorkReference, HistoryWorkSummary } from '../historyView';
@@ -90,6 +92,7 @@ function ActivityStepRow({
   const hasDetail = Boolean(step.inputText || step.outputText);
   const canExpand = hasDetail || detailLoadState !== undefined;
   const showDetail = expanded && canExpand;
+  const toolView = useToolStepView(step, showDetail);
   const verbLabel = formatActivityVerb(step, locale);
   const targetLabel = formatActivityTarget(step, locale);
   const isThinking = step.category === 'thinking' && step.verbKey !== 'failedAttempt';
@@ -228,15 +231,19 @@ function ActivityStepRow({
         </div>
       )}
 
+      <StepExtras step={step} />
+
       {showDetail && (
         <div
           ref={detailRef}
-          className={`nara-activity-detail ${hasDetail && step.category === 'thinking' ? 'prose' : 'mono'}`}
+          className={`nara-activity-detail ${hasDetail && step.category === 'thinking' ? 'prose' : 'mono'}${toolView ? ' has-tool-view' : ''}`}
         >
           {hasDetail ? (
             <>
               {step.category === 'thinking' ? (
                 step.outputText
+              ) : toolView ? (
+                <ToolStepDetail step={step} view={toolView} />
               ) : (
                 <>
                   {step.inputText && (

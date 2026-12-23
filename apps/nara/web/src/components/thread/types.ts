@@ -12,7 +12,7 @@ import type { WebPluginAuthIdentity } from '../../net/pluginOauthClient';
 import type { ThreadSessionUsageSnapshot } from '../../net/threadLiveState';
 import type { MessageSenderHome } from '../../orca';
 import type { PendingThreadCreation } from '../../pendingThreadCreation';
-import type { DefaultPermissionMode, SharedPermissionMode } from '../../permissionMode';
+import type { SharedPermissionMode } from '../../permissionMode';
 import type { QueueMoveDirection } from '../../queueMove';
 import type { StatusTab, ThreadUrlAnchorContext } from '../../router';
 import type { ComposerSendMode, ShortcutBindings } from '../../shortcuts';
@@ -34,6 +34,12 @@ import type {
   UnifiedSchedule,
   UnifiedThread,
 } from '../../types';
+
+export interface ThreadSendOptions {
+  clientId?: string;
+  slashCommandRanges?: readonly SlashCommandRange[];
+  planMode?: boolean;
+}
 
 export interface ThreadViewProps {
   accountScope?: string;
@@ -79,7 +85,6 @@ export interface ThreadViewProps {
   };
   shortcutBindings?: ShortcutBindings;
   sendMode?: ComposerSendMode;
-  defaultPermissionMode?: DefaultPermissionMode;
   isMobile?: boolean;
   embedded?: boolean;
   urlAnchorContext?: ThreadUrlAnchorContext;
@@ -111,7 +116,7 @@ export interface ThreadViewProps {
     text: string,
     mode: 'send' | 'steer' | 'enqueue',
     attachments?: readonly NaraSerializedAttachment[],
-    opts?: { clientId?: string; slashCommandRanges?: readonly SlashCommandRange[] },
+    opts?: ThreadSendOptions,
   ) => Promise<void>;
   onAbort: () => Promise<void>;
   onResumeQueue?: () => Promise<void>;
@@ -226,8 +231,10 @@ const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
   portal: 'thread.tab.portal',
   terminal: 'thread.tab.terminal',
   files: 'thread.tab.files',
+  changes: 'workspace.changes.title',
   'remote-desktop': 'thread.tab.remoteDesktop',
   artifacts: 'thread.tab.artifacts',
+  subagent: 'thread.tab.subagent',
   file: 'thread.tab.file',
 };
 

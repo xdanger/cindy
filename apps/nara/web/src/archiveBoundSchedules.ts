@@ -165,14 +165,28 @@ function isAuthoritativeRead(response: SchedulesResponse): boolean {
   return response.directoryComplete !== false && response.interruptedBySuspend !== true;
 }
 
+export async function readActiveScheduleTargets(
+  executorId: string,
+  listSchedules: ListSchedules,
+): Promise<ReadonlySet<string> | null> {
+  const fresh = await withReadDeadline(listSchedules(false, [executorId])).catch(() => null);
+  if (!fresh || !isAuthoritativeRead(fresh)) return null;
+  if (fresh.errors.some((error) => error.executorId === executorId)) return null;
+  return new Set(
+    fresh.schedules.flatMap((schedule) =>
+      schedule.status === 'active' && schedule.targetThreadId ? [schedule.targetThreadId] : [],
+    ),
+  );
+}
+
 export async function readArchiveScheduleIndex(
   executorIds: readonly string[],
   fallback: ThreadScheduleIndex,
   listSchedules: ListSchedules,
-): Promise<ThreadScheduleIndex> {
+): Promise<{ index: ThreadScheduleIndex; complete: boolean }> {
   try {
     const fresh = await withReadDeadline(listSchedules(false, executorIds));
-    if (!fresh) return fallback;
+    if (!fresh) return { index: fallback, complete: false };
     const authoritative = isAuthoritativeRead(fresh);
     const failed = new Set(fresh.errors.map((error) => error.executorId));
     const unreached = new Set(executorIds.filter((id) => !authoritative || failed.has(id)));
@@ -180,9 +194,12 @@ export async function readArchiveScheduleIndex(
     const kept = [...fallback.byScheduleKey.values()].filter(
       (schedule) => unreached.has(schedule.executorId) && !freshIds.has(schedule.id),
     );
-    return buildThreadScheduleIndex([...fresh.schedules, ...kept]);
+    return {
+      index: buildThreadScheduleIndex([...fresh.schedules, ...kept]),
+      complete: unreached.size === 0,
+    };
   } catch {
-    return fallback;
+    return { index: fallback, complete: false };
   }
 }
 
