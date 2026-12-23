@@ -33,6 +33,7 @@ import { asRecord } from '../record';
 import { parseRouteDivider, readFallbackDispatchRoute, type FallbackDispatchRoute } from '../routeDivider';
 import { extractMessageAutomationOrigin } from '../schedules';
 import { parseTaskMoveDivider } from '../taskMove';
+import { readSharedAuthor, type SharedAuthor } from '../sharedAuthor';
 import type { MessageAutomationOriginInfo, RawMessage } from '../types';
 import { describeToolCall } from './activitySummary';
 import {
@@ -69,6 +70,7 @@ import type {
 interface UserOriginFields {
   automationOrigin?: MessageAutomationOriginInfo;
   sender?: MessageSender;
+  sharedAuthor?: SharedAuthor;
   followUpEvent?: true;
   fallbackRoute?: FallbackDispatchRoute;
   hookSource?: TranscriptHookSource;
@@ -252,6 +254,7 @@ function flattenUserMessage(
   }
   const automationOrigin = extractMessageAutomationOrigin(msg.agentMeta);
   const sender = readMessageSender(parsed, msg.agentMeta);
+  const sharedAuthor = readSharedAuthor(msg.agentMeta);
   const metaOrigin = asRecord(asRecord(msg.agentMeta)?.origin);
   const followUpEvent =
     metaOrigin?.kind === 'orca' && metaOrigin.followUpEvent === true ? true : undefined;
@@ -272,6 +275,7 @@ function flattenUserMessage(
   const originField: UserOriginFields = {
     ...(automationOrigin ? { automationOrigin } : {}),
     ...(sender ? { sender } : {}),
+    ...(sharedAuthor ? { sharedAuthor } : {}),
     ...(followUpEvent ? { followUpEvent: true } : {}),
     ...(fallbackRoute ? { fallbackRoute } : {}),
     ...(hookSource ? { hookSource } : {}),

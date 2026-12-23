@@ -16,7 +16,7 @@ export const DEMO_TASK_OPS_CHANNELS: ReadonlySet<string> = new Set([
 
 const FALLBACK_REPO = '/workspace/design-system';
 const PLAIN_FOLDERS = new Set(['/workspace/runcindy-docs']);
-const DIRTY_SESSIONS = new Set(['sess-long', 'sess-weekly-notes']);
+const DIRTY_SESSIONS = new Set(['sess-orca-checkout', 'sess-long', 'sess-weekly-notes']);
 const BRANCHES = [
   'main',
   'nara',

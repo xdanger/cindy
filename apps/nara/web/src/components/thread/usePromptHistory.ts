@@ -1,4 +1,6 @@
-import { useCallback, useRef, type RefObject } from 'react';
+import { useCallback, useContext, useRef, type RefObject } from 'react';
+import { isOtherMember } from '../../sharedAuthor';
+import { ViewerAccountContext } from '../../viewerAccount';
 import type { TranscriptItem } from '../../transcriptModel';
 import type { MarkdownComposerHandle } from '../MarkdownComposer';
 
@@ -9,11 +11,15 @@ interface HistoryCursor {
   shown: string;
 }
 
-export function collectSentPrompts(items: readonly TranscriptItem[]): string[] {
+export function collectSentPrompts(
+  items: readonly TranscriptItem[],
+  viewerAccountId: string | null = null,
+): string[] {
   const prompts: string[] = [];
   for (const item of items) {
     if (item.kind !== 'user' || item.sender || item.automationOrigin || item.followUpEvent) continue;
     if (item.hookSource || item.ghostDirective) continue;
+    if (isOtherMember(item.sharedAuthor, viewerAccountId)) continue;
     const text = item.text.trim();
     if (text && prompts[prompts.length - 1] !== text) prompts.push(text);
   }
@@ -33,6 +39,7 @@ export function usePromptHistory({
   blocked: boolean;
   composerRef: RefObject<MarkdownComposerHandle | null>;
 }): (event: KeyboardEvent) => boolean {
+  const viewerAccountId = useContext(ViewerAccountContext);
   const cursorRef = useRef<HistoryCursor | null>(null);
   return useCallback(
     (event) => {
@@ -45,7 +52,7 @@ export function usePromptHistory({
       if (!cursor || cursor.threadId !== threadId || cursor.shown !== draft) {
         cursorRef.current = null;
         if (event.key !== 'ArrowUp' || blocked || draft.trim()) return false;
-        const entries = collectSentPrompts(itemsRef.current);
+        const entries = collectSentPrompts(itemsRef.current, viewerAccountId);
         if (entries.length === 0) return false;
         cursor = { threadId, entries, index: entries.length, shown: draft };
       } else if (!composer.isCaretAtEdge(event.key === 'ArrowUp' ? 'up' : 'down')) {
@@ -60,6 +67,6 @@ export function usePromptHistory({
       event.preventDefault();
       return true;
     },
-    [blocked, composerRef, draftRef, itemsRef, threadId],
+    [blocked, composerRef, draftRef, itemsRef, threadId, viewerAccountId],
   );
 }

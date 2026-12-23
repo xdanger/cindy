@@ -254,6 +254,17 @@
   max-width: 100%;
 }
 
+.nara-msg-member {
+  max-width: 78%;
+  margin-bottom: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--nara-fg-muted);
+}
+
 .nara-pending-send-row.is-acked {
   display: contents;
 }

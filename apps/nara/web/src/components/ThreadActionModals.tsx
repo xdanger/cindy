@@ -45,6 +45,7 @@ import {
   resolveTagDisplayName,
 } from '../threadContextMenuModel';
 import type { ArchiveBoundSchedule } from '../archiveBoundSchedules';
+import { isOrcaLeadThread } from '../orca';
 import type { UnifiedThread, WorktreeRemovalPreflight } from '../types';
 import { isImeComposing } from '../ime';
 import { ActionModal } from './ActionModal';
@@ -149,6 +150,12 @@ export function ThreadDeleteConfirmModal({
         <div className="nara-action-modal-warn" role="alert">
           <AlertTriangle size={14} className="nara-action-modal-warn-icon" />
           <span>{t(warningKey)}</span>
+        </div>
+      )}
+      {isOrcaLeadThread(thread) && (
+        <div className="nara-action-modal-warn" role="alert">
+          <Users size={14} className="nara-action-modal-warn-icon" />
+          <span>{t('threadMenu.deleteModal.leadWarning')}</span>
         </div>
       )}
       {error && <div className="nara-action-modal-err">{error}</div>}

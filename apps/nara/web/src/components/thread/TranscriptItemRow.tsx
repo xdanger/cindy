@@ -20,6 +20,8 @@ import { useI18n } from '../../i18n';
 import type { MessageSenderHome } from '../../orca';
 import { pluginNamesSignature } from '../../pluginCalls';
 import { sameRouteDivider } from '../../routeDivider';
+import { otherMemberName } from '../../sharedAuthor';
+import { ViewerAccountContext } from '../../viewerAccount';
 import type { StartedTask } from '../../startedTaskReceipt';
 import { startedTasksEqual } from '../../startedTasks';
 import { makeThreadKey } from '../../threadKey';
@@ -333,6 +335,12 @@ function areTranscriptItemRowPropsEqual(
     }
     if (a.followUpEvent !== b.followUpEvent) return false;
     if (!sameMessageSender(a.sender, b.sender)) return false;
+    if (
+      a.sharedAuthor?.accountId !== b.sharedAuthor?.accountId ||
+      a.sharedAuthor?.name !== b.sharedAuthor?.name
+    ) {
+      return false;
+    }
     if (!sameHookSource(a.hookSource, b.hookSource)) return false;
     if (!sameGhostDirective(a.ghostDirective, b.ghostDirective)) return false;
     if (JSON.stringify(a.fallbackRoute ?? null) !== JSON.stringify(b.fallbackRoute ?? null)) {
@@ -703,6 +711,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
   switchingModel = false,
 }: TranscriptItemRowProps) {
   const { locale, t } = useI18n();
+  const viewerAccountId = useContext(ViewerAccountContext);
   const activityGhostCardIds = useMemo(() => {
     if (item.kind !== 'activity') return [] as string[];
     const ids = new Set<string>();
@@ -891,12 +900,18 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
         />
       );
     }
+    const memberName = otherMemberName(item.sharedAuthor, viewerAccountId);
     return (
       <div
         className="nara-msg-user-row"
         data-transcript-key={item.key}
         data-message-client-id={clientId}
       >
+        {memberName && (
+          <span className="nara-msg-member" title={memberName}>
+            {memberName}
+          </span>
+        )}
         {fallbackNotice}
         {item.ghostDirective && <GhostSummonCard directive={item.ghostDirective} />}
         <EditableUserMessage clientId={clientId} text={item.text}>

@@ -75,6 +75,7 @@ import { projectSidebarThreadsWithOrca } from './orca';
 import { groupConversationId, useOutboxCounts } from './outbox';
 import { isCreationRunning, mergeThreadsWithPendingCreations } from './pendingThreadCreation';
 import { projectDeviceId } from './projects';
+import { ViewerAccountContext } from './viewerAccount';
 import { ProviderUsageScopeContext, useProviderUsageWarm } from './providerUsageScope';
 import {
   closeAllNotifications,
@@ -2103,6 +2104,7 @@ export function App() {
     <NaraLinkNavigationProvider onNavigate={actions.handleNavigateInternalLink}>
       <ArchivedThreadLookupContext.Provider value={actions.isKnownArchivedThread}>
         <BuddyLookupContext.Provider value={buddies}>
+        <ViewerAccountContext.Provider value={auth?.user?.id ?? null}>
           <KnownThreadLookupContext.Provider value={actions.lookupKnownThread}>
             <InternalLinkCatalogProvider catalog={internalLinkCatalog}>
               <ExecutorPresenceContext.Provider value={resolvePresence}>
@@ -2834,6 +2836,7 @@ export function App() {
               </ExecutorPresenceContext.Provider>
             </InternalLinkCatalogProvider>
           </KnownThreadLookupContext.Provider>
+        </ViewerAccountContext.Provider>
         </BuddyLookupContext.Provider>
       </ArchivedThreadLookupContext.Provider>
     </NaraLinkNavigationProvider>

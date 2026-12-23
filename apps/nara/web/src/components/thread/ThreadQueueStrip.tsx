@@ -1,4 +1,4 @@
-import type { Dispatch, SetStateAction } from 'react';
+import { useContext, type Dispatch, type SetStateAction } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import { useI18n } from '../../i18n';
+import { otherMemberName } from '../../sharedAuthor';
+import { ViewerAccountContext } from '../../viewerAccount';
 import type { PendingSend } from '../../pendingSends';
 import { syncTruncatedTitle, type QueueMoveDirection } from '../../queueMove';
 import type { resolveQueuePauseState } from '../../queuePauseState';
@@ -95,6 +97,7 @@ export function ThreadQueuedInputsStrip({
   setSendError,
 }: ThreadQueuedInputsStripProps) {
   const { t, tp } = useI18n();
+  const viewerAccountId = useContext(ViewerAccountContext);
   const visibleQueue = inputProjection.pendingQueue;
   const queueCount = visibleQueue.length + queuedPendingSends.length;
   if (queueCount === 0 && !queuePause.showPausedStrip) return null;
@@ -181,6 +184,7 @@ export function ThreadQueuedInputsStrip({
               withdrawingEditClientId !== null ||
               removingClientId !== null ||
               steeringClientId !== null;
+            const memberName = otherMemberName(item.sharedAuthor, viewerAccountId);
             const isMenuOpen = openQueueMenu?.clientId === item.clientId;
             const displayText = item.synthetic
               ? t('thread.queueAutoContinue')
@@ -210,6 +214,11 @@ export function ThreadQueuedInputsStrip({
                       role="img"
                       aria-label={t('composerMode.held')}
                     />
+                  )}
+                  {memberName && (
+                    <span className="nara-input-queue-item-member" title={memberName}>
+                      {memberName}
+                    </span>
                   )}
                   <span
                     className="nara-input-queue-item-text"
