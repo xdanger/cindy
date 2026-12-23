@@ -228,7 +228,7 @@ describe('SelectionToolbar keyboard shortcuts', () => {
       vi.advanceTimersByTime(0);
     });
     expect(onReply).toHaveBeenCalledTimes(1);
-    expect(onReply).toHaveBeenCalledWith('Selected transcript line');
+    expect(onReply).toHaveBeenCalledWith('Selected transcript line', expect.any(Range));
     expect(document.body.querySelector('.nara-selection-toolbar')).toBeNull();
   });
 
