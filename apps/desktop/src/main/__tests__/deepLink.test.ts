@@ -12,7 +12,10 @@ vi.mock('../deepLinkWindowsRegistration', () => ({ registerWindowsDeepLinkName: 
 
 const logs = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
 vi.mock('../logger', () => ({ createLogger: () => logs }));
-const owner = vi.hoisted(() => ({ generation: 1 }));
+const owner = vi.hoisted(() => ({ generation: 1, signedIn: true }));
+vi.mock('../appSessionState', () => ({
+  peekCommittedAppSession: () => owner.signedIn ? { mode: 'local', dataOwnerId: 'local', generation: owner.generation } : null,
+}));
 vi.mock('../device-link/broadcast-tap', () => ({
   captureDataOwnerBroadcastScope: () => ({ ownerScopeKey: String(owner.generation) }),
   isDataOwnerBroadcastScopeCurrent: (scope: { ownerScopeKey?: string }) => scope.ownerScopeKey === String(owner.generation),
@@ -735,6 +738,23 @@ describe('MCP import links', () => {
       expect(JSON.stringify(Object.values(logs).map((log) => log.mock.calls))).not.toContain(secret);
     } finally {
       setDeepLinkMainWindow(null);
+    }
+  });
+
+  it('drops a buffered import after an account switch but keeps one received before sign-in', () => {
+    setDeepLinkMainWindow(null);
+    handleIncomingDeepLink(url, 'open-url');
+    owner.generation += 1;
+    expect(takePendingDeepLink()).toBeNull();
+
+    owner.signedIn = false;
+    try {
+      handleIncomingDeepLink(url, 'cold-start-argv');
+      owner.signedIn = true;
+      owner.generation += 1;
+      expect(takePendingDeepLink()?.type).toBe('mcp-import');
+    } finally {
+      owner.signedIn = true;
     }
   });
 

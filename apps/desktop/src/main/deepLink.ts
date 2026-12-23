@@ -26,6 +26,7 @@ import {
 import { cancelProviderImport, createProviderImportDraftFromRest } from './provider-import/providerImport';
 import { parseMcpImportFromRest } from './mcp-integrations/mcpImport';
 import type { McpImportServer } from '../shared/mcpImport';
+import { peekCommittedAppSession } from './appSessionState';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, type DataOwnerBroadcastScope } from './device-link/broadcast-tap';
 
 const log = createLogger('deepLink');
@@ -320,7 +321,8 @@ export function handleIncomingDeepLink(url: string, source: string): void {
     return;
   }
   log.info('received deep link', { source, payload: safeDeepLinkLog(payload) });
-  dispatchDeepLink(payload);
+  const bindOwner = payload.type === 'mcp-import' && peekCommittedAppSession()?.dataOwnerId;
+  dispatchDeepLink(payload, true, bindOwner ? captureDataOwnerBroadcastScope() : undefined);
 }
 
 export function handleIncomingOpenFolder(workingDir: string, source: string): void {

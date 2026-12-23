@@ -6,7 +6,7 @@ const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('
 
 describe('parseMcpImport', () => {
   it('defaults to Streamable HTTP and normalizes the Authorization header name', () => {
-    expect(parseMcpImport({ ...base, id: 'ruk', headers: { authorization: 'Bearer t', 'X-Team': 'a' } })).toEqual({
+    expect(parseMcpImport({ ...base, id: 'ruk', headers: { authorization: ' bearer  t ', 'X-Team': 'a' } })).toEqual({
       ...base, id: 'ruk', transport: 'http', headers: { Authorization: 'Bearer t', 'X-Team': 'a' },
     });
     expect(parseMcpImport(base)).toEqual({ ...base, transport: 'http', headers: {} });
@@ -51,11 +51,12 @@ describe('parseMcpImport', () => {
     ['a header with a line break', { headers: { 'X-Test': 'a\r\nHost: evil' } }],
     ['an invalid header name', { headers: { 'X Test': 'a' } }],
     ['a non-string header', { headers: { 'X-Test': 1 } }],
-    ['duplicate headers', { headers: { Authorization: 'a', authorization: 'b' } }],
+    ['duplicate headers', { headers: { Authorization: 'Basic a', authorization: 'Basic b' } }],
     ['too many headers', { headers: Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`X-${i}`, 'a'])) }],
     ['a blank header', { headers: { 'X-Test': ' ' } }],
     ['a blank Authorization header', { headers: { Authorization: '' } }],
     ['a Bearer scheme without a token', { headers: { Authorization: 'Bearer ' } }],
+    ['a Bearer token with spaces', { headers: { Authorization: 'Bearer a b' } }],
     ['header arrays', { headers: ['a'] }],
   ])('rejects %s', (_label, patch) => {
     expect(() => parseMcpImport({ ...base, ...patch })).toThrow();

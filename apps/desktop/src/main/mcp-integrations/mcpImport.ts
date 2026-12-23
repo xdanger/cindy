@@ -23,6 +23,14 @@ function parseUrl(raw: string): string {
   return url.href;
 }
 
+function parseAuthorization(value: string): string {
+  const [, scheme, credentials] = /^(\S+) +(\S.*)$/.exec(value) ?? [];
+  if (!scheme || !credentials) throw new Error('authorization needs a scheme and credentials');
+  if (scheme.toLowerCase() !== 'bearer') return value;
+  if (/\s/.test(credentials)) throw new Error('bearer token cannot contain spaces');
+  return `Bearer ${credentials}`;
+}
+
 function parseHeaders(raw: unknown): Record<string, string> {
   if (raw === undefined) return {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('headers must be an object');
@@ -36,9 +44,9 @@ function parseHeaders(raw: unknown): Record<string, string> {
       throw new Error('header names must be unique HTTP tokens');
     if (typeof value !== 'string' || !value.trim() || value.length > 4096)
       throw new Error('header values must be non-empty bounded strings');
-    if (key === 'authorization' && !/^\S+ +\S/.test(value)) throw new Error('authorization needs a scheme and credentials');
     seen.add(key);
-    headers[key === 'authorization' ? 'Authorization' : name] = value;
+    if (key === 'authorization') headers.Authorization = parseAuthorization(value.trim());
+    else headers[name] = value.trim();
   }
   return headers;
 }
