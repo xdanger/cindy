@@ -219,6 +219,7 @@ export async function openAgentNetPrimarySocket(
     sessionLinks: AgentNetSessionLinks;
     isCurrentAttempt: () => boolean;
   },
+  retriedClockSkew = false,
 ): Promise<AgentNetSocket | null> {
   if (ctx.agentNetRefused || !params.isCurrentAttempt()) return null;
   const assertCurrentAttempt = () => {
@@ -227,6 +228,7 @@ export async function openAgentNetPrimarySocket(
   let adoptingFrom: string | null = null;
   let adopted = false;
   let resolvedApi: PortableAgentNetClient | null = null;
+  let signedOffsetMs = 0;
   let openedSocket: AgentNetSocket | null = null;
   let revocationProbeInFlight = false;
   let revocationProbeSeq = 0;
@@ -239,6 +241,7 @@ export async function openAgentNetPrimarySocket(
     resolvedApi = api;
     assertCurrentAttempt();
     ctx.resetAgentNetSocketState();
+    signedOffsetMs = api.clockOffsetMs();
     const socket = await AgentNetSocket.openWithBindings({
       client: api,
       assertCurrent: assertCurrentAttempt,
@@ -428,6 +431,12 @@ export async function openAgentNetPrimarySocket(
       if (probeRefusal) {
         ctx.agentNetRefused = true;
         setAgentNetRefusalIssue(ctx, refusalIssueDetail(probeRefusal));
+      } else if (
+        !retriedClockSkew &&
+        resolvedApi.clockOffsetStore().hasDiverged(resolvedApi.base, signedOffsetMs)
+      ) {
+        ctx.log('info', 'Agent-Net 已校正本机时钟偏差，重新建立连接');
+        return openAgentNetPrimarySocket(ctx, params, true);
       }
     }
     ctx.log('warn', `Agent-Net 初始化失败（${msg}），回退到官方 Device Link Relay`);

@@ -5,7 +5,11 @@ import {
   type AgentNetSessionLinks,
   type AgentNetSigner,
 } from '@cindy/agent-net/portable';
-import type { DeviceCertificate } from '@cindy/agent-net-protocol';
+import {
+  AgentNetClockOffsetStore,
+  resetAgentNetClockOffsets,
+  type DeviceCertificate,
+} from '@cindy/agent-net-protocol';
 import type { RoutedDeviceLinkClient } from '@cindy/device-link';
 import { extractAttachmentOssKey } from '../../attachments';
 import { handleUpstreamProxyRequest } from '../../../../worker/routes/upstreamProxy';
@@ -65,7 +69,11 @@ function createFakeClient(overrides: {
   connect: () => Promise<unknown>;
   directory: (signal?: AbortSignal) => Promise<unknown[]>;
 }): PortableAgentNetClient {
+  const clockOffsets = new AgentNetClockOffsetStore();
   return {
+    base: 'https://nara.example.test/proxy/global/agent-net',
+    clockOffsetMs: () => 0,
+    clockOffsetStore: () => clockOffsets,
     identity: {
       deviceId: 'web-self',
       signingKey: 'sign-key',
@@ -177,6 +185,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   globalThis.fetch = originalFetch;
   globalThis.WebSocket = originalWebSocket;
+  resetAgentNetClockOffsets();
 });
 
 describe('openAgentNetPrimarySocket revocation verification', () => {
@@ -683,6 +692,223 @@ describe('openAgentNetPrimarySocket revocation verification', () => {
       }
     },
   );
+});
+
+describe('openAgentNetPrimarySocket clock skew retry', () => {
+  const SKEW_MS = 5 * 60_000;
+
+  function setup(
+    opts: {
+      skewMs?: number;
+      directory?: () => Response;
+      onSocket?: (index: number, socket: { fail: () => void; hello: () => void }) => void;
+    } = {},
+  ) {
+    const signedAt: number[] = [];
+    const sockets: Array<{ readyState: number }> = [];
+    let directoryCalls = 0;
+    const directory =
+      opts.directory ??
+      (() => new Response(JSON.stringify({ rootPublicKey: 'root-key', devices: [] }), { status: 200 }));
+    const upstreamFetch = vi.fn(async () => {
+      directoryCalls += 1;
+      const response = directory();
+      response.headers.set('content-type', 'application/json');
+      response.headers.set('date', new Date(Date.now() + (opts.skewMs ?? 0)).toUTCString());
+      return response;
+    }) as unknown as typeof fetch;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/core.wasm')) {
+        return new Response(MINIMAL_WASM_BYTES, {
+          status: 200,
+          headers: { 'content-type': 'application/wasm' },
+        });
+      }
+      if (url === '/proxy/ws-ticket') {
+        const { authorization } = JSON.parse(String(init?.body)) as { authorization: string };
+        const envelope = JSON.parse(
+          Buffer.from(authorization.replace('AgentNet ', ''), 'base64url').toString(),
+        ) as { proof: { at: number } };
+        signedAt.push(envelope.proof.at - Date.now());
+        return new Response(JSON.stringify({ ticketId: 'ticket-1' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const request = new Request(input, init);
+      return handleUpstreamProxyRequest(request, new URL(request.url), upstreamFetch);
+    }) as unknown as typeof fetch;
+    globalThis.fetch = fetchMock;
+
+    class ScriptedWebSocket {
+      static readonly OPEN = 1;
+      static readonly CLOSED = 3;
+      readyState = 0;
+      bufferedAmount = 0;
+      binaryType = 'arraybuffer';
+      onopen: (() => void) | null = null;
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: ((event: { code: number }) => void) | null = null;
+      constructor() {
+        const index = sockets.push(this) - 1;
+        const fail = () => {
+          this.readyState = 3;
+          this.onerror?.();
+          this.onclose?.({ code: 1006 });
+        };
+        const hello = () => {
+          this.readyState = 1;
+          this.onopen?.();
+          this.onmessage?.({
+            data: JSON.stringify({
+              type: 'hello',
+              protocolVersion: 2,
+              deviceId: 'web-self',
+              devices: [],
+              delegations: [],
+            }),
+          });
+        };
+        queueMicrotask(() => (opts.onSocket ?? ((_index, socket) => socket.fail()))(index, { fail, hello }));
+      }
+      send(): void {}
+      close(): void {
+        this.readyState = 3;
+      }
+    }
+    globalThis.WebSocket = ScriptedWebSocket as unknown as typeof WebSocket;
+
+    const ctx = createTestContext();
+    const api = createProxiedPortableClient(fetchMock);
+    ctx.ensureAgentNetMemberSingleFlight = vi.fn(async () => ({
+      api,
+      identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) } as never,
+    }));
+    return { ctx, api, sockets, signedAt, directoryCalls: () => directoryCalls };
+  }
+
+  function connectOnlyOpen(opened: AgentNetSocket) {
+    return vi.spyOn(AgentNetSocket, 'openWithBindings').mockImplementation(async (options) => {
+      const uplink = await options.client.connect();
+      vi.mocked(opened.close).mockImplementation(() => uplink.close());
+      return opened;
+    });
+  }
+
+  it('reopens once with corrected time when the opaque failure came from clock skew', async () => {
+    const opened = createFakeOpenedSocket(true);
+    const openSpy = connectOnlyOpen(opened);
+    const run = setup({
+      skewMs: SKEW_MS,
+      onSocket: (index, socket) => (index === 0 ? socket.fail() : socket.hello()),
+    });
+
+    await expect(openAgentNetPrimarySocket(run.ctx, createOpenParams())).resolves.toBe(opened);
+
+    expect(openSpy).toHaveBeenCalledTimes(2);
+    expect(run.signedAt).toHaveLength(2);
+    expect(Math.abs(run.signedAt[0]!)).toBeLessThan(5_000);
+    expect(Math.abs(run.signedAt[1]! - SKEW_MS)).toBeLessThan(5_000);
+    expect(run.directoryCalls()).toBe(1);
+    expect(run.ctx.agentNetSocket).toBe(opened);
+    expect(run.ctx.agentNetRefused).toBe(false);
+    expect(run.sockets[1]!.readyState).toBe(1);
+    opened.close();
+  });
+
+  it('falls back after the corrected attempt also fails', async () => {
+    const run = setup({ skewMs: SKEW_MS });
+
+    await expect(openAgentNetPrimarySocket(run.ctx, createOpenParams())).resolves.toBeNull();
+
+    expect(run.sockets).toHaveLength(2);
+    expect(run.ctx.agentNetSocket).toBeNull();
+    expect(run.ctx.agentNetRefused).toBe(false);
+  });
+
+  it('never retries twice even when the server clock keeps moving', async () => {
+    let skewMs = 0;
+    const run = setup({
+      get skewMs() {
+        skewMs += SKEW_MS;
+        return skewMs;
+      },
+    });
+
+    await expect(openAgentNetPrimarySocket(run.ctx, createOpenParams())).resolves.toBeNull();
+
+    expect(run.sockets).toHaveLength(2);
+  });
+
+  it('does not retry an opaque failure without clock skew', async () => {
+    const run = setup();
+
+    await expect(openAgentNetPrimarySocket(run.ctx, createOpenParams())).resolves.toBeNull();
+
+    expect(run.sockets).toHaveLength(1);
+    expect(run.directoryCalls()).toBe(1);
+  });
+
+  it.each(['DEVICE_REVOKED', 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'])(
+    'does not retry a %s refusal even when the clock was skewed',
+    async (code) => {
+      const run = setup({
+        skewMs: SKEW_MS,
+        directory: () => new Response(JSON.stringify({ error: { code, message: code } }), { status: 403 }),
+      });
+
+      await expect(openAgentNetPrimarySocket(run.ctx, createOpenParams())).resolves.toBeNull();
+
+      expect(run.api.clockOffsetMs()).toBeGreaterThan(SKEW_MS - 5_000);
+      expect(run.sockets).toHaveLength(1);
+      expect(run.ctx.agentNetRefused).toBe(true);
+    },
+  );
+
+  it('does not reopen when superseded during the directory probe', async () => {
+    let current = true;
+    const run = setup({
+      skewMs: SKEW_MS,
+      directory: () => {
+        current = false;
+        return new Response(JSON.stringify({ rootPublicKey: 'root-key', devices: [] }), { status: 200 });
+      },
+    });
+
+    await expect(
+      openAgentNetPrimarySocket(run.ctx, createOpenParams(() => current)),
+    ).resolves.toBeNull();
+
+    expect(run.sockets).toHaveLength(1);
+  });
+
+  it('leaves no open socket when superseded during the corrected attempt', async () => {
+    let current = true;
+    const opened = createFakeOpenedSocket(true);
+    connectOnlyOpen(opened);
+    const run = setup({
+      skewMs: SKEW_MS,
+      onSocket: (index, socket) => {
+        if (index === 0) {
+          socket.fail();
+          return;
+        }
+        current = false;
+        socket.hello();
+      },
+    });
+
+    await expect(
+      openAgentNetPrimarySocket(run.ctx, createOpenParams(() => current)),
+    ).resolves.toBeNull();
+
+    expect(run.sockets).toHaveLength(2);
+    expect(run.sockets.every((socket) => socket.readyState === 3)).toBe(true);
+    expect(opened.close).toHaveBeenCalledOnce();
+    expect(run.ctx.agentNetSocket).toBeNull();
+  });
 });
 
 describe('uploadControllerAttachment enrollment refusal handling', () => {
