@@ -8,7 +8,7 @@ import { customMcpSecretStorageKey } from '../../../../shared/providerSecrets';
 import { importMcpServer, planMcpImport } from '../importMcpServer';
 
 const api = vi.hoisted(() => ({
-  list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), read: vi.fn(), refresh: vi.fn(), success: vi.fn(), info: vi.fn(), error: vi.fn(),
+  list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), read: vi.fn(), success: vi.fn(), info: vi.fn(), error: vi.fn(),
 }));
 vi.mock('@/lib/customMcpServers', () => ({ listCustomMcpServers: api.list, readCustomMcpToken: api.read }));
 vi.mock('@/lib/toast', () => ({ toast: { success: api.success, info: api.info, error: api.error } }));
@@ -35,7 +35,7 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.stubGlobal('electronAPI', {
     safeStorageRemove: api.remove,
-    maker: { createCustomMcpServer: api.create, updateCustomMcpServer: api.update, refreshCustomMcpCodex: api.refresh },
+    maker: { createCustomMcpServer: api.create, updateCustomMcpServer: api.update },
   });
 });
 
@@ -117,16 +117,21 @@ describe('importMcpServer', () => {
     await importMcpServer(incoming, async () => true, t);
     expect(api.remove).toHaveBeenCalledExactlyOnceWith(tokenKey);
     expect(api.update.mock.invocationCallOrder[0]).toBeLessThan(api.remove.mock.invocationCallOrder[0]!);
-    expect(api.refresh).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    ['created', [], api.create],
-    ['updated', [existing], api.update],
-  ])('leaves stored credentials untouched when the connection cannot be %s', async (_label, servers, write) => {
-    api.list.mockResolvedValue(servers);
+  it('still reports the saved update when the superseded token cannot be removed', async () => {
+    api.list.mockResolvedValue([existing]);
     api.read.mockResolvedValue('old-token');
-    write.mockRejectedValue(new Error('[ALREADY_EXISTS] taken'));
+    api.remove.mockResolvedValue({ success: false });
+    await importMcpServer(incoming, async () => true, t);
+    expect(api.success).toHaveBeenCalledWith('settings.mcp.toast.updated');
+    expect(api.error).not.toHaveBeenCalled();
+  });
+
+  it('leaves stored credentials untouched when the connection cannot be updated', async () => {
+    api.list.mockResolvedValue([existing]);
+    api.read.mockResolvedValue('old-token');
+    api.update.mockRejectedValue(new Error('[INTERNAL] write failed'));
     await importMcpServer(incoming, async () => true, t);
     expect(api.remove).not.toHaveBeenCalled();
     expect(api.error).toHaveBeenCalledWith('settings.mcp.toast.saveFailed');
@@ -177,19 +182,26 @@ describe('importMcpServer', () => {
   });
 
   it('does not touch the next account when the switch happens during the save', async () => {
+    api.list.mockResolvedValue([existing]);
     api.read.mockResolvedValue('next-account-token');
-    api.create.mockImplementation(async () => { setDataOwnerGeneration('someone-else', 2); });
+    api.update.mockImplementation(async () => { setDataOwnerGeneration('someone-else', 2); });
     await importMcpServer(incoming, async () => true, t);
     expect(api.remove).not.toHaveBeenCalled();
     expect(api.success).not.toHaveBeenCalled();
     expect(api.error).not.toHaveBeenCalled();
   });
 
-  it('clears a leftover token when reusing its id without credentials', async () => {
+  it('clears a leftover token before a new connection can use it', async () => {
     api.read.mockResolvedValue('leftover');
     await importMcpServer({ ...incoming, headers: {} }, async () => true, t);
-    expect(api.create).toHaveBeenCalledOnce();
     expect(api.remove).toHaveBeenCalledExactlyOnceWith(tokenKey);
+    expect(api.remove.mock.invocationCallOrder[0]).toBeLessThan(api.create.mock.invocationCallOrder[0]!);
+
+    api.create.mockClear();
+    api.remove.mockResolvedValue({ success: false });
+    await importMcpServer({ ...incoming, headers: {} }, async () => true, t);
+    expect(api.create).not.toHaveBeenCalled();
+    expect(api.error).toHaveBeenCalledWith('settings.mcp.toast.saveFailed');
   });
 
   it('reports a failed save without logging its details', async () => {
