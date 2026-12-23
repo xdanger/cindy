@@ -20,6 +20,7 @@ vi.hoisted(() => {
 
 import { api } from '../../api';
 import { useActiveThreadCommands } from '../../app/useActiveThreadCommands';
+import { resumeOutbox } from '../../outboxRunner';
 import type { MessageKey } from '../../i18n';
 import type { ModelSelectionState } from '../../modelPicker';
 import type { NaraRuntimeEvent } from '../../net/runtimeContract';
@@ -607,10 +608,6 @@ describe('MU-1 model-switch race hardening (queue, submit, retry, commands, work
         stashedDrafts: [],
         setStashedDrafts: vi.fn(),
         stashedDraftsRef: { current: [] },
-        sendingRef: { current: false },
-        setSending: vi.fn(),
-        inFlightSubmissionRef: { current: null },
-        historyConfirmedSendsRef: { current: new Set<string>() },
         updatePendingSends: vi.fn(),
         applyWithdrawnPromptToDraft: vi.fn(),
         restoreTopStashedOrClear: vi.fn(),
@@ -649,35 +646,23 @@ describe('MU-1 model-switch race hardening (queue, submit, retry, commands, work
       });
 
       const submit = useThreadSubmit({
+        outboxScope: 'global:u1',
         activeThread: thread,
         activeThreadIdRef,
         accountScopeRef,
         mountedRef,
-        composerRef,
-        messagesRef,
         scroll: {
           nearBottomRef: { current: true },
           scrollToBottom: vi.fn(),
         } as unknown as ReturnType<typeof import('./useThreadScrollPagination').useThreadScrollPagination>,
         modelQueue: modelQueueStub,
         draftBridge: draftBridgeStub,
-        queueEditor,
-        actionButton: { kind: 'send', disabled: false, labelKey: 'thread.send' },
+        actionButton: { kind: 'send', mode: 'send', disabled: false, loading: false },
         attachments: {
           items: [],
-          hasUploading: false,
-          hasFailed: false,
           readyAttachments: [],
-          hasNonReadyItems: () => false,
-          beginSubmission: vi.fn(),
-          endSubmission: vi.fn(),
-          clearAll: vi.fn(),
-          clear: vi.fn(),
-          replaceItems: vi.fn(),
-          addFiles: vi.fn(),
-          removeItem: vi.fn(),
-          retryItem: vi.fn(),
-          itemsRef: { current: [] },
+          outgoing: () => [],
+          releaseUploads: vi.fn(),
         } as unknown as ReturnType<typeof import('../ComposerAttachments').useComposerAttachments>,
         pendingSend: {
           clientIdRef: pendingSendClientIdRef,
@@ -690,6 +675,11 @@ describe('MU-1 model-switch race hardening (queue, submit, retry, commands, work
           finish: vi.fn(),
           isActive: vi.fn(() => false),
         } as unknown as ReturnType<typeof import('../useIdempotentSend').useIdempotentSend>,
+        plan: { takeForSend: () => undefined },
+        acceptsInput: true,
+        creationPending: false,
+        waitingCount: 0,
+        onStopped: vi.fn(),
         isStreaming: false,
         aborting: false,
         setAborting: vi.fn(),
@@ -699,10 +689,9 @@ describe('MU-1 model-switch race hardening (queue, submit, retry, commands, work
         onAbort: vi.fn(async () => undefined),
         beginSendDispatch,
         endSendDispatch,
-        t,
       });
 
-      handleSendRef = submit.handleSubmit;
+      handleSendRef = async () => submit.handleSubmit();
       handleMutateUnsentRef = queueEditor.handleMutateUnsent;
       return null;
     }
@@ -724,7 +713,8 @@ describe('MU-1 model-switch race hardening (queue, submit, retry, commands, work
     queuedModelSwitchesRef.current.clear();
 
     await act(async () => {
-      await handleSendRef();
+      resumeOutbox('global:u1');
+      await Promise.resolve();
     });
     expect(onSend).toHaveBeenCalledTimes(1);
     expect(beginSendDispatch).toHaveBeenNthCalledWith(1, 'dev-1::s-1');

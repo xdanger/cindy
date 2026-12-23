@@ -12,16 +12,14 @@ import {
 } from './composerState';
 
 const BASE_INPUT: ComposerActionButtonInput = {
-  executorOnline: true,
-  creationPending: false,
-  sending: false,
+  canCompose: true,
+  canAbort: true,
   aborting: false,
   awaitingTurnStart: false,
   isStreaming: false,
   hasText: false,
-  readyAttachmentCount: 0,
-  hasUploadingAttachments: false,
-  hasFailedAttachments: false,
+  attachmentCount: 0,
+  attachmentsSendable: true,
 };
 
 const SAMPLE_ATTACHMENT: NaraSerializedAttachment = {
@@ -90,27 +88,13 @@ describe('isConfirmedStreamingState', () => {
 });
 
 describe('resolveComposerActionButton', () => {
-  it('shows disabled Send while sending or awaiting Desktop handoff to the LLM provider', () => {
-    expect(resolveComposerActionButton({ ...BASE_INPUT, sending: true })).toEqual({
-      kind: 'send',
-      mode: 'send',
-      disabled: true,
-      loading: true,
-    });
-    expect(resolveComposerActionButton({ ...BASE_INPUT, awaitingTurnStart: true })).toEqual({
-      kind: 'send',
-      mode: 'send',
-      disabled: true,
-      loading: false,
-    });
+  it('keeps Send available while an earlier message waits for its turn to start', () => {
     expect(
       resolveComposerActionButton({ ...BASE_INPUT, awaitingTurnStart: true, hasText: true }),
-    ).toEqual({
-      kind: 'send',
-      mode: 'send',
-      disabled: true,
-      loading: false,
-    });
+    ).toEqual({ kind: 'send', mode: 'enqueue', disabled: false, loading: false });
+    expect(resolveComposerActionButton({ ...BASE_INPUT, awaitingTurnStart: true }).disabled).toBe(
+      true,
+    );
   });
 
   it('shows Stop while streaming when the composer is empty', () => {
@@ -143,7 +127,7 @@ describe('resolveComposerActionButton', () => {
       resolveComposerActionButton({
         ...BASE_INPUT,
         isStreaming: true,
-        readyAttachmentCount: 1,
+        attachmentCount: 1,
       }),
     ).toEqual({
       kind: 'send',
@@ -155,7 +139,8 @@ describe('resolveComposerActionButton', () => {
       resolveComposerActionButton({
         ...BASE_INPUT,
         isStreaming: true,
-        hasUploadingAttachments: true,
+        attachmentCount: 1,
+        attachmentsSendable: false,
       }),
     ).toEqual({
       kind: 'send',
@@ -182,72 +167,11 @@ describe('resolveComposerActionButton', () => {
     });
   });
 
-  it('keeps the button in disabled loading Send mode while withdrawing a queued message for edit', () => {
-    expect(
-      resolveComposerActionButton({ ...BASE_INPUT, isStreaming: true, withdrawingEdit: true }),
-    ).toEqual({
-      kind: 'send',
-      mode: 'enqueue',
-      disabled: true,
-      loading: true,
-    });
-    expect(
-      resolveComposerActionButton({ ...BASE_INPUT, isStreaming: false, withdrawingEdit: true }),
-    ).toEqual({
-      kind: 'send',
-      mode: 'send',
-      disabled: true,
-      loading: true,
-    });
-  });
-
-  it('blocks sending while switching models without hiding Stop during an active turn', () => {
-    expect(
-      resolveComposerActionButton({
-        ...BASE_INPUT,
-        isStreaming: true,
-        hasText: false,
-        switchingModel: true,
-      }),
-    ).toEqual({
-      kind: 'stop',
-      mode: 'stop',
-      disabled: false,
-      loading: false,
-    });
-    expect(
-      resolveComposerActionButton({
-        ...BASE_INPUT,
-        isStreaming: true,
-        hasText: true,
-        switchingModel: true,
-      }),
-    ).toEqual({
-      kind: 'send',
-      mode: 'enqueue',
-      disabled: true,
-      loading: false,
-    });
-    expect(
-      resolveComposerActionButton({
-        ...BASE_INPUT,
-        isStreaming: false,
-        hasText: true,
-        switchingModel: true,
-      }),
-    ).toEqual({
-      kind: 'send',
-      mode: 'send',
-      disabled: true,
-      loading: false,
-    });
-  });
-
   it('keeps stop enabled when input is blocked by a session resource while canAbort is true', () => {
     expect(
       resolveComposerActionButton({
         ...BASE_INPUT,
-        executorOnline: false,
+        canCompose: false,
         canAbort: true,
         isStreaming: true,
       }),
@@ -260,7 +184,7 @@ describe('resolveComposerActionButton', () => {
     expect(
       resolveComposerActionButton({
         ...BASE_INPUT,
-        executorOnline: false,
+        canCompose: false,
         canAbort: true,
         isStreaming: true,
         hasText: true,

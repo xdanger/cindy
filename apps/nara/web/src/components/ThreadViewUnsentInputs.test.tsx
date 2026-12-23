@@ -20,7 +20,7 @@ vi.hoisted(() => {
 
 import { api } from '../api';
 import { threadDraftSync } from '../draftSync';
-import { listFailedSends } from '../failedSends';
+import { listOutbox } from '../outbox';
 import { I18nProvider } from '../i18n';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
 import type { RawMessage, StreamingState, ThreadInputProjection, UnifiedThread } from '../types';
@@ -212,7 +212,7 @@ describe('ThreadView unsent inputs', () => {
       `[data-unsent-client-id="${clientId}"] button[aria-label="Not sent"]`,
     );
   const menuItem = (label: string) =>
-    [...document.querySelectorAll<HTMLButtonElement>('.nara-send-failed-menu [role="menuitem"]')].find(
+    [...document.querySelectorAll<HTMLButtonElement>('.nara-outbox-menu [role="menuitem"]')].find(
       (item) => item.textContent === label,
     );
   const openMenu = async (clientId = 'u-1') => {
@@ -228,7 +228,7 @@ describe('ThreadView unsent inputs', () => {
   };
   const disabledItems = async (clientId = 'u-1') => {
     await openMenu(clientId);
-    const labels = [...document.querySelectorAll<HTMLButtonElement>('.nara-send-failed-menu [role="menuitem"]')]
+    const labels = [...document.querySelectorAll<HTMLButtonElement>('.nara-outbox-menu [role="menuitem"]')]
       .filter((item) => item.disabled)
       .map((item) => item.textContent);
     await openMenu(clientId);
@@ -519,7 +519,7 @@ describe('ThreadView unsent inputs', () => {
     });
     await flushMicrotasks();
     const clientId = (onSend.mock.calls[0]![3] as { clientId: string }).clientId;
-    expect(badge(clientId)).not.toBeNull();
+    expect(container.querySelector('.nara-outbox-marker.is-waiting')).not.toBeNull();
     expect(container.textContent).not.toContain('RPC timed out');
     onSend.mockImplementation(async () => undefined);
     renderView({
@@ -537,7 +537,7 @@ describe('ThreadView unsent inputs', () => {
     const onMutateUnsentInput = vi.fn(async () => undefined);
     const { onSend, clientId } = await timeOutSend('timed out prompt', onMutateUnsentInput);
     expect(container.querySelectorAll(`[data-unsent-client-id="${clientId}"]`)).toHaveLength(1);
-    expect(listFailedSends('user-1', 'dev-1::s-1')).toEqual([]);
+    expect(listOutbox('user-1', 'dev-1::s-1')).toEqual([]);
     await choose('Resend', clientId);
     expect(onSend).toHaveBeenCalledTimes(1);
     expect(onMutateUnsentInput).toHaveBeenCalledWith({ action: 'retry', clientId, generation: 'gen-t' });
@@ -581,14 +581,14 @@ describe('ThreadView unsent inputs', () => {
     await choose('Edit');
     await flushMicrotasks();
     expect(composerText()).toBe('');
-    expect(listFailedSends('user-1', 'dev-1::s-1').map((send) => send.text)).toEqual(['lost follow-up']);
+    expect(listOutbox('user-1', 'dev-1::s-1').map((send) => send.text)).toEqual(['lost follow-up']);
     expect(container.querySelectorAll('[data-unsent-client-id="u-1"]')).toHaveLength(1);
     await act(async () => {
       finish();
     });
     await flushMicrotasks();
     expect(composerText()).toBe('lost follow-up');
-    expect(listFailedSends('user-1', 'dev-1::s-1')).toEqual([]);
+    expect(listOutbox('user-1', 'dev-1::s-1')).toEqual([]);
   });
 
   it('does not bring back a kept message that was deleted before its send timed out', async () => {
@@ -624,7 +624,7 @@ describe('ThreadView unsent inputs', () => {
     const onMutateUnsentInput = vi.fn(async () => {
       throw Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true });
     });
-    const stored = () => listFailedSends('user-1', 'dev-1::s-1').map((send) => send.text);
+    const stored = () => listOutbox('user-1', 'dev-1::s-1').map((send) => send.text);
     threadDraftSync.updateDraft('user-1', 'dev-1::s-1', { text: '', attachments: [], stashedDrafts: [] }, { immediatePersist: true });
     renderView({ onMutateUnsentInput });
     await flushMicrotasks();
@@ -685,7 +685,7 @@ describe('ThreadView unsent inputs', () => {
     expect(await disabledItems()).toEqual([]);
   });
 
-  it('retires a send id the computer kept as unsent while the send was still waiting', async () => {
+  it('does not resend a message the computer took and then dropped while the send was still waiting', async () => {
     threadDraftSync.updateDraft('user-1', 'dev-1::s-1', { text: 'slow prompt', attachments: [], stashedDrafts: [] }, { immediatePersist: true });
     let rejectSend!: (err: unknown) => void;
     const onSend = vi.fn(
@@ -715,11 +715,9 @@ describe('ThreadView unsent inputs', () => {
       rejectSend(Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true }));
     });
     await flushMicrotasks();
-    onSend.mockImplementation(async () => undefined);
-    await choose('Resend', clientId);
-    await flushMicrotasks();
-    expect(onSend).toHaveBeenCalledTimes(2);
-    expect((onSend.mock.calls[1]![3] as { clientId: string }).clientId).not.toBe(clientId);
+    expect(badge(clientId)).toBeNull();
+    expect(listOutbox('user-1', 'dev-1::s-1')).toEqual([]);
+    expect(onSend).toHaveBeenCalledTimes(1);
   });
 
   it('trusts a later edit withdrawal of an input that was unsent before being retried', async () => {
@@ -916,6 +914,6 @@ describe('ThreadView unsent inputs', () => {
     expect(badge(clientId)).toBeNull();
     expect(composerText()).toBe('');
     expect(onSend).toHaveBeenCalledTimes(1);
-    expect(listFailedSends('user-1', 'dev-1::s-1')).toEqual([]);
+    expect(listOutbox('user-1', 'dev-1::s-1')).toEqual([]);
   });
 });

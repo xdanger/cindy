@@ -1021,18 +1021,21 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     });
     await flushMicrotasks();
 
-    // Send circle must stay disabled while permission switch is in flight.
     const sendBtn = container.querySelector<HTMLButtonElement>('.nara-send-circle');
-    expect(sendBtn).not.toBeNull();
-    expect(sendBtn!.disabled).toBe(true);
+    expect(sendBtn!.disabled).toBe(false);
+    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+    act(() => sendBtn!.click());
+    later.mockRestore();
+    await flushMicrotasks();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(container.querySelector('.nara-outbox-marker.is-waiting')).not.toBeNull();
 
     await act(async () => {
       resolveSwitch();
       await pendingSwitch;
     });
     await flushMicrotasks();
-
-    expect(container.querySelector<HTMLButtonElement>('.nara-send-circle')?.disabled).toBe(false);
+    expect(onSend).toHaveBeenCalledTimes(1);
 
     expect(slowSetPermission).toHaveBeenCalledWith('dev-1::s-perm', 'bypassPermissions');
     expect(savePrefsSpy).toHaveBeenCalledWith('dev-1', {

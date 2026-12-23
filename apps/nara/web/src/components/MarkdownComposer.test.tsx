@@ -1810,6 +1810,7 @@ describe('MarkdownComposer IME draft sync guard', () => {
         submitting: false,
         loadingRoster: false,
         rosterLoadError: null,
+        targetReachable: true,
         resolvedModel: {
           item: { id: 'claude-sonnet-4-5', name: 'Sonnet 4.5', group: 'anthropic' },
           harness: { id: 'claude-code', name: 'Claude Code' },
@@ -1828,6 +1829,7 @@ describe('MarkdownComposer IME draft sync guard', () => {
           hasUploading: false,
           hasFailed: false,
           hasNonReadyItems: () => hasNonReady,
+          outgoing: () => [{ file: null, uploaded: { path: '/stale/path' } }],
           readyAttachments: [{ path: '/stale/path' }],
           revalidateExpiredAttachments: () => false,
         } as any,
