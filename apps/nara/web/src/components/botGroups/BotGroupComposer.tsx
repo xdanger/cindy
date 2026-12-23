@@ -67,6 +67,7 @@ export interface BotGroupComposerHandle {
   focus: () => void;
   restore: (entry: OutboxEntry, files: readonly StashedDraftAttachment[]) => void;
   addFiles: (groupId: string, files: readonly File[]) => void;
+  hasRoomFor: (fileCount: number) => boolean;
 }
 
 interface DraftAttachmentItem {
@@ -117,6 +118,7 @@ export const BotGroupComposer = forwardRef<
   const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [attachments, setAttachments] = useState<DraftAttachmentItem[]>([]);
+  const [roomNeeded, setRoomNeeded] = useState(0);
   const [dragOver, setDragOver] = useState(false);
   const [lastSelfSendByGroup, setLastSelfSendByGroup] = useState<Record<string, number>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -477,6 +479,12 @@ export const BotGroupComposer = forwardRef<
       addFiles(targetGroupId: string, files: readonly File[]) {
         if (targetGroupId === groupId) enqueueFiles(files);
       },
+      hasRoomFor(fileCount: number) {
+        if (fileCount === 0) return true;
+        const fits = attachmentsRef.current.length + fileCount <= BOT_GROUP_ATTACHMENTS_MAX;
+        setRoomNeeded(fits ? 0 : fileCount);
+        return fits && canAttach;
+      },
       insertMemberMention(member: BotGroupMemberView) {
         if (!canSend) return;
         const label = member.displayName || member.name;
@@ -518,7 +526,7 @@ export const BotGroupComposer = forwardRef<
         textareaRef.current?.focus();
       },
     }),
-    [canSend, mentionRoster, allLabels, allBotLabels, trackedMentions, restore, enqueueFiles, groupId],
+    [canSend, canAttach, mentionRoster, allLabels, allBotLabels, trackedMentions, restore, enqueueFiles, groupId],
   );
 
   const removeAttachment = useCallback(
@@ -818,6 +826,11 @@ export const BotGroupComposer = forwardRef<
               ))}
               {hasFailedAttachment && (
                 <div className="nara-bg-composer-att-error">{t('botGroup.error.uploadFailed')}</div>
+              )}
+              {attachments.length + roomNeeded > BOT_GROUP_ATTACHMENTS_MAX && (
+                <div className="nara-bg-composer-att-error" role="status">
+                  {t('composer.attachErrLimit', { max: BOT_GROUP_ATTACHMENTS_MAX })}
+                </div>
               )}
             </div>
           )}

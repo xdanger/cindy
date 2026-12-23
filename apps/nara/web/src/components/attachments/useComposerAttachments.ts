@@ -419,6 +419,15 @@ export function useComposerAttachments({
     [pumpQueue, t],
   );
 
+  const hasRoomFor = useCallback(
+    (fileCount: number) => {
+      const fits = fileCount === 0 || itemsRef.current.length + fileCount <= MAX_ATTACHMENTS;
+      if (!fits) setNotice(t('composer.attachErrLimit', { max: MAX_ATTACHMENTS }));
+      return fits;
+    },
+    [t],
+  );
+
   const removeItem = useCallback(
     (localId: string) => {
       const target = itemsRef.current.find((item) => item.localId === localId);
@@ -611,6 +620,7 @@ export function useComposerAttachments({
     hasNonReadyItems: () => itemsRef.current.some((entry) => entry.status !== 'ready'),
     readyAttachments,
     addFiles,
+    hasRoomFor,
     removeItem,
     retryItem,
     beginSubmission,

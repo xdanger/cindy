@@ -1,8 +1,18 @@
+import {
+  decodeScopedSubStorageKey,
+  encodeScopedStorageKey,
+  matchesAccountScopePrefix,
+} from './draftStorage';
 import type { PendingThreadCreation } from './pendingThreadCreation';
 import { isRecord } from './record';
-import { createScopedStore, extractCacheScope } from './scopedStorage';
+import {
+  createScopedStore,
+  extractCacheScope,
+  getDefaultLocalStorage,
+  listStorageKeys,
+} from './scopedStorage';
 
-const STORAGE_PREFIX = 'nara_pending_tasks_v1:';
+const STORAGE_PREFIX = 'nara_pending_tasks_v1::';
 
 type PendingCreations = Readonly<Record<string, PendingThreadCreation>>;
 
@@ -21,48 +31,77 @@ const isCreation = (raw: unknown): raw is PendingThreadCreation =>
     raw.status === 'sending' ||
     raw.status === 'error');
 
-const store = createScopedStore<PendingCreations, string>({
-  key: (scope) => (extractCacheScope(scope) ? `${STORAGE_PREFIX}${extractCacheScope(scope)}` : null),
+interface CreationAddress {
+  scope: string;
+  threadId: string;
+}
+
+const readAddress = (key: string): CreationAddress | null => {
+  const address = decodeScopedSubStorageKey(STORAGE_PREFIX, key);
+  return address && { scope: address.scope, threadId: address.subKey };
+};
+
+const store = createScopedStore<PendingThreadCreation | null, CreationAddress>({
+  key: ({ scope, threadId }) =>
+    scope && threadId ? encodeScopedStorageKey(STORAGE_PREFIX, scope, threadId) : null,
   prefix: STORAGE_PREFIX,
-  scopeOf: (scope) => extractCacheScope(scope),
-  scopeFromKey: (key) => extractCacheScope(key.slice(STORAGE_PREFIX.length)),
-  keyMatchesScope: (key, scope) => key === `${STORAGE_PREFIX}${scope}`,
+  scopeOf: ({ scope }) => scope,
+  scopeFromKey: (key) => readAddress(key)?.scope ?? null,
+  keyMatchesScope: (key, scope) => {
+    const owner = readAddress(key)?.scope;
+    return Boolean(owner && matchesAccountScopePrefix(scope, owner));
+  },
   accountScoped: true,
   fallbackToMemory: true,
-  defaultValue: EMPTY,
+  defaultValue: null,
   versioned: true,
-  decode: (data) =>
-    isRecord(data)
-      ? Object.fromEntries(
-          Object.entries(data).flatMap(([id, raw]) => (isCreation(raw) ? [[id, raw]] : [])),
-        )
-      : EMPTY,
-  encode: (creations) => (Object.keys(creations).length > 0 ? creations : null),
+  decode: (data) => (isCreation(data) ? data : null),
+  encode: (creation) => creation,
 });
 
-export const readStoredCreations = (scope: string): PendingCreations =>
-  store.get(scope, { fresh: true });
+const writtenHere = new Set<string>();
+
+export function readStoredCreations(accountScope: string): PendingCreations {
+  const scope = extractCacheScope(accountScope);
+  if (!scope) return EMPTY;
+  const keys = new Set([
+    ...listStorageKeys(getDefaultLocalStorage(), (key) => key.startsWith(STORAGE_PREFIX)),
+    ...writtenHere,
+  ]);
+  return Object.fromEntries(
+    [...keys].flatMap((key) => {
+      const address = readAddress(key);
+      if (address?.scope !== scope) return [];
+      const creation = store.get(address, { fresh: true });
+      return creation ? [[address.threadId, creation]] : [];
+    }),
+  );
+}
 
 export function storeCreationsPatch(
-  scope: string,
+  accountScope: string,
   patch: Readonly<Record<string, PendingThreadCreation | null>>,
 ): void {
-  if (!extractCacheScope(scope) || Object.keys(patch).length === 0) return;
-  const next: Record<string, PendingThreadCreation> = { ...readStoredCreations(scope) };
-  for (const [id, creation] of Object.entries(patch)) {
+  const scope = extractCacheScope(accountScope);
+  if (!scope) return;
+  for (const [threadId, creation] of Object.entries(patch)) {
+    const address = { scope, threadId };
+    const key = store.keyOf(address);
+    if (!key) continue;
     if (!creation) {
-      delete next[id];
+      store.remove(address);
+      writtenHere.delete(key);
       continue;
     }
     const { draftFiles, ...rest } = creation;
-    next[id] = {
+    store.set(address, {
       ...rest,
       ...(draftFiles
         ? { draftFiles: draftFiles.map(({ uploaded }) => ({ file: null, uploaded })) }
         : {}),
-    };
+    });
+    writtenHere.add(key);
   }
-  store.set(scope, next);
 }
 
 export function settledStoredCreations(scope: string): Record<string, PendingThreadCreation> {

@@ -158,6 +158,7 @@ export function useThreadOutboxActions({
         ? await readOutboxFiles(outboxScope, entry)
         : [];
       if (activeThreadIdRef.current !== threadId || !queueEditor.composerReadyForEdit()) return;
+      if (!attachments.hasRoomFor(files.length + local.length)) return;
       const taken = withdrawOutboxEntry(outboxScope, threadId, entry.clientId);
       if (!taken) return;
       const reused = taken.uncertain || taken.hostKept;

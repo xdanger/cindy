@@ -20,7 +20,8 @@ vi.hoisted(() => {
 
 import { api } from '../api';
 import { threadDraftSync } from '../draftSync';
-import { listOutbox } from '../outbox';
+import { MAX_ATTACHMENTS } from '../attachments';
+import { listOutbox, putOutboxEntry } from '../outbox';
 import { I18nProvider } from '../i18n';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
 import type { RawMessage, StreamingState, ThreadInputProjection, UnifiedThread } from '../types';
@@ -532,6 +533,46 @@ describe('ThreadView unsent inputs', () => {
     await flushMicrotasks();
     return { onSend, clientId };
   }
+
+  it('keeps an unsent message until the computer has stored it, not just another tab showing it', async () => {
+    const entry = {
+      clientId: 'c-opt', state: 'failed' as const, createdAt: T0, text: 'only here',
+      attachments: [], deviceId: 'dev-1', reason: '',
+    };
+    putOutboxEntry('user-1', 'dev-1::s-1', entry);
+    const shown = { ...HISTORY[0]!, id: undefined, clientId: 'c-opt' } as RawMessage;
+    renderView({ inputProjection: projection({ unsentInputs: [] }), messages: [...HISTORY, shown] });
+    await flushMicrotasks();
+    expect(listOutbox('user-1', 'dev-1::s-1')).toHaveLength(1);
+    renderView({
+      inputProjection: projection({ unsentInputs: [] }),
+      messages: [...HISTORY, { ...shown, id: 'stored' } as RawMessage],
+    });
+    await flushMicrotasks();
+    expect(listOutbox('user-1', 'dev-1::s-1')).toEqual([]);
+  });
+
+  it('leaves a message where it is when the composer has no room for its files', async () => {
+    const file = (index: number) => ({
+      id: `f-${index}`, name: `${index}.txt`, originalName: `${index}.txt`, ext: 'txt', mimeType: 'text/plain',
+      category: 'text' as const, path: `/up/${index}.txt`, sha256: 'x', size: 1,
+    });
+    threadDraftSync.updateDraft(
+      'user-1', 'dev-1::s-1',
+      { text: '', attachments: Array.from({ length: MAX_ATTACHMENTS }, (_, i) => file(i)), stashedDrafts: [] },
+      { immediatePersist: true },
+    );
+    putOutboxEntry('user-1', 'dev-1::s-1', {
+      clientId: 'c-files', state: 'failed', createdAt: T0, text: 'with a file',
+      attachments: [file(99)], deviceId: 'dev-1', reason: '',
+    });
+    renderView({ inputProjection: projection({ unsentInputs: [] }) });
+    await flushMicrotasks();
+    await choose('Edit', 'c-files');
+    expect(listOutbox('user-1', 'dev-1::s-1')).toMatchObject([{ clientId: 'c-files', attachments: [{ id: 'f-99' }] }]);
+    expect(composerText()).toBe('');
+    expect(container.textContent).toContain(String(MAX_ATTACHMENTS));
+  });
 
   it('replaces a timed-out message with the copy the computer kept', async () => {
     const onMutateUnsentInput = vi.fn(async () => undefined);

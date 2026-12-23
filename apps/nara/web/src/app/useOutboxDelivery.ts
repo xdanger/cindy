@@ -114,6 +114,7 @@ export function useOutboxDelivery(params: OutboxDeliveryParams): void {
           latest.threadScope === scope &&
           latest.controllerOnline &&
           status === 'waiting' &&
+          !latest.threadById.get(threadId)?.taskMove &&
           !hasCoordinatedPendingModelSwitch(scope, threadId) &&
           (latest.onlineRunnerIds.has(executorId) ||
             (!creation && latest.threadById.get(threadId)?.executorOnline === true))
@@ -216,6 +217,10 @@ export function useOutboxDelivery(params: OutboxDeliveryParams): void {
       }
     }
   }, [threadScope, pendingCreations, outboxRevision]);
+
+  useEffect(() => {
+    if (threadScope && reachable) kickAllOutboxes(threadScope);
+  }, [threadScope, reachable, outboxRevision]);
 
   const creating = Object.values(pendingCreations)
     .map(({ threadId, status }) => `${threadId}:${status}`)

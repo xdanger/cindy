@@ -240,16 +240,17 @@ export function moveFailedSends(): void {
     const conversation = decodeScopedSubStorageKey(FAILED_SENDS_PREFIX, key);
     try {
       const parsed: unknown = JSON.parse(storage?.getItem(key) ?? '');
-      const entries = isRecord(parsed) && Array.isArray(parsed.data) ? parsed.data : [];
-      entries.forEach((raw, index) => {
+      storage?.removeItem(key);
+      if (!conversation || !isRecord(parsed) || !Array.isArray(parsed.data)) continue;
+      const { scope, subKey: id } = conversation;
+      const unsaved = parsed.data.filter((raw, index) => {
         const entry = readEntry(raw);
-        if (!entry || !conversation) return;
-        const address = { scope: conversation.scope, id: conversation.subKey };
-        if (store.get({ ...address, clientId: entry.clientId })) return;
-        save(address.scope, address.id, { ...entry, order: entry.createdAt * 1_000 + index });
+        if (!entry || store.get({ scope, id, clientId: entry.clientId })) return false;
+        save(scope, id, { ...entry, order: entry.createdAt * 1_000 + index });
+        return !isOutboxEntrySaved(scope, id, entry.clientId);
       });
+      if (unsaved.length > 0) storage?.setItem(key, JSON.stringify({ ...parsed, data: unsaved }));
     } catch {}
-    storage?.removeItem(key);
   }
 }
 

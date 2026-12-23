@@ -1098,13 +1098,17 @@ export function ThreadView({
     () => new Set(visibleMessages.flatMap((m) => (m.clientId ? [m.clientId] : []))),
     [visibleMessages],
   );
+  const storedClientIds = useMemo(
+    () => new Set(visibleMessages.flatMap((m) => (m.id && m.clientId ? [m.clientId] : []))),
+    [visibleMessages],
+  );
   const pendingSendKey = `${accountScope ?? ''}\u0000${activeThread.id}`;
   const storedPendingSends = draftBridge.pendingSends[pendingSendKey];
   const { failedRows, pendingSends } = useThreadOutbox({
     outboxScope,
     activeThread,
     inputProjection,
-    historyClientIds,
+    historyClientIds: storedClientIds,
     entries: outboxEntries,
     storedPendingSends,
     isStreaming,

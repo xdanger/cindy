@@ -92,6 +92,26 @@ describe('outbox', () => {
     expect(localStorage.length).toBe(2);
   });
 
+  it('leaves behind the older messages it has no room to carry over', () => {
+    const { state: _state, ...old } = failed('old');
+    const source = `nara_failed_sends_v1::${encodeURIComponent(SCOPE)}::${encodeURIComponent(THREAD)}`;
+    localStorage.setItem(
+      source,
+      JSON.stringify({ v: 1, data: [old, { ...old, clientId: 'no-room' }], scopeGen: 0, globalGen: 0 }),
+    );
+    const setItem = localStorage.setItem.bind(localStorage);
+    const full = vi.spyOn(localStorage, 'setItem').mockImplementation((key, value) => {
+      if (key.startsWith('nara_outbox_v1::') && key.endsWith('no-room')) throw new Error('QuotaExceededError');
+      setItem(key, value);
+    });
+    moveFailedSends();
+    expect(listOutbox(SCOPE, THREAD).map((send) => send.clientId)).toEqual(['old', 'no-room']);
+    expect(JSON.parse(localStorage.getItem(source)!).data).toMatchObject([{ clientId: 'no-room' }]);
+    full.mockRestore();
+    moveFailedSends();
+    removeOutboxEntries(SCOPE, THREAD, new Set(['old', 'no-room']));
+  });
+
   it('hands back local files while they are in memory and forgets them once removed', () => {
     const uploaded = {
       id: 'f', name: 'a.txt', originalName: 'a.txt', ext: 'txt', mimeType: 'text/plain',

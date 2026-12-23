@@ -25,7 +25,8 @@ import {
 } from '../components/thread/modelSwitchCoordinator';
 import { listOutbox, putOutboxEntry, removeOutboxEntries, type OutboxEntry } from '../outbox';
 import { kickOutbox, withdrawOutboxEntry } from '../outboxRunner';
-import type { NewThreadDraftSubmission } from '../pendingThreadCreation';
+import { readStoredCreations, storeCreationsPatch } from '../pendingCreationStore';
+import type { NewThreadDraftSubmission, PendingThreadCreation } from '../pendingThreadCreation';
 import { ThreadNotificationTracker } from '../pwa';
 import { ThreadSessionStore } from '../threadSessionStore';
 import type { RunnerDevice, UnifiedThread } from '../types';
@@ -224,6 +225,46 @@ describe('new task without a connection', () => {
     expect(ids.length).toBeGreaterThan(1);
     expect(new Set(ids.map((id) => id.join())).size).toBe(1);
     expect(state.pendingCreationsById).toEqual({});
+  });
+
+  it('keeps every task that tabs create at the same time', () => {
+    const creation = (threadId: string) =>
+      ({
+        threadId, executorId: 'dev-1', sessionId: threadId, clientId: `c-${threadId}`,
+        payload: {}, optimisticThread: {}, status: 'waiting',
+      }) as unknown as PendingThreadCreation;
+    storeCreationsPatch(AUTH, { a: creation('a') });
+    const otherTab = { ...creation('b') };
+    const [key] = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!).filter(
+      (name) => name.startsWith('nara_pending_tasks_v1::'),
+    );
+    localStorage.setItem(
+      key!.replace(/::a$/, '::b'),
+      localStorage.getItem(key!)!.replace(/"data":\{.*\}(?=,|\}$)/, `"data":${JSON.stringify(otherTab)}`),
+    );
+    storeCreationsPatch(AUTH, { a: { ...creation('a'), sessionCreated: true } });
+    expect(Object.keys(readStoredCreations(AUTH)).sort()).toEqual(['a', 'b']);
+    storeCreationsPatch(AUTH, { a: null });
+    expect(Object.keys(readStoredCreations(AUTH))).toEqual(['b']);
+  });
+
+  it('sends what another tab left behind, but never into a task that moved away', async () => {
+    const left = (threadId: string, clientId: string) =>
+      act(() => {
+        putOutboxEntry(SCOPE, threadId, {
+          clientId, state: 'waiting', createdAt: 1, text: clientId, attachments: [], deviceId: 'dev-1', reason: '',
+        });
+      });
+    threads = [
+      { id: 'dev-1::here', executorId: 'dev-1' },
+      { id: 'dev-1::gone', executorId: 'dev-1', taskMove: { state: 'moved', deviceId: 'dev-2', sessionId: 'x' } },
+    ] as UnifiedThread[];
+    await render(true);
+    left('dev-1::here', 'c-here');
+    left('dev-1::gone', 'c-gone');
+    await flush();
+    expect(sendMessage.mock.calls.map(([id]) => id)).toEqual(['dev-1::here']);
+    expect(listOutbox(SCOPE, 'dev-1::gone')).toMatchObject([{ state: 'waiting' }]);
   });
 
   it('asks before retrying a separate copy that may already exist', async () => {

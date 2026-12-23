@@ -468,6 +468,7 @@ export function BotGroupChatView({
           const files = outboxFiles(entry);
           const local = await readOutboxFiles(outboxScope, entry);
           if (!composerRef.current || groupIdRef.current !== groupId) return;
+          if (!composerRef.current.hasRoomFor(files.length + local.length)) return;
           const taken = withdrawOutboxEntry(outboxScope, conversation, entry.clientId);
           if (!taken) return;
           composerRef.current.restore(taken, files);
