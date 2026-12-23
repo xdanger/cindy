@@ -33,10 +33,10 @@ const DEFAULTS: Omit<ScheduleWhen, 'kind'> = {
 
 const pad = (value: number) => String(value).padStart(2, '0');
 
-function readWeekdays(token: string): number[] | null {
+export function readWeekdays(token: string): number[] | null {
   const days = new Set<number>();
   for (const part of token.split(',')) {
-    const match = /^([0-7])(?:-([0-7]))?$/.exec(part);
+    const match = /^0*([0-7])(?:-0*([0-7]))?$/.exec(part);
     if (!match) return null;
     const from = Number(match[1]);
     const to = match[2] === undefined ? from : Number(match[2]);

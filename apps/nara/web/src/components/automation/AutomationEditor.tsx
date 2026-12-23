@@ -57,7 +57,12 @@ import {
 } from './automationSeed';
 import { Segmented } from './Segmented';
 import { bindableThreads, ThreadBindingPicker } from './ThreadBindingPicker';
-import { isRunnerReady, readWriteSupport, useAutomationDevice } from './useAutomationDevice';
+import {
+  isRunnerReady,
+  readWriteSupport,
+  useAutomationDevice,
+  useDesktopNotificationSupport,
+} from './useAutomationDevice';
 import { isUncertainDeliveryError } from '../../net/uncertainDelivery';
 import { WhenField } from './WhenField';
 
@@ -161,7 +166,7 @@ function AutomationForm({
   draftKey: string;
   online: readonly RunnerDevice[];
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const editing = Boolean(source.scheduleId);
   const [deviceId, setDeviceId] = useState(seed.deviceId);
   const [draft, setDraft] = useState(seed.draft);
@@ -181,6 +186,7 @@ function AutomationForm({
   const device = useAutomationDevice(deviceId);
   const runner = runners.find((item) => item.deviceId === deviceId) ?? null;
   const canReach = runner !== null && isRunnerReady(runner);
+  const canNotify = useDesktopNotificationSupport(deviceId, canReach);
   const resolveDirName = useProjectDirNames({
     threads,
     executorId: deviceId,
@@ -383,7 +389,7 @@ function AutomationForm({
   };
   const toggles = [
     { key: 'silentWhenIdle', icon: <BellOff size={13} />, label: t('automationEditor.quiet'), shown: true },
-    { key: 'notifyDesktop', icon: <BellRing size={13} />, label: t('automationEditor.notify'), shown: true },
+    { key: 'notifyDesktop', icon: <BellRing size={13} />, label: t('automationEditor.notify'), shown: canNotify },
     {
       key: 'useWorktree',
       icon: <GitBranch size={13} />,
@@ -513,7 +519,7 @@ function AutomationForm({
               <span className="nara-auto-editor-fixed" title={t('automationEditor.kept')}>
                 <Lock size={12} aria-hidden="true" />
                 {listed
-                  ? formatScheduleCadence(listed, t as (key: string, params?: Record<string, string | number>) => string)
+                  ? formatScheduleCadence(listed, t as (key: string, params?: Record<string, string | number>) => string, locale)
                   : t('automationEditor.kept')}
               </span>
             ) : (

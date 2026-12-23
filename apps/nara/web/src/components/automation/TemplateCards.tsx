@@ -23,7 +23,7 @@ export interface AutomationTemplateRef {
 const known = new Map<string, RemoteScheduleTemplate[]>();
 
 export function TemplateCards({ deviceId, onSelect }: { deviceId: string; onSelect: (template: AutomationTemplateRef) => void }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [templates, setTemplates] = useState(() => known.get(deviceId) ?? []);
   useEffect(() => {
     let active = true;
@@ -68,6 +68,7 @@ export function TemplateCards({ deviceId, onSelect }: { deviceId: string; onSele
                     hasWebhook: false,
                   },
                   t as (key: string, params?: Record<string, string | number>) => string,
+                  locale,
                 )}
               </span>
             </button>
