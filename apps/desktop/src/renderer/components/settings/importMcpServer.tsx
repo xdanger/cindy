@@ -98,6 +98,9 @@ export async function importMcpServer(
     );
     if (!confirmed) return;
     stage = 'recheck';
+    const supersededToken =
+      updating && incoming.headers.Authorization ? await readCustomMcpToken(plan.config.id) : null;
+    if (!isOwnerCurrent()) return;
     const latest = planMcpImport(await listCustomMcpServers(), incoming);
     if (!isOwnerCurrent()) return;
     if (latest.action !== plan.action || latest.config.id !== plan.config.id)
@@ -111,7 +114,7 @@ export async function importMcpServer(
     if (updating) await window.electronAPI.maker.updateCustomMcpServer(latest.config);
     else await window.electronAPI.maker.createCustomMcpServer(latest.config);
     if (!isOwnerCurrent()) return;
-    if (updating && incoming.headers.Authorization && (await readCustomMcpToken(latest.config.id)) && isOwnerCurrent()) {
+    if (supersededToken && (await readCustomMcpToken(latest.config.id)) === supersededToken && isOwnerCurrent()) {
       await removeStoredToken(latest.config.id)
         .then(() => (isOwnerCurrent() ? window.electronAPI.maker.refreshCustomMcpCodex() : undefined))
         .catch(() => console.warn('[mcpImport] superseded token cleanup failed'));
