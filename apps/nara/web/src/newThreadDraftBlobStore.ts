@@ -40,16 +40,16 @@ export function toDraftFile(blob: Blob, name: string, mimeType: string): File {
   }) as File;
 }
 
-function runIdbWrite(db: IDBDatabase, work: (store: IDBObjectStore) => void): Promise<void> {
-  return new Promise<void>((resolve) => {
+function runIdbWrite(db: IDBDatabase, work: (store: IDBObjectStore) => void): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
     try {
       const tx = db.transaction(BLOB_STORE_NAME, 'readwrite');
       work(tx.objectStore(BLOB_STORE_NAME));
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
     } catch {
-      resolve();
+      resolve(false);
     }
   });
 }
@@ -74,7 +74,10 @@ export class LocalDraftBlobStore {
   private dbPromise: Promise<IDBDatabase | null> | null = null;
   private readonly disabled: boolean;
 
-  constructor(disabled = false) {
+  constructor(
+    disabled = false,
+    private readonly maxBytes = NEW_THREAD_DRAFT_LOCAL_MAX_BLOB_BYTES,
+  ) {
     this.disabled = disabled;
   }
 
@@ -107,14 +110,14 @@ export class LocalDraftBlobStore {
     return this.mem.get(makeCompositeKey(scope, blobId)) ?? null;
   }
 
-  async put(scope: string, blobId: string, file: File): Promise<void> {
-    if (!scope || !isValidDraftBlobId(blobId)) return;
+  async put(scope: string, blobId: string, file: File): Promise<boolean> {
+    if (!scope || !isValidDraftBlobId(blobId)) return false;
     const key = makeCompositeKey(scope, blobId);
     this.mem.set(key, file);
-    if (file.size > NEW_THREAD_DRAFT_LOCAL_MAX_BLOB_BYTES) return;
+    if (file.size > this.maxBytes) return false;
     const db = await this.openDb();
-    if (!db) return;
-    await runIdbWrite(db, (store) => {
+    if (!db) return false;
+    return runIdbWrite(db, (store) => {
       const entry: StoredBlobEntry = {
         key,
         scope,

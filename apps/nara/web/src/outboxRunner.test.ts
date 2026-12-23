@@ -28,6 +28,7 @@ import {
 import {
   kickOutbox,
   onTooLateWithdrawal,
+  outboxNotReady,
   registerOutboxRoute,
   resumeOutbox,
   setFallbackOutboxRoute,
@@ -254,6 +255,36 @@ describe('outbox runner', () => {
     expect(send.mock.calls[0]![0].attachments).toEqual([uploaded]);
     expect(upload).not.toHaveBeenCalled();
     expect(states()).toEqual([]);
+  });
+
+  it('does not dispatch a message withdrawn while its command was still being resolved', async () => {
+    const dispatched = vi.fn();
+    let resolved!: () => void;
+    put(waiting('a'));
+    connect({
+      send: async (_entry, stillWanted) => {
+        await new Promise<void>((resolve) => (resolved = resolve));
+        if (!stillWanted()) throw outboxNotReady();
+        dispatched();
+      },
+    });
+    await flush();
+    withdrawOutboxEntry(SCOPE, THREAD, 'a');
+    resolved();
+    await flush();
+    expect(dispatched).not.toHaveBeenCalled();
+    expect(states()).toEqual([]);
+  });
+
+  it('asks before repeating an unanswered send the route cannot safely repeat', async () => {
+    const send = vi.fn(async () => {
+      throw noAnswer();
+    });
+    put(waiting('a'), waiting('b'));
+    connect({ send, asksBeforeRetry: () => true });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(states()).toEqual(['a:failed', 'b:failed']);
   });
 
   it('falls back to the app route once the conversation is off screen', async () => {

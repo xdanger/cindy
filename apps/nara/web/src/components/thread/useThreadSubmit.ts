@@ -98,7 +98,7 @@ export function useThreadSubmit(params: UseThreadSubmitParams) {
   const canDeliverRef = useRef<() => boolean>(() => false);
   canDeliverRef.current = () => acceptsInput && !creationPending && !aborting && !sendBlocked();
 
-  const deliver = async (entry: OutboxEntry): Promise<void> => {
+  const deliver = async (entry: OutboxEntry, stillWanted: () => boolean): Promise<void> => {
     const latest = latestRef.current;
     const targetId = latest.activeThread.id;
     const accountScope = latest.accountScopeRef.current;
@@ -127,6 +127,7 @@ export function useThreadSubmit(params: UseThreadSubmitParams) {
       const resolved = entry.text ? await latest.resolveSendPayload(entry.text) : { text: '' };
       if (
         resolved.cancelled ||
+        !stillWanted() ||
         !mountedRef.current ||
         activeThreadIdRef.current !== targetId ||
         accountScopeRef.current !== accountScope
@@ -165,9 +166,9 @@ export function useThreadSubmit(params: UseThreadSubmitParams) {
       latestRef.current.outboxScope === outboxScope;
     return registerOutboxRoute(outboxScope, threadId, {
       ready: () => isCurrent() && canDeliverRef.current(),
-      send: async (entry) => {
+      send: async (entry, stillWanted) => {
         if (!isCurrent()) throw outboxNotReady();
-        await deliverRef.current(entry);
+        await deliverRef.current(entry, stillWanted);
       },
       withdraw: async (entry) => {
         const withdraw = latestRef.current.onWithdrawQueuedInput;

@@ -23,6 +23,7 @@ import {
   listOutbox,
   putOutboxEntry,
   removeOutboxEntries,
+  subscribeOutbox,
   type OutboxEntry,
 } from './outbox';
 import {
@@ -93,6 +94,26 @@ describe('outbox', () => {
     putOutboxEntry(SCOPE, THREAD, send, { files: [{ file, uploaded }] });
     invalidateAccountStores(SCOPE);
     expect(outboxFiles(send)).toEqual([{ file: null, uploaded }]);
+  });
+
+  it('warns before leaving only while a message exists nowhere but in this page', () => {
+    const leave = () => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const unsubscribe = subscribeOutbox(() => undefined);
+    putOutboxEntry(SCOPE, THREAD, failed('saved'));
+    expect(leave()).toBe(false);
+    const full = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    expect(putOutboxEntry(SCOPE, THREAD, failed('unsaved'))).toBe(true);
+    full.mockRestore();
+    expect(leave()).toBe(true);
+    removeOutboxEntries(SCOPE, THREAD, new Set(['unsaved']));
+    expect(leave()).toBe(false);
+    unsubscribe();
   });
 
   it('treats a send as delivered once history or the computer has it', () => {

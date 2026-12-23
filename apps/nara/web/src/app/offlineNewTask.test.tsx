@@ -19,6 +19,10 @@ vi.hoisted(() => {
 });
 
 import { api } from '../api';
+import {
+  enqueueCoordinatedModelSwitch,
+  flushCoordinatedModelSwitch,
+} from '../components/thread/modelSwitchCoordinator';
 import { listOutbox, putOutboxEntry, type OutboxEntry } from '../outbox';
 import { kickOutbox, withdrawOutboxEntry } from '../outboxRunner';
 import type { NewThreadDraftSubmission } from '../pendingThreadCreation';
@@ -228,6 +232,38 @@ describe('new task without a connection', () => {
       Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true }),
     );
     const threadId = await submit({ worktree: { baseBranch: 'main' } as never });
+    await render(false);
+    await render(true);
+    expect(createThread).toHaveBeenCalledTimes(1);
+    expect(listOutbox(SCOPE, threadId)).toMatchObject([{ state: 'failed', uncertain: true }]);
+  });
+
+  it('waits for a pending model switch before sending to a task that is off screen', async () => {
+    await render(true);
+    let finish!: () => void;
+    act(() =>
+      enqueueCoordinatedModelSwitch({
+        accountScope: SCOPE,
+        threadId: 'dev-1::s-7',
+        execute: () => new Promise<void>((resolve) => (finish = resolve)),
+      } as unknown as Parameters<typeof enqueueCoordinatedModelSwitch>[0]),
+    );
+    act(() => flushCoordinatedModelSwitch(SCOPE, 'dev-1::s-7'));
+    followUp('dev-1::s-7', 'c-switch', 'with the new model');
+    await flush();
+    expect(sendMessage).not.toHaveBeenCalled();
+    finish();
+    await flush();
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks before repeating a separate copy started from the outbox', async () => {
+    await render(false);
+    const threadId = await submit({ worktree: { baseBranch: 'main' } as never });
+    createThread.mockRejectedValue(
+      Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true }),
+    );
+    await render(true);
     await render(false);
     await render(true);
     expect(createThread).toHaveBeenCalledTimes(1);

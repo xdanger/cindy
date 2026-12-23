@@ -408,8 +408,11 @@ export function useBotGroupChat({
     [authenticated, groupId, activeDeviceId, hostOnline, loadFromHost],
   );
 
-  const routeRef = useRef({ loadFromHost, messages: group?.messages ?? [] });
-  routeRef.current = { loadFromHost, messages: group?.messages ?? [] };
+  const canHost = (deviceId: string) =>
+    Boolean(unifiedGroup?.hostDeviceIds.includes(deviceId)) &&
+    isRunnerConnectable(runnerById.get(deviceId));
+  const routeRef = useRef({ loadFromHost, canHost, messages: group?.messages ?? [] });
+  routeRef.current = { loadFromHost, canHost, messages: group?.messages ?? [] };
   const sendDeviceId = authenticated && hostOnline ? activeDeviceId : null;
   useEffect(() => {
     if (!outboxScope || !groupId || !sendDeviceId) return undefined;
@@ -418,12 +421,13 @@ export function useBotGroupChat({
     const base = groupOutboxRoute({
       scope: outboxScope,
       groupId,
-      deviceFor: () => sendDeviceId,
+      deviceFor: (boundId) =>
+        boundId && routeRef.current.canHost(boundId) ? boundId : sendDeviceId,
       locale: () => localeRef.current,
     });
     return registerOutboxRoute(outboxScope, conversation, {
       ...base,
-      send: async (entry) => {
+      send: async (entry, stillWanted) => {
         const { messages } = routeRef.current;
         const pending = pendingGroupSend(
           outboxScope,
@@ -452,7 +456,7 @@ export function useBotGroupChat({
         });
         setActionErrorKey(null);
         try {
-          await base.send(entry);
+          await base.send(entry, stillWanted);
         } catch (error) {
           settle(false);
           throw error;

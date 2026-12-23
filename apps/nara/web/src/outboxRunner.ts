@@ -40,7 +40,8 @@ const LINK_ERROR_CODES = new Set([
 
 export interface OutboxRoute {
   ready: (entry: OutboxEntry) => boolean;
-  send: (entry: OutboxEntry) => Promise<void>;
+  send: (entry: OutboxEntry, stillWanted: () => boolean) => Promise<void>;
+  asksBeforeRetry?: (entry: OutboxEntry) => boolean;
   withdraw?: (entry: OutboxEntry) => Promise<boolean>;
   describeError?: (error: unknown) => string;
   onStopped?: (entry: OutboxEntry) => void;
@@ -249,7 +250,7 @@ async function attempt(
       : entry;
     if (!ready || !updateOutboxEntry(scope, id, clientId, { uncertain: true })) return true;
     dispatched = true;
-    await route.send(ready);
+    await route.send(ready, () => find(scope, id, clientId)?.state === 'waiting');
   } catch (error) {
     const latest = find(scope, id, clientId);
     if (!latest) return true;
@@ -272,6 +273,10 @@ async function attempt(
     }
     if (code === INPUT_RETAINED_UNSENT_ERROR_CODE) {
       fail(scope, id, clientId, { uncertain, hostKept: true, reason: '' });
+      return false;
+    }
+    if (unanswered && route.asksBeforeRetry?.(latest)) {
+      fail(scope, id, clientId, { uncertain, reason: '' });
       return false;
     }
     const uploadInterrupted = !dispatched && isTransientAgentNetMediaError(error);
@@ -363,9 +368,13 @@ export function kickOutbox(scope: string, id: string): void {
     });
 }
 
+export function kickAllOutboxes(scope: string): void {
+  for (const [id, count] of outboxCounts(scope)) kickOutbox(count.scope, id);
+}
+
 export function resumeOutbox(scope: string): void {
   for (const state of attempts.values()) state.retryAt = 0;
-  for (const [id, count] of outboxCounts(scope)) kickOutbox(count.scope, id);
+  kickAllOutboxes(scope);
 }
 
 export function withdrawOutboxEntry(

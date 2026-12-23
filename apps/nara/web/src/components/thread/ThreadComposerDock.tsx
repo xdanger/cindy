@@ -953,7 +953,7 @@ export function ThreadComposerDock({
               valueVersion={draftVersion}
               disabled={!canCompose}
               sendMode={sendMode}
-              hasAttachments={attachments.readyAttachments.length > 0}
+              hasAttachments={attachments.count > 0 && attachments.sendable}
               ariaExpanded={slash.open || mentions.open}
               ariaControls={
                 slash.open ? slash.listboxId : mentions.open ? mentions.listboxId : undefined

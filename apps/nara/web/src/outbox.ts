@@ -128,7 +128,9 @@ const uploadedFiles = new Map<
   string,
   { scope: string | null; files: readonly StashedDraftAttachment[] }
 >();
-const localBlobs = new LocalDraftBlobStore();
+const localBlobs = new LocalDraftBlobStore(false, Number.POSITIVE_INFINITY);
+const unsavedBlobs = new Map<string, string | null>();
+const unsavedConversations = new Map<string, string | null>();
 const localPreviews = new Map<string, { scope: string | null; url: string }>();
 const adoptedUploads = new Map<string, Promise<NaraSerializedAttachment>>();
 const blobScope = (scope: string): string => `${BLOB_SCOPE_PREFIX}:${extractCacheScope(scope) ?? scope}`;
@@ -165,6 +167,9 @@ const store = createScopedStore<readonly OutboxEntry[], Conversation>({
       URL.revokeObjectURL?.(preview.url);
       localPreviews.delete(path);
     }
+    for (const unsaved of [unsavedBlobs, unsavedConversations]) {
+      for (const [key, owner] of unsaved) if (scope === null || owner === scope) unsaved.delete(key);
+    }
     void localBlobs.clearScope(scope === null ? BLOB_SCOPE_PREFIX : blobScope(scope));
     queueMicrotask(emitChange);
   },
@@ -196,6 +201,15 @@ function write(
 ): void {
   memoryConversations.set(`${scope}\u0000${id}`, { scope, id });
   store.set({ scope, id }, entries, { expectedGenerations });
+  const key = store.keyOf({ scope, id });
+  if (key) {
+    const saved = getDefaultLocalStorage()?.getItem(key) ?? '';
+    if (entries.every((entry) => saved.includes(JSON.stringify(entry.clientId)))) {
+      unsavedConversations.delete(key);
+    } else {
+      unsavedConversations.set(key, extractCacheScope(scope));
+    }
+  }
   emitChange();
 }
 
@@ -322,7 +336,10 @@ export function stageLocalAttachment(
   const name = sanitizeAttachmentFilename(file.name, mimeType);
   const category = categorizeAttachment(name, mimeType);
   const path = `${LOCAL_ATTACHMENT_PREFIX}${blobId}`;
-  void localBlobs.put(blobScope(scope), blobId, file);
+  unsavedBlobs.set(blobId, extractCacheScope(scope));
+  void localBlobs.put(blobScope(scope), blobId, file).then((saved) => {
+    if (saved) unsavedBlobs.delete(blobId);
+  });
   if (upload) {
     adoptedUploads.set(blobId, upload);
     upload.catch(() => undefined);
@@ -356,6 +373,7 @@ export function readLocalAttachment(
 export function dropLocalAttachment(scope: string, attachment: NaraSerializedAttachment): void {
   if (!isLocalAttachment(attachment)) return;
   adoptedUploads.delete(localBlobId(attachment));
+  unsavedBlobs.delete(localBlobId(attachment));
   const preview = localPreviews.get(attachment.path);
   if (preview) {
     localPreviews.delete(attachment.path);
@@ -418,11 +436,17 @@ export function withLocalPreviews(
   });
 }
 
+export const leavingLosesOutbox = (): boolean =>
+  unsavedBlobs.size > 0 || unsavedConversations.size > 0;
+
 function bindStorage(): void {
   if (storageBound || typeof window === 'undefined') return;
   storageBound = true;
   window.addEventListener('storage', (event) => {
     if (event.key === null || event.key.startsWith(STORAGE_PREFIX)) emitChange();
+  });
+  window.addEventListener('beforeunload', (event) => {
+    if (leavingLosesOutbox()) event.preventDefault();
   });
 }
 

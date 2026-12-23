@@ -124,13 +124,14 @@ export function groupOutboxRoute({
 }: {
   scope: string;
   groupId: string;
-  deviceFor: () => string | null;
+  deviceFor: (boundId: string | null) => string | null;
   locale: () => string;
 }): OutboxRoute {
   const deviceOf = (entry: OutboxEntry): string | null => {
-    const deviceId = deviceFor();
     const bound = entry.uncertain === true || entry.attachments.length > 0;
-    return deviceId && bound && entry.deviceId && entry.deviceId !== deviceId ? null : deviceId;
+    const boundId = bound ? entry.deviceId || null : null;
+    const deviceId = deviceFor(boundId);
+    return boundId && boundId !== deviceId ? null : deviceId;
   };
   return {
     ready: (entry) => deviceOf(entry) !== null,

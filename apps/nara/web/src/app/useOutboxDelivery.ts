@@ -1,5 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { api } from '../api';
+import {
+  hasCoordinatedPendingModelSwitch,
+  subscribeCoordinatedModelSwitch,
+} from '../components/thread/modelSwitchCoordinator';
 import { groupOutboxRoute } from '../groupOutbox';
 import type { MessageKey } from '../i18n';
 import {
@@ -10,6 +14,7 @@ import {
 } from '../outbox';
 import { isAuthoritativeSessionNotFoundError } from '../net/channelErrors';
 import {
+  kickAllOutboxes,
   onTooLateWithdrawal,
   outboxNotReady,
   resumeOutbox,
@@ -103,18 +108,24 @@ export function useOutboxDelivery(params: OutboxDeliveryParams): void {
       };
       const canReach = () => {
         const latest = latestRef.current;
-        const status = creationOf()?.status ?? 'waiting';
+        const creation = creationOf();
+        const status = creation?.status ?? 'waiting';
         return (
           latest.threadScope === scope &&
           latest.controllerOnline &&
           status === 'waiting' &&
+          !hasCoordinatedPendingModelSwitch(scope, threadId) &&
           (latest.onlineRunnerIds.has(executorId) ||
-            latest.threadById.get(threadId)?.executorOnline === true)
+            (!creation && latest.threadById.get(threadId)?.executorOnline === true))
         );
       };
       return {
         ready: canReach,
-        send: async (entry) => {
+        asksBeforeRetry: () => {
+          const creation = creationOf();
+          return Boolean(creation?.payload.worktree && !creation.sessionCreated);
+        },
+        send: async (entry, stillWanted) => {
           const { threadById, unarchiveAfterSend, createFromOutbox } = latestRef.current;
           const creation = creationOf();
           const thread = threadById.get(threadId);
@@ -124,7 +135,7 @@ export function useOutboxDelivery(params: OutboxDeliveryParams): void {
             entry.text,
             Boolean(creation && !creation.sessionCreated),
           );
-          if (!canReach()) throw outboxNotReady();
+          if (!canReach() || !stillWanted()) throw outboxNotReady();
           if (creation) {
             await createFromOutbox(threadId, entry, resolved);
             return;
@@ -158,13 +169,16 @@ export function useOutboxDelivery(params: OutboxDeliveryParams): void {
       groupOutboxRoute({
         scope,
         groupId,
-        deviceFor: () => {
+        deviceFor: (boundId) => {
           const latest = latestRef.current;
           const group = latest.groups.find((candidate) => candidate.id === groupId);
           if (!group || latest.groupScope !== scope || !latest.controllerOnline) return null;
           return (
-            [group.primaryDeviceId, ...(group.hostDeviceIds ?? [])].find(
-              (deviceId) => deviceId && latest.onlineRunnerIds.has(deviceId),
+            [boundId, group.primaryDeviceId, ...(group.hostDeviceIds ?? [])].find(
+              (deviceId) =>
+                deviceId &&
+                (deviceId === group.primaryDeviceId || group.hostDeviceIds?.includes(deviceId)) &&
+                latest.onlineRunnerIds.has(deviceId),
             ) ?? null
           );
         },
@@ -184,6 +198,11 @@ export function useOutboxDelivery(params: OutboxDeliveryParams): void {
       }),
     [],
   );
+
+  useEffect(() => {
+    if (!threadScope) return undefined;
+    return subscribeCoordinatedModelSwitch(() => kickAllOutboxes(threadScope));
+  }, [threadScope]);
 
   const reachable = controllerOnline ? [...onlineRunnerIds].sort().join(',') : '';
   const outboxRevision = useOutboxRevision();
