@@ -35,6 +35,14 @@ describe('undoArchive', () => {
     expect(report).toEqual({ restored: ['a'], failed: [], withoutWorktree: ['a'] });
   });
 
+  it('says so when a worktree is gone for good', async () => {
+    const report = await undoArchive(
+      [task('a', true)],
+      deps({ restoreWorktree: async () => ({ ok: false, snapshotApplied: false, reason: 'gone' }) }),
+    );
+    expect(report?.withoutWorktree).toEqual(['a']);
+  });
+
   it('stops once the account changed', async () => {
     let current = true;
     const unarchive = vi.fn(async () => {

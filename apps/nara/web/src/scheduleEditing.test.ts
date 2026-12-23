@@ -262,7 +262,14 @@ describe('an automation whose creation got no answer', () => {
   it('is not confused with one of the same name that was there before', async () => {
     await expect(findCreatedSchedule(wanted, listed(['Nightly']), same)).resolves.toBeNull();
     const unknown = { ...wanted, knownIds: new Set<string>() };
-    for (const patch of [{ prompt: 'Something else' }, { manual: true, recurring: false }]) {
+    const others = [
+      { prompt: 'Something else' },
+      { manual: true, recurring: false },
+      { model: 'sonnet' },
+      { useWorktree: true },
+      { notify: { desktop: false, feishu: false } },
+    ];
+    for (const patch of others) {
       const other = async () => record({ name: 'Nightly', ...patch });
       await expect(findCreatedSchedule(unknown, listed(['Nightly']), other)).resolves.toBeNull();
     }

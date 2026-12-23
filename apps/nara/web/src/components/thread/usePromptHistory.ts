@@ -48,6 +48,8 @@ export function usePromptHistory({
         const entries = collectSentPrompts(itemsRef.current);
         if (entries.length === 0) return false;
         cursor = { threadId, entries, index: entries.length, shown: draft };
+      } else if (!composer.isCaretAtEdge(event.key === 'ArrowUp' ? 'up' : 'down')) {
+        return false;
       }
       const index = cursor.index + (event.key === 'ArrowUp' ? -1 : 1);
       if (index >= 0) {

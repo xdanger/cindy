@@ -122,6 +122,7 @@ export interface MarkdownComposerHandle {
   ) => boolean;
   replaceRun: (run: { from: number; query: string }, text: string) => boolean;
   replaceText: (markdown: string) => string | null;
+  isCaretAtEdge: (direction: 'up' | 'down') => boolean;
 }
 
 export interface MarkdownComposerChangeMeta {
@@ -1107,6 +1108,16 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
           editor.view.dispatch(tr);
           editor.view.focus();
           return serializeDocToMarkdown(editor.state.doc);
+        },
+        isCaretAtEdge(direction) {
+          if (!hasMountedView(editor)) return false;
+          const { doc, selection } = editor.state;
+          const edge = direction === 'up' ? TextSelection.atStart(doc) : TextSelection.atEnd(doc);
+          return (
+            selection.empty &&
+            selection.$from.sameParent(edge.$from) &&
+            editor.view.endOfTextblock(direction)
+          );
         },
       }),
       [editor],

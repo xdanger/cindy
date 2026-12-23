@@ -414,6 +414,7 @@ function AutomationForm({
             placeholder={nameFromPrompt(draft.prompt) || t('automationEditor.new')}
             value={draft.name}
             maxLength={120}
+            readOnly={saving}
             onChange={(event) => edit({ name: event.target.value })}
           />
           <button type="button" className="nara-btn-secondary" disabled={saving} onClick={cancel}>
@@ -431,7 +432,7 @@ function AutomationForm({
             {notice?.text}
           </div>
         </Reveal>
-        <section className="nara-auto-editor-card nara-m-rise">
+        <section className="nara-auto-editor-card nara-m-rise" inert={saving}>
           <textarea
             className="nara-auto-editor-prompt"
             aria-label={t('automations.field.prompt')}
@@ -501,7 +502,11 @@ function AutomationForm({
             />
           </div>
         </section>
-        <section className="nara-auto-editor-card nara-m-rise" style={{ '--nara-i': 2 } as CSSProperties}>
+        <section
+          className="nara-auto-editor-card nara-m-rise"
+          style={{ '--nara-i': 2 } as CSSProperties}
+          inert={saving}
+        >
           <div className="nara-auto-editor-row">
             <h2>{t('automationEditor.when')}</h2>
             {timingLocked ? (

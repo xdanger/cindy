@@ -1,6 +1,7 @@
 import { translateRuntime } from '../../i18n/runtimeBridge';
 import { normalizeInputProjection } from '../../inputProjection';
 import type { ThreadInputProjection } from '../../types';
+import { extractErrorCode } from '../channelErrors';
 import { QUEUE_MOVE_RPC_TIMEOUT_MS } from './constants';
 import type { BrowserRuntimeContext } from './context';
 
@@ -29,8 +30,14 @@ export async function clearThreadContext(
             { preserveWorkspace: true },
           ]);
           return projection;
-        } catch {
+        } catch (error) {
           if (attempt >= CLOSE_ATTEMPTS) {
+            const code = extractErrorCode(error) ?? '';
+            console.warn('[nara-session] clear incomplete', {
+              op: 'clear_session',
+              stage: 'close',
+              code: /^[A-Z0-9_]{1,48}$/.test(code) ? code : 'UNKNOWN_ERROR',
+            });
             throw new Error(translateRuntime('sessionAction.clearIncomplete'));
           }
         }

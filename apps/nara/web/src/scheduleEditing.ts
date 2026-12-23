@@ -61,14 +61,13 @@ const PLACE_FIELDS = [
 
 const CREATED_FIELDS = [
   'prompt',
-  'cronExpr',
-  'timezone',
-  'recurring',
-  'manual',
-  'intervalMs',
-  'workingDir',
-  'persistentSession',
+  'silentWhenIdle',
+  ...TIMING_FIELDS,
+  ...ROUTE_FIELDS,
+  ...PLACE_FIELDS.filter((key) => key !== 'targetSessionId'),
 ] as const;
+
+const NOTIFY_FIELDS = ['desktop', 'feishu', 'wecomGroup'] as const;
 
 const CLEARED_WITH_NULL = new Set<string>([
   'modelAgentKind',
@@ -338,6 +337,7 @@ export async function findCreatedSchedule(
       const record = await readRecord(wanted.deviceId, item.scheduleId).catch(() => null);
       return record &&
         CREATED_FIELDS.every((key) => sameValue(record[key] || null, input[key] || null)) &&
+        NOTIFY_FIELDS.every((key) => Boolean(record.notify?.[key]) === Boolean(input.notify[key])) &&
         (input.persistentSession || sameValue(record.targetSessionId, input.targetSessionId))
         ? item.id
         : null;

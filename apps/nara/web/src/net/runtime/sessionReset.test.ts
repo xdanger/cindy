@@ -38,11 +38,16 @@ describe('clearThreadContext', () => {
   });
 
   it('never reports success while the agent session could not be ended', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { calls, runtime } = setup(async (channel) => {
-      if (channel === 'maker:close-session') throw new Error('offline');
+      if (channel === 'maker:close-session') throw new Error('offline at /private/path');
       return null;
     });
     await expect(clearThreadContext(runtime, 'dev::s1')).rejects.toThrow();
     expect(calls.filter(([channel]) => channel === 'maker:close-session')).toHaveLength(2);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(JSON.stringify(warn.mock.calls)).toContain('clear_session');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
+    warn.mockRestore();
   });
 });

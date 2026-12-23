@@ -1,16 +1,13 @@
 import { useEffect, useRef } from 'react';
-import { MOBILE_MEDIA_QUERY } from '../responsive';
+import { useIsMobileViewport } from '../responsive';
 import { backLayers } from './backLayers';
-
-function isPhoneLayout(): boolean {
-  return typeof window.matchMedia === 'function' && window.matchMedia(MOBILE_MEDIA_QUERY).matches;
-}
 
 export function useBackLayer(open: boolean, onClose: () => void): void {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const layered = useIsMobileViewport() && open;
   useEffect(() => {
-    if (!open || !isPhoneLayout()) return;
+    if (!layered) return;
     return backLayers().open(() => onCloseRef.current());
-  }, [open]);
+  }, [layered]);
 }

@@ -60,6 +60,8 @@ export function useSubagentRun(
   const busyRef = useRef(false);
   const againRef = useRef(false);
   const generationRef = useRef(0);
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
 
   useEffect(() => {
     generationRef.current += 1;
@@ -111,7 +113,7 @@ export function useSubagentRun(
             }),
           cursorRef.current,
           (page) => setEntries((known) => mergeTranscriptEntries(known, page)),
-          isCurrent,
+          () => isCurrent() && enabledRef.current,
         );
         if (!isCurrent()) return;
         cursorRef.current = result.cursor;
@@ -119,7 +121,7 @@ export function useSubagentRun(
       } catch {
         if (isCurrent()) setTranscriptFailed(true);
       } finally {
-        if (isCurrent()) setReadingTranscript(false);
+        if (isCurrent() && enabledRef.current) setReadingTranscript(false);
       }
     } catch (error) {
       if (!isCurrent()) return;
@@ -130,7 +132,7 @@ export function useSubagentRun(
         busyRef.current = false;
         if (againRef.current) {
           againRef.current = false;
-          void pass();
+          if (enabledRef.current) void pass();
         }
       }
     }

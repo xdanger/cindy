@@ -255,6 +255,8 @@ describe('AutomationEditor safeguards', () => {
     await click('[type=submit]');
     expect(create).toHaveBeenCalledOnce();
     expect(find<HTMLButtonElement>('.nara-auto-editor-head .nara-btn-secondary').disabled).toBe(true);
+    expect(find('textarea').closest('[inert]')).not.toBeNull();
+    expect(find<HTMLInputElement>('.nara-auto-editor-name').readOnly).toBe(true);
     await render(<div />);
     await act(async () => answer({ ...record, id: 'new' }));
     expect(onDone).not.toHaveBeenCalled();

@@ -50,3 +50,21 @@ it('reads the history again when a run finishes and ignores the older answer', a
   await act(async () => answers[0]!(run('running')));
   expect(history.get('dev::s')?.[0]?.status).toBe('success');
 });
+
+it('keeps to three reads at a time while schedules keep changing', async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  root = createRoot(document.createElement('div'));
+  const answers: (() => void)[] = [];
+  const read = vi
+    .spyOn(api, 'listScheduleRuns')
+    .mockImplementation(() => new Promise((resolve) => answers.push(() => resolve([]))));
+  const at = (lastFinishedAt: number) =>
+    ['a', 'b', 'c', 'd'].map((id) => schedule({ id, lastFinishedAt }));
+  await render(at(1));
+  await render(at(2));
+  await render(at(3));
+  expect(read).toHaveBeenCalledTimes(3);
+  for (let index = 0; index < 7; index += 1) await act(async () => answers[index]?.());
+  expect(read).toHaveBeenCalledTimes(7);
+  expect(new Set(read.mock.calls.slice(3).map(([id]) => id)).size).toBe(4);
+});

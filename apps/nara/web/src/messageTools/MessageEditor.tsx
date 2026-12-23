@@ -6,6 +6,7 @@ import { isImeComposing } from '../ime';
 import {
   batchedEditText,
   parseRewindPreview,
+  rewindErrorKey,
   rewindRestoresFiles,
   type RewindPreview,
 } from '../rewind/rewindModel';
@@ -41,6 +42,8 @@ function MessageEditor({
   const { submit, cancel, blocked, noteText } = useContext(MessageEditContext);
   const [text, setText] = useState(initialText);
   const [preview, setPreview] = useState<RewindPreview | null>(null);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [restoreFiles, setRestoreFiles] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<MessageKey | null>(null);
@@ -65,14 +68,23 @@ function MessageEditor({
       .then((raw) => {
         if (!current) return;
         const next = parseRewindPreview(raw);
+        if (!next.canRewind) {
+          setPreviewFailed(true);
+          setError(next.error ? rewindErrorKey(next.error) : 'rewind.error.unsupported');
+          return;
+        }
         setPreview(next);
         setText((typed) => batchedEditText(next, clientId, typed));
       })
-      .catch(() => undefined);
+      .catch((failure: unknown) => {
+        if (!current) return;
+        setPreviewFailed(true);
+        setError(rewindErrorKey(failure));
+      });
     return () => {
       current = false;
     };
-  }, [threadId, clientId]);
+  }, [threadId, clientId, attempt]);
 
   useLayoutEffect(() => {
     const el = inputRef.current;
@@ -82,17 +94,22 @@ function MessageEditor({
   }, [text]);
 
   const fileCount = preview && rewindRestoresFiles(preview) ? preview.filesChanged.length : 0;
-  const canSend = text.trim().length > 0 && !busy && !blocked;
+  const canSend = text.trim().length > 0 && !busy && !blocked && (preview !== null || previewFailed);
 
   const send = async () => {
     if (!canSend) return;
-    setBusy(true);
     setError(null);
+    if (!preview) {
+      setPreviewFailed(false);
+      setAttempt((value) => value + 1);
+      return;
+    }
+    setBusy(true);
     const failure = await submit({
       clientId,
       text: text.trim(),
       restoreFiles: fileCount > 0 && restoreFiles,
-      batchClientIds: preview?.batch.map((entry) => entry.clientId) ?? [],
+      batchClientIds: preview.batch.map((entry) => entry.clientId),
     });
     if (!aliveRef.current) return;
     setBusy(false);

@@ -27,6 +27,8 @@ export function useTimelineRunHistory(
 ): TimelineRunHistory {
   const [history, setHistory] = useState<TimelineRunHistory>(() => new Map());
   const readVersions = useRef(new Map<string, string>());
+  const queue = useRef(new Map<string, string>());
+  const reading = useRef(0);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -49,22 +51,33 @@ export function useTimelineRunHistory(
       .sort((a, b) => latestActivity(b) - latestActivity(a))
       .slice(0, MAX_LANES)
       .map((schedule) => ({ id: schedule.id, version: readVersion(schedule) }));
-    for (const item of pending) readVersions.current.set(item.id, item.version);
+    for (const { id, version } of pending) {
+      readVersions.current.set(id, version);
+      queue.current.set(id, version);
+    }
 
-    const readNext = async (): Promise<void> => {
-      const item = pending.shift();
-      if (!item || !mounted.current) return;
+    const read = async (id: string, version: string) => {
+      const isLatest = () => readVersions.current.get(id) === version;
       try {
-        const runs = await api.listScheduleRuns(item.id, HISTORY_LIMIT);
-        if (mounted.current && readVersions.current.get(item.id) === item.version) {
-          setHistory((current) => new Map(current).set(item.id, runs));
-        }
+        const runs = await api.listScheduleRuns(id, HISTORY_LIMIT);
+        if (mounted.current && isLatest()) setHistory((current) => new Map(current).set(id, runs));
       } catch {
-        if (readVersions.current.get(item.id) === item.version) readVersions.current.delete(item.id);
+        if (isLatest()) readVersions.current.delete(id);
       }
-      return readNext();
     };
-    for (let slot = 0; slot < PARALLEL_READS; slot += 1) void readNext();
+    const fill = () => {
+      while (mounted.current && reading.current < PARALLEL_READS) {
+        const next = queue.current.entries().next().value;
+        if (!next) return;
+        queue.current.delete(next[0]);
+        reading.current += 1;
+        void read(...next).finally(() => {
+          reading.current -= 1;
+          fill();
+        });
+      }
+    };
+    fill();
   }, [schedules, windowMs]);
 
   return history;

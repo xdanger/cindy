@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import type { ToastNoticeState } from '../app/types';
 
 export function ToastNotice({
@@ -10,6 +11,11 @@ export function ToastNotice({
   onClose: () => void;
 }) {
   const { action } = notice;
+  const attention = useRef({ hover: false, focus: false });
+  const attend = (change: Partial<typeof attention.current>) => {
+    Object.assign(attention.current, change);
+    onHold(attention.current.hover || attention.current.focus);
+  };
   const className = `nara-toast${notice.kind === 'error' ? ' error' : ''}${action ? ' has-action' : ''}`;
   if (!action) {
     return (
@@ -21,10 +27,10 @@ export function ToastNotice({
   return (
     <div
       className={className}
-      onPointerEnter={() => onHold(true)}
-      onPointerLeave={() => onHold(false)}
-      onFocus={() => onHold(true)}
-      onBlur={() => onHold(false)}
+      onPointerEnter={() => attend({ hover: true })}
+      onPointerLeave={() => attend({ hover: false })}
+      onFocus={() => attend({ focus: true })}
+      onBlur={() => attend({ focus: false })}
     >
       <span role="status" aria-live="polite">
         {notice.message}

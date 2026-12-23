@@ -48,6 +48,10 @@ export async function undoArchive(
     if (!task.hasWorktree) continue;
     const worktree = await deps.restoreWorktree(task.id).catch(() => null);
     if (worktree?.ok && worktree.snapshotApplied) continue;
+    if (worktree?.reason === 'gone') {
+      report.withoutWorktree.push(task.id);
+      continue;
+    }
     const state = await deps.readWorktree(task.id).catch(() => null);
     if (state?.state !== 'none') report.withoutWorktree.push(task.id);
   }
