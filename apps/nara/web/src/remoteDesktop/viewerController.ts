@@ -29,6 +29,7 @@ import {
   type RemoteWindowDisplay,
 } from '@cindy/device-link';
 import { mountRemoteDesktopViewer } from '@cindy/maker-shared/remote-desktop-viewer';
+import { isCrossPlatformKeyMapping } from './keyMapping';
 
 export interface RemoteDesktopTransport {
   request<T>(request: RemoteDesktopRequest): Promise<T>;
@@ -68,6 +69,7 @@ export interface ViewerSnapshot {
   latency: number | null;
   privacyScreen: boolean;
   privacy: 'pending' | 'applied' | 'failed';
+  swapCmdCtrl: boolean | null;
 }
 
 const LOCK_ON_EXIT = false;
@@ -249,6 +251,7 @@ export class NaraDesktopViewer {
     latency: null,
     privacyScreen: true,
     privacy: 'pending',
+    swapCmdCtrl: null,
   };
   private disposed = false;
   private opening = false;
@@ -278,6 +281,7 @@ export class NaraDesktopViewer {
   private hiddenBusy = false;
   private inputsInFlight = 0;
   private linkDirect: boolean;
+  private swapPreferred: boolean;
   private directFailed = false;
   private route: RemoteDesktopConnectionRoute | null = null;
   /** Counts host video streams; each new offer starts unpaused. */
@@ -301,12 +305,15 @@ export class NaraDesktopViewer {
       macKeyboard: boolean;
       linkDirect?: boolean;
       privacyScreen?: boolean;
+      viewerPlatform?: string;
+      swapCmdCtrl?: boolean;
       followWindow?: boolean;
       resume?: ViewerResume;
       handoff?: string;
     },
   ) {
     this.linkDirect = options.linkDirect === true;
+    this.swapPreferred = options.swapCmdCtrl !== false;
     this.state.privacyScreen = options.privacyScreen !== false;
     this.state.followWindow = options.resume?.followWindow ?? options.followWindow ?? true;
     if (options.resume) {
@@ -399,6 +406,7 @@ export class NaraDesktopViewer {
   private publish(patch: Partial<ViewerSnapshot>): void {
     const previousBudget = connectionBudget(this.state.caps);
     this.state = { ...this.state, ...patch };
+    this.state.swapCmdCtrl = this.effectiveSwap();
     const budgetChanged = connectionBudget(this.state.caps) !== previousBudget;
     this.syncConnectionTimeout(budgetChanged);
     if (!this.disposed) this.changed(this.state);
@@ -575,6 +583,7 @@ export class NaraDesktopViewer {
         macKeyboard: this.options.macKeyboard,
         clipboardModifier: caps.platform === 'darwin' ? 'meta' : 'control',
         pasteOnHost: false,
+        swapCmdCtrl: this.state.swapCmdCtrl === true,
       });
       this.runtime.receive({ type: 'mode', mode: 'pointer' });
       this.runtime.receive({ type: 'deviceTouch', enabled: false });
@@ -751,6 +760,20 @@ export class NaraDesktopViewer {
     if (enabled === this.state.privacyScreen) return;
     this.publish({ privacyScreen: enabled, privacy: 'pending' });
     void this.syncPrivacy();
+  }
+
+  private effectiveSwap(): boolean | null {
+    return !this.options.handoff &&
+      isCrossPlatformKeyMapping(this.options.viewerPlatform, this.state.caps?.platform)
+      ? this.swapPreferred
+      : null;
+  }
+
+  setSwapCmdCtrl(enabled: boolean): void {
+    if (this.disposed || enabled === this.swapPreferred) return;
+    this.swapPreferred = enabled;
+    this.publish({});
+    this.runtime.receive({ type: 'keyMapping', swapCmdCtrl: this.state.swapCmdCtrl === true });
   }
 
   private retryPrivacy(): void {

@@ -1488,7 +1488,7 @@ function createDemoController(
     return { id: displayId, serial };
   };
 
-  const handleRemoteDesktop = async (request: RemoteDesktopRequest): Promise<unknown> => {
+  const handleRemoteDesktop = async (deviceId: string, request: RemoteDesktopRequest): Promise<unknown> => {
     if (request.op === 'privacyScreen') await new Promise((resolve) => setTimeout(resolve, 1200));
     switch (request.op) {
       case 'capabilities':
@@ -1504,7 +1504,7 @@ function createDemoController(
           privacyScreen: true,
           handoffWindow: true,
           windowDisplay: true,
-          platform: 'darwin',
+          platform: runners.find((runner) => runner.deviceId === deviceId)?.platform ?? 'darwin',
           displays: DEMO_DISPLAYS,
         };
       case 'start': {
@@ -2824,7 +2824,7 @@ function createDemoController(
         return demoPrDetailAnswer(prNumber, String(req.args?.kind ?? ''), read, Date.now());
       }
       case REMOTE_DESKTOP_CHANNEL:
-        return handleRemoteDesktop(args[0] as RemoteDesktopRequest);
+        return handleRemoteDesktop(deviceId, args[0] as RemoteDesktopRequest);
       case MCP_APPS_INVOKE:
         return mcpAppsHost(
           typeof args[0] === 'string' ? args[0] : null,

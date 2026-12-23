@@ -11,6 +11,7 @@ import {
   ArrowRight,
   BringToFront,
   Cloud,
+  Command,
   Eye,
   EyeOff,
   Focus,
@@ -34,6 +35,7 @@ import {
 } from '../remoteDesktop/viewerController';
 import { DESKTOP_KEY_CODES } from '@cindy/device-link';
 import { keyOfCharacter, keyTap, keyTargetOf, textInput } from '../remoteDesktop/extraKeys';
+import { browserDesktopPlatform, remoteModifiers } from '../remoteDesktop/keyMapping';
 import { RemoteDesktopTouchSurface } from '../remoteDesktop/touchSurface';
 import { LatencyBars } from './deviceVisuals';
 import { RemoteDesktopExtraKeys } from './RemoteDesktopExtraKeys';
@@ -60,6 +62,7 @@ const COARSE_POINTER_QUERY = '(any-pointer: coarse)';
 const EXTRA_KEYS_STORAGE_KEY = 'nara:rd-extra-keys';
 const TRACKPAD_STORAGE_KEY = 'nara:rd-trackpad';
 const privacyScreenStorageKey = (deviceId: string) => `nara:rd-privacy-screen:${encodeURIComponent(deviceId)}`;
+const swapCmdCtrlStorageKey = (deviceId: string) => `nara:rd-swap-cmd-ctrl:${encodeURIComponent(deviceId)}`;
 const PASTE_PACE_MS = 120;
 const UNLOAD_CANCELLED_MS = 3000;
 const PASTE_DENIED_MS = 2500;
@@ -147,6 +150,8 @@ export function RemoteDesktopPane({
   const moveFailedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pasteBusy = useRef(false);
   const physicalModifiers = useRef(new Set<string>());
+  const swapRef = useRef(false);
+  const controllingRef = useRef(false);
   const trackpadRef = useRef(trackpad);
   const keyboardOpenRef = useRef(keyboardOpen);
   const stickyRef = useRef(sticky);
@@ -160,26 +165,47 @@ export function RemoteDesktopPane({
     setMoveFailed(false);
   }, []);
 
-  const tapKey = useCallback((code: string, modifiers: readonly string[]) => {
-    viewerRef.current?.inject(keyTap(code, [...stickyRef.current, ...modifiers], physicalModifiers.current));
-    setSticky([]);
+  const remoteHeld = useCallback(() => remoteModifiers(physicalModifiers.current, swapRef.current), []);
+
+  const syncRemoteKeys = useCallback((controlling: boolean, swap: boolean) => {
+    if (!controlling || swapRef.current !== swap) physicalModifiers.current.clear();
+    controllingRef.current = controlling;
+    swapRef.current = swap;
   }, []);
+
+  const tapKey = useCallback((code: string, modifiers: readonly string[]) => {
+    viewerRef.current?.inject(keyTap(code, [...stickyRef.current, ...modifiers], remoteHeld()));
+    setSticky([]);
+  }, [remoteHeld]);
 
   useEffect(() => {
     const held = physicalModifiers.current;
     const track = (event: KeyboardEvent) => {
       if (!MODIFIER_KEY.test(event.code)) return;
       const code = event.code.replace(/Right$/, 'Left');
-      if (event.type === 'keydown') held.add(code);
-      else held.delete(code);
+      if (event.type !== 'keydown') held.delete(code);
+      else if (controllingRef.current && takesRemoteKeys(document.activeElement)) held.add(code);
     };
+    const takesRemoteKeys = (target: EventTarget | null) =>
+      target instanceof HTMLElement &&
+      (target.id === 'stage' || target.id === 'keyboard-input') &&
+      rootRef.current?.contains(target) === true;
     const forget = () => held.clear();
+    const leave = (event: FocusEvent) => {
+      if (takesRemoteKeys(event.target) && !takesRemoteKeys(event.relatedTarget)) held.clear();
+    };
     document.addEventListener('keydown', track, true);
     document.addEventListener('keyup', track, true);
+    const stage = rootRef.current?.querySelector('#stage');
+    const resized = stage && typeof ResizeObserver === 'function' ? new ResizeObserver(forget) : null;
+    if (stage) resized?.observe(stage);
+    document.addEventListener('focusout', leave, true);
     window.addEventListener('blur', forget);
     return () => {
       document.removeEventListener('keydown', track, true);
       document.removeEventListener('keyup', track, true);
+      resized?.disconnect();
+      document.removeEventListener('focusout', leave, true);
       window.removeEventListener('blur', forget);
       held.clear();
     };
@@ -207,12 +233,15 @@ export function RemoteDesktopPane({
       root,
       (next) => {
         followWindowRef.current = { deviceId, handoff, followWindow: next.followWindow };
+        syncRemoteKeys(next.controlling, next.swapCmdCtrl === true);
         setState(next);
       },
       {
         macKeyboard: isApplePlatform(),
         linkDirect: linkDirectRef.current,
         privacyScreen: readFlag(privacyScreenStorageKey(deviceId)) ?? true,
+        viewerPlatform: browserDesktopPlatform(),
+        swapCmdCtrl: readFlag(swapCmdCtrlStorageKey(deviceId)) ?? true,
         resume,
         ...(savedFollowWindow !== undefined ? { followWindow: savedFollowWindow } : {}),
         ...(handoff ? { handoff } : {}),
@@ -250,7 +279,7 @@ export function RemoteDesktopPane({
       }
       event.preventDefault();
       event.stopPropagation();
-      viewer.inject(keyTap(key.code, [...held, ...key.modifiers], physicalModifiers.current));
+      viewer.inject(keyTap(key.code, [...held, ...key.modifiers], remoteHeld()));
       setSticky([]);
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -267,7 +296,7 @@ export function RemoteDesktopPane({
         return;
       event.preventDefault();
       event.stopPropagation();
-      if (!event.repeat) viewer.inject(keyTap(event.code, held, physicalModifiers.current));
+      if (!event.repeat) viewer.inject(keyTap(event.code, held, remoteHeld()));
       setSticky([]);
     };
     const onCompositionEnd = (event: CompositionEvent) => {
@@ -279,7 +308,7 @@ export function RemoteDesktopPane({
         return;
       }
       keyboardInput.value = '\u200b';
-      viewer.inject(keyTap(key.code, [...held, ...key.modifiers], physicalModifiers.current));
+      viewer.inject(keyTap(key.code, [...held, ...key.modifiers], remoteHeld()));
       setSticky([]);
     };
     root.addEventListener('keydown', onKeyDown, true);
@@ -299,6 +328,7 @@ export function RemoteDesktopPane({
       surfaceRef.current = null;
       surface.dispose();
       viewerRef.current = null;
+      syncRemoteKeys(false, false);
       const leaving =
         onlineRef.current || deviceIdRef.current !== deviceId || handoffRef.current !== handoff;
       const kept = viewer.dispose(leaving);
@@ -312,7 +342,7 @@ export function RemoteDesktopPane({
       setKeyboardOpen(false);
       setSticky([]);
     };
-  }, [deviceId, handoff, online, pageShows]);
+  }, [deviceId, handoff, online, pageShows, remoteHeld, syncRemoteKeys]);
 
   useEffect(() => {
     let stayed: ReturnType<typeof setTimeout> | null = null;
@@ -465,6 +495,11 @@ export function RemoteDesktopPane({
     writeFlag(privacyScreenStorageKey(deviceId), !privacyScreen);
     viewerRef.current?.setPrivacyScreen(!privacyScreen);
   };
+  const swapCmdCtrl = state?.swapCmdCtrl ?? null;
+  const toggleSwapCmdCtrl = () => {
+    writeFlag(swapCmdCtrlStorageKey(deviceId), !swapCmdCtrl);
+    viewerRef.current?.setSwapCmdCtrl(!swapCmdCtrl);
+  };
   const toggleTrackpad = () => {
     writeFlag(TRACKPAD_STORAGE_KEY, !trackpad);
     setTrackpad(!trackpad);
@@ -595,6 +630,19 @@ export function RemoteDesktopPane({
             ) : (
               <Eye size={14} />
             )}
+          </button>
+        )}
+        {swapCmdCtrl !== null && (
+          <button
+            type="button"
+            className={`nara-icon-btn nara-rd-display nara-rd-swap${swapCmdCtrl ? ' on' : ''}`}
+            aria-pressed={swapCmdCtrl}
+            title={t('remoteDesktop.swapCmdCtrl')}
+            aria-label={t('remoteDesktop.swapCmdCtrl')}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={toggleSwapCmdCtrl}
+          >
+            <Command size={14} />
           </button>
         )}
         {coarse && (

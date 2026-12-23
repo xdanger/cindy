@@ -275,6 +275,7 @@ const zhCN: MessageCatalog = {
   'remoteDesktop.paste': '粘贴',
   'remoteDesktop.holdKey': '下一个按键带上 {key}',
   'remoteDesktop.trackpad': '触控板模式',
+  'remoteDesktop.swapCmdCtrl': '互换 Cmd 和 Ctrl',
   'remoteDesktop.privacyScreen': '隐私屏',
   'remoteDesktop.privacyPending': '隐私屏尚未开启',
   'remoteDesktop.privacyFailed': '未能切换隐私屏',

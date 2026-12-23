@@ -56,11 +56,15 @@
 
 .nara-rd-follow,
 .nara-rd-follow:hover:not(:disabled),
-.nara-rd-follow:focus-visible {
+.nara-rd-follow:focus-visible,
+.nara-rd-swap,
+.nara-rd-swap:hover:not(:disabled),
+.nara-rd-swap:focus-visible {
   background: transparent;
 }
 
-.nara-rd-follow:focus-visible {
+.nara-rd-follow:focus-visible,
+.nara-rd-swap:focus-visible {
   outline: 2px solid var(--nara-border-strong);
   outline-offset: -2px;
 }
