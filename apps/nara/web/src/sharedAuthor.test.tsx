@@ -30,6 +30,7 @@ import {
 } from './messageTools/messageTools';
 import { otherMemberName, readSharedAuthor } from './sharedAuthor';
 import { loadedPrompts } from './threadNav/promptIndex';
+import { ThreadNavLayer } from './threadNav/ThreadNavLayer';
 import { buildTranscriptItems } from './transcriptModel';
 import type { RawMessage } from './types';
 import { unsentTimelineRow } from './unsentInputs';
@@ -205,5 +206,54 @@ describe('another member in a shared task', () => {
     expect(collectSentPrompts(items, 'synthetic-account')).toEqual(['text mine', 'text hers']);
     expect(loadedPrompts(items, 'me').map((entry) => entry.clientId)).toEqual(['mine']);
     expect(loadedPrompts(items, 'synthetic-account')).toHaveLength(2);
+  });
+
+  it('keeps the prompt rail reachable while only their messages are loaded', () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('hover'),
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(1600);
+    const messages = [message('hers', MEI)];
+    const show = (hasMoreOlder: boolean) =>
+      act(() => {
+        root.render(
+          <I18nProvider initialLocale="en">
+            <ViewerAccountContext.Provider value="me">
+              <ThreadNavLayer
+                threadId="t"
+                items={buildTranscriptItems(messages)}
+                messages={messages}
+                scrollRef={{ current: host }}
+                nearBottomRef={{ current: true }}
+                active
+                online={false}
+                hasMoreOlder={hasMoreOlder}
+                loadingOlder={false}
+                onLoadOlder={() => {}}
+                onNavigateHash={() => {}}
+              />
+            </ViewerAccountContext.Provider>
+          </I18nProvider>,
+        );
+      });
+    try {
+      show(true);
+      expect(host.querySelectorAll('.nara-prompts-tick')).toHaveLength(1);
+      show(false);
+      expect(host.querySelector('.nara-prompts-rail')).toBeNull();
+    } finally {
+      width.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 });

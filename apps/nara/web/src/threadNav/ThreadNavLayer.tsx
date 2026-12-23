@@ -210,7 +210,10 @@ export function ThreadNavLayer({
     online,
     wanted: open,
   });
-  const available = prompts.length >= MIN_PROMPTS || (hasMoreOlder && prompts.length > 0);
+  const available =
+    prompts.length >= MIN_PROMPTS ||
+    (hasMoreOlder &&
+      (prompts.length > 0 || items.some((item) => item.kind === 'user' && item.sharedAuthor)));
   const current = useCurrentPrompt(scrollRef, active && available, prompts);
   const findCombo = shortcutBindings?.findInThread ?? '';
 
@@ -340,6 +343,7 @@ export function ThreadNavLayer({
               aria-expanded={open}
               onClick={() => setOpen(true)}
             >
+              {ticks.length === 0 && <span className="nara-prompts-tick" />}
               {ticks.map((prompt) => (
                 <span
                   key={prompt.clientId}
