@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { isBackgroundCommandChannelMissing } from '../backgroundCommands';
+import { isDeviceMissingChannelError } from '../net/channelErrors';
 import {
   mergeTranscriptEntries,
   parseSubagentRunDetail,
@@ -125,7 +125,7 @@ export function useSubagentRun(
       }
     } catch (error) {
       if (!isCurrent()) return;
-      const failure = isBackgroundCommandChannelMissing(error) ? 'outdated' : 'error';
+      const failure = isDeviceMissingChannelError(error) ? 'outdated' : 'error';
       setState((current) => (current === 'ready' ? current : failure));
     } finally {
       if (isCurrent()) {

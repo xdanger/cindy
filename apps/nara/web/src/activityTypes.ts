@@ -1,4 +1,5 @@
 import type { StartedTask } from './startedTaskReceipt';
+import type { ToolStepInput } from './toolStepInput';
 
 export type ActivityCategory = 'command' | 'search' | 'read' | 'edit' | 'thinking' | 'other';
 
@@ -32,6 +33,7 @@ export interface ActivityStep {
   sourceKey?: string;
   toolUseId?: string;
   inputText?: string;
+  toolInput?: ToolStepInput;
   outputText?: string;
   failedImageId?: string;
   isError?: boolean;

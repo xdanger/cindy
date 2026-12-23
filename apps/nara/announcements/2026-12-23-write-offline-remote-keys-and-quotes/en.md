@@ -3,7 +3,7 @@ title: Write & Send Offline, Remote Desktop Key Swap, Group Quotes & Icon Nav
 summary: RunCindy Web now lets you keep typing and sending while offline with automatic ordered delivery and Withdraw, swaps Cmd and Ctrl automatically for cross-OS remote desktop sessions, adds group message selection quotes and clear failure notices, and introduces compact icon navigation, a rounded phone card drawer, broader automation host support, shared-task author labels, and a shield icon for auto-approval.
 ---
 
-RunCindy Web delivers eight upgrades across offline messaging, remote desktop, group chats, navigation, and reliability:
+RunCindy Web delivers seven upgrades across offline messaging, remote desktop, group chats, navigation, and reliability:
 
 - **Keep typing and sending while offline**:
   - Across tasks, group chats, and new tasks (including attachments), a dropped connection no longer greys out the composer. Messages that cannot go out yet stay in place with a **Waiting to send** marker, survive page reloads without tabs overwriting each other, and send automatically in order once your computer is reachable.

@@ -837,6 +837,105 @@ describe('BuddyStrip and BotGroupChatView', () => {
     expect(fileLink!.textContent).toContain('receipt.pdf');
     demo.dispose();
   });
+
+  it('renders legacy prefixed runtime failure notices as error banners and localizes fallback buddy label and attachment size', async () => {
+    localStorage.setItem('nara_locale', 'de');
+    const demo = createDemoBotGroups('default', () => undefined);
+    const baseRes = demo.handleGet('runner-studio', {
+      client: { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE], locale: 'de' },
+      ref: botGroupResourceRef(DEMO_HOUSEHOLD_GROUP_ID),
+    })!;
+    const block = baseRes.blocks[0]!.data as {
+      messages: Array<{
+        id: string;
+        sequence: number;
+        kind: string;
+        authorKind: string;
+        authorBotId: string | null;
+        authorName: string;
+        content: string;
+        mentions: { all: boolean; botIds: string[] };
+        noticeCode: string | null;
+        planId: string | null;
+        files: unknown[];
+        attachments: unknown[];
+        createdAt: number;
+      }>;
+    };
+    block.messages.push(
+      {
+        id: 'legacy-failure-notice',
+        sequence: 9001,
+        kind: 'notice',
+        authorKind: 'system',
+        authorBotId: 'bot-clara',
+        authorName: 'Clara',
+        content: 'cindy-runtime-error:RATE_LIMITED',
+        mentions: { all: false, botIds: [] },
+        noticeCode: 'member-failed',
+        planId: null,
+        files: [],
+        attachments: [],
+        createdAt: Date.now(),
+      },
+      {
+        id: 'fallback-bot-msg',
+        sequence: 9002,
+        kind: 'message',
+        authorKind: 'bot',
+        authorBotId: null,
+        authorName: '',
+        content: 'Attachment attached',
+        mentions: { all: false, botIds: [] },
+        noticeCode: null,
+        planId: null,
+        files: [],
+        attachments: [
+          {
+            id: 'att-fallback-1',
+            name: 'notes.bin',
+            category: 'file',
+            size: 1536,
+            url: '',
+          },
+        ],
+        createdAt: Date.now() + 1000,
+      },
+    );
+
+    vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
+    vi.spyOn(api, 'remoteResourceGet').mockResolvedValue(baseRes);
+
+    const runner = makeRunner();
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BotGroupChatView
+            authenticated
+            accountScope="test-scope-legacy-notice"
+            groupId={DEMO_HOUSEHOLD_GROUP_ID}
+            unifiedGroup={null}
+            buddies={[]}
+            runners={[runner]}
+            sendMode="enter"
+            isMobile={false}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushUi(8);
+
+    const noticeEl = container.querySelector('[data-bot-group-msg-id="legacy-failure-notice"]');
+    expect(noticeEl?.classList.contains('nara-bg-notice')).toBe(true);
+    expect(noticeEl?.classList.contains('is-error')).toBe(true);
+
+    const fallbackMsg = container.querySelector('[data-bot-group-msg-id="fallback-bot-msg"]');
+    expect(fallbackMsg?.querySelector('.nara-bg-attach-chip-size')?.textContent).toBe('1,5 KB');
+    expect(fallbackMsg?.querySelector('.nara-bg-author-name')?.textContent).not.toBe('Buddy');
+    demo.dispose();
+  });
 });
 
 it('matches a retry once despite clock skew, missing quote metadata and identical messages', () => {

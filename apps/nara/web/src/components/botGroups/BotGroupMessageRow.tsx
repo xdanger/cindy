@@ -39,17 +39,10 @@ import {
 } from '../DesktopMediaViews';
 import { BotGroupPlanCard } from './BotGroupPlanCard';
 import { BotGroupSelectionQuoteBlock } from './BotGroupSelectionQuotes';
-import { botGroupNoticeText } from './botGroupNoticeText';
+import { botGroupNoticeText, isBotGroupRuntimeFailureNotice } from './botGroupNoticeText';
 
 const DIRECT_URL_RE = /^(?:https?:\/\/|data:image\/|blob:|\/)/i;
 const DIRECT_FILE_LINK_RE = /^https?:\/\//i;
-
-function formatBytes(size: number): string {
-  if (!Number.isFinite(size) || size <= 0) return '';
-  if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function MentionHighlightedText({
   text,
@@ -352,9 +345,7 @@ function GroupMessageAttachments({
               <span key={att.id} className="nara-bg-attach-chip" title={titleText}>
                 <FileText size={13} aria-hidden="true" />
                 <span className="nara-bg-attach-chip-name">{att.name}</span>
-                {att.size > 0 && (
-                  <span className="nara-bg-attach-chip-size">{formatBytes(att.size)}</span>
-                )}
+                {sizeLabel && <span className="nara-bg-attach-chip-size">{sizeLabel}</span>}
               </span>
             );
           })}
@@ -480,7 +471,7 @@ export function BotGroupMessageRow({
         </div>
       );
     }
-    if (message.runtimeFailureCode) {
+    if (isBotGroupRuntimeFailureNotice(message)) {
       return (
         <div className="nara-bg-notice is-error" data-bot-group-msg-id={message.id}>
           <AlertCircle size={14} aria-hidden="true" />
@@ -579,7 +570,8 @@ export function BotGroupMessageRow({
         (message.authorBotId && (m.botId === message.authorBotId || m.actorId === message.authorBotId)) ||
         m.name === message.authorName,
     ) ?? null;
-  const displayName = authorMember?.displayName || authorMember?.name || message.authorName || 'Buddy';
+  const displayName =
+    authorMember?.displayName || authorMember?.name || message.authorName || t('botGroup.role.buddy');
   const plan: BotGroupPlanView | null =
     message.kind === 'plan' && message.planId
       ? (group.plans.find((p) => p.id === message.planId) ?? null)

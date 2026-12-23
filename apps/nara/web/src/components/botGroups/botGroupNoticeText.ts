@@ -64,6 +64,16 @@ const CAPABILITY_KEYS: Readonly<Record<BotGroupCapabilityNoticeCode, MessageKey>
   READ_ONLY_ENGINE_UNSUPPORTED: 'botGroup.notice.readOnlyUnsupported',
 };
 
+export function isBotGroupRuntimeFailureNotice(
+  message: Pick<BotGroupMessageView, 'content' | 'runtimeFailureCode' | 'runtimeFailureReason'>,
+): boolean {
+  return Boolean(
+    message.runtimeFailureCode ||
+      message.runtimeFailureReason ||
+      message.content.trim().startsWith(BOT_GROUP_RUNTIME_FAILURE_PREFIX),
+  );
+}
+
 export function botGroupNoticeText(
   message: BotGroupMessageView,
   members: readonly BotGroupMemberView[],

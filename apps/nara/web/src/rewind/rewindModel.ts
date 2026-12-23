@@ -1,6 +1,5 @@
 import type { MessageKey } from '../i18n';
-import { isBackgroundCommandChannelMissing } from '../backgroundCommands';
-import { extractErrorCode } from '../net/channelErrors';
+import { extractErrorCode, isDeviceMissingChannelError } from '../net/channelErrors';
 import { isUncertainDeliveryError } from '../net/uncertainDelivery';
 
 export const MAX_REWIND_BATCH = 8;
@@ -116,7 +115,7 @@ export function readRewindErrorCode(error: unknown): RewindErrorCode | null {
 }
 
 export function rewindErrorKey(error: unknown): MessageKey {
-  if (isBackgroundCommandChannelMissing(error)) return 'rewind.error.outdated';
+  if (isDeviceMissingChannelError(error)) return 'rewind.error.outdated';
   switch (readRewindErrorCode(error)) {
     case 'SESSION_RUNNING':
       return 'rewind.error.running';

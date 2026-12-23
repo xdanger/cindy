@@ -1,12 +1,52 @@
-const ANCHORED_MISSING_CHANNEL_RE =
-  /^\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\]|^\[(?:IPC_ERROR\] \[)?NOT_FOUND\] no local IPC handler\b/;
+const TRANSPORT_WRAPPER_RE =
+  /^(?:\[IPC_ERROR\]\s+|Error invoking remote method '[^']+':\s*Error:\s*)/;
+const MISSING_CHANNEL_MESSAGE_RE =
+  /^(?:\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\]|(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\b|\[NOT_FOUND\] no local IPC handler\b)/;
+const BARE_MISSING_IPC_HANDLER_RE = /^no local IPC handler\b/i;
+const TRANSPORT_REFUSAL_RE =
+  /\b(?:encrypted transport|untrusted transport|transport disabled|host policy)\b/i;
+const ACCESS_REFUSAL_RE = /\b(?:audience_denied|caller is not allowed)\b/i;
+const AGENT_NOT_REGISTERED_RE =
+  /\bAgent\s+['"][^'"]+['"]\s+is\s+not\s+registered\b|\bagent_not_registered\b/i;
 const UNSUPPORTED_CHANNEL_RE =
   /CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|not allowed|unknown channel/i;
 const EXPLICIT_UNSUPPORTED_CHANNEL_RE =
-  /\b(CHANNEL_NOT_ALLOWED|UNSUPPORTED|UNSUPPORTED_CAPABILITY|UNKNOWN_CHANNEL|INVALID_CHANNEL|INVALID_PARAMS|NOT_SUPPORTED|METHOD_NOT_FOUND|PERMISSION_DENIED|FORBIDDEN)\b|unknown channel|not allowed|not supported|unsupported/i;
+  /\b(CHANNEL_NOT_ALLOWED|UNSUPPORTED|UNSUPPORTED_CAPABILITY|UNKNOWN_CHANNEL|INVALID_CHANNEL|INVALID_PARAMS|NOT_SUPPORTED|METHOD_NOT_FOUND|PERMISSION_DENIED|FORBIDDEN)\b|unknown channel|not allowed|not supported|unsupported|channel is not registered/i;
 
-function extractErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error ?? '');
+function readErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (
+    error &&
+    typeof error === 'object' &&
+    typeof (error as { message?: unknown }).message === 'string'
+  ) {
+    return (error as { message: string }).message;
+  }
+  return String(error ?? '');
+}
+
+function readErrorKind(error: unknown): string {
+  if (!error || typeof error !== 'object') return '';
+  const kind = (error as { error?: unknown }).error;
+  return typeof kind === 'string' ? kind.trim() : '';
+}
+
+function isTransportOrAccessRefusal(
+  error: unknown,
+  code: string | undefined,
+  message: string,
+): boolean {
+  if (TRANSPORT_REFUSAL_RE.test(message)) return true;
+  return ACCESS_REFUSAL_RE.test(`${code ?? ''} ${readErrorKind(error)} ${message}`);
+}
+
+function stripTransportWrappers(message: string): string {
+  let current = message.trim();
+  while (true) {
+    const next = current.replace(TRANSPORT_WRAPPER_RE, '').trimStart();
+    if (next === current) return current;
+    current = next;
+  }
 }
 
 export function extractErrorCode(error: unknown): string | undefined {
@@ -18,20 +58,40 @@ export function extractErrorCode(error: unknown): string | undefined {
 }
 
 export function isDeviceMissingChannelError(error: unknown): boolean {
-  return ANCHORED_MISSING_CHANNEL_RE.test(error instanceof Error ? error.message : '');
+  const message = stripTransportWrappers(readErrorMessage(error));
+  const code = extractErrorCode(error);
+  if (isTransportOrAccessRefusal(error, code, message)) {
+    return false;
+  }
+  if (code === 'CHANNEL_NOT_ALLOWED' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {
+    return true;
+  }
+  if (code === 'NOT_FOUND' && BARE_MISSING_IPC_HANDLER_RE.test(message)) {
+    return true;
+  }
+  return MISSING_CHANNEL_MESSAGE_RE.test(message);
 }
 
 export function isAgentNotRegisteredError(error: unknown): boolean {
-  return /Agent '[^']+' is not registered/i.test(extractErrorMessage(error));
+  const code = extractErrorCode(error) ?? '';
+  return AGENT_NOT_REGISTERED_RE.test(`${code} ${readErrorKind(error)} ${readErrorMessage(error)}`);
 }
 
 export function isUnsupportedChannelError(error: unknown): boolean {
-  return UNSUPPORTED_CHANNEL_RE.test(extractErrorMessage(error));
+  const message = readErrorMessage(error);
+  const code = extractErrorCode(error);
+  if (isTransportOrAccessRefusal(error, code, message)) return false;
+  if (isDeviceMissingChannelError(error)) return true;
+  if (code === 'UNSUPPORTED_CAPABILITY') return true;
+  return UNSUPPORTED_CHANNEL_RE.test(message);
 }
 
 export function isExplicitUnsupportedChannelError(error: unknown): boolean {
-  const code = extractErrorCode(error) ?? '';
-  return EXPLICIT_UNSUPPORTED_CHANNEL_RE.test(`${code} ${extractErrorMessage(error)}`);
+  const message = readErrorMessage(error);
+  const code = extractErrorCode(error);
+  if (isTransportOrAccessRefusal(error, code, message)) return false;
+  if (isDeviceMissingChannelError(error)) return true;
+  return EXPLICIT_UNSUPPORTED_CHANNEL_RE.test(`${code ?? ''} ${message}`);
 }
 
 const MISSING_IPC_HANDLER_RE = /\bno local IPC handler\b/i;
@@ -48,18 +108,6 @@ export type ThreadSessionLookupResult =
   | { readonly status: 'deleted'; readonly session: Record<string, unknown> }
   | { readonly status: 'missing' }
   | { readonly status: 'unknown' };
-
-function readErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (
-    error &&
-    typeof error === 'object' &&
-    typeof (error as { message?: unknown }).message === 'string'
-  ) {
-    return (error as { message: string }).message;
-  }
-  return String(error ?? '');
-}
 
 export function isAuthoritativeSessionNotFoundError(error: unknown): boolean {
   const message = readErrorMessage(error);

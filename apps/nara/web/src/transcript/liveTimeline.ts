@@ -8,6 +8,7 @@ import type {
   FlatEvent,
   LiveStreamingEntry,
   LiveStreamingInput,
+  LiveStreamingTool,
 } from './types';
 
 type AssistantFlatEvent = Extract<FlatEvent, { kind: 'assistant' }>;
@@ -80,36 +81,128 @@ function readFiniteTimestamp(value: number | null | undefined): number | undefin
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-function mergeToolClassification(persisted: ActivityStep, live: ActivityStep, liveUpdated = false): void {
+function syncChangedFiles(persisted: ActivityStep, source: ActivityStep): void {
+  if (source.changedFiles?.length) persisted.changedFiles = source.changedFiles;
+  else delete persisted.changedFiles;
+}
+
+function syncToolInput(persisted: ActivityStep, source: ActivityStep): void {
+  if (source.toolInput !== undefined) persisted.toolInput = source.toolInput;
+  else delete persisted.toolInput;
+}
+
+function applyStepClassification(persisted: ActivityStep, source: ActivityStep): void {
+  persisted.category = source.category;
+  persisted.verb = source.verb;
+  persisted.verbKey = source.verbKey;
+  persisted.monoTarget = source.monoTarget;
+  if (source.target) persisted.target = source.target;
+  persisted.filePath = source.filePath;
+  syncChangedFiles(persisted, source);
+  syncToolInput(persisted, source);
+}
+
+function fallbackAcpKindForCategory(category: ActivityStep['category']): string | undefined {
+  switch (category) {
+    case 'command':
+      return 'execute';
+    case 'edit':
+      return 'edit';
+    case 'read':
+      return 'read';
+    case 'search':
+      return 'search';
+    default:
+      return undefined;
+  }
+}
+
+function mergeToolClassification(
+  matched: ToolUseFlatEvent,
+  live: ActivityStep,
+  liveTool: LiveStreamingTool,
+  liveRawInput: unknown,
+  liveUpdated = false,
+): void {
+  const persisted = matched.step;
   const canAdoptLiveInput = liveUpdated || !persisted.inputText;
-  if (persisted.category === 'other' && live.category !== 'other') {
-    persisted.category = live.category;
-    persisted.verb = live.verb;
-    persisted.verbKey = live.verbKey;
-    persisted.monoTarget = live.monoTarget;
-    if (canAdoptLiveInput || persisted.inputText === live.inputText) {
-      persisted.target = live.target;
-      persisted.filePath = live.filePath;
-    } else if (live.filePath && persisted.inputText?.includes(JSON.stringify(live.filePath))) {
-      persisted.filePath = live.filePath;
-    }
+  const canAdoptLiveAcpKind = Boolean(liveTool.acpKind) && (liveUpdated || !matched.acpKind);
+  const hasLiveInput =
+    Boolean(live.inputText) || (typeof liveRawInput === 'string' && liveRawInput.trim().length > 0);
+  const adoptInput = canAdoptLiveInput && hasLiveInput;
+  const shouldReclassify =
+    live.category !== 'other' &&
+    (liveUpdated || !matched.acpKind) &&
+    (persisted.category === 'other' ||
+      (canAdoptLiveAcpKind &&
+        persisted.category !== live.category &&
+        (liveUpdated || persisted.category === 'command')));
+  const adoptSameCategoryAcpKind =
+    canAdoptLiveAcpKind &&
+    persisted.category === live.category &&
+    liveTool.acpKind !== matched.acpKind;
+
+  const persistedName = matched.rawToolName?.trim() ?? '';
+  const persistedIsPlaceholder = !persistedName || persistedName.toLowerCase() === 'tool';
+  const liveName = liveTool.name.trim();
+  const liveHasSpecificName = Boolean(liveName) && liveName.toLowerCase() !== 'tool';
+  const shouldAdoptLiveName =
+    liveHasSpecificName &&
+    (persistedIsPlaceholder ||
+      (canAdoptLiveInput && (persisted.category === live.category || shouldReclassify)));
+  const adoptNewLiveName = shouldAdoptLiveName && liveTool.name !== matched.rawToolName;
+
+  if (!adoptInput && !shouldReclassify && !adoptSameCategoryAcpKind && !adoptNewLiveName) return;
+
+  const effectiveToolName = shouldAdoptLiveName
+    ? liveTool.name
+    : (matched.rawToolName ?? liveTool.name);
+  const adoptAcpKind =
+    canAdoptLiveAcpKind && (shouldReclassify || persisted.category === live.category);
+
+  const rebuilt = describeToolCall({
+    id: persisted.id,
+    toolName: effectiveToolName,
+    input: adoptInput ? liveRawInput : matched.rawInput,
+    acpKind: adoptAcpKind
+      ? liveTool.acpKind
+      : shouldReclassify
+        ? fallbackAcpKindForCategory(live.category)
+        : matched.acpKind,
+    toolUseId: persisted.toolUseId,
+    running: persisted.running,
+    mcpToolName: matched.mcpToolName,
+  });
+
+  if (
+    adoptInput &&
+    rebuilt.inputText === undefined &&
+    !shouldReclassify &&
+    !adoptSameCategoryAcpKind &&
+    !adoptNewLiveName
+  ) {
+    return;
   }
-  if (canAdoptLiveInput && live.inputText && live.inputText !== persisted.inputText) {
-    persisted.inputText = live.inputText;
-    if (live.target && live.category === persisted.category) {
-      persisted.target = live.target;
-      persisted.filePath = live.filePath;
-    }
+  if (adoptAcpKind) matched.acpKind = liveTool.acpKind;
+  if (adoptInput && rebuilt.inputText !== undefined) matched.rawInput = liveRawInput;
+  if (shouldAdoptLiveName) {
+    matched.rawToolName = liveTool.name;
   }
+
+  applyStepClassification(persisted, rebuilt);
+  if (rebuilt.inputText !== undefined) persisted.inputText = rebuilt.inputText;
 }
 
 function reconcileLiveTool(
   index: PersistedTurnIndex,
   step: ActivityStep,
+  tool: LiveStreamingTool,
+  liveRawInput: unknown,
   liveUpdated = false,
 ): ToolUseFlatEvent | null {
+  let matched: ToolUseFlatEvent | null = null;
   if (step.toolUseId) {
-    const matched = index.toolByIdSinceUser.get(step.toolUseId);
+    matched = index.toolByIdSinceUser.get(step.toolUseId) ?? null;
     if (!matched) return null;
     const persistedSig = toolSignature(matched.step);
     const list = index.toolsBySigSinceUser.get(persistedSig);
@@ -117,14 +210,15 @@ function reconcileLiveTool(
       const idx = list.indexOf(matched);
       if (idx >= 0) list.splice(idx, 1);
     }
-    if (!isSavedPluginCall(matched)) mergeToolClassification(matched.step, step, liveUpdated);
-    return matched;
+  } else {
+    const sig = toolSignature(step);
+    const list = index.toolsBySigSinceUser.get(sig);
+    matched = list && list.length > 0 ? list.shift()! : null;
   }
-  const sig = toolSignature(step);
-  const list = index.toolsBySigSinceUser.get(sig);
-  const matched = list && list.length > 0 ? list.shift()! : null;
-  if (matched && !isSavedPluginCall(matched)) {
-    mergeToolClassification(matched.step, step, liveUpdated);
+  if (!matched) return null;
+  const adoptedPlugin = adoptLivePluginCall(matched, step, tool, liveRawInput, liveUpdated);
+  if (!adoptedPlugin && !isSavedPluginCall(matched)) {
+    mergeToolClassification(matched, step, tool, liveRawInput, liveUpdated);
   }
   return matched;
 }
@@ -184,9 +278,14 @@ function resolveTimelineSlots(
         running: false,
         mcpToolName: entry.tool.mcpToolName,
       });
-      const matchedTool = reconcileLiveTool(index, step, Boolean(entry.updatedLive));
+      const matchedTool = reconcileLiveTool(
+        index,
+        step,
+        entry.tool,
+        parsedInput,
+        Boolean(entry.updatedLive),
+      );
       if (matchedTool) {
-        adoptLivePluginCall(matchedTool, step, entry.tool, parsedInput, Boolean(entry.updatedLive));
         attachLocalAtMs(matchedTool, atMs);
         resolvedSlots.push({ kind: 'matched_activity', anchor: matchedTool });
         continue;
@@ -382,9 +481,8 @@ function appendLegacyStreaming(
         running: false,
         mcpToolName: tool.mcpToolName,
       });
-      const matched = reconcileLiveTool(index, step);
+      const matched = reconcileLiveTool(index, step, tool, parsedInput, false);
       if (matched) {
-        adoptLivePluginCall(matched, step, tool, parsedInput);
         attachLocalAtMs(matched, nextLiveTs());
         return;
       }

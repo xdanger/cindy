@@ -3,6 +3,7 @@ import { AsyncScope, SerialQueue } from './asyncPrimitives';
 import { isRecord } from './record';
 import type { MessageKey } from './i18n/en';
 import { parseMessageTimestamp } from './messageOrder';
+import { isDeviceMissingChannelError } from './net/channelErrors';
 import { parseContent } from './transcriptModel';
 import type { RawMessage } from './types';
 
@@ -154,13 +155,6 @@ export function backgroundCommandsIndicatorVisible(input: {
   return input.supported && input.executorOnline && input.commands.length > 0;
 }
 
-export function isBackgroundCommandChannelMissing(err: unknown): boolean {
-  const code = isRecord(err) || err instanceof Error ? (err as { code?: unknown }).code : undefined;
-  if (code === 'CHANNEL_NOT_ALLOWED' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') return true;
-  const message = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
-  return /\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\]|\[NOT_FOUND\] no local IPC handler\b/.test(message);
-}
-
 function readsUnsupportedCapability(err: unknown): boolean {
   const code = isRecord(err) || err instanceof Error ? (err as { code?: unknown }).code : undefined;
   if (code === 'UNSUPPORTED_CAPABILITY') return true;
@@ -171,7 +165,7 @@ function readsUnsupportedCapability(err: unknown): boolean {
 const UNCERTAIN_DELIVERY_CODES = new Set(['LEADER_CHANGED', 'RPC_TIMEOUT']);
 
 export function backgroundCommandStopErrorKey(err: unknown): MessageKey {
-  if (isBackgroundCommandChannelMissing(err)) return 'thread.bgCommands.stopOutdated';
+  if (isDeviceMissingChannelError(err)) return 'thread.bgCommands.stopOutdated';
   const record = isRecord(err) || err instanceof Error ? (err as { code?: unknown; uncertainDelivery?: unknown }) : null;
   if (record?.uncertainDelivery === true || (typeof record?.code === 'string' && UNCERTAIN_DELIVERY_CODES.has(record.code))) {
     return 'thread.bgCommands.stopUnreachable';
@@ -272,7 +266,7 @@ export class BackgroundCommandsSync {
         this.opts.onCommands(normalizeBackgroundCommands(raw));
       } catch (err) {
         if (!token.isCurrent() || !this.active) return;
-        if (isBackgroundCommandChannelMissing(err)) {
+        if (isDeviceMissingChannelError(err)) {
           this.unsupported = true;
           this.active = false;
           this.halt();

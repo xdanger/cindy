@@ -1,5 +1,5 @@
 import { registerAccountCacheReset } from '../accountCacheReset';
-import { isBackgroundCommandChannelMissing } from '../backgroundCommands';
+import { isDeviceMissingChannelError } from '../net/channelErrors';
 import { readRemotePush } from '../net/remoteEvents';
 import { parseThreadKey } from '../threadKey';
 import {
@@ -241,7 +241,7 @@ export class SubagentRunsStore {
     if (runs.status === 'rejected') {
       if (
         unsupportedGen === unsupportedEpoch &&
-        isBackgroundCommandChannelMissing(runs.reason)
+        isDeviceMissingChannelError(runs.reason)
       ) {
         unsupportedUntil.set(this.executorId, Date.now() + UNSUPPORTED_RECHECK_MS);
       }

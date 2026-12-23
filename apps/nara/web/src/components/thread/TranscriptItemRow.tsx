@@ -25,6 +25,7 @@ import { ViewerAccountContext } from '../../viewerAccount';
 import type { StartedTask } from '../../startedTaskReceipt';
 import { startedTasksEqual } from '../../startedTasks';
 import { makeThreadKey } from '../../threadKey';
+import { sameToolStepInput } from '../../toolStepInput';
 import {
   sameGhostDirective,
   sameHookSource,
@@ -402,6 +403,7 @@ function areTranscriptItemRowPropsEqual(
         sa.toolUseId !== sb.toolUseId ||
         sa.running !== sb.running ||
         sa.inputText !== sb.inputText ||
+        !sameToolStepInput(sa.toolInput, sb.toolInput) ||
         sa.outputText !== sb.outputText ||
         sa.isError !== sb.isError ||
         sa.ghostCardIds?.join('\0') !== sb.ghostCardIds?.join('\0')

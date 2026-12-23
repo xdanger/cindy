@@ -2,6 +2,7 @@ import { MODEL_FAVORITES_GET, parseModelFavorites } from '@cindy/device-link';
 import { normalizePluginEngines, parseProviderListPayload } from '../../modelPickerPure';
 import type { NaraAgentCapabilitySnapshot, RunnerMetaResponse } from '../../types';
 import {
+  isAgentNotRegisteredError,
   isDeviceMissingChannelError,
   isExplicitUnsupportedChannelError,
 } from '../channelErrors';
@@ -29,27 +30,6 @@ type AgentCapabilityReadResult =
   | { status: 'ok'; snapshot: NaraAgentCapabilitySnapshot | undefined }
   | { status: 'unsupported' }
   | { status: 'transient' };
-
-const UNREGISTERED_AGENT_CAPABILITY_RE =
-  /\bAgent\s+['"][^'"]+['"]\s+is\s+not\s+registered\b|\bagent_not_registered\b|\bChannel\s+is\s+not\s+registered\b/i;
-
-function isUnregisteredAgentCapabilityError(error: unknown): boolean {
-  const message =
-    error instanceof Error
-      ? error.message
-      : error && typeof error === 'object' && 'message' in error
-        ? String((error as { message?: unknown }).message ?? '')
-        : String(error ?? '');
-  const code =
-    error && typeof error === 'object' && 'code' in error
-      ? String((error as { code?: unknown }).code ?? '')
-      : '';
-  const errorKind =
-    error && typeof error === 'object' && 'error' in error
-      ? String((error as { error?: unknown }).error ?? '')
-      : '';
-  return UNREGISTERED_AGENT_CAPABILITY_RE.test(`${code} ${errorKind} ${message}`);
-}
 
 function maybeMarkPrimaryLoaded(state: InternalDeviceState): void {
   if (
@@ -123,7 +103,7 @@ async function readAgentCapabilities(
     if (
       isExplicitUnsupportedChannelError(err) ||
       isDeviceMissingChannelError(err) ||
-      isUnregisteredAgentCapabilityError(err)
+      isAgentNotRegisteredError(err)
     ) {
       return { status: 'unsupported' };
     }

@@ -369,6 +369,7 @@ function flattenToolUseMessage(
         ...(clientId ? { sourceKey: clientId } : {}),
       },
       rawToolName: toolName,
+      ...(acpKind ? { acpKind } : {}),
       rawInput: input,
       ...(mcpToolName ? { mcpToolName } : {}),
       ...(snapshotOnly ? { snapshotOnly: true as const } : {}),
@@ -582,6 +583,7 @@ function flattenAssistantArray(
         key: bKey,
         step: describeToolCall({ id: bKey, toolName, input: obj.input ?? null, acpKind, toolUseId, mcpToolName }),
         rawToolName: toolName,
+        ...(acpKind ? { acpKind } : {}),
         rawInput: obj.input ?? null,
         ...(mcpToolName ? { mcpToolName } : {}),
         ...(snapshotOnly ? { snapshotOnly: true as const } : {}),
@@ -636,6 +638,7 @@ function flattenAssistantObject(
         key,
         step: describeToolCall({ id: key, toolName, input: obj.input ?? null, acpKind, toolUseId, mcpToolName }),
         rawToolName: toolName,
+        ...(acpKind ? { acpKind } : {}),
         rawInput: obj.input ?? null,
         ...(mcpToolName ? { mcpToolName } : {}),
         ...(snapshotOnly ? { snapshotOnly: true as const } : {}),
@@ -990,7 +993,7 @@ export function adoptLivePluginCall(
   tool: LiveStreamingTool,
   input: unknown,
   liveUpdated = false,
-): void {
+): boolean {
   const liveName = tool.mcpToolName ?? tool.name;
   const liveInfo = readPluginInfoRequest(liveName, input);
   if (liveInfo) {
@@ -999,10 +1002,10 @@ export function adoptLivePluginCall(
       persisted.rawInput = input;
       if (tool.mcpToolName) persisted.mcpToolName = tool.mcpToolName;
     }
-    return;
+    return false;
   }
   const liveCall = readPluginCall(liveName, input);
-  if (!liveCall) return;
+  if (!liveCall) return false;
   const saved = readPluginCall(persisted.mcpToolName ?? persisted.rawToolName ?? '', persisted.rawInput);
   const corrected =
     liveUpdated &&
@@ -1011,7 +1014,8 @@ export function adoptLivePluginCall(
       saved.namespace !== liveCall.namespace ||
       saved.tool !== liveCall.tool ||
       JSON.stringify(saved.details) !== JSON.stringify(liveCall.details));
-  if (saved?.tool && !corrected) return;
+  if (saved?.tool && !corrected) return true;
+  persisted.rawToolName = liveName;
   persisted.rawInput = input;
   if (tool.mcpToolName) persisted.mcpToolName = tool.mcpToolName;
   const step = persisted.step;
@@ -1021,7 +1025,10 @@ export function adoptLivePluginCall(
   step.target = live.target;
   step.monoTarget = live.monoTarget;
   step.inputText = live.inputText;
+  delete step.toolInput;
   delete step.filePath;
+  delete step.changedFiles;
+  return true;
 }
 
 export function applyPluginNames(

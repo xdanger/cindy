@@ -1044,4 +1044,17 @@ describe('buddySettings remote client', () => {
     expect(isBuddyMemoryUpdateWithinLimit(projectSnap, entry, 'Note', 'a'.repeat(30_000))).toBe(true);
     expect(isBuddyMemoryUpdateWithinLimit(projectSnap, entry, 'Note', '"'.repeat(30_000))).toBe(false);
   });
+
+  it('surfaces policy refusals instead of falling back as unsupported channels', async () => {
+    const transport = makeStructuredTransport({
+      remoteResourceInvoke: vi.fn(async () => {
+        throw Object.assign(new Error('Caller is not allowed'), { code: 'audience_denied' });
+      }),
+    });
+    await expect(loadBuddySettings('dev-policy', 'bot-clara', 'en', transport)).rejects.toMatchObject({
+      code: 'audience_denied',
+      message: 'Caller is not allowed',
+    });
+    expect(transport.remoteResourceGet).not.toHaveBeenCalled();
+  });
 });

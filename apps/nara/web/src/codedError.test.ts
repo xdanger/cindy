@@ -129,6 +129,50 @@ describe('localizeCodedError', () => {
     ).toBe(en['thread.error.subLoginRequired']);
   });
 
+  it('decodes REMOTE_AGENT_GROUP_COOLING variants across all 12 locales without leaking keys', async () => {
+    await loadAllLocaleCatalogs();
+    const futureMs = Date.now() + 7_200_000;
+    const payloads = [
+      {
+        raw: `[REMOTE_AGENT_GROUP_COOLING] cooling\nmodel=claude-sonnet-5\nresetAtMs=${futureMs}`,
+        expectModel: true,
+        expectReset: true,
+      },
+      {
+        raw: '[REMOTE_AGENT_GROUP_COOLING] cooling\nmodel=claude-sonnet-5',
+        expectModel: true,
+        expectReset: false,
+      },
+      {
+        raw: `[REMOTE_AGENT_GROUP_COOLING] cooling\nresetAtMs=${futureMs}`,
+        expectModel: false,
+        expectReset: true,
+      },
+      {
+        raw: '[REMOTE_AGENT_GROUP_COOLING] cooling',
+        expectModel: false,
+        expectReset: false,
+      },
+    ];
+
+    for (const locale of SUPPORTED_LOCALES) {
+      const tLoc = (key: MessageKey, params?: Record<string, string | number>) =>
+        translate(locale, key, params);
+      const formatLocale =
+        locale === 'zh-Hant-x-lzh' ? 'zh-TW' : locale === 'zh-Hans-x-lzh' ? 'zh-CN' : locale;
+      const expectedTime = formatSubscriptionResetTime(futureMs, formatLocale);
+      for (const { raw, expectModel, expectReset } of payloads) {
+        const rendered = localizeCodedError(raw, tLoc, { locale });
+        expect(rendered).not.toContain('chat.subscriptionAccountError.');
+        expect(rendered).not.toContain('{model}');
+        expect(rendered).not.toContain('{resetAt}');
+        expect(rendered).not.toContain('{{model}}');
+        if (expectModel) expect(rendered).toContain('claude-sonnet-5');
+        if (expectReset) expect(rendered).toContain(expectedTime);
+      }
+    }
+  });
+
   it('decodes coded agent, plugin resume timeout, and unknown model context window errors', () => {
     expect(
       localizeCodedError(
