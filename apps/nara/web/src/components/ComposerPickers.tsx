@@ -19,6 +19,7 @@ import { useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from '../ime';
 import { nameMatchKey } from '../nameMatch';
 import { MOBILE_BREAKPOINT_PX } from '../responsive';
+import { selectableRunners } from '../runnerSelection';
 import type { RunnerDevice } from '../types';
 import { platformLabelKey } from './deviceVisuals';
 import { Spinner } from './Spinner';
@@ -328,7 +329,7 @@ export function resolveWorkdirEnterSelection(opts: {
 }
 
 export function DevicePicker({
-  runners,
+  runners: known,
   value,
   open,
   onOpenChange,
@@ -342,6 +343,7 @@ export function DevicePicker({
 }) {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
+  const runners = useMemo(() => selectableRunners(known), [known]);
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -357,8 +359,8 @@ export function DevicePicker({
   });
 
   const selected = useMemo(
-    () => runners.find((r) => r.deviceId === value) ?? null,
-    [runners, value],
+    () => known.find((r) => r.deviceId === value) ?? null,
+    [known, value],
   );
 
   const filtered = useMemo(() => {
@@ -390,6 +392,7 @@ export function DevicePicker({
     if (typeof runner.rttMs === 'number' && Number.isFinite(runner.rttMs)) {
       parts.push(`${Math.round(runner.rttMs)} ms`);
     }
+    if (!runner.online) return [platform, t('status.devices.offline')].filter(Boolean).join(' · ');
     parts.push(runner.busy ? t('newThread.deviceStatusBusy') : t('newThread.deviceStatusReady'));
     return parts.join(' · ');
   };

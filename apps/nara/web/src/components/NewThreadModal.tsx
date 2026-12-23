@@ -37,6 +37,7 @@ import { useModalFocusScope } from './useModalFocusScope';
 import { useRecordRunnerModelNames } from './useRecordRunnerModelNames';
 import { NewThreadAttachButton, NewThreadModalBody } from './newThread/NewThreadModalBody';
 import { NewThreadModalFooter } from './newThread/NewThreadModalFooter';
+import { isRunnerReachable, selectableRunners } from '../runnerSelection';
 import { createNewThreadPickerHandlers } from './newThread/pickerHandlers';
 import {
   buildProjectLaunchKey,
@@ -89,11 +90,11 @@ export function NewThreadModal({
   useEffect(() => setInlineArmed(!modalOpen), [modalOpen]);
   const inline = !modalOpen && inlineArmed && inlineHost !== null;
   const open = modalOpen || inline;
-  const onlineRunners = runners.filter((r) => r.online && r.remoteControlEnabled);
-  const onlineRunnerIdsKey = onlineRunners.map((r) => r.deviceId).join(',');
   const [executorId, setExecutorId] = useState<string>(() =>
-    resolveInitialExecutorId(onlineRunners, preferredExecutorId, preferredWorkingDir),
+    resolveInitialExecutorId(selectableRunners(runners), preferredExecutorId, preferredWorkingDir),
   );
+  const availableRunners = selectableRunners(runners, [executorId, restoreDraft?.executorId]);
+  const availableRunnerIdsKey = availableRunners.map((r) => r.deviceId).join(',');
   const submitTooltipId = useId();
   const [prompt, setPrompt] = useState('');
   const [promptVersion, setPromptVersion] = useState(0);
@@ -124,7 +125,7 @@ export function NewThreadModal({
     preferredExecutorId,
     preferredWorkingDir,
     restoreDraft,
-    onlineRunners,
+    availableRunners,
     workingDir,
     modelSelection,
     prompt,
@@ -189,7 +190,7 @@ export function NewThreadModal({
       executorId !== preferredExecutorId) ||
     (hasPendingRestore &&
       Boolean(restoreDraft?.executorId) &&
-      onlineRunners.some((r) => r.deviceId === restoreDraft!.executorId) &&
+      availableRunners.some((r) => r.deviceId === restoreDraft!.executorId) &&
       executorId !== restoreDraft!.executorId);
   const awaitingTargetWorkingDir =
     isProjectLaunch &&
@@ -207,10 +208,15 @@ export function NewThreadModal({
   }
   const attachmentScopeKey = refs.lastAttachmentScopeKey;
 
+  const selectedRunner = useMemo(
+    () => availableRunners.find((r) => r.deviceId === executorId) ?? null,
+    [availableRunners, executorId],
+  );
+  const targetReachable = isRunnerReachable(selectedRunner);
   const attachments = useComposerAttachments({
     executorId: awaitingTargetExecutor ? '' : executorId,
     scopeKey: attachmentScopeKey,
-    enabled: Boolean(executorId) && !awaitingTargetExecutor,
+    enabled: Boolean(executorId) && !awaitingTargetExecutor && targetReachable,
     discardOnScopeChange: false,
   });
   const pendingSend = useIdempotentSend(attachments.reuploadProtectedItems);
@@ -259,10 +265,6 @@ export function NewThreadModal({
     };
   }, [refs]);
 
-  const selectedRunner = useMemo(
-    () => onlineRunners.find((r) => r.deviceId === executorId) ?? null,
-    [onlineRunners, executorId],
-  );
   const catalog = useMemo(
     () => (runnerMeta ? buildModelPickerCatalog(runnerMeta) : EMPTY_CATALOG),
     [runnerMeta],
@@ -418,8 +420,8 @@ export function NewThreadModal({
     autoFocus: !inline,
     accountScope,
     executorId,
-    onlineRunners,
-    onlineRunnerIdsKey,
+    availableRunners,
+    availableRunnerIdsKey,
     isProjectLaunch,
     projectLaunchKey,
     attachmentScopeKey,
@@ -457,7 +459,7 @@ export function NewThreadModal({
     restoreDraft,
     isProjectLaunch,
     executorId,
-    onlineRunners,
+    availableRunners,
     attachments,
     prompt,
     workingDir,
@@ -481,6 +483,13 @@ export function NewThreadModal({
     setters,
   });
 
+  const reloadsRoster = open && targetReachable && Boolean(rosterLoadError);
+  const wasReachableRef = useRef(targetReachable);
+  useEffect(() => {
+    if (reloadsRoster && !wasReachableRef.current) setRosterReloadNonce((n) => n + 1);
+    wasReachableRef.current = targetReachable;
+  }, [reloadsRoster, targetReachable]);
+
   useEffect(() => {
     if (!showPermissionMenu && openPicker === 'permission') {
       setOpenPicker(null);
@@ -489,15 +498,18 @@ export function NewThreadModal({
 
   if (!open) return null;
 
-  const hasSendableInput = Boolean(prompt.trim()) || attachments.readyAttachments.length > 0;
+  const deferrable = Boolean(onSubmitDraft);
+  const rosterPending = targetReachable || !resolvedModel;
+  const visibleRosterError = rosterPending ? rosterLoadError : null;
+  const hasSendableInput =
+    Boolean(prompt.trim()) ||
+    (deferrable ? attachments.count > 0 : attachments.readyAttachments.length > 0);
   const canSubmit =
     Boolean(executorId) &&
-    (hasSendableInput || !launch.worktree) &&
-    !rosterLoadError &&
-    !loadingRoster &&
+    (hasSendableInput || (!launch.worktree && targetReachable)) &&
+    !(rosterPending && (rosterLoadError || loadingRoster)) &&
     !submitting &&
-    !attachments.hasUploading &&
-    !attachments.hasFailed &&
+    (deferrable ? attachments.sendable : !attachments.hasUploading && !attachments.hasFailed) &&
     Boolean(resolvedModel);
 
   const useModEnterShortcut = !plainEnterSends || isTouchOnly || !hasSendableInput;
@@ -506,9 +518,9 @@ export function NewThreadModal({
     ? formatShortcutForAria('Mod+Enter', detectIsMac())
     : 'Enter';
 
-  const submitTooltip: NewThreadSubmitTooltip = attachments.hasUploading
+  const submitTooltip: NewThreadSubmitTooltip = attachments.hasUploading && !deferrable
     ? { label: t('composer.attachPendingSend'), shortcut: null, ariaShortcut: null }
-    : attachments.hasFailed
+    : (deferrable ? !attachments.sendable : attachments.hasFailed)
       ? { label: t('composer.attachFailedSend'), shortcut: null, ariaShortcut: null }
       : {
           label: t('newThread.submitHint'),
@@ -534,8 +546,9 @@ export function NewThreadModal({
     accountScope,
     executorId,
     submitting,
-    loadingRoster,
-    rosterLoadError,
+    loadingRoster: rosterPending && loadingRoster,
+    rosterLoadError: visibleRosterError,
+    targetReachable,
     resolvedModel,
     modelNameGenerations,
     prompt,
@@ -591,7 +604,7 @@ export function NewThreadModal({
         promptVersion={promptVersion}
         submitting={submitting}
         loadingRoster={loadingRoster}
-        rosterLoadError={rosterLoadError}
+        rosterLoadError={visibleRosterError}
         error={error}
         sendMode={sendMode}
         activeSendShortcut={activeSendShortcut}
@@ -621,7 +634,7 @@ export function NewThreadModal({
       />
       <NewThreadModalFooter
         t={t}
-        onlineRunners={onlineRunners}
+        availableRunners={availableRunners}
         executorId={executorId}
         selectedRunner={selectedRunner}
         workingDir={workingDir}
@@ -631,7 +644,7 @@ export function NewThreadModal({
         launch={launch}
         catalog={catalog}
         modelSelection={modelSelection}
-        modelLoading={loadingRoster || (loadingRemoteCatalogs && !resolvedModel)}
+        modelLoading={(rosterPending && loadingRoster) || (loadingRemoteCatalogs && !resolvedModel)}
         modelChangeCue={modelChangeCue}
         showPermissionMenu={showPermissionMenu}
         supportedPermissionModes={supportedPermissionModes}

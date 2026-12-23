@@ -133,7 +133,7 @@ export function NewThreadModalBody({
         valueVersion={promptVersion}
         disabled={submitting}
         sendMode={sendMode}
-        hasAttachments={attachments.readyAttachments.length > 0}
+        hasAttachments={attachments.count > 0 && attachments.sendable}
         ariaExpanded={slash.open}
         ariaControls={slash.open ? slash.listboxId : undefined}
         ariaActiveDescendant={slash.activeOptionId}

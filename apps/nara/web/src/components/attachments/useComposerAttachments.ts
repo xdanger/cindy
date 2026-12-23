@@ -41,8 +41,16 @@ export function useComposerAttachments({
   enabledRef.current = enabled;
 
   const controllersRef = useRef<
-    Map<string, { controller: AbortController; releaseSlot: () => void }>
+    Map<
+      string,
+      {
+        controller: AbortController;
+        releaseSlot: () => void;
+        upload: Promise<NaraSerializedAttachment>;
+      }
+    >
   >(new Map());
+  const releasedUploadsRef = useRef<Set<string>>(new Set());
   const submittedPathsRef = useRef<Set<string>>(new Set());
   const activeCountRef = useRef(0);
   const queueRef = useRef<string[]>([]);
@@ -85,7 +93,8 @@ export function useComposerAttachments({
         return;
       }
       const targetDeviceId = currentItem.targetDeviceId || executorIdRef.current;
-      if (!currentItem.file || !targetDeviceId || !enabledRef.current) {
+      if (currentItem.file && targetDeviceId && !enabledRef.current) return;
+      if (!currentItem.file || !targetDeviceId) {
         setItems((prev) =>
           prev.map((item) =>
             item.localId === localId
@@ -104,7 +113,6 @@ export function useComposerAttachments({
         slotReleased = true;
         activeCountRef.current = Math.max(0, activeCountRef.current - 1);
       };
-      controllersRef.current.set(localId, { controller: abortController, releaseSlot });
       activeCountRef.current += 1;
 
       setItems((prev) =>
@@ -115,8 +123,7 @@ export function useComposerAttachments({
         ),
       );
 
-      void api
-        .uploadAttachment(targetDeviceId, currentItem.file, {
+      const upload = api.uploadAttachment(targetDeviceId, currentItem.file, {
           signal: abortController.signal,
           onProgress: (loaded, total) => {
             if (generationRef.current !== gen || abortController.signal.aborted) return;
@@ -129,8 +136,11 @@ export function useComposerAttachments({
               ),
             );
           },
-        })
+        });
+      controllersRef.current.set(localId, { controller: abortController, releaseSlot, upload });
+      void upload
         .then((uploaded) => {
+          if (releasedUploadsRef.current.delete(localId)) return;
           const stillPresent =
             generationRef.current === gen &&
             !abortController.signal.aborted &&
@@ -150,6 +160,7 @@ export function useComposerAttachments({
           );
         })
         .catch((err) => {
+          if (releasedUploadsRef.current.delete(localId)) return;
           if (generationRef.current !== gen || abortController.signal.aborted) return;
           const reasonKey = classifyUploadErrorKey(err);
           const localizedReason = reasonKey ? t(reasonKey) : t('composer.attachErrFailed');
@@ -189,6 +200,35 @@ export function useComposerAttachments({
   }, [startUploadForItem]);
 
   pumpQueueRef.current = pumpQueue;
+
+  useEffect(() => {
+    if (!enabled) return;
+    const queued = itemsRef.current.filter((item) => item.status === 'queued');
+    if (queued.length > 0) enqueueUniqueAndPump(queued.map((item) => item.localId));
+  }, [enabled]);
+
+  const outgoing = useCallback(():
+    | {
+        file: File | null;
+        uploaded: NaraSerializedAttachment | null;
+        upload?: Promise<NaraSerializedAttachment>;
+      }[]
+    | null => {
+    if (itemsRef.current.some((item) => !item.uploaded && !item.file)) return null;
+    return itemsRef.current.map((item) => ({
+      file: item.file,
+      uploaded: item.uploaded,
+      upload: controllersRef.current.get(item.localId)?.upload,
+    }));
+  }, []);
+
+  const releaseUploads = useCallback(() => {
+    for (const [localId, entry] of controllersRef.current) {
+      releasedUploadsRef.current.add(localId);
+      entry.releaseSlot();
+    }
+    controllersRef.current.clear();
+  }, []);
 
   const abortAllInFlight = () => {
     for (const entry of controllersRef.current.values()) {
@@ -356,7 +396,7 @@ export function useComposerAttachments({
 
   const addFiles = useCallback(
     (incoming: Iterable<File> | FileList | null) => {
-      if (!incoming || !enabledRef.current || !executorIdRef.current) return;
+      if (!incoming || !executorIdRef.current) return;
       const list = Array.from(incoming);
       if (list.length === 0) return;
 
@@ -377,6 +417,15 @@ export function useComposerAttachments({
       pumpQueue();
     },
     [pumpQueue, t],
+  );
+
+  const hasRoomFor = useCallback(
+    (fileCount: number) => {
+      const fits = fileCount === 0 || itemsRef.current.length + fileCount <= MAX_ATTACHMENTS;
+      if (!fits) setNotice(t('composer.attachErrLimit', { max: MAX_ATTACHMENTS }));
+      return fits;
+    },
+    [t],
   );
 
   const removeItem = useCallback(
@@ -550,6 +599,7 @@ export function useComposerAttachments({
     (item) => item.status === 'queued' || item.status === 'uploading',
   );
   const hasFailed = items.some((item) => item.status === 'error');
+  const sendable = items.every((item) => item.uploaded !== null || item.file !== null);
   const readyAttachments: NaraSerializedAttachment[] = items
     .map((item) => item.uploaded)
     .filter((att): att is NaraSerializedAttachment => att !== null);
@@ -564,9 +614,13 @@ export function useComposerAttachments({
     },
     hasUploading,
     hasFailed,
+    sendable,
+    outgoing,
+    releaseUploads,
     hasNonReadyItems: () => itemsRef.current.some((entry) => entry.status !== 'ready'),
     readyAttachments,
     addFiles,
+    hasRoomFor,
     removeItem,
     retryItem,
     beginSubmission,

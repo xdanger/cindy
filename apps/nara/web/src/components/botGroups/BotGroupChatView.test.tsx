@@ -27,8 +27,8 @@ import {
 import { api } from '../../api';
 import { formatBotGroupSelectionQuotes } from '@cindy/maker-shared/botGroupChat';
 import { useGroupSelectionQuotes, type UpdateGroupSelectionQuotes } from '../../groupSelectionQuotes';
-import { groupConversationId, listFailedSends } from '../../failedSends';
-import { reconcileGroupSends, type PendingBotGroupSend } from '../../useBotGroupChat';
+import { groupConversationId, listOutbox } from '../../outbox';
+import { reconcileGroupSends, type PendingBotGroupSend } from '../../groupOutbox';
 import {
   DEMO_HOUSEHOLD_GROUP_ID,
   DEMO_SQUAD_GROUP_ID,
@@ -332,7 +332,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
         sendCallIndex += 1;
         sentInputs.push((req.input as Record<string, unknown>) ?? {});
         if (sendCallIndex === 1) {
-          throw Object.assign(new Error('no response after first socket write'), { code: 'INVOKE_TIMEOUT', inFlight: true });
+          throw new Error('Group is busy');
         }
         if (sendCallIndex === 2) {
           return demo.handleInvoke(deviceId, req);
@@ -413,11 +413,11 @@ describe('BuddyStrip and BotGroupChatView', () => {
 
     const failed = () => [...container.querySelectorAll<HTMLElement>('.nara-bg-msg.is-failed')];
     const openMenu = (index = 0) =>
-      act(() => failed()[index]!.querySelector<HTMLButtonElement>('.nara-send-failed-btn')!.click());
+      act(() => failed()[index]!.querySelector<HTMLButtonElement>('.nara-outbox-marker.is-failed')!.click());
     const choose = async (label: string, index = 0) => {
       openMenu(index);
       await act(async () => {
-        [...document.querySelectorAll<HTMLButtonElement>('.nara-send-failed-menu [role="menuitem"]')]
+        [...document.querySelectorAll<HTMLButtonElement>('.nara-outbox-menu [role="menuitem"]')]
           .find((item) => item.textContent === label)!
           .click();
       });
@@ -447,7 +447,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
     expect(failed()[0]!.querySelector('.nara-bg-quote-block')).not.toBeNull();
     expect(failed()[0]!.textContent).toContain('Quoted retry message');
 
-    const [unconfirmed] = listFailedSends('test-scope-retry', groupConversationId(DEMO_HOUSEHOLD_GROUP_ID));
+    const [unconfirmed] = listOutbox('test-scope-retry', groupConversationId(DEMO_HOUSEHOLD_GROUP_ID));
     await demo.handleInvoke('runner-studio', {
       client: { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE], locale: 'en' },
       collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
@@ -465,7 +465,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
       ),
     ).toBe(true);
     expect(failed()).toHaveLength(1);
-    expect(listFailedSends('test-scope-retry', groupConversationId(DEMO_HOUSEHOLD_GROUP_ID))).toEqual([
+    expect(listOutbox('test-scope-retry', groupConversationId(DEMO_HOUSEHOLD_GROUP_ID))).toEqual([
       unconfirmed,
     ]);
 
@@ -479,7 +479,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
     renderGroup(DEMO_SQUAD_GROUP_ID, squad);
     await flushUi(4);
     act(() => {
-      rejectDeferredSend?.(new Error('RPC timeout'));
+      rejectDeferredSend?.(new Error('Group is busy'));
     });
     await flushUi(4);
     expect(failed()).toHaveLength(0);
@@ -499,7 +499,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
 
     await type('Drop me', true);
     act(() => {
-      rejectDeferredSend?.(new Error('RPC timeout'));
+      rejectDeferredSend?.(new Error('Group is busy'));
     });
     await flushUi(4);
     await choose('Delete');
@@ -531,9 +531,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
     vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (deviceId, req) => {
       if (req.actionId !== 'send') return demo.handleInvoke(deviceId, req);
       sent.push(req.input as Record<string, unknown>);
-      if (sent.length === 1) {
-        throw Object.assign(new Error('no response'), { code: 'INVOKE_TIMEOUT', inFlight: true });
-      }
+      if (sent.length === 1) throw new Error('Group is busy');
       return demo.handleInvoke(deviceId, req);
     });
     const rect = { left: 10, top: 10, right: 90, bottom: 30, width: 80, height: 20, x: 10, y: 10 };
@@ -667,9 +665,9 @@ describe('BuddyStrip and BotGroupChatView', () => {
     expect(failed()!.querySelector('.is-snippet')?.textContent).toContain('@Cindy can you organize');
     expect(failed()!.querySelector('.nara-bg-plain-text')?.textContent).toBe('@Clara agreed');
 
-    act(() => failed()!.querySelector<HTMLButtonElement>('.nara-send-failed-btn')!.click());
+    act(() => failed()!.querySelector<HTMLButtonElement>('.nara-outbox-marker.is-failed')!.click());
     await act(async () => {
-      [...document.querySelectorAll<HTMLButtonElement>('.nara-send-failed-menu [role="menuitem"]')]
+      [...document.querySelectorAll<HTMLButtonElement>('.nara-outbox-menu [role="menuitem"]')]
         .find((item) => item.textContent === 'Edit')!
         .click();
     });
@@ -684,7 +682,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
     expect(container.querySelector<HTMLButtonElement>('.nara-send-circle')!.disabled).toBe(true);
     await type('@Clara agreed');
     await send();
-    expect(sent[1]).toEqual(sent[0]);
+    expect(sent[1]).toEqual({ ...sent[0], clientId: expect.any(String) });
 
     select(body('Weekend grocery run'), body('Weekend grocery run'));
     act(() => addButton()!.click());
@@ -762,7 +760,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
     act(() => invalidateAccountStores(scope));
     await act(async () => rejectSend(new Error('RPC timeout')));
     await flushUi(3);
-    expect(listFailedSends(scope, groupConversationId(DEMO_HOUSEHOLD_GROUP_ID))).toEqual([]);
+    expect(listOutbox(scope, groupConversationId(DEMO_HOUSEHOLD_GROUP_ID))).toEqual([]);
     if (signingOut) {
       act(() => updateQuotes(() => [snippet]));
       endAccountStoreSignOut(scope);

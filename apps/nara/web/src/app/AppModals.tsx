@@ -1,4 +1,4 @@
-import type { Dispatch, SetStateAction } from 'react';
+import { useMemo, type Dispatch, type SetStateAction } from 'react';
 import { Gauge, X } from 'lucide-react';
 import { api } from '../api';
 import { keepCurrentWorkerSchedules } from '../archiveBoundSchedules';
@@ -139,6 +139,12 @@ export function AppModals(props: AppModalsProps) {
     runners,
     threads,
   } = props;
+  const controllerOnline = props.controller?.status === 'online';
+  const reachableRunners = useMemo(
+    () =>
+      controllerOnline ? runners : runners.map((runner) => ({ ...runner, online: false })),
+    [controllerOnline, runners],
+  );
   const { authScopeKeyRef, authSessionGenRef, setSyncDiag } = shared;
   syncPluginCleanupContext(formatPluginAuthScopeKey(auth), runners);
   const { route, navigate, closeOverlayPanel } = routing;
@@ -391,7 +397,7 @@ export function AppModals(props: AppModalsProps) {
           inlineHost={props.homeComposer.host}
           focusRequest={props.homeComposer.focusRequest}
           accountScope={authScopeKey}
-          runners={runners}
+          runners={reachableRunners}
           threads={threads}
           preferredExecutorId={pendingState.newThreadExecutorId}
           preferredWorkingDir={pendingState.newThreadWorkingDir}

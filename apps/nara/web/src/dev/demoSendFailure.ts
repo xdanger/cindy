@@ -1,9 +1,11 @@
-export const DEMO_SEND_FAILURE_MARK = '#offline';
+export const DEMO_LINK_DROP_MARK = '#offline';
+export const DEMO_REFUSED_MARK = '#refused';
 
 const failedOnce = new Set<string>();
 
 export function failDemoSendOnce(clientId: string, text: string): void {
-  if (!text.includes(DEMO_SEND_FAILURE_MARK) || failedOnce.has(clientId)) return;
+  const dropsLink = text.includes(DEMO_LINK_DROP_MARK);
+  if ((!dropsLink && !text.includes(DEMO_REFUSED_MARK)) || failedOnce.has(clientId)) return;
   failedOnce.add(clientId);
-  throw new Error('not connected to relay');
+  throw new Error(dropsLink ? 'not connected to relay' : 'Device busy');
 }

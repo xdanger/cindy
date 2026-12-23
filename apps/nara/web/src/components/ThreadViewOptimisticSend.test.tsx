@@ -20,8 +20,9 @@ vi.hoisted(() => {
 
 import { api } from '../api';
 import { threadDraftSync } from '../draftSync';
-import { listFailedSends, putFailedSend } from '../failedSends';
+import { listOutbox, putOutboxEntry } from '../outbox';
 import { I18nProvider } from '../i18n';
+import { resumeOutbox } from '../outboxRunner';
 import { SEND_RECEIPT_DELAY_MS } from '../pendingSends';
 import type { RawMessage, StreamingState, ThreadInputProjection, UnifiedThread } from '../types';
 import { ThreadView } from './ThreadView';
@@ -63,7 +64,8 @@ const EMPTY_STREAMING: StreamingState = {
   active: false,
 };
 
-const SCOPE = 'user-optimistic-send';
+let scopeSeq = 0;
+let SCOPE = 'user-optimistic-send';
 const THREAD_A = 'dev-1::s-1';
 const THREAD_B = 'dev-1::s-2';
 
@@ -135,6 +137,7 @@ describe('ThreadView optimistic send', () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     installJsdomPolyfills();
+    SCOPE = `user-optimistic-send-${(scopeSeq += 1)}`;
     localStorage.clear();
     sessionStorage.clear();
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
@@ -221,16 +224,16 @@ describe('ThreadView optimistic send', () => {
     });
   };
   const failedRows = () =>
-    [...container.querySelectorAll<HTMLElement>('.nara-unsent-row')].map(
+    [...container.querySelectorAll<HTMLElement>('.nara-unsent-row:not(.nara-pending-send-row)')].map(
       (row) => row.querySelector('.nara-msg-user-bubble')!.textContent,
     );
   const menuItem = (label: string) =>
-    [...document.querySelectorAll<HTMLButtonElement>('.nara-send-failed-menu [role="menuitem"]')].find(
+    [...document.querySelectorAll<HTMLButtonElement>('.nara-outbox-menu [role="menuitem"]')].find(
       (item) => item.textContent === label,
     );
   const openMenu = async (index = 0) => {
     await act(async () => {
-      container.querySelectorAll<HTMLButtonElement>('.nara-send-failed-btn')[index]!.click();
+      container.querySelectorAll<HTMLButtonElement>('.nara-outbox-marker.is-failed')[index]!.click();
     });
   };
   const choose = async (label: string, index = 0) => {
@@ -240,6 +243,13 @@ describe('ThreadView optimistic send', () => {
     });
     await flushMicrotasks();
   };
+  const waitingMarkers = () => [
+    ...container.querySelectorAll<HTMLButtonElement>('.nara-outbox-marker.is-waiting'),
+  ];
+  const pendingTexts = () =>
+    [...container.querySelectorAll('.nara-pending-send-row .nara-msg-user-bubble')].map(
+      (bubble) => bubble.textContent,
+    );
   const typeText = async (text: string) => {
     act(() => void editor()!.editor!.commands.insertContent(text));
     await flushMicrotasks();
@@ -256,9 +266,10 @@ describe('ThreadView optimistic send', () => {
     await flushMicrotasks();
     await clickSend();
     expect(onSend).toHaveBeenCalledTimes(1);
-    expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('hello there');
+    expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('');
     expect(editor()!.editor!.getText()).toBe('');
-    expect(editor()!.getAttribute('contenteditable')).toBe('false');
+    expect(editor()!.getAttribute('contenteditable')).toBe('true');
+    expect(listOutbox(SCOPE, THREAD_A)).toMatchObject([{ text: 'hello there', uncertain: true }]);
     expect(pendingRow()!.textContent).toContain('hello there');
     expect(pendingRow()!.getAttribute('aria-busy')).toBe('true');
     await act(async () => {
@@ -316,7 +327,7 @@ describe('ThreadView optimistic send', () => {
   it('leaves a failed message in the stream and resends it under the same id', async () => {
     seedDraft('try again');
     const onSend = vi.fn(async (..._args: unknown[]) => {
-      throw new Error('not connected to relay');
+      throw new Error('Device busy');
     });
     renderView({ onSend });
     await flushMicrotasks();
@@ -326,9 +337,9 @@ describe('ThreadView optimistic send', () => {
     expect(failedRows()).toEqual(['try again']);
     expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('');
     expect(editor()!.editor!.getText()).toBe('');
-    expect(container.textContent).not.toContain('not connected to relay');
+    expect(container.textContent).not.toContain('Device busy');
     await openMenu();
-    expect(document.querySelector('.nara-send-failed-menu')!.textContent).toBe('Not connectedResendEditDelete');
+    expect(document.querySelector('.nara-outbox-menu')!.textContent).toBe('Device busyResendEditDelete');
     await openMenu();
     const retry = deferred();
     onSend.mockImplementation(() => retry.promise as Promise<never>);
@@ -342,7 +353,7 @@ describe('ThreadView optimistic send', () => {
     expect(pendingRow()!.classList.contains('is-acked')).toBe(true);
     expect(failedRows()).toEqual([]);
     expect(new Set(sentIds(onSend)).size).toBe(1);
-    expect(listFailedSends(SCOPE, THREAD_A)).toEqual([]);
+    expect(listOutbox(SCOPE, THREAD_A)).toEqual([]);
   });
 
   it('keeps several failures in order and moves a resend that fails again to the end', async () => {
@@ -384,7 +395,7 @@ describe('ThreadView optimistic send', () => {
     onSend.mockImplementation(async () => undefined as never);
     await clickSend();
     await flushMicrotasks();
-    expect(new Set(sentIds(onSend)).size).toBe(1);
+    expect(new Set(sentIds(onSend)).size).toBe(2);
     expect(editor()!.editor!.getText()).toBe('newer words');
   });
 
@@ -395,8 +406,8 @@ describe('ThreadView optimistic send', () => {
     };
     const upload = vi.spyOn(api, 'uploadAttachment');
     const discard = vi.spyOn(api, 'discardUploadedAttachment').mockResolvedValue(undefined);
-    putFailedSend(SCOPE, THREAD_A, {
-      clientId: 'c-photo', createdAt: T0 + 5_000, text: 'see photo', attachments: [photo],
+    putOutboxEntry(SCOPE, THREAD_A, {
+      clientId: 'c-photo', state: 'failed', createdAt: T0 + 5_000, text: 'see photo', attachments: [photo],
       deviceId: 'dev-1', reason: 'Device busy',
     });
     const onSend = vi.fn(async (..._args: unknown[]) => {
@@ -421,8 +432,8 @@ describe('ThreadView optimistic send', () => {
       id: 'att-2', name: 'notes.txt', originalName: 'notes.txt', ext: 'txt', mimeType: 'text/plain',
       category: 'text' as const, path: '/uploads/notes.txt', sha256: 'def', size: 5,
     };
-    putFailedSend(SCOPE, THREAD_A, {
-      clientId: 'c-notes', createdAt: T0 + 5_000, text: 'see notes', attachments: [file],
+    putOutboxEntry(SCOPE, THREAD_A, {
+      clientId: 'c-notes', state: 'failed', createdAt: T0 + 5_000, text: 'see notes', attachments: [file],
       deviceId: 'dev-1', reason: '', uncertain: true,
     });
     renderView({ onSend: vi.fn(async () => undefined) });
@@ -509,16 +520,16 @@ describe('ThreadView optimistic send', () => {
     await flushMicrotasks();
     renderView({ onSend });
     await flushMicrotasks();
-    expect(editor()!.editor!.getText()).toBe('');
+    expect(editor()!.editor!.getText()).toBe('old idea');
     await act(async () => {
       send.reject(new Error('Device busy'));
     });
     await flushMicrotasks();
     const synced = threadDraftSync.getDraft(SCOPE, THREAD_A);
-    expect(synced.text).toBe('');
+    expect(synced.text).toBe('old idea');
     expect(synced.stashedDrafts).toEqual([]);
     expect(failedRows()).toEqual(['same ask']);
-    expect(editor()!.editor!.getText()).toBe('');
+    expect(editor()!.editor!.getText()).toBe('old idea');
   });
 
   it('settles a send history confirmed even if the reply is lost after switching tasks', async () => {
@@ -543,42 +554,6 @@ describe('ThreadView optimistic send', () => {
     await flushMicrotasks();
     expect(container.textContent).not.toContain('RPC timed out');
     expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('');
-  });
-
-  it('clears an accepted draft even when its stash changed meanwhile', async () => {
-    threadDraftSync.updateDraft(
-      SCOPE,
-      THREAD_A,
-      { text: 'ship it', attachments: [], stashedDrafts: [{ id: 'st-1', text: 'old idea', attachments: [], createdAt: T0 }] },
-      { immediatePersist: true },
-    );
-    const send = deferred();
-    const onSend = vi.fn(() => send.promise);
-    renderView({ onSend });
-    await flushMicrotasks();
-    await clickSend();
-    const current = threadDraftSync.getDraft(SCOPE, THREAD_A);
-    const later = Date.now() + 60_000;
-    act(() => {
-      threadDraftSync.applyCloudDraft(SCOPE, THREAD_A, {
-        ...current,
-        stashedDrafts: [],
-        rev: current.rev + 1,
-        updatedAt: later,
-        fields: {
-          ...current.fields,
-          stashedDrafts: { rev: (current.fields?.stashedDrafts.rev ?? 0) + 1, updatedAt: later, senderTabId: 'other-device' },
-        },
-      });
-    });
-    await flushMicrotasks();
-    expect(editor()!.editor!.getText()).toBe('');
-    await act(async () => {
-      send.resolve();
-    });
-    await flushMicrotasks();
-    expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('');
-    expect(editor()!.editor!.getText()).toBe('');
   });
 
   it('settles a send whose history arrived after its queue row, even after switching tasks', async () => {
@@ -616,7 +591,7 @@ describe('ThreadView optimistic send', () => {
     renderView({ onSend });
     await flushMicrotasks();
     await clickSend();
-    renderView({ onSend, accountScope: 'user-optimistic-send-2' });
+    renderView({ onSend, accountScope: 'another-account' });
     await flushMicrotasks();
     expect(pendingRow()).toBeNull();
     await act(async () => {
@@ -624,11 +599,12 @@ describe('ThreadView optimistic send', () => {
     });
     await flushMicrotasks();
     expect(editor()!.editor!.getText()).toBe('');
-    expect(threadDraftSync.getDraft('user-optimistic-send-2', THREAD_A).text).toBe('');
-    expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('account one prompt');
+    expect(threadDraftSync.getDraft('another-account', THREAD_A).text).toBe('');
+    expect(listOutbox('another-account', THREAD_A)).toEqual([]);
+    expect(listOutbox(SCOPE, THREAD_A)).toMatchObject([{ text: 'account one prompt', state: 'failed' }]);
   });
 
-  it('keeps the text when the computer goes offline before the send fails', async () => {
+  it('keeps a message waiting when the computer goes offline mid-send and resends the same id once back', async () => {
     seedDraft('offline prompt');
     const send = deferred();
     const onSend = vi.fn(() => send.promise);
@@ -637,20 +613,71 @@ describe('ThreadView optimistic send', () => {
     await clickSend();
     renderView({ onSend, thread: makeThread({ executorOnline: false }) });
     await flushMicrotasks();
-    expect(pendingRow()!.textContent).toContain('offline prompt');
     await act(async () => {
       send.reject(Object.assign(new Error('Device offline'), { code: 'RPC_TIMEOUT', uncertainDelivery: true }));
     });
     await flushMicrotasks();
-    expect(pendingRow()).toBeNull();
-    expect(failedRows()).toEqual(['offline prompt']);
-    await openMenu();
-    expect(menuItem('Resend')!.disabled).toBe(true);
-    expect(menuItem('Edit')!.disabled).toBe(true);
-    expect(menuItem('Delete')!.disabled).toBe(false);
+    expect(failedRows()).toEqual([]);
+    expect(pendingRow()!.textContent).toContain('offline prompt');
+    expect(waitingMarkers()).toHaveLength(1);
+    onSend.mockImplementation(async () => undefined);
+    renderView({ onSend });
+    act(() => resumeOutbox(SCOPE));
+    await flushMicrotasks();
+    expect(onSend).toHaveBeenCalledTimes(2);
+    expect(new Set(sentIds(onSend)).size).toBe(1);
+    expect(listOutbox(SCOPE, THREAD_A)).toEqual([]);
+    expect(pendingRow()!.classList.contains('is-acked')).toBe(true);
+  });
+
+  it('takes several messages offline, survives a reload and sends them in order after reconnecting', async () => {
+    const offline = makeThread({ executorOnline: false });
+    const onSend = vi.fn(async (..._args: unknown[]) => undefined);
+    renderView({ onSend, thread: offline });
+    for (const text of ['one', 'two', 'three']) {
+      expect(editor()!.getAttribute('contenteditable')).toBe('true');
+      await typeText(text);
+      await clickSend();
+      expect(editor()!.editor!.getText()).toBe('');
+    }
+    expect(waitingMarkers()).toHaveLength(3);
+    expect(onSend).not.toHaveBeenCalled();
+    act(() => root.unmount());
+    root = createRoot(container);
+    renderView({ onSend, thread: offline });
+    await flushMicrotasks();
+    expect(pendingTexts()).toEqual(['one', 'two', 'three']);
     renderView({ onSend });
     await flushMicrotasks();
-    expect(menuItem('Resend')!.disabled).toBe(false);
+    await flushMicrotasks();
+    expect(onSend.mock.calls.map((call) => call[0])).toEqual(['one', 'two', 'three']);
+    expect(listOutbox(SCOPE, THREAD_A)).toEqual([]);
+    expect(waitingMarkers()).toHaveLength(0);
+  });
+
+  it('withdraws a waiting message into the composer and never sends it', async () => {
+    const offline = makeThread({ executorOnline: false });
+    const onSend = vi.fn(async (..._args: unknown[]) => undefined);
+    renderView({ onSend, thread: offline });
+    for (const text of ['keep me', 'take me back', 'drop me']) {
+      await typeText(text);
+      await clickSend();
+    }
+    const chooseWaiting = async (index: number, label: string) => {
+      await act(async () => waitingMarkers()[index]!.click());
+      expect(document.querySelector('.nara-outbox-reason')!.textContent).toBe(
+        'Sends when Mac Studio is back online',
+      );
+      await act(async () => menuItem(label)!.click());
+      await flushMicrotasks();
+    };
+    await chooseWaiting(1, 'Withdraw');
+    expect(editor()!.editor!.getText()).toBe('take me back');
+    await chooseWaiting(1, 'Delete');
+    expect(pendingTexts()).toEqual(['keep me']);
+    renderView({ onSend });
+    await flushMicrotasks();
+    expect(onSend.mock.calls.map((call) => call[0])).toEqual(['keep me']);
   });
 
   it('shows a message sent during a turn in the queue, then hands it to the real queue row', async () => {
@@ -746,20 +773,6 @@ describe('ThreadView optimistic send', () => {
     await flushMicrotasks();
     expect(editor()!.editor!.getText()).toBe('older draft');
     expect(threadDraftSync.getDraft(SCOPE, THREAD_A).stashedDrafts).toEqual([]);
-  });
-
-  it('marks the page busy while a send is in flight even though the composer is empty', async () => {
-    seedDraft('busy guard');
-    const send = deferred();
-    renderView({ onSend: vi.fn(() => send.promise) });
-    await flushMicrotasks();
-    await clickSend();
-    expect(container.querySelector('[data-composer-busy="true"]')).not.toBeNull();
-    await act(async () => {
-      send.resolve();
-    });
-    await flushMicrotasks();
-    expect(container.querySelector('[data-composer-busy="true"]')).toBeNull();
   });
 
   it('recovers after a temporary receipt failure without resending', async () => {

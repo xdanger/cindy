@@ -10,6 +10,7 @@ import {
   type SetStateAction,
 } from 'react';
 import { api } from '../../api';
+import { pauseOutbox } from '../../outboxRunner';
 import { KeyedSerialQueue } from '../../asyncPrimitives';
 import type { MessageKey } from '../../i18n';
 import {
@@ -193,6 +194,7 @@ export function useThreadModelSwitchQueue({
   const [switchQueue] = useState(() => new KeyedSerialQueue<string>());
   const inFlightPermissionSwitchThreadsRef = useRef<Set<string>>(new Set());
   const queuedPermissionSwitchesRef = useRef<Map<string, QueuedPermissionSwitch>>(new Map());
+  const permissionPausesRef = useRef<Map<string, () => void>>(new Map());
   const onSetPermissionModeRef = useRef(onSetPermissionMode);
   onSetPermissionModeRef.current = onSetPermissionMode;
 
@@ -605,7 +607,6 @@ export function useThreadModelSwitchQueue({
   const runPermissionSwitch = async (targetThreadId: string): Promise<void> => {
     const queued = queuedPermissionSwitchesRef.current.get(targetThreadId);
     queuedPermissionSwitchesRef.current.delete(targetThreadId);
-    if (!mountedRef.current) return;
     try {
       const setPermFn = onSetPermissionModeRef.current;
       if (!queued || !setPermFn) return;
@@ -625,6 +626,10 @@ export function useThreadModelSwitchQueue({
       }
     } finally {
       inFlightPermissionSwitchThreadsRef.current.delete(targetThreadId);
+      if (!queuedPermissionSwitchesRef.current.has(targetThreadId)) {
+        permissionPausesRef.current.get(targetThreadId)?.();
+        permissionPausesRef.current.delete(targetThreadId);
+      }
       if (mountedRef.current && !queuedPermissionSwitchesRef.current.has(targetThreadId)) {
         clearThreadPermissionSwitchUi(targetThreadId);
         if (
@@ -746,6 +751,12 @@ export function useThreadModelSwitchQueue({
       const targetThreadId = activeThread.id;
       setOptimisticPermissionByThread((prev) => ({ ...prev, [targetThreadId]: next }));
       const workingDirForPref = resolveComposerWorkingDir(activeThread, true);
+      if (!permissionPausesRef.current.has(targetThreadId)) {
+        permissionPausesRef.current.set(
+          targetThreadId,
+          pauseOutbox(accountScopeRef.current || 'anonymous', targetThreadId),
+        );
+      }
       queuedPermissionSwitchesRef.current.set(targetThreadId, {
         executorId: activeThread.executorId,
         ...(workingDirForPref !== undefined ? { workingDirForPref } : {}),

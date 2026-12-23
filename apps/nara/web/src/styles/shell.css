@@ -74,6 +74,14 @@
   pointer-events: none;
 }
 
+.nara-sidebar-toggle-dot.is-waiting {
+  background: var(--nara-amber);
+}
+
+.nara-sidebar-toggle-dot.is-failed {
+  background: var(--nara-red);
+}
+
 /* Left Icon Rail (Amp 52px rail) */
 .nara-rail {
   width: var(--rail-width);

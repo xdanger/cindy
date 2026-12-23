@@ -55,13 +55,12 @@ import type { NaraSerializedAttachment } from '../../attachments';
 import { api } from '../../api';
 import { useI18n } from '../../i18n';
 import { isImeComposing } from '../../ime';
-import type { CacheInvalidationGenerations } from '../../scopedStorage';
 import type { ComposerSendMode } from '../../shortcuts';
-import type { FailedSend } from '../../failedSends';
+import type { StashedDraftAttachment } from '../../composerState';
+import type { OutboxEntry } from '../../outbox';
 import type { GroupSelectionQuotes, UpdateGroupSelectionQuotes } from '../../groupSelectionQuotes';
 import type {
   SendBotGroupMessageParams,
-  SendBotGroupMessageResult,
 } from '../../useBotGroupChat';
 import { assistantPlainText } from '../AssistantBody';
 import { BotIdentityAvatar } from '../BuddyAvatar';
@@ -71,11 +70,14 @@ import { BotGroupSelectionQuoteChips } from './BotGroupSelectionQuotes';
 export interface BotGroupComposerHandle {
   insertMemberMention: (member: BotGroupMemberView) => void;
   focus: () => void;
-  restore: (send: FailedSend) => void;
+  restore: (entry: OutboxEntry, files: readonly StashedDraftAttachment[]) => void;
+  addFiles: (groupId: string, files: readonly File[]) => void;
+  hasRoomFor: (fileCount: number) => boolean;
 }
 
 interface DraftAttachmentItem {
   localId: string;
+  file: File | null;
   fileName: string;
   deviceId: string;
   previewUrl: string | null;
@@ -83,30 +85,6 @@ interface DraftAttachmentItem {
   uploaded: NaraSerializedAttachment | null;
   failed: boolean;
   protectedUpload?: boolean;
-}
-
-interface RetryAttempt {
-  signature: string;
-  clientId: string;
-  afterSequence: number;
-}
-
-function buildRetrySignature(
-  groupId: string,
-  text: string,
-  mentions: BotGroupMention,
-  quoteMessageId: string | undefined,
-  attachments: readonly NaraSerializedAttachment[],
-): string {
-  return JSON.stringify([
-    groupId,
-    text,
-    mentions.all === true,
-    mentions.allBots === true,
-    [...(mentions.botIds ?? [])].sort(),
-    quoteMessageId ?? '',
-    attachments.map((att) => att.id || att.path || att.name),
-  ]);
 }
 
 export const BotGroupComposer = forwardRef<
@@ -122,10 +100,8 @@ export const BotGroupComposer = forwardRef<
     onClearQuote: () => void;
     onRestoreQuote: (quote: BotGroupMessageView) => void;
     onSelectionQuotesChange: UpdateGroupSelectionQuotes;
-    captureDraftGenerations: () => CacheInvalidationGenerations;
-    onSend: (params: SendBotGroupMessageParams) => Promise<SendBotGroupMessageResult>;
+    onSend: (params: SendBotGroupMessageParams) => boolean;
     onStop: () => void;
-    onSendHeldChange: (held: boolean) => void;
   }
 >(function BotGroupComposer(
   {
@@ -139,10 +115,8 @@ export const BotGroupComposer = forwardRef<
     onClearQuote,
     onRestoreQuote,
     onSelectionQuotesChange,
-    captureDraftGenerations,
     onSend,
     onStop,
-    onSendHeldChange,
   },
   ref,
 ) {
@@ -152,8 +126,8 @@ export const BotGroupComposer = forwardRef<
   const [trackedMentions, setTrackedMentions] = useState<BotGroupTrackedMention[]>([]);
   const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
-  const [sendingGroups, setSendingGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [attachments, setAttachments] = useState<DraftAttachmentItem[]>([]);
+  const [roomNeeded, setRoomNeeded] = useState(0);
   const [dragOver, setDragOver] = useState(false);
   const [lastSelfSendByGroup, setLastSelfSendByGroup] = useState<Record<string, number>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -164,8 +138,8 @@ export const BotGroupComposer = forwardRef<
   attachmentsRef.current = attachments;
   const uploadAbortsRef = useRef<Map<string, AbortController>>(new Map());
   const liveDraftIdsRef = useRef<Set<string>>(new Set());
-  const retryAttemptRef = useRef<RetryAttempt | null>(null);
-  const mountedRef = useRef(true);
+  const uploadsRef = useRef<Map<string, Promise<NaraSerializedAttachment>>>(new Map());
+  const handedOffRef = useRef<Set<string>>(new Set());
   const textRef = useRef(text);
   textRef.current = text;
   const caretRef = useRef(caret);
@@ -174,7 +148,6 @@ export const BotGroupComposer = forwardRef<
   const groupId = group?.id ?? '';
   const activeGroupIdRef = useRef(groupId);
   activeGroupIdRef.current = groupId;
-  const sending = Boolean(groupId && sendingGroups.has(groupId));
 
   const disposeAttachmentItems = useCallback((items: readonly DraftAttachmentItem[], discardRemote: boolean) => {
     for (const item of items) {
@@ -197,7 +170,6 @@ export const BotGroupComposer = forwardRef<
     setMentionIndex(0);
     setText('');
     setCaret(0);
-    retryAttemptRef.current = null;
     setAttachments((prev) => {
       disposeAttachmentItems(prev, true);
       return [];
@@ -205,9 +177,7 @@ export const BotGroupComposer = forwardRef<
   }, [groupId, disposeAttachmentItems]);
 
   useEffect(() => {
-    mountedRef.current = true;
     return () => {
-      mountedRef.current = false;
       disposeAttachmentItems(attachmentsRef.current, true);
     };
   }, [disposeAttachmentItems]);
@@ -233,7 +203,6 @@ export const BotGroupComposer = forwardRef<
     if (!group) return hostOnline ? null : t('botGroup.state.offline');
     if (group.dissolvedAt) return t('botGroup.state.dissolved');
     if (group.archived) return t('botGroup.state.archived');
-    if (!hostOnline) return t('botGroup.state.offline');
     if (group.supportsGroupExecution === false) return t('botGroup.state.readOnly');
     if (!canPostTopic) return t('botGroup.state.topicManagersOnly');
     return null;
@@ -249,17 +218,20 @@ export const BotGroupComposer = forwardRef<
       group.supportsAttachments === true &&
       executorId,
   );
-  const canStopRound = Boolean(canSend && group && canStopBotGroupRound(group));
+  const canStopRound = Boolean(canSend && hostOnline && group && canStopBotGroupRound(group));
 
   useEffect(() => {
+    const canRetain = (item: DraftAttachmentItem) =>
+      canRetainAttachments &&
+      (item.deviceId === executorId || (!item.uploaded && !item.uploading && item.file !== null));
     setAttachments((prev) => {
       if (prev.length === 0) return prev;
       const incompatible = prev.filter(
-        (item) => !canRetainAttachments || item.deviceId !== executorId,
+        (item) => !canRetain(item),
       );
       if (incompatible.length === 0) return prev;
       disposeAttachmentItems(incompatible, true);
-      return prev.filter((item) => canRetainAttachments && item.deviceId === executorId);
+      return prev.filter(canRetain);
     });
   }, [canRetainAttachments, executorId, disposeAttachmentItems]);
 
@@ -357,11 +329,6 @@ export const BotGroupComposer = forwardRef<
       : 0;
   const cooldownSeconds = cooldownMs > 0 ? Math.ceil(cooldownMs / 1000) : 0;
 
-  const sendHeld = sending || cooldownSeconds > 0;
-  useEffect(() => {
-    onSendHeldChange(sendHeld);
-  }, [sendHeld, onSendHeldChange]);
-
   useEffect(() => {
     if (cooldownMs <= 0) return undefined;
     const timer = setInterval(() => setNowMs(Date.now()), 500);
@@ -422,62 +389,113 @@ export const BotGroupComposer = forwardRef<
   );
 
   const restore = useCallback(
-    (send: FailedSend, updateQuotes: UpdateGroupSelectionQuotes = onSelectionQuotesChange) => {
+    (entry: OutboxEntry, files: readonly StashedDraftAttachment[]) => {
       const current = textRef.current;
-      const { quotes, body } = parseBotGroupSelectionQuotes(send.text);
+      const { quotes, body } = parseBotGroupSelectionQuotes(entry.text);
       const nextText = [body, current].filter(Boolean).join('\n');
       const shift = nextText.length - current.length;
-      const quote = send.group?.quote ?? null;
-      retryAttemptRef.current =
-        send.uncertain && send.group
-          ? {
-              signature: buildRetrySignature(
-                groupId,
-                send.text,
-                send.group.mentions,
-                quote?.id,
-                send.attachments,
-              ),
-              clientId: send.clientId,
-              afterSequence: send.group.afterSequence,
-            }
-          : null;
+      const quote = entry.group?.quote ?? null;
       setText(nextText);
       setCaret(body.length);
       setTrackedMentions([
-        ...(send.group?.trackedMentions ?? []),
+        ...(entry.group?.trackedMentions ?? []),
         ...trackedMentions.map((item) => ({ ...item, start: item.start + shift })),
       ]);
       setMentionDismissedAt(null);
       setAttachments((prev) => [
-        ...send.attachments.map((uploaded, index) => ({
-          localId: `${send.clientId}-${index}`,
+        ...files.map(({ file, uploaded }, index) => ({
+          localId: `${entry.clientId}-${index}`,
+          file,
           fileName: uploaded.originalName || uploaded.name,
-          deviceId: send.deviceId,
+          deviceId: executorId ?? entry.deviceId,
           previewUrl: null,
           uploading: false,
-          uploaded,
+          uploaded: file && entry.deviceId !== executorId ? null : uploaded,
           failed: false,
-          protectedUpload: send.uncertain,
+          protectedUpload: entry.uncertain,
         })),
         ...prev,
       ]);
       if (quote) onRestoreQuote(quote);
-      if (quotes.length > 0) updateQuotes((present) => [...quotes, ...present]);
+      if (quotes.length > 0) onSelectionQuotesChange((present) => [...quotes, ...present]);
       requestAnimationFrame(() => {
         textareaRef.current?.focus();
         textareaRef.current?.setSelectionRange(body.length, body.length);
       });
     },
-    [groupId, trackedMentions, onRestoreQuote, onSelectionQuotesChange],
+    [executorId, trackedMentions, onRestoreQuote, onSelectionQuotesChange],
   );
-  const restoreRef = useRef(restore);
-  restoreRef.current = restore;
+
+  const enqueueFiles = useCallback(
+    (files: readonly File[]) => {
+      if (!canAttach || !executorId || files.length === 0) return;
+      const remaining = BOT_GROUP_ATTACHMENTS_MAX - attachmentsRef.current.length;
+      if (remaining <= 0) return;
+      const accepted = files.slice(0, remaining);
+      const targetDeviceId = executorId;
+      for (const file of accepted) {
+        const localId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : null;
+        liveDraftIdsRef.current.add(localId);
+        setAttachments((prev) => [
+          ...prev,
+          {
+            localId,
+            file,
+            fileName: file.name,
+            deviceId: targetDeviceId,
+            previewUrl,
+            uploading: hostOnline,
+            uploaded: null,
+            failed: false,
+          },
+        ]);
+        if (!hostOnline) continue;
+        const ac = new AbortController();
+        uploadAbortsRef.current.set(localId, ac);
+        const upload = api.uploadAttachment(targetDeviceId, file, { signal: ac.signal });
+        uploadsRef.current.set(localId, upload);
+        const settle = (patch: Partial<DraftAttachmentItem>) =>
+          setAttachments((prev) =>
+            prev.map((item) =>
+              item.localId === localId ? { ...item, uploading: false, ...patch } : item,
+            ),
+          );
+        void upload
+          .then((uploaded) => {
+            if (handedOffRef.current.delete(localId)) return;
+            if (!liveDraftIdsRef.current.has(localId)) {
+              void api.discardUploadedAttachment(uploaded).catch(() => undefined);
+              return;
+            }
+            settle({ uploaded });
+          })
+          .catch(() => {
+            if (handedOffRef.current.delete(localId)) return;
+            if (liveDraftIdsRef.current.has(localId)) settle({ failed: true });
+          })
+          .finally(() => {
+            uploadsRef.current.delete(localId);
+            uploadAbortsRef.current.delete(localId);
+          });
+      }
+    },
+    [canAttach, executorId, hostOnline],
+  );
 
   useImperativeHandle(
     ref,
     () => ({
-      restore: (send: FailedSend) => restore(send),
+      restore,
+      addFiles(targetGroupId: string, files: readonly File[]) {
+        if (targetGroupId === groupId) enqueueFiles(files);
+      },
+      hasRoomFor(fileCount: number) {
+        if (fileCount === 0) return true;
+        const fits = attachmentsRef.current.length + fileCount <= BOT_GROUP_ATTACHMENTS_MAX;
+        setRoomNeeded(fits ? 0 : fileCount);
+        return fits && canAttach;
+      },
       insertMemberMention(member: BotGroupMemberView) {
         if (!canSend) return;
         const label = member.displayName || member.name;
@@ -519,62 +537,7 @@ export const BotGroupComposer = forwardRef<
         textareaRef.current?.focus();
       },
     }),
-    [canSend, mentionRoster, allLabels, allBotLabels, trackedMentions, restore],
-  );
-
-  const enqueueFiles = useCallback(
-    (files: readonly File[]) => {
-      if (!canAttach || !executorId || files.length === 0) return;
-      const remaining = BOT_GROUP_ATTACHMENTS_MAX - attachmentsRef.current.length;
-      if (remaining <= 0) return;
-      const accepted = files.slice(0, remaining);
-      const targetDeviceId = executorId;
-      for (const file of accepted) {
-        const localId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : null;
-        const ac = new AbortController();
-        uploadAbortsRef.current.set(localId, ac);
-        liveDraftIdsRef.current.add(localId);
-        setAttachments((prev) => [
-          ...prev,
-          {
-            localId,
-            fileName: file.name,
-            deviceId: targetDeviceId,
-            previewUrl,
-            uploading: true,
-            uploaded: null,
-            failed: false,
-          },
-        ]);
-        void api
-          .uploadAttachment(targetDeviceId, file, { signal: ac.signal })
-          .then((uploaded) => {
-            uploadAbortsRef.current.delete(localId);
-            if (!liveDraftIdsRef.current.has(localId)) {
-              void api.discardUploadedAttachment(uploaded).catch(() => undefined);
-              return;
-            }
-            setAttachments((prev) =>
-              prev.map((item) =>
-                item.localId === localId
-                  ? { ...item, uploading: false, uploaded, failed: false }
-                  : item,
-              ),
-            );
-          })
-          .catch(() => {
-            uploadAbortsRef.current.delete(localId);
-            if (!liveDraftIdsRef.current.has(localId)) return;
-            setAttachments((prev) =>
-              prev.map((item) =>
-                item.localId === localId ? { ...item, uploading: false, failed: true } : item,
-              ),
-            );
-          });
-      }
-    },
-    [canAttach, executorId],
+    [canSend, canAttach, mentionRoster, allLabels, allBotLabels, trackedMentions, restore, enqueueFiles, groupId],
   );
 
   const removeAttachment = useCallback(
@@ -588,107 +551,59 @@ export const BotGroupComposer = forwardRef<
     [disposeAttachmentItems],
   );
 
-  const hasUploading = attachments.some((item) => item.uploading);
   const hasFailedAttachment = attachments.some((item) => item.failed);
-  const uploadedAttachments = useMemo(
-    () => attachments.flatMap((item) => (item.uploaded ? [item.uploaded] : [])),
-    [attachments],
-  );
   const outgoingText = formatBotGroupSelectionQuotes(selectionQuotes, text.trim()).trim();
   const tooLong = outgoingText.length > BOT_GROUP_MESSAGE_MAX_CHARS;
-  const hasContent = outgoingText.length > 0 || uploadedAttachments.length > 0;
+  const hasContent = outgoingText.length > 0 || attachments.length > 0;
   const submitDisabled =
     !canSend ||
-    sending ||
-    hasUploading ||
-    hasFailedAttachment ||
+    attachments.some((item) => !item.uploaded && !item.file) ||
     cooldownSeconds > 0 ||
     tooLong ||
     attachments.length > BOT_GROUP_ATTACHMENTS_MAX ||
     !hasContent;
 
-  const handleSubmit = useCallback(async () => {
+  const handleSubmit = useCallback(() => {
     if (submitDisabled || !group) return;
-    const submitGroupId = group.id;
     const payloadText = text.trim();
     const leadingTrim = text.length - text.trimStart().length;
-    const restoredTrackedMentions = trackedMentions.map((item) => ({
+    const sentTrackedMentions = trackedMentions.map((item) => ({
       ...item,
       start: Math.max(0, item.start - leadingTrim),
     }));
-    const mentions = resolveBotGroupMentions(payloadText, {
-      members: mentionRoster,
-      allLabels,
-      allBotLabels,
-      tracked: restoredTrackedMentions,
+    const items = attachmentsRef.current;
+    const queued = onSend({
+      text: outgoingText,
+      mentions: resolveBotGroupMentions(payloadText, {
+        members: mentionRoster,
+        allLabels,
+        allBotLabels,
+        tracked: sentTrackedMentions,
+      }),
+      trackedMentions: sentTrackedMentions,
+      quote: quoteTarget,
+      attachments: items.map(({ localId, file, uploaded }) => ({
+        file,
+        uploaded,
+        upload: uploadsRef.current.get(localId),
+      })),
     });
-    const prevDraftAttachments = attachmentsRef.current;
-    const toSendAttachments = uploadedAttachments;
-    const capturedQuote = quoteTarget;
-    const signature = buildRetrySignature(
-      submitGroupId,
-      outgoingText,
-      mentions,
-      capturedQuote?.id,
-      toSendAttachments,
-    );
-    const retry = retryAttemptRef.current?.signature === signature ? retryAttemptRef.current : null;
-    const afterSequence = retry?.afterSequence ??
-      group.messages.reduce((last, msg) => Math.max(last, msg.sequence), 0);
-
-    const draftGenerations = captureDraftGenerations();
-    setSendingGroups((prev) => new Set([...prev, submitGroupId]));
+    if (!queued) return;
+    for (const { localId } of items) {
+      if (uploadsRef.current.has(localId)) handedOffRef.current.add(localId);
+      uploadAbortsRef.current.delete(localId);
+    }
     setText('');
     setCaret(0);
     setTrackedMentions([]);
     setMentionDismissedAt(null);
     setAttachments([]);
-    if (capturedQuote) onClearQuote();
+    if (quoteTarget) onClearQuote();
     if (selectionQuotes.length > 0) onSelectionQuotesChange(() => []);
-    retryAttemptRef.current = null;
-
-    const result = await onSend({
-      text: outgoingText,
-      mentions,
-      trackedMentions: restoredTrackedMentions,
-      quote: capturedQuote,
-      attachments: toSendAttachments,
-      clientId: retry?.clientId,
-      afterSequence,
-      uncertain: retry !== null,
-    });
-    const lost = !result.ok && !result.kept;
-    const restorable = lost && mountedRef.current && activeGroupIdRef.current === submitGroupId;
-    disposeAttachmentItems(prevDraftAttachments, lost && !restorable && !result.uncertain);
-    if (!mountedRef.current) return;
-    setSendingGroups((prev) => {
-      if (!prev.has(submitGroupId)) return prev;
-      const next = new Set(prev);
-      next.delete(submitGroupId);
-      return next;
-    });
-    if (result.ok) {
-      const now = Date.now();
-      setLastSelfSendByGroup((prev) => ({ ...prev, [submitGroupId]: now }));
-      setNowMs(now);
-    } else if (restorable) {
-      restoreRef.current({
-        clientId: result.clientId,
-        createdAt: Date.now(),
-        text: outgoingText,
-        attachments: toSendAttachments,
-        deviceId: executorId ?? '',
-        reason: '',
-        ...(result.uncertain ? { uncertain: true } : {}),
-        group: {
-          mentions,
-          trackedMentions: restoredTrackedMentions,
-          quote: capturedQuote,
-          afterSequence,
-          placedAfter: afterSequence,
-        },
-      }, (change) => onSelectionQuotesChange(change, draftGenerations));
-    }
+    disposeAttachmentItems(items, false);
+    const now = Date.now();
+    setLastSelfSendByGroup((prev) => ({ ...prev, [group.id]: now }));
+    setNowMs(now);
   }, [
     submitDisabled,
     group,
@@ -698,14 +613,11 @@ export const BotGroupComposer = forwardRef<
     allLabels,
     allBotLabels,
     trackedMentions,
-    uploadedAttachments,
     quoteTarget,
     selectionQuotes,
     onClearQuote,
     onSelectionQuotesChange,
-    captureDraftGenerations,
     onSend,
-    executorId,
     disposeAttachmentItems,
   ]);
 
@@ -750,7 +662,7 @@ export const BotGroupComposer = forwardRef<
             : hasMod;
       if (shouldSend) {
         e.preventDefault();
-        void handleSubmit();
+        handleSubmit();
       }
     }
   };
@@ -940,6 +852,11 @@ export const BotGroupComposer = forwardRef<
               {hasFailedAttachment && (
                 <div className="nara-bg-composer-att-error">{t('botGroup.error.uploadFailed')}</div>
               )}
+              {attachments.length + roomNeeded > BOT_GROUP_ATTACHMENTS_MAX && (
+                <div className="nara-bg-composer-att-error" role="status">
+                  {t('composer.attachErrLimit', { max: BOT_GROUP_ATTACHMENTS_MAX })}
+                </div>
+              )}
             </div>
           )}
 
@@ -950,7 +867,11 @@ export const BotGroupComposer = forwardRef<
               rows={1}
               maxLength={BOT_GROUP_MESSAGE_MAX_CHARS}
               value={text}
-              placeholder={t('botGroup.composer.placeholder', { name: group?.name ?? '' })}
+              placeholder={
+                hostOnline
+                  ? t('botGroup.composer.placeholder', { name: group?.name ?? '' })
+                  : t('outbox.waitingTurn')
+              }
               onChange={(e) => {
                 const prevText = textRef.current;
                 const nextText = e.target.value;
@@ -1041,7 +962,7 @@ export const BotGroupComposer = forwardRef<
                   type="button"
                   className="nara-send-circle"
                   disabled={submitDisabled}
-                  onClick={() => void handleSubmit()}
+                  onClick={() => handleSubmit()}
                   title={t('thread.send')}
                   aria-label={t('thread.send')}
                 >

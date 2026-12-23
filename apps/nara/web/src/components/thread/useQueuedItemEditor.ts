@@ -23,7 +23,7 @@ import type {
   UnifiedThread,
   UnsentQueuedInput,
 } from '../../types';
-import { backUpWithdrawal, isWithdrawing, removeFailedSends } from '../../failedSends';
+import { backUpWithdrawal, isWithdrawing, removeOutboxEntries } from '../../outbox';
 import { UNSENT_INPUT_GONE_ERROR_CODE } from '../../runtimeErrorCodes';
 import { useDismissableLayer } from '../useDismissableLayer';
 import {
@@ -148,7 +148,7 @@ export function useQueuedItemEditor({
   endSendDispatch,
   t,
 }: UseQueuedItemEditorParams) {
-  const { sending, sendingRef, applyWithdrawnPromptToDraft, updatePendingSends } = draftBridge;
+  const { applyWithdrawnPromptToDraft, draftRef, updatePendingSends } = draftBridge;
   const retireRemovedSend = useCallback((scope: string | null, threadId: string, clientId: string) => {
     updatePendingSends(`${scope ?? ''}\u0000${threadId}`, (list) =>
       list.some((entry) => entry.clientId === clientId)
@@ -245,13 +245,6 @@ export function useQueuedItemEditor({
   const retainedSince = (key: string, since: number) =>
     (retainedSeenAtRef.current.get(key) ?? Number.NEGATIVE_INFINITY) >= since;
 
-  const wasKeptByHost = (threadId: string, clientId: string) =>
-    retainedSeenAtRef.current.has(`${threadId}::${clientId}`);
-
-  const discardedUnsentRef = useRef(new Set<string>());
-  const wasDiscarded = (threadId: string, clientId: string) =>
-    discardedUnsentRef.current.has(`${threadId}::${clientId}`);
-
   useEffect(() => {
     if (!activeThread.executorOnline) {
       reconciledQueueStateRef.current.clear();
@@ -286,7 +279,7 @@ export function useQueuedItemEditor({
         retireRetained(key, rec);
         continue;
       }
-      if (sending || reconcilingWithdrawalsRef.current.has(key)) continue;
+      if (reconcilingWithdrawalsRef.current.has(key)) continue;
       const inQueueNow = pendingSet.has(rec.clientId);
       const stateToken = `${activeThread.id}:${inQueueNow ? 'in' : 'out'}`;
       if (reconciledQueueStateRef.current.get(key) === stateToken) continue;
@@ -369,7 +362,6 @@ export function useQueuedItemEditor({
     pendingQueueIdsKey,
     onSetQueuedInputEditLock,
     unsentClientIdsKey,
-    sending,
     withdrawingEditClientId,
     applyWithdrawnPromptToDraft,
     retireRemovedSend,
@@ -390,7 +382,6 @@ export function useQueuedItemEditor({
       item.nonEditable ||
       !onWithdrawQueuedInput ||
       !activeThread.executorOnline ||
-      sending ||
       withdrawingEditClientId !== null ||
       removingClientId !== null ||
       steeringClientId !== null
@@ -398,6 +389,7 @@ export function useQueuedItemEditor({
       return;
     }
     if (!composerReadyForEdit()) return;
+    const draftAtStart = draftRef.current;
     const targetThreadId = activeThread.id;
     const targetExecutorId = activeThread.executorId;
     const editScope = accountScopeRef.current;
@@ -559,6 +551,7 @@ export function useQueuedItemEditor({
         scope: editScope,
         text: sourceItem.text,
         attachments: preparedAttachments,
+        fromRecovery: draftRef.current !== draftAtStart,
       });
     } catch (err) {
       if (abortController.signal.aborted && !withdrawalIssued) {
@@ -604,6 +597,7 @@ export function useQueuedItemEditor({
               scope: editScope,
               text: pendingRecord.text,
               attachments: pendingRecord.attachments.map((uploaded) => ({ file: null, uploaded })),
+              fromRecovery: draftRef.current !== draftAtStart,
             });
           }
           return;
@@ -719,11 +713,10 @@ export function useQueuedItemEditor({
       const scope = accountScopeRef.current;
       await onMutateUnsentInput(mutation);
       if (mutation.action === 'delete') {
-        discardedUnsentRef.current.add(`${targetThreadId}::${mutation.clientId}`);
         retireRemovedSend(scope, targetThreadId, mutation.clientId);
       }
       if (scope && !isWithdrawing(mutation.clientId)) {
-        removeFailedSends(scope, targetThreadId, new Set([mutation.clientId]));
+        removeOutboxEntries(scope, targetThreadId, new Set([mutation.clientId]));
       }
       return 'applied';
     } catch (err) {
@@ -768,13 +761,13 @@ export function useQueuedItemEditor({
     if (
       !onMutateUnsentInput ||
       !activeThread.executorOnline ||
-      sendingRef.current ||
       withdrawingEditClientId !== null ||
       unsentActionsRef.current[activeThread.id] ||
       !composerReadyForEdit()
     ) {
       return;
     }
+    const draftAtStart = draftRef.current;
     const threadId = activeThread.id;
     const { executorId } = activeThread;
     const scope = accountScopeRef.current;
@@ -811,6 +804,7 @@ export function useQueuedItemEditor({
       if (scope) {
         endBackup = backUpWithdrawal(scope, threadId, {
           clientId: item.clientId,
+          state: 'failed',
           createdAt: Date.now(),
           text: item.text,
           attachments: prepared.map(({ uploaded }) => uploaded),
@@ -821,7 +815,7 @@ export function useQueuedItemEditor({
         });
       }
       const dropBackup = () => {
-        if (scope) removeFailedSends(scope, threadId, new Set([item.clientId]));
+        if (scope) removeOutboxEntries(scope, threadId, new Set([item.clientId]));
       };
       const removal = await handleMutateUnsent({
         action: 'delete',
@@ -844,6 +838,7 @@ export function useQueuedItemEditor({
         scope,
         text: item.text,
         attachments: prepared,
+        fromRecovery: draftRef.current !== draftAtStart,
       });
       dropBackup();
     } catch {
@@ -943,7 +938,7 @@ export function useQueuedItemEditor({
     if (unsentClientIdsKey.split('\u0000').includes(pending)) {
       retainedSendClientIdRef.current = pending;
     }
-    if (!sendingRef.current && retainedSendClientIdRef.current === pending) {
+    if (retainedSendClientIdRef.current === pending) {
       retainedSendClientIdRef.current = null;
       const latest = inputProjectionRef.current;
       const deliveredSince =
@@ -957,8 +952,6 @@ export function useQueuedItemEditor({
     invalidatePendingSend,
     messagesRef,
     pendingSendClientIdRef,
-    sending,
-    sendingRef,
     unsentClientIdsKey,
   ]);
 
@@ -986,8 +979,6 @@ export function useQueuedItemEditor({
     handleMutateUnsent,
     handleEditUnsent,
     composerReadyForEdit,
-    wasKeptByHost,
-    wasDiscarded,
     handleSteerQueuedItem,
   };
 }

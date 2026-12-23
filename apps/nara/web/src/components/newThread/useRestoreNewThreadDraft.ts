@@ -25,7 +25,7 @@ export function useRestoreNewThreadDraft({
   restoreDraft,
   isProjectLaunch,
   executorId,
-  onlineRunners,
+  availableRunners,
   attachments,
   prompt,
   workingDir,
@@ -39,7 +39,7 @@ export function useRestoreNewThreadDraft({
   restoreDraft: NewThreadDraftRestore | null | undefined;
   isProjectLaunch: boolean;
   executorId: string;
-  onlineRunners: readonly RunnerDevice[];
+  availableRunners: readonly RunnerDevice[];
   attachments: ComposerAttachmentsController;
   prompt: string;
   workingDir: string;
@@ -68,7 +68,7 @@ export function useRestoreNewThreadDraft({
   useEffect(() => {
     if (!open) return;
     if (restoreDraft && refs.appliedRestoreNonce !== restoreDraft.nonce) {
-      const targetOnline = onlineRunners.some((r) => r.deviceId === restoreDraft.executorId);
+      const targetOnline = availableRunners.some((r) => r.deviceId === restoreDraft.executorId);
       if (targetOnline && executorId !== restoreDraft.executorId) return;
       refs.appliedRestoreNonce = restoreDraft.nonce;
       refs.activePreferredTarget = null;
@@ -232,7 +232,7 @@ export function useRestoreNewThreadDraft({
     accountScope,
     restoreDraft,
     executorId,
-    onlineRunners,
+    availableRunners,
     attachments,
     prompt,
     workingDir,

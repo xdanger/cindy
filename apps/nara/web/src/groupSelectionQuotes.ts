@@ -17,7 +17,6 @@ export type GroupSelectionQuotes = readonly BotGroupSelectionQuote[];
 
 export type UpdateGroupSelectionQuotes = (
   change: (current: GroupSelectionQuotes) => GroupSelectionQuotes,
-  expectedGenerations?: CacheInvalidationGenerations,
 ) => void;
 
 const NO_QUOTES: GroupSelectionQuotes = [];
@@ -47,16 +46,11 @@ export function useGroupSelectionQuotes(accountScope: string, groupId: string) {
   const key = JSON.stringify([accountScope, groupId]);
   const read = useCallback(() => drafts.get(key)?.quotes ?? NO_QUOTES, [key]);
   const quotes = useSyncExternalStore(subscribe, read, read);
-  const captureGenerations = useCallback(
-    () => readInvalidationGenerations(extractCacheScope(accountScope)),
-    [accountScope],
-  );
   const update = useCallback<UpdateGroupSelectionQuotes>(
-    (change, expectedGenerations) => {
+    (change) => {
       const scope = extractCacheScope(accountScope);
       const current = readInvalidationGenerations(scope);
       if (isAccountScopeSigningOut(scope)) return;
-      if (expectedGenerations && isGenerationStale(expectedGenerations, current)) return;
       const next = change(drafts.get(key)?.quotes ?? NO_QUOTES);
       if (next.length > 0) {
         drafts.set(key, { scope, generations: current, quotes: next });
@@ -67,7 +61,7 @@ export function useGroupSelectionQuotes(accountScope: string, groupId: string) {
     },
     [key, accountScope],
   );
-  return { quotes, update, captureGenerations };
+  return { quotes, update };
 }
 
 export function readGroupSelectionQuotes(root: Element, range: Range): BotGroupSelectionQuote[] {

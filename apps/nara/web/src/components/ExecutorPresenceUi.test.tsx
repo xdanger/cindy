@@ -171,22 +171,22 @@ function buddySidebar() {
 const composer = () => container.querySelector('[role="textbox"]');
 
 describe('executor presence before the first device snapshot', () => {
-  it('keeps the composer locked with connecting copy instead of offline copy', () => {
+  it('keeps the composer writable with connecting copy instead of offline copy', () => {
     render(INITIAL_PRESENCE_CHECK, threadView());
     expect(composer()?.getAttribute('aria-label')).toBe('Connecting to Laptop…');
     expect(container.textContent).not.toContain('offline');
-    expect(composer()?.getAttribute('aria-disabled')).toBe('true');
+    expect(composer()?.getAttribute('contenteditable')).toBe('true');
     expect(container.querySelector('.nara-device-trigger .nara-dot')?.className).toContain('pulsing');
 
     render(OFFLINE, threadView());
-    expect(composer()?.getAttribute('aria-label')).toBe('Laptop is offline (read-only)');
+    expect(composer()?.getAttribute('aria-label')).toBe('Laptop is offline. Messages send when it’s back');
     expect(container.querySelector('.nara-device-trigger .nara-dot')?.className).not.toContain('pulsing');
   });
 
   it('keeps offline copy for an Orca worker its lead reports unreachable', () => {
     const listedOnline = notePresence(INITIAL_PRESENCE_CHECK, 'dev-1', true);
     render(listedOnline, threadView({ ...THREAD, orcaWorkerState: 'unreachable' }));
-    expect(composer()?.getAttribute('aria-label')).toBe('Laptop is offline (read-only)');
+    expect(composer()?.getAttribute('aria-label')).toBe('Laptop is offline. Messages send when it’s back');
   });
 
   it('does not grey sidebar rows or add offline tooltips while checking', () => {

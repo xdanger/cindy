@@ -27,7 +27,7 @@ export interface NewThreadSnapshot {
   preferredExecutorId: string | null | undefined;
   preferredWorkingDir: string | null | undefined;
   restoreDraft: NewThreadDraftRestore | null | undefined;
-  onlineRunners: RunnerDevice[];
+  availableRunners: RunnerDevice[];
   workingDir: string;
   modelSelection: ModelSelectionState | null;
   prompt: string;
@@ -66,7 +66,7 @@ function createNewThreadRefs(initial: NewThreadSnapshot) {
     pendingCreatedThread: null as PendingCreatedThread | null,
     prevExecutorId: initial.executorId,
     activeExecutorId: initial.executorId,
-    onlineRunners: initial.onlineRunners,
+    availableRunners: initial.availableRunners,
     workingDir: initial.workingDir,
     modelSelection: initial.modelSelection,
     prompt: initial.prompt,

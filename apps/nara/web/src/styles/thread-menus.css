@@ -52,6 +52,14 @@
   flex-shrink: 0;
 }
 
+.nara-outbox-mark.is-waiting {
+  color: var(--nara-amber);
+}
+
+.nara-outbox-mark.is-failed {
+  color: var(--nara-red);
+}
+
 .nara-thread-meta-icon.scheduled-active {
   color: var(--nara-fg-secondary);
 }

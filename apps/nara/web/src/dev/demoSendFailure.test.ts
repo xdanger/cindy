@@ -1,10 +1,13 @@
 import { expect, it } from 'vitest';
-import { DEMO_SEND_FAILURE_MARK, failDemoSendOnce } from './demoSendFailure';
+import { DEMO_LINK_DROP_MARK, DEMO_REFUSED_MARK, failDemoSendOnce } from './demoSendFailure';
 
-it('fails a marked demo message once and lets its resend through', () => {
-  const text = `hello ${DEMO_SEND_FAILURE_MARK}`;
+it.each([
+  [DEMO_LINK_DROP_MARK, 'not connected to relay'],
+  [DEMO_REFUSED_MARK, 'Device busy'],
+])('fails a message marked %s once and lets its resend through', (mark, error) => {
+  const text = `hello ${mark}`;
   expect(() => failDemoSendOnce('plain', 'hello')).not.toThrow();
-  expect(() => failDemoSendOnce('a', text)).toThrow('not connected to relay');
-  expect(() => failDemoSendOnce('a', text)).not.toThrow();
-  expect(() => failDemoSendOnce('b', text)).toThrow('not connected to relay');
+  expect(() => failDemoSendOnce(`a${mark}`, text)).toThrow(error);
+  expect(() => failDemoSendOnce(`a${mark}`, text)).not.toThrow();
+  expect(() => failDemoSendOnce(`b${mark}`, text)).toThrow(error);
 });

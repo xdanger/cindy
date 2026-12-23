@@ -7,10 +7,11 @@ import {
 import type { ModelSelectionState } from '../../modelPicker';
 import { isUncertainDeliveryError } from '../../net/tabSyncHub';
 import { newThreadDraftStore } from '../../newThreadDraftStore';
+import { stageLocalAttachment } from '../../outbox';
 import type { NewThreadDraftSubmission } from '../../pendingThreadCreation';
 import type { SharedPermissionMode } from '../../permissionMode';
 import type { CreateThreadResult, RunnerDevice } from '../../types';
-import type { UseSlashCommandsResult } from '../../useSlashCommands';
+import type { ResolvedSlashSendPayload, UseSlashCommandsResult } from '../../useSlashCommands';
 import type { IdempotentSendController } from '../useIdempotentSend';
 import { writeModelSelectionToStorage, writeSavedExecutorId } from './prefs';
 import type {
@@ -30,6 +31,7 @@ export function createNewThreadSubmitHandler({
   submitting,
   loadingRoster,
   rosterLoadError,
+  targetReachable,
   resolvedModel,
   modelNameGenerations,
   prompt,
@@ -55,6 +57,7 @@ export function createNewThreadSubmitHandler({
   submitting: boolean;
   loadingRoster: boolean;
   rosterLoadError: string | null;
+  targetReachable: boolean;
   resolvedModel: ResolvedModelSelection | null;
   modelNameGenerations: ModelNameInvalidationGenerations;
   prompt: string;
@@ -132,7 +135,10 @@ export function createNewThreadSubmitHandler({
     if (attachments.revalidateExpiredAttachments(isRetainedAttachmentExpired)) {
       return;
     }
-    if (attachments.hasUploading || attachments.hasFailed) return;
+    const outgoing = attachments.outgoing();
+    if (!outgoing) return;
+    const defersUploads = outgoing.some(({ uploaded }) => !uploaded);
+    if (defersUploads && !onSubmitDraft) return;
     if (rosterLoadError) {
       setError(t('newThread.errRetryRoster'));
       return;
@@ -156,7 +162,7 @@ export function createNewThreadSubmitHandler({
       );
       if (committed) {
         pendingSend.invalidate();
-        if (attachments.hasNonReadyItems()) {
+        if (!onSubmitDraft && attachments.hasNonReadyItems()) {
           return;
         }
       }
@@ -177,10 +183,13 @@ export function createNewThreadSubmitHandler({
     const submittedAccountScope = accountScope;
     const submittedExecutorId = executorId;
     const rawTrimmedPrompt = prompt.trim();
-    if (launch.worktree && !rawTrimmedPrompt && attachments.readyAttachments.length === 0) return;
+    if ((launch.worktree || !targetReachable) && !rawTrimmedPrompt && outgoing.length === 0) return;
     setSubmitting(true);
     setError(null);
-    const resolvedSend = rawTrimmedPrompt
+    const resolvedSend: ResolvedSlashSendPayload =
+      rawTrimmedPrompt && (!targetReachable || defersUploads)
+        ? { text: rawTrimmedPrompt }
+        : rawTrimmedPrompt
       ? await slash.resolveSendPayload(rawTrimmedPrompt, { isNewThread: true })
       : { text: '' };
     if (
@@ -248,6 +257,11 @@ export function createNewThreadSubmitHandler({
           Boolean(item.uploaded),
         )
         .map((item) => ({ file: item.file, uploaded: item.uploaded }));
+      const submitted = (attachments.outgoing() ?? []).map(
+        ({ file, uploaded, upload }) =>
+          uploaded ?? stageLocalAttachment(accountScope || 'anonymous', file!, upload),
+      );
+      attachments.releaseUploads();
       attachments.beginSubmission(readyAttachments);
       attachments.endSubmission(readyAttachments, { accepted: true });
       clearDraftAfterAcceptedSubmit({
@@ -262,8 +276,8 @@ export function createNewThreadSubmitHandler({
         ...(draftFiles.length > 0 ? { draftFiles } : {}),
         prompt: trimmedPrompt || undefined,
         ...(slashCommandRanges ? { slashCommandRanges } : {}),
-        ...(trimmedPrompt || readyAttachments.length > 0 ? { clientId } : {}),
-        ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
+        ...(trimmedPrompt || submitted.length > 0 ? { clientId } : {}),
+        ...(submitted.length > 0 ? { attachments: submitted } : {}),
       });
       return;
     }

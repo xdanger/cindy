@@ -132,6 +132,12 @@
   border-radius: 50%;
   text-align: center;
 }
+.nara-strip-face b.is-waiting {
+  display: grid;
+  place-items: center;
+  height: 14px;
+  background: var(--nara-amber);
+}
 @media (prefers-reduced-motion: no-preference) {
   .nara-strip-item.running .nara-strip-face > span {
     animation: nara-buddy-rock 3s ease-in-out infinite;

@@ -5,6 +5,7 @@ import {
   type MutableRefObject,
 } from 'react';
 import { api } from '../api';
+import type { StashedDraftAttachment } from '../composerState';
 import type { MessageKey } from '../i18n';
 import { randomUuid } from '../net/browserCrypto';
 import { isUncertainDeliveryError } from '../net/tabSyncHub';
@@ -12,11 +13,38 @@ import {
   buildOptimisticThread,
   buildOptimisticUserMessage,
   resendFirstMessage,
+  upsertPushedMessage,
+  withoutFirstMessage,
   type NewThreadDraftRestore,
   type NewThreadDraftSubmission,
   type PendingThreadCreation,
 } from '../pendingThreadCreation';
+import {
+  dropOutboxFiles,
+  isLocalAttachment,
+  listOutbox,
+  moveOutbox,
+  outboxFiles,
+  putOutboxEntry,
+  type OutboxEntry,
+} from '../outbox';
+import {
+  ifConversationIdle,
+  isLinkError,
+  kickOutbox,
+  outboxNotReady,
+  readFilesToRestore,
+  withConversationLock,
+  withdrawOutboxEntry,
+} from '../outboxRunner';
+import {
+  readStoredCreations,
+  settledStoredCreations,
+  storeCreationsPatch,
+} from '../pendingCreationStore';
 import type { ThreadNotificationTracker } from '../pwa';
+import { extractCacheScope } from '../scopedStorage';
+import type { SlashCommandRange } from '../slashCommands';
 import { EMPTY_STREAMING } from '../streamingReconcile';
 import { makeThreadKey, parseThreadKey } from '../threadKey';
 import type { ThreadSessionStore } from '../threadSessionStore';
@@ -67,9 +95,81 @@ export function usePendingCreationsState(shared: AppSharedState) {
       for (const [id, entry] of Object.entries(next)) {
         if (prev[id] !== entry) patch[id] = entry;
       }
+      storeCreationsPatch(shared.authScopeKeyRef.current, patch);
       api.publishPendingCreationsPatch(patch);
     },
-    [],
+    [shared],
+  );
+
+  const waitWithFirstMessage = useCallback(
+    (threadId: string, outcome: { uncertain: boolean; sessionCreated: boolean }): boolean => {
+      const scope = extractCacheScope(shared.authScopeKeyRef.current);
+      const creation = pendingCreationsRef.current[threadId];
+      if (!scope || !creation?.optimisticMessage) return false;
+      const { payload, draftFiles, clientId, createdAt, executorId } = creation;
+      updatePendingCreations((prev) => ({
+        ...prev,
+        [threadId]: {
+          ...creation,
+          payload: withoutFirstMessage(payload),
+          draftFiles: undefined,
+          optimisticMessage: null,
+          status: 'waiting',
+          sessionCreated: outcome.sessionCreated,
+          uncertainTimeout: false,
+          error: null,
+        },
+      }));
+      putOutboxEntry(
+        scope,
+        threadId,
+        {
+          clientId,
+          state: 'waiting',
+          createdAt,
+          text: payload.prompt ?? '',
+          attachments: [...(payload.attachments ?? [])],
+          deviceId: executorId,
+          reason: '',
+          ...(outcome.uncertain ? { uncertain: true } : {}),
+        },
+        { first: true, files: draftFiles?.map(({ file, uploaded }) => ({ file, uploaded })) },
+      );
+      kickOutbox(scope, threadId);
+      return true;
+    },
+    [shared, updatePendingCreations],
+  );
+
+  const restoreCreations = useCallback(
+    (authScopeKey: string) => {
+      const mirrored = authScopeKey ? api.peekPendingCreations() : {};
+      const next = authScopeKey
+        ? { ...settledStoredCreations(authScopeKey), ...mirrored }
+        : mirrored;
+      pendingCreationsRef.current = next;
+      setPendingCreationsById(next);
+      const scope = extractCacheScope(authScopeKey);
+      if (!scope) return;
+      for (const [threadId, creation] of Object.entries(readStoredCreations(authScopeKey))) {
+        if (next[threadId]) continue;
+        ifConversationIdle(scope, threadId, () => {
+          if (
+            shared.authScopeKeyRef.current !== authScopeKey ||
+            pendingCreationsRef.current[threadId] ||
+            !readStoredCreations(authScopeKey)[threadId]
+          ) {
+            return;
+          }
+          pendingCreationsRef.current = { ...pendingCreationsRef.current, [threadId]: creation };
+          const { sessionCreated } = creation;
+          if (!waitWithFirstMessage(threadId, { uncertain: true, sessionCreated })) {
+            updatePendingCreations(({ [threadId]: _interrupted, ...rest }) => rest);
+          }
+        });
+      }
+    },
+    [shared, updatePendingCreations, waitWithFirstMessage],
   );
 
   const settleRetainedCreation = useCallback(
@@ -108,6 +208,8 @@ export function usePendingCreationsState(shared: AppSharedState) {
     setPendingCreationsById,
     pendingCreationsRef,
     updatePendingCreations,
+    waitWithFirstMessage,
+    restoreCreations,
     settleRetainedCreation,
   };
 }
@@ -154,6 +256,8 @@ export function usePendingThreadCreations({
   const {
     pendingCreationsRef,
     updatePendingCreations,
+    waitWithFirstMessage,
+    settleRetainedCreation,
     restoreDraftNonceRef,
     setNewThreadExecutorId,
     setNewThreadWorkingDir,
@@ -161,7 +265,73 @@ export function usePendingThreadCreations({
     setNewThreadOpen,
   } = state;
 
-  const runPendingThreadCreation = useCallback(
+  const finishCreation = useCallback(
+    (threadId: string, resolvedThreadId: string, entry: PendingThreadCreation) => {
+      const finalizedThread: UnifiedThread = {
+        ...entry.optimisticThread,
+        id: resolvedThreadId,
+        sessionId:
+          resolvedThreadId === threadId
+            ? entry.sessionId
+            : parseThreadKey(resolvedThreadId)?.sessionId ?? entry.sessionId,
+        running: Boolean(entry.optimisticMessage),
+      };
+      if (shared.statusModeRef.current === 'active') {
+        shared.setThreads((prev) => {
+          if (prev.some((item) => item.id === finalizedThread.id)) return prev;
+          const next = [finalizedThread, ...prev];
+          shared.threadsRef.current = next;
+          return next;
+        });
+      }
+      const outboxScope = extractCacheScope(shared.authScopeKeyRef.current);
+      if (outboxScope && resolvedThreadId !== threadId) {
+        moveOutbox(outboxScope, threadId, resolvedThreadId, entry.clientId);
+      }
+      updatePendingCreations((prev) => {
+        if (!prev[threadId]) return prev;
+        const next = { ...prev };
+        delete next[threadId];
+        return next;
+      });
+
+      if (store.getTargetThreadId() === threadId) {
+        if (resolvedThreadId !== threadId) {
+          store.setThreadId(resolvedThreadId);
+          navigate(
+            { kind: 'threads', statusMode: 'active', threadId: resolvedThreadId },
+            true,
+          );
+        }
+        if (shared.controllerStatusRef.current === 'online') {
+          void subscribeActiveThread(resolvedThreadId, subscribedThreadIdRef.current);
+        }
+        setTimeout(
+          () => void loadMessagesForThread(resolvedThreadId, 'post-send', { silent: true }),
+          500,
+        );
+      } else if (
+        entry.optimisticMessage &&
+        subscribedThreadIdRef.current !== resolvedThreadId &&
+        shared.controllerStatusRef.current === 'online'
+      ) {
+        void api.unsubscribeThread(resolvedThreadId).catch(() => undefined);
+      }
+      scheduleThreadsSync('thread-created', true, [finalizedThread.executorId]);
+    },
+    [
+      loadMessagesForThread,
+      navigate,
+      scheduleThreadsSync,
+      shared,
+      store,
+      subscribeActiveThread,
+      subscribedThreadIdRef,
+      updatePendingCreations,
+    ],
+  );
+
+  const runPendingCreation = useCallback(
     async (threadId: string) => {
       const startScope = shared.authScopeKeyRef.current;
       const entry = pendingCreationsRef.current[threadId];
@@ -225,53 +395,7 @@ export function usePendingThreadCreations({
           return;
         }
 
-        const finalizedThread: UnifiedThread = {
-          ...entry.optimisticThread,
-          id: resolvedThreadId,
-          sessionId:
-            resolvedThreadId === threadId
-              ? entry.sessionId
-              : parseThreadKey(resolvedThreadId)?.sessionId ?? entry.sessionId,
-          running: Boolean(entry.optimisticMessage),
-        };
-        if (shared.statusModeRef.current === 'active') {
-          shared.setThreads((prev) => {
-            if (prev.some((item) => item.id === finalizedThread.id)) return prev;
-            const next = [finalizedThread, ...prev];
-            shared.threadsRef.current = next;
-            return next;
-          });
-        }
-        updatePendingCreations((prev) => {
-          if (!prev[threadId]) return prev;
-          const next = { ...prev };
-          delete next[threadId];
-          return next;
-        });
-
-        if (store.getTargetThreadId() === threadId) {
-          if (resolvedThreadId !== threadId) {
-            store.setThreadId(resolvedThreadId);
-            navigate(
-              { kind: 'threads', statusMode: 'active', threadId: resolvedThreadId },
-              true,
-            );
-          }
-          if (shared.controllerStatusRef.current === 'online') {
-            void subscribeActiveThread(resolvedThreadId, subscribedThreadIdRef.current);
-          }
-          setTimeout(
-            () => void loadMessagesForThread(resolvedThreadId, 'post-send', { silent: true }),
-            500,
-          );
-        } else if (
-          entry.optimisticMessage &&
-          subscribedThreadIdRef.current !== resolvedThreadId &&
-          shared.controllerStatusRef.current === 'online'
-        ) {
-          void api.unsubscribeThread(resolvedThreadId).catch(() => undefined);
-        }
-        scheduleThreadsSync('thread-created', true, [finalizedThread.executorId]);
+        finishCreation(threadId, resolvedThreadId, entry);
       } catch (err) {
         if (shared.authScopeKeyRef.current !== startScope) return;
         const createdThread =
@@ -304,6 +428,26 @@ export function usePendingThreadCreations({
         );
         const isUncertainTimeout = isUncertainDeliveryError(err);
         const sessionCreated = entry.sessionCreated || Boolean(createdThread);
+
+        if (
+          !isCancelledByStop &&
+          actualThreadId === threadId &&
+          (isUncertainTimeout || isLinkError(err)) &&
+          waitWithFirstMessage(threadId, {
+            uncertain: entry.uncertainTimeout || isUncertainTimeout,
+            sessionCreated,
+          })
+        ) {
+          if (store.getTargetThreadId() === threadId) {
+            store.batch(() => {
+              store.updateMessages((prev) =>
+                prev.filter((m) => m.clientId !== entry.clientId || Boolean(m.id)),
+              );
+              store.patch({ inTurn: false });
+            });
+          }
+          return;
+        }
 
         if (isCancelledByStop) {
           updatePendingCreations((prev) => {
@@ -416,8 +560,8 @@ export function usePendingThreadCreations({
       }
     },
     [
+      finishCreation,
       leaveActiveThread,
-      loadMessagesForThread,
       navigate,
       pendingCreationsRef,
       scheduleThreadsSync,
@@ -428,7 +572,114 @@ export function usePendingThreadCreations({
       noticeRef,
       t,
       updatePendingCreations,
+      waitWithFirstMessage,
     ],
+  );
+
+  const runPendingThreadCreation = useCallback(
+    (threadId: string): Promise<void> => {
+      const scope = extractCacheScope(shared.authScopeKeyRef.current);
+      return scope
+        ? withConversationLock(scope, threadId, () => runPendingCreation(threadId))
+        : runPendingCreation(threadId);
+    },
+    [runPendingCreation, shared],
+  );
+
+  const createFromOutbox = useCallback(
+    async (
+      threadId: string,
+      message: OutboxEntry,
+      resolved: { text: string; slashCommandRanges?: SlashCommandRange[] },
+    ): Promise<void> => {
+      const startScope = shared.authScopeKeyRef.current;
+      const shown = pendingCreationsRef.current[threadId];
+      const creation = shown ?? readStoredCreations(startScope)[threadId];
+      if (creation?.status !== 'waiting') throw outboxNotReady();
+      if (!shown) updatePendingCreations((prev) => ({ ...prev, [threadId]: creation }));
+      const { clientId, attachments } = message;
+      const payload = {
+        ...creation.payload,
+        ...(resolved.text ? { prompt: resolved.text } : {}),
+        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(resolved.slashCommandRanges ? { slashCommandRanges: resolved.slashCommandRanges } : {}),
+        clientId,
+      };
+      let resolvedThreadId = creation.createdThreadId ?? threadId;
+      try {
+        if (creation.sessionCreated) {
+          await resendFirstMessage(api, { threadId: resolvedThreadId, clientId, payload });
+        } else {
+          const res = await api.createThread({ ...payload, sessionId: creation.sessionId });
+          resolvedThreadId = res.threadId || threadId;
+          if (payload.worktree && res.workspace !== 'worktree') {
+            noticeRef?.current(t('taskWorktree.ranInFolder'));
+          }
+        }
+      } catch (err) {
+        const created = (err as { createdThread?: { threadId: string } } | null)?.createdThread;
+        if (created && shared.authScopeKeyRef.current === startScope) {
+          updatePendingCreations((prev) =>
+            prev[threadId]
+              ? {
+                  ...prev,
+                  [threadId]: {
+                    ...prev[threadId],
+                    sessionCreated: true,
+                    ...(created.threadId !== threadId ? { createdThreadId: created.threadId } : {}),
+                  },
+                }
+              : prev,
+          );
+        }
+        throw err;
+      }
+      if (shared.authScopeKeyRef.current !== startScope) return;
+      if (!pendingCreationsRef.current[threadId]) {
+        if (
+          store.getTargetThreadId() === resolvedThreadId &&
+          subscribedThreadIdRef.current !== resolvedThreadId &&
+          shared.controllerStatusRef.current === 'online'
+        ) {
+          void subscribeActiveThread(resolvedThreadId, subscribedThreadIdRef.current);
+        }
+        return;
+      }
+      const optimisticMessage = buildOptimisticUserMessage({
+        clientId,
+        prompt: resolved.text,
+        attachments,
+        slashCommandRanges: resolved.slashCommandRanges,
+      });
+      if (store.getTargetThreadId() === threadId && optimisticMessage) {
+        store.batch(() => {
+          store.updateMessages((prev) => upsertPushedMessage(prev, optimisticMessage));
+          store.patch({ inTurn: true });
+        });
+      }
+      notificationTrackerRef.current.markRunning(resolvedThreadId);
+      finishCreation(threadId, resolvedThreadId, { ...creation, clientId, optimisticMessage });
+    },
+    [
+      finishCreation,
+      noticeRef,
+      notificationTrackerRef,
+      pendingCreationsRef,
+      shared,
+      store,
+      subscribeActiveThread,
+      subscribedThreadIdRef,
+      t,
+      updatePendingCreations,
+    ],
+  );
+
+  const confirmWaitingCreation = useCallback(
+    (threadId: string) => {
+      const creation = pendingCreationsRef.current[threadId];
+      if (creation?.status === 'waiting') settleRetainedCreation(threadId, creation);
+    },
+    [pendingCreationsRef, settleRetainedCreation],
   );
 
   const handleSubmitNewThreadDraft = useCallback(
@@ -481,8 +732,15 @@ export function usePendingThreadCreations({
         error: null,
         createdAt: now,
       };
+      const runner = shared.runnersRef.current.find((r) => r.deviceId === draft.executorId);
+      const reachable =
+        shared.controllerStatusRef.current === 'online' &&
+        (!runner || (runner.online && runner.remoteControlEnabled));
 
       updatePendingCreations((prev) => ({ ...prev, [threadId]: entry }));
+      const waits =
+        (!reachable || Boolean(draft.attachments?.some(isLocalAttachment))) &&
+        waitWithFirstMessage(threadId, { uncertain: false, sessionCreated: false });
 
       const prevId = store.getTargetThreadId();
       if (prevId && prevId !== threadId) {
@@ -500,7 +758,8 @@ export function usePendingThreadCreations({
       messageLoadSeqRef.current += 1;
       pendingSubscribeThreadIdRef.current = null;
       shared.setDeepLinkUnavailableId(null);
-      const initialMsgs = optimisticMessage ? [optimisticMessage] : [];
+      const running = Boolean(optimisticMessage) && !waits;
+      const initialMsgs = optimisticMessage && running ? [optimisticMessage] : [];
       store.batch(() => {
         store.setThreadId(threadId);
         resetOlderMessagesState(false, null);
@@ -509,16 +768,16 @@ export function usePendingThreadCreations({
           messages: initialMsgs,
           pendingInteractions: [],
           streaming: EMPTY_STREAMING,
-          inTurn: Boolean(optimisticMessage),
+          inTurn: running,
           loadingMessages: false,
         });
       });
-      if (optimisticMessage) {
+      if (running) {
         notificationTrackerRef.current.markRunning(threadId);
       }
       navigate({ kind: 'threads', statusMode: 'active', threadId });
 
-      void runPendingThreadCreation(threadId);
+      if (!waits) void runPendingThreadCreation(threadId);
     },
     [
       messageLoadSeqRef,
@@ -534,45 +793,86 @@ export function usePendingThreadCreations({
       t,
       threadOpenEpochRef,
       updatePendingCreations,
+      waitWithFirstMessage,
     ],
+  );
+
+  const takeUnsentMessages = useCallback(
+    (threadId: string): readonly OutboxEntry[] => {
+      const scope = extractCacheScope(shared.authScopeKeyRef.current);
+      if (!scope) return [];
+      return listOutbox(scope, threadId).flatMap(
+        ({ clientId }) => withdrawOutboxEntry(scope, threadId, clientId) ?? [],
+      );
+    },
+    [shared],
   );
 
   const handleEditPendingCreation = useCallback(
     (threadId: string) => {
       const entry = pendingCreationsRef.current[threadId];
       if (!entry) return;
-      updatePendingCreations((prev) => {
-        if (!prev[threadId]) return prev;
-        const next = { ...prev };
-        delete next[threadId];
-        return next;
-      });
-      if (!entry.sessionCreated) {
-        leaveActiveThread(threadId, null);
-      } else if (store.getTargetThreadId() === threadId) {
-        store.updateMessages((prev) =>
-          prev.filter((m) => m.clientId !== entry.clientId || Boolean(m.id)),
-        );
+      const scope = extractCacheScope(shared.authScopeKeyRef.current) ?? '';
+      const kept = scope && !entry.sessionCreated ? listOutbox(scope, threadId) : [];
+      const files = [
+        ...(entry.draftFiles ?? []),
+        ...kept.flatMap((message) => (message.state === 'withdrawn' ? [] : outboxFiles(message))),
+      ];
+      const restore = (local: readonly StashedDraftAttachment[]) => {
+        if (pendingCreationsRef.current[threadId] !== entry) return;
+        const unsent = entry.sessionCreated ? [] : takeUnsentMessages(threadId);
+        dropOutboxFiles(scope, local);
+        updatePendingCreations((prev) => {
+          if (!prev[threadId]) return prev;
+          const next = { ...prev };
+          delete next[threadId];
+          return next;
+        });
+        if (!entry.sessionCreated) {
+          leaveActiveThread(threadId, null);
+        } else if (store.getTargetThreadId() === threadId) {
+          store.updateMessages((prev) =>
+            prev.filter((m) => m.clientId !== entry.clientId || Boolean(m.id)),
+          );
+        }
+        const attachments = [...files, ...local];
+        restoreDraftNonceRef.current += 1;
+        setNewThreadExecutorId(entry.executorId);
+        setNewThreadWorkingDir(null);
+        setNewThreadRestoreDraft({
+          nonce: restoreDraftNonceRef.current,
+          executorId: entry.executorId,
+          workingDir: entry.payload.workingDir,
+          prompt:
+            [entry.payload.prompt, ...unsent.map(({ text }) => text)]
+              .filter((text) => text?.trim())
+              .join('\n\n') || undefined,
+          modelSelection: entry.modelSelection,
+          permissionMode: entry.payload.permissionMode ?? null,
+          worktree: entry.payload.worktree,
+          planMode: entry.payload.planMode,
+          attachments: attachments.length > 0 ? attachments : undefined,
+          keepProtected:
+            entry.uncertainTimeout ||
+            local.length > 0 ||
+            unsent.some(({ uncertain }) => uncertain === true),
+          error: entry.error,
+        });
+        setNewThreadOpen(true);
+      };
+      if (kept.some(({ attachments }) => attachments.some(isLocalAttachment))) {
+        void Promise.all(
+          kept.map((message) => readFilesToRestore(scope, threadId, message)),
+        ).then((local) => {
+          if (local.every((found) => found !== null)) restore(local.flat());
+        });
+      } else {
+        restore([]);
       }
-      restoreDraftNonceRef.current += 1;
-      setNewThreadExecutorId(entry.executorId);
-      setNewThreadWorkingDir(null);
-      setNewThreadRestoreDraft({
-        nonce: restoreDraftNonceRef.current,
-        executorId: entry.executorId,
-        workingDir: entry.payload.workingDir,
-        prompt: entry.payload.prompt,
-        modelSelection: entry.modelSelection,
-        permissionMode: entry.payload.permissionMode ?? null,
-        worktree: entry.payload.worktree,
-        planMode: entry.payload.planMode,
-        attachments: entry.draftFiles,
-        keepProtected: entry.uncertainTimeout,
-        error: entry.error,
-      });
-      setNewThreadOpen(true);
     },
     [
+      shared,
+      takeUnsentMessages,
       leaveActiveThread,
       pendingCreationsRef,
       restoreDraftNonceRef,
@@ -589,17 +889,49 @@ export function usePendingThreadCreations({
     (threadId: string) => {
       const entry = pendingCreationsRef.current[threadId];
       if (!entry) return;
+      const discardFiles = () => {
+        if (entry.uncertainTimeout) return;
+        for (const att of entry.payload.attachments ?? []) {
+          void api.discardUploadedAttachment(att);
+        }
+      };
+      const scope = extractCacheScope(shared.authScopeKeyRef.current);
+      const othersWait =
+        entry.status === 'error' &&
+        !entry.sessionCreated &&
+        scope !== null &&
+        listOutbox(scope, threadId).some(({ state }) => state !== 'withdrawn');
+      if (othersWait) {
+        discardFiles();
+        updatePendingCreations((prev) => ({
+          ...prev,
+          [threadId]: {
+            ...entry,
+            payload: withoutFirstMessage(entry.payload),
+            draftFiles: undefined,
+            optimisticMessage: null,
+            status: 'waiting',
+            uncertainTimeout: false,
+            error: null,
+          },
+        }));
+        if (store.getTargetThreadId() === threadId) {
+          store.updateMessages((prev) => prev.filter((m) => m.clientId !== entry.clientId));
+        }
+        kickOutbox(scope, threadId);
+        return;
+      }
+      if (entry.status === 'waiting' && entry.sessionCreated) {
+        settleRetainedCreation(threadId, entry);
+        return;
+      }
       updatePendingCreations((prev) => {
         if (!prev[threadId]) return prev;
         const next = { ...prev };
         delete next[threadId];
         return next;
       });
-      if (!entry.uncertainTimeout && entry.payload.attachments?.length) {
-        for (const att of entry.payload.attachments) {
-          void api.discardUploadedAttachment(att);
-        }
-      }
+      discardFiles();
       if (!entry.sessionCreated) {
         leaveActiveThread(threadId, null);
       } else if (store.getTargetThreadId() === threadId) {
@@ -608,7 +940,14 @@ export function usePendingThreadCreations({
         );
       }
     },
-    [leaveActiveThread, pendingCreationsRef, store, updatePendingCreations],
+    [
+      leaveActiveThread,
+      pendingCreationsRef,
+      settleRetainedCreation,
+      shared,
+      store,
+      updatePendingCreations,
+    ],
   );
 
   const handleThreadCreated = useCallback(
@@ -664,6 +1003,8 @@ export function usePendingThreadCreations({
 
   return {
     runPendingThreadCreation,
+    createFromOutbox,
+    confirmWaitingCreation,
     handleSubmitNewThreadDraft,
     handleEditPendingCreation,
     handleDismissPendingCreation,

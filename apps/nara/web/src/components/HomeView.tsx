@@ -27,6 +27,7 @@ import { AutomationTimeline } from './AutomationTimeline';
 import { BuddyAvatar } from './BuddyAvatar';
 import { DevicePlatformGlyph, LatencyBars, RUNNER_STATE_LABEL_KEY, runnerStateKind } from './deviceVisuals';
 import { DeviceVitalsGlyph } from './DeviceVitals';
+import { OutboxMark } from './OutboxMark';
 import { ThreadPrMark } from './PrMarks';
 import { ThreadCrystal } from './ThreadCrystal';
 
@@ -139,6 +140,7 @@ function ThreadCardRow({
                     <span className="nara-desk-card-state">{t(`buddy.tasks.status.${waiting}`)}</span>
                   )}
                   <span className="nara-desk-card-place">{place}</span>
+                  <OutboxMark ids={[thread.id]} />
                   <ThreadPrMark threadId={thread.id} online={thread.executorOnline} />
                 </span>
               </a>

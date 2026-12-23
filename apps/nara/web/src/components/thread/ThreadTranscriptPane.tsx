@@ -14,6 +14,7 @@ import type { HistoryWorkReference } from '../../historyView';
 import { useI18n } from '../../i18n';
 import type { TurnChangeSetSummary } from '../../net/gitReview';
 import type { MessageSenderHome } from '../../orca';
+import { ATTACHMENT_LOST } from '../../outbox';
 import type { PendingSend } from '../../pendingSends';
 import { isRelayFoldOpen, relayElementKey, type RelayFoldRow } from '../../relayFold';
 import { RichAnswerHostProvider } from '../../richAnswerHost';
@@ -31,7 +32,8 @@ import { GeneratedFilesCard } from '../GeneratedFilesCard';
 import { MarkdownResizedContext } from '../MarkdownProse';
 import { RelayFold } from '../RelayFold';
 import { RouteDeviceNameContext, RouteProviderNameContext } from '../RouteDivider';
-import { SendFailureButton } from '../SendFailureButton';
+import { OutboxMarker } from '../OutboxMarker';
+import { PendingSendMarker } from './PendingSendMarker';
 import { Spinner } from '../Spinner';
 import { StartedTaskLinks } from '../StartedTaskLinks';
 import { TurnChangesCard } from '../TurnChangesCard';
@@ -42,7 +44,7 @@ import {
 } from './stableAssistantKeys';
 import { useUnseenMessages } from '../../threadNav/unseenMessages';
 import { TranscriptItemRow } from './TranscriptItemRow';
-import type { useFailedSends } from './useFailedSends';
+import type { OutboxActions } from './useThreadOutbox';
 import type { useQueuedItemEditor } from './useQueuedItemEditor';
 import type { useThreadModelSwitchQueue } from './useThreadModelSwitchQueue';
 import type { useThreadScrollPagination } from './useThreadScrollPagination';
@@ -102,8 +104,9 @@ export interface ThreadTranscriptPaneProps {
   onChooseAnotherModelForTailError?: () => void;
   modelQueue: ReturnType<typeof useThreadModelSwitchQueue>;
   queueEditor: ReturnType<typeof useQueuedItemEditor>;
-  failedSends: ReturnType<typeof useFailedSends>;
-  composerLocked: boolean;
+  outbox: OutboxActions;
+  offlineReason: string;
+  withdrawingEdit: boolean;
   helpers: ReturnType<typeof useThreadTranscriptHelpers>;
   scroll: ReturnType<typeof useThreadScrollPagination>;
   overlay?: ReactNode;
@@ -248,8 +251,9 @@ export function ThreadTranscriptPane({
   onChooseAnotherModelForTailError,
   modelQueue,
   queueEditor,
-  failedSends,
-  composerLocked,
+  outbox,
+  offlineReason,
+  withdrawingEdit,
   helpers,
   scroll,
   overlay,
@@ -481,19 +485,25 @@ export function ThreadTranscriptPane({
         aria-busy={busy || undefined}
       >
         {failed ? (
-          <SendFailureButton
-            reason={localizeCodedError(failed.reason, t, { locale })}
-            retryDisabled={failedSends.retryBlocked || retryBlocked}
-            editDisabled={failedSends.editBlocked}
-            onRetry={() => void failedSends.retry(failed)}
-            onEdit={() => failedSends.edit(failed)}
-            onDelete={() => failedSends.discard(failed)}
+          <OutboxMarker
+            state="failed"
+            reason={
+              failed.held
+                ? t('outbox.held')
+                : failed.reason === ATTACHMENT_LOST
+                  ? t('outbox.attachmentLost')
+                  : localizeCodedError(failed.reason, t, { locale })
+            }
+            onRetry={() => outbox.resend(failed)}
+            onEdit={() => outbox.edit(failed)}
+            onDelete={() => outbox.discard(failed)}
           />
         ) : (
-          <SendFailureButton
+          <OutboxMarker
+            state="failed"
             busy={busy}
             retryDisabled={hostBlocked || retryBlocked}
-            editDisabled={hostBlocked || inputBlocked || composerLocked}
+            editDisabled={hostBlocked || inputBlocked || withdrawingEdit}
             deleteDisabled={hostBlocked}
             onRetry={() => mutate('retry')}
             onEdit={entry.item.nonEditable ? undefined : () => void onEditUnsent(entry)}
@@ -633,10 +643,15 @@ export function ThreadTranscriptPane({
                 {tailPendingSends.map((entry) => (
                   <div
                     key={entry.userItem.key}
-                    className={`nara-pending-send-row ${entry.acked ? 'is-acked' : ''}`}
+                    className={`nara-pending-send-row ${
+                      entry.acked ? 'is-acked' : `nara-unsent-row ${entry.inFlight ? '' : 'is-waiting'}`
+                    }`}
                     data-pending-client-id={entry.clientId}
-                    aria-busy={!entry.acked || undefined}
+                    aria-busy={(!entry.acked && entry.inFlight) || undefined}
                   >
+                    {entry.entry && (
+                      <PendingSendMarker entry={entry.entry} inFlight={entry.inFlight} outbox={outbox} reason={offlineReason} />
+                    )}
                     {renderTranscriptItem(entry.userItem, Number.NaN, false)}
                   </div>
                 ))}

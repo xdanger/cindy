@@ -29,6 +29,7 @@ import { NewsButton } from './components/NewsButton';
 import { OrcaLeadMenu } from './components/OrcaLeadMenu';
 import { syncTagCatalogAuthScope } from './components/ThreadContextMenu';
 import { disposeMcpAppRuntime, syncMcpAppAuthState } from './mcpApps/mcpAppRuntime';
+import { OutboxCountsContext, sumUnsent } from './components/OutboxMark';
 import type { ThreadRightSidebarController } from './components/ThreadRightSidebar';
 import type { SidebarFilter } from './components/ThreadSidebar';
 import { ThreadView } from './components/ThreadView';
@@ -71,7 +72,8 @@ import {
 } from './net/buddies';
 import { isBuddyPersonalThread } from './net/buddyTasks';
 import { projectSidebarThreadsWithOrca } from './orca';
-import { mergeThreadsWithPendingCreations } from './pendingThreadCreation';
+import { groupConversationId, useOutboxCounts } from './outbox';
+import { isCreationRunning, mergeThreadsWithPendingCreations } from './pendingThreadCreation';
 import { projectDeviceId } from './projects';
 import { ViewerAccountContext } from './viewerAccount';
 import { ProviderUsageScopeContext, useProviderUsageWarm } from './providerUsageScope';
@@ -96,6 +98,7 @@ import {
   buildThreadScheduleIndex,
   getSchedulesForThread,
 } from './schedules';
+import { selectableRunners } from './runnerSelection';
 import { detectIsMac } from './shortcuts';
 import { historyAfterBoundary, sideChatHistoryBoundary } from './sideChatHistory';
 import {
@@ -158,6 +161,7 @@ import {
   usePendingCreationsState,
   usePendingThreadCreations,
 } from './app/usePendingThreadCreations';
+import { useOutboxDelivery } from './app/useOutboxDelivery';
 import { useRuntimeEvents } from './app/useRuntimeEvents';
 import { useBulkTaskActions } from './app/useBulkTaskActions';
 import { useThreadActions } from './app/useThreadActions';
@@ -579,9 +583,7 @@ export function App() {
     const prevScope = prevAuthScopeKeyRef.current;
     prevAuthScopeKeyRef.current = authScopeKey;
     syncTagCatalogAuthScope(authScopeKey);
-    const nextPending = authScopeKey ? api.peekPendingCreations() : {};
-    pendingState.pendingCreationsRef.current = nextPending;
-    pendingState.setPendingCreationsById(nextPending);
+    pendingState.restoreCreations(authScopeKey);
     notifications.notificationTrackerRef.current.clear();
     notifications.activeAttentionThreadIdsRef.current.clear();
     notifications.setActiveAttentionCount(0);
@@ -605,8 +607,7 @@ export function App() {
     notifications.activeAttentionThreadIdsRef,
     notifications.notificationTrackerRef,
     notifications.setActiveAttentionCount,
-    pendingState.pendingCreationsRef,
-    pendingState.setPendingCreationsById,
+    pendingState.restoreCreations,
     session.sideChatCreatedAtByThreadRef,
   ]);
 
@@ -756,7 +757,7 @@ export function App() {
       if (!map.has(entry.threadId)) {
         map.set(entry.threadId, {
           ...entry.optimisticThread,
-          running: entry.status !== 'error' && Boolean(entry.optimisticMessage),
+          running: isCreationRunning(entry),
         });
       }
     }
@@ -1004,6 +1005,7 @@ export function App() {
     [runners],
   );
   const onlineRunnerCount = onlineRunnerIds.size;
+  const canCreateThread = selectableRunners(runners).length > 0;
   const onlineRunnerSignature = useMemo(
     () =>
       runners
@@ -1160,6 +1162,22 @@ export function App() {
   });
 
   creationNoticeRef.current = actions.showToast;
+  const outboxCounts = useOutboxCounts(threadDraftScope);
+  useOutboxDelivery({
+    threadScope: threadDraftScope,
+    groupScope: authScopeKey,
+    controllerOnline: controller?.status === 'online',
+    onlineRunnerIds,
+    threadById,
+    pendingState,
+    createFromOutbox: pendingActions.createFromOutbox,
+    dismissCreation: pendingActions.handleDismissPendingCreation,
+    groups: botGroupsState.groups,
+    unarchiveAfterSend: actions.unarchiveAfterSend,
+    locale,
+    showToast: actions.showToast,
+    t,
+  });
   const bulk = useBulkTaskActions({
     shared,
     authScopeKey,
@@ -1855,6 +1873,11 @@ export function App() {
     prefs.isMobile ? (
       <SidebarToggleButton
         needsYouCount={totalNeedsYouCount}
+        unsent={sumUnsent(
+          outboxCounts,
+          (id) =>
+            id !== (activeBotGroupId ? groupConversationId(activeBotGroupId) : activeThreadId),
+        )}
         shortcutLabel={prefs.displayShortcuts.toggleSidebar}
         onClick={() => prefs.setSidebarOpen(true)}
       />
@@ -1886,7 +1909,7 @@ export function App() {
             : 'threads',
         atHome,
         working: threadsSectionRunning,
-        canCreateThread: onlineRunnerCount > 0,
+        canCreateThread,
         newThreadShortcut: prefs.displayShortcuts.newThread,
         toggleSidebarShortcut: prefs.displayShortcuts.toggleSidebar,
         signals: {
@@ -1973,7 +1996,7 @@ export function App() {
       searchQuery={searchQuery}
       syncDiag={syncDiag}
       loadingStatusSwitch={loadingStatusSwitch}
-      onlineRunnerCount={onlineRunnerCount}
+      canCreateThread={canCreateThread}
       onlineRunnerIds={onlineRunnerIds}
       limitPerRunner={limitPerRunner}
       initials={initials}
@@ -2085,6 +2108,7 @@ export function App() {
           <KnownThreadLookupContext.Provider value={actions.lookupKnownThread}>
             <InternalLinkCatalogProvider catalog={internalLinkCatalog}>
               <ExecutorPresenceContext.Provider value={resolvePresence}>
+              <OutboxCountsContext.Provider value={outboxCounts}>
             <ProviderUsageScopeContext.Provider value={providerUsageScope}>
               <div
                 className={`nara-shell ${prefs.isMobile ? 'is-mobile' : 'is-desktop'} ${!prefs.isMobile && prefs.desktopSidebarOpen ? 'has-sidebar' : ''} ${prefs.resizingSidebar || prefs.resizingRightSidebar ? 'is-resizing' : ''}`}
@@ -2116,7 +2140,7 @@ export function App() {
                     automationsRailTitle={automationsRailTitle}
                     automationsAlertCount={automationsAlertCount}
                     automationsRunningCount={automationsRunningCount}
-                    onlineRunnerCount={onlineRunnerCount}
+                    canCreateThread={canCreateThread}
                     newsNode={renderNewsButton('rail')}
                     accountTriggerRef={accountTriggerRef}
                     initials={initials}
@@ -2537,13 +2561,16 @@ export function App() {
                                 ? () => void pendingActions.runPendingThreadCreation(activeThread.id)
                                 : undefined
                             }
+                            onConfirmPendingCreation={() =>
+                              pendingActions.confirmWaitingCreation(activeThread.id)
+                            }
                             onDismissPendingCreation={
                               pendingState.pendingCreationsById[activeThread.id]
                                 ? () => pendingActions.handleDismissPendingCreation(activeThread.id)
                                 : undefined
                             }
                             onNewThread={
-                              onlineRunnerCount > 0 ? () => openNewThread(null, null) : undefined
+                              canCreateThread ? () => openNewThread(null, null) : undefined
                             }
                             onSwitchModel={commands.handleSwitchModel}
                             onSend={commands.handleSend}
@@ -2646,7 +2673,7 @@ export function App() {
                         onlineRunnerCount={onlineRunnerCount}
                         leadingControl={sidebarToggleControl}
                         composerSlotRef={setHomeComposerHost}
-                        canCreateThread={onlineRunnerCount > 0}
+                        canCreateThread={canCreateThread}
                         onNewThread={() => openNewThread(null, null)}
                         onOpenThread={(thread) => void session.openThread(thread, 'threads')}
                         onOpenSchedule={(schedule) =>
@@ -2743,7 +2770,7 @@ export function App() {
                   statusMode={statusMode}
                   activeBuddyId={activeBuddyId}
                   canToggleRightSidebar={canShowThreadRightSidebar}
-                  canCreateThread={onlineRunnerCount > 0}
+                  canCreateThread={canCreateThread}
                   canCloseFeatureTab={Boolean(
                     paletteActiveThread &&
                       paletteActiveThread.id === activeThread?.id &&
@@ -2807,6 +2834,7 @@ export function App() {
                 />
               </div>
             </ProviderUsageScopeContext.Provider>
+              </OutboxCountsContext.Provider>
               </ExecutorPresenceContext.Provider>
             </InternalLinkCatalogProvider>
           </KnownThreadLookupContext.Provider>

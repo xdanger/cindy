@@ -19,6 +19,7 @@ export function useSessionControls({
   canCompact,
   compactDisabledReason,
   onCompact,
+  onPlanChosen,
   onError,
   onToast,
 }: {
@@ -34,6 +35,7 @@ export function useSessionControls({
   canCompact: boolean;
   compactDisabledReason: string | null;
   onCompact: () => Promise<CompactThreadResult>;
+  onPlanChosen?: () => void;
   onError: (message: string) => void;
   onToast?: (message: string, kind?: 'info' | 'error') => void;
 }) {
@@ -54,6 +56,7 @@ export function useSessionControls({
     shortcut: planShortcut,
     shortcutActive: chatVisible,
     onError,
+    onChosen: onPlanChosen,
   });
   const goal = useThreadGoal({
     threadId: activeThread.id,

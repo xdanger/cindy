@@ -54,6 +54,7 @@ export interface ThreadViewProps {
   inputProjection?: ThreadInputProjection | null;
   modelSwitchIntent?: ThreadModelSwitchIntent | null;
   pendingCreation?: PendingThreadCreation | null;
+  onConfirmPendingCreation?: () => void;
   inTurn: boolean;
   modelRetry?: ModelRetryProgress | null;
   backgroundToolWait?: BackgroundToolWaitStatus | null;
@@ -211,14 +212,6 @@ export interface PendingQueueWithdrawalRecord {
   hadEditLock?: boolean;
   scope?: string;
   createdAt: number;
-}
-
-export interface InFlightSubmission {
-  scope: string | undefined;
-  threadId: string;
-  clientId: string;
-  text: string;
-  attachmentsKey: string;
 }
 
 export interface OpenQueueMenuState {

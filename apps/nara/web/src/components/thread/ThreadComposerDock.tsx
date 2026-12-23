@@ -85,6 +85,7 @@ import {
 import { ThreadQueuedInputsStrip, type QueueMoveController } from './ThreadQueueStrip';
 import { formatErrorMessage } from './types';
 import type { useQueuedItemEditor } from './useQueuedItemEditor';
+import type { OutboxActions } from './useThreadOutbox';
 import type { QueueHoldControl } from './useQueueHold';
 import type { SessionControls } from './useSessionControls';
 import type { SafetyRefusalRecoveryState } from './useSafetyRefusalRecovery';
@@ -94,11 +95,11 @@ import type { useThreadModelSwitchQueue } from './useThreadModelSwitchQueue';
 export interface ThreadComposerDockProps {
   activeThread: UnifiedThread;
   acceptsInput: boolean;
+  canCompose: boolean;
   executorPresence: string;
   inTurn: boolean;
   isStreaming: boolean;
   awaitingTurnStart: boolean;
-  composerLocked: boolean;
   composerHasInput: boolean;
   isDragOver: boolean;
   chatSurfaceVisible: boolean;
@@ -147,6 +148,8 @@ export interface ThreadComposerDockProps {
   taskMoveFence: ReturnType<typeof resolveTaskMoveFence>;
   taskMoveDeviceName: string;
   queuedPendingSends: readonly PendingSend[];
+  outbox: OutboxActions;
+  offlineReason: string;
   queuePause: ReturnType<typeof resolveQueuePauseState>;
   withdrawingEditClientId: string | null;
   canWithdrawQueuedInput: boolean;
@@ -303,11 +306,11 @@ const STOP_TO_SEND_GUARD_MS = 500;
 export function ThreadComposerDock({
   activeThread,
   acceptsInput,
+  canCompose,
   executorPresence,
   inTurn,
   isStreaming,
   awaitingTurnStart,
-  composerLocked,
   composerHasInput,
   isDragOver,
   chatSurfaceVisible,
@@ -345,6 +348,8 @@ export function ThreadComposerDock({
   taskMoveFence,
   taskMoveDeviceName,
   queuedPendingSends,
+  outbox,
+  offlineReason,
   queuePause,
   withdrawingEditClientId,
   canWithdrawQueuedInput,
@@ -387,7 +392,6 @@ export function ThreadComposerDock({
   modelQueue,
 }: ThreadComposerDockProps) {
   const {
-    sending,
     draft,
     draftVersion,
     stashedDrafts,
@@ -752,7 +756,7 @@ export function ThreadComposerDock({
                     type="button"
                     className="nara-stashed-draft-main"
                     disabled={
-                      composerLocked ||
+                      withdrawingEditClientId !== null ||
                       Boolean(taskMoveFence) ||
                       attachments.hasUploading ||
                       attachments.hasFailed
@@ -840,11 +844,12 @@ export function ThreadComposerDock({
           <ThreadQueuedInputsStrip
             inputProjection={inputProjection}
             queuedPendingSends={queuedPendingSends}
+            outbox={outbox}
+            offlineReason={offlineReason}
             queuePause={queuePause}
             isStreaming={isStreaming}
             acceptsInput={acceptsInput}
             executorOnline={activeThread.executorOnline}
-            sending={sending}
             withdrawingEditClientId={withdrawingEditClientId}
             removingClientId={removingClientId}
             steeringClientId={steeringClientId}
@@ -883,7 +888,7 @@ export function ThreadComposerDock({
           inert={hideComposerForInteraction || Boolean(taskMoveFence) || undefined}
           aria-hidden={hideComposerForInteraction || taskMoveFence ? true : undefined}
           data-composer-busy={
-            composerLocked ||
+            withdrawingEditClientId !== null ||
             attachments.items.length > 0 ||
             draft.trim().length > 0 ||
             hasAnyStashedDrafts
@@ -917,7 +922,6 @@ export function ThreadComposerDock({
           <div className="nara-dock-body">
             <ComposerAttachmentTray
               items={attachments.items}
-              disabled={composerLocked}
               onRemove={(id) => {
                 invalidatePendingSend();
                 attachments.removeItem(id);
@@ -931,9 +935,8 @@ export function ThreadComposerDock({
               multiple
               hidden
               tabIndex={-1}
-              disabled={composerLocked}
               onChange={(e) => {
-                if (!composerLocked && e.target.files && e.target.files.length > 0) {
+                if (e.target.files && e.target.files.length > 0) {
                   invalidatePendingSend();
                   attachments.addFiles(e.target.files);
                 }
@@ -948,9 +951,9 @@ export function ThreadComposerDock({
               ariaLabel={composerPlaceholder}
               value={draft}
               valueVersion={draftVersion}
-              disabled={!acceptsInput || composerLocked}
+              disabled={!canCompose}
               sendMode={sendMode}
-              hasAttachments={attachments.readyAttachments.length > 0}
+              hasAttachments={attachments.count > 0 && attachments.sendable}
               ariaExpanded={slash.open || mentions.open}
               ariaControls={
                 slash.open ? slash.listboxId : mentions.open ? mentions.listboxId : undefined
@@ -965,7 +968,6 @@ export function ThreadComposerDock({
               onCompositionEnd={onDraftCompositionEnd}
               onPlainEnterSendChange={onPlainEnterSendChange}
               onPasteFiles={(files) => {
-                if (composerLocked) return;
                 invalidatePendingSend();
                 attachments.addFiles(files);
               }}
@@ -979,7 +981,7 @@ export function ThreadComposerDock({
               <button
                 type="button"
                 className="nara-attach-btn"
-                disabled={!acceptsInput || composerLocked}
+                disabled={!canCompose}
                 onClick={() => fileInputRef.current?.click()}
                 title={t('composer.attach')}
                 aria-label={t('composer.attach')}
@@ -989,7 +991,6 @@ export function ThreadComposerDock({
               {session.plan.available && (
                 <PlanModeToggle
                   enabled={session.plan.enabled}
-                  disabled={composerLocked}
                   shortcut={planShortcut}
                   onToggle={session.plan.toggle}
                 />

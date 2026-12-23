@@ -29,7 +29,6 @@ import type { MarkdownComposerHandle } from '../MarkdownComposer';
 import {
   EMPTY_STASHED_DRAFTS,
   type ApplyWithdrawnPromptArgs,
-  type InFlightSubmission,
   type ThreadViewProps,
 } from './types';
 import {
@@ -92,30 +91,9 @@ export function useThreadDraftBridge({
   }, []);
   const lastSyncedAttachmentsKeyRef = useRef('');
   const suppressAttachmentsSyncRef = useRef(true);
-  const [sending, setSending] = useState(false);
-  const sendingRef = useRef(sending);
-  sendingRef.current = sending;
-  const inFlightSubmissionRef = useRef<InFlightSubmission | null>(null);
-  const isInFlightSubmission = (
-    scope: string | undefined,
-    threadId: string,
-    synced: { text: string; attachments: readonly NaraSerializedAttachment[] },
-  ) => {
-    const inFlight = inFlightSubmissionRef.current;
-    return Boolean(
-      inFlight &&
-        inFlight.scope === scope &&
-        inFlight.threadId === threadId &&
-        inFlight.text === synced.text &&
-        inFlight.attachmentsKey === synced.attachments.map((a) => a.path).join('\u0000'),
-    );
-  };
-  const isInFlightSubmissionRef = useRef(isInFlightSubmission);
-  isInFlightSubmissionRef.current = isInFlightSubmission;
   const [pendingSends, setPendingSends] = useState<
     Readonly<Record<string, readonly PendingSend[]>>
   >({});
-  const historyConfirmedSendsRef = useRef(new Set<string>());
   const updatePendingSends = useCallback(
     (key: string, update: (list: readonly PendingSend[]) => readonly PendingSend[]) => {
       setPendingSends((prev) => {
@@ -173,14 +151,9 @@ export function useThreadDraftBridge({
       });
     };
 
-    const withoutInFlight = (synced: ReturnType<typeof threadDraftSync.getDraft>) =>
-      isInFlightSubmissionRef.current(scope, threadId, synced)
-        ? { ...synced, text: '', attachments: [] }
-        : synced;
-    applySyncedDraft(withoutInFlight(threadDraftSync.getDraft(scope, threadId)));
-    return threadDraftSync.subscribe(scope, threadId, (remote) => {
+    applySyncedDraft(threadDraftSync.getDraft(scope, threadId));
+    return threadDraftSync.subscribe(scope, threadId, (next) => {
       if (activeThreadIdRef.current !== threadId) return;
-      const next = withoutInFlight(remote);
       if (
         next.text !== draftRef.current ||
         next.attachments.map((a) => a.path).join('\u0000') !== lastSyncedAttachmentsKeyRef.current
@@ -348,7 +321,7 @@ export function useThreadDraftBridge({
             ...prev,
             [opts.threadId]: nextStashed,
           }));
-          if (opts.scope && !sendingRef.current) {
+          if (opts.scope) {
             threadDraftSync.updateDraft(
               opts.scope,
               opts.threadId,
@@ -452,7 +425,6 @@ export function useThreadDraftBridge({
   const handleRestoreStashedDraft = (target: StashedComposerDraft) => {
     if (
       hasTaskMoveFence ||
-      sending ||
       withdrawingEditClientId !== null ||
       attachments.hasUploading ||
       attachments.hasFailed
@@ -568,12 +540,7 @@ export function useThreadDraftBridge({
     applyExternalDraft,
     draftRef,
     lastSyncedAttachmentsKeyRef,
-    sending,
-    setSending,
-    sendingRef,
-    inFlightSubmissionRef,
     pendingSends,
-    historyConfirmedSendsRef,
     updatePendingSends,
     stashedDrafts,
     stashedDraftsRef,
@@ -587,28 +554,22 @@ export function useThreadDraftBridge({
 }
 
 export function usePendingSendsReconcile({
-  accountScope,
   activeThreadId,
   pendingSendKey,
   storedPendingSends,
   retained,
   inputProjection,
   onGetQueuedInputReceipt,
-  historyClientIds,
-  draftBridge,
+  updatePendingSends,
 }: {
-  accountScope: string;
   activeThreadId: string;
   pendingSendKey: string;
   storedPendingSends: readonly PendingSend[] | undefined;
   retained: readonly PendingSend[];
   inputProjection: ThreadInputProjection | null;
   onGetQueuedInputReceipt: ThreadViewProps['onGetQueuedInputReceipt'];
-  historyClientIds: ReadonlySet<string>;
-  draftBridge: ReturnType<typeof useThreadDraftBridge>;
+  updatePendingSends: ReturnType<typeof useThreadDraftBridge>['updatePendingSends'];
 }) {
-  const { updatePendingSends, inFlightSubmissionRef, sendingRef, historyConfirmedSendsRef } =
-    draftBridge;
   useEffect(() => {
     if (storedPendingSends && retained !== storedPendingSends) {
       updatePendingSends(pendingSendKey, (list) => list === storedPendingSends ? retained : list);
@@ -663,25 +624,4 @@ export function usePendingSendsReconcile({
     window.addEventListener('online', resumeChecks);
     return () => window.removeEventListener('online', resumeChecks);
   }, [activeThreadId, pendingSendKey, retained, inputProjection, updatePendingSends]);
-
-  useEffect(() => {
-    const inFlight = inFlightSubmissionRef.current;
-    if (
-      inFlight &&
-      sendingRef.current &&
-      inFlight.scope === accountScope &&
-      inFlight.threadId === activeThreadId &&
-      historyClientIds.has(inFlight.clientId)
-    ) {
-      historyConfirmedSendsRef.current.add(`${pendingSendKey}\u0000${inFlight.clientId}`);
-    }
-  }, [
-    accountScope,
-    activeThreadId,
-    historyClientIds,
-    historyConfirmedSendsRef,
-    inFlightSubmissionRef,
-    pendingSendKey,
-    sendingRef,
-  ]);
 }

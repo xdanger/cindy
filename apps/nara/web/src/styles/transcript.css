@@ -265,7 +265,7 @@
   color: var(--nara-fg-muted);
 }
 
-.nara-pending-send-row {
+.nara-pending-send-row.is-acked {
   display: contents;
 }
 
@@ -293,33 +293,6 @@
   visibility: hidden;
 }
 
-.nara-pending-send-row:not(.is-acked) .nara-msg-user-bubble::before,
-.nara-bg-msg.is-pending:not(.is-acked) .nara-bg-self-bubble::before,
-.nara-input-queue-strip .nara-input-queue-item.is-pending:not(.is-acked) .nara-input-queue-item-body::before {
-  content: '';
-  position: absolute;
-  right: calc(100% + 8px);
-  top: calc(50% - 8px);
-  width: 16px;
-  height: 16px;
-  pointer-events: none;
-  background: var(--nara-fg);
-  clip-path: polygon(3% 42%, 97% 3%, 58% 97%, 43% 60%, 78% 22%, 39% 53%);
-  opacity: 0;
-  animation: nara-send-reveal 140ms 600ms ease-out forwards,
-    nara-send-sway 1.6s 600ms ease-in-out infinite;
-}
-
-.nara-input-queue-strip .nara-input-queue-item.is-pending:not(.is-acked) .nara-input-queue-item-body::before {
-  left: calc(var(--queue-rail-x) - 7px);
-  right: auto;
-  top: calc(var(--queue-row-h) / 2 - 7px);
-  width: 14px;
-  height: 14px;
-  border: 0;
-  border-radius: 0;
-}
-
 .nara-input-queue-strip[data-waiting] .nara-input-queue-item.is-pending:first-child > .nara-input-queue-item-body::after {
   display: none;
   animation: none;
@@ -332,14 +305,6 @@
 @keyframes nara-send-sway {
   0%, 100% { transform: rotate(-6deg); }
   50% { transform: rotate(8deg); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .nara-pending-send-row:not(.is-acked) .nara-msg-user-bubble::before,
-  .nara-bg-msg.is-pending:not(.is-acked) .nara-bg-self-bubble::before,
-  .nara-input-queue-strip .nara-input-queue-item.is-pending:not(.is-acked) .nara-input-queue-item-body::before {
-    animation: nara-send-reveal 140ms 600ms ease-out forwards;
-  }
 }
 
 .nara-unsent-row {
@@ -359,7 +324,8 @@
   max-width: 100%;
 }
 
-.nara-send-failed-btn {
+.nara-outbox-marker {
+  --nara-outbox-tone: var(--nara-fg);
   position: relative;
   flex: none;
   display: grid;
@@ -369,41 +335,99 @@
   padding: 0;
   border: none;
   border-radius: 50%;
-  background: var(--nara-red);
-  color: #fff;
+  background: none;
+  color: var(--nara-outbox-tone);
   font-size: 13px;
   font-weight: 700;
   line-height: 1;
   cursor: pointer;
-  animation: nara-send-failed-enter 180ms ease-out;
 }
 
-.nara-send-failed-btn::after {
+.nara-outbox-marker::after {
   content: '';
   position: absolute;
   inset: -12px;
 }
 
-.nara-send-failed-btn:hover:not(:disabled) {
-  filter: brightness(1.08);
-}
-
-.nara-send-failed-btn:focus-visible {
-  outline: 2px solid var(--nara-red);
+.nara-outbox-marker:focus-visible {
+  outline: 2px solid var(--nara-outbox-tone);
   outline-offset: 2px;
 }
 
-.nara-unsent-row.is-busy .nara-send-failed-btn {
+.nara-outbox-marker.is-failed {
+  --nara-outbox-tone: var(--nara-red);
+  background: var(--nara-red);
+  color: #fff;
+  animation: nara-outbox-enter 180ms ease-out;
+}
+
+.nara-outbox-marker:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.nara-outbox-marker.is-waiting {
+  --nara-outbox-tone: var(--nara-amber);
+}
+
+.nara-outbox-marker.is-waiting > .nara-outbox-glyph {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  animation: nara-outbox-enter 180ms ease-out;
+}
+
+.nara-outbox-marker.is-waiting > .nara-outbox-glyph::before,
+.nara-outbox-marker.is-waiting > .nara-outbox-glyph::after {
+  content: '';
+  position: absolute;
+  left: calc(50% - 0.75px);
+  bottom: calc(50% - 0.75px);
+  width: 1.5px;
+  height: 5px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.nara-outbox-marker.is-waiting > .nara-outbox-glyph::after {
+  height: 4px;
+  transform: rotate(90deg);
+  transform-origin: 50% calc(100% - 0.75px);
+}
+
+.nara-outbox-marker.is-sending > .nara-outbox-glyph {
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  clip-path: polygon(3% 42%, 97% 3%, 58% 97%, 43% 60%, 78% 22%, 39% 53%);
+  opacity: 0;
+  animation: nara-send-reveal 140ms 600ms ease-out forwards,
+    nara-send-sway 1.6s 600ms ease-in-out infinite;
+}
+
+.nara-input-queue-strip .nara-input-queue-item.is-pending > .nara-outbox-marker {
+  position: absolute;
+  left: calc(var(--queue-rail-x) - 10px);
+  top: calc(var(--queue-row-h) / 2 - 10px);
+}
+
+.nara-input-queue-strip .nara-input-queue-item.is-pending > .nara-outbox-marker > .nara-outbox-glyph {
+  width: 14px;
+  height: 14px;
+}
+
+.nara-unsent-row.is-busy .nara-outbox-marker {
   cursor: default;
   animation: nara-dot-breathe 1.4s ease-in-out infinite;
 }
 
-.nara-ctx-menu.nara-send-failed-menu {
+.nara-ctx-menu.nara-outbox-menu {
   min-width: 132px;
   max-width: 240px;
 }
 
-.nara-send-failed-reason {
+.nara-outbox-reason {
   padding: 5px 9px 6px;
   color: var(--nara-fg-muted);
   font-size: 0.75rem;
@@ -412,12 +436,12 @@
 }
 
 @media (hover: none), (pointer: coarse) {
-  .nara-send-failed-menu .nara-ctx-item {
+  .nara-outbox-menu .nara-ctx-item {
     min-height: 44px;
   }
 }
 
-@keyframes nara-send-failed-enter {
+@keyframes nara-outbox-enter {
   from {
     opacity: 0;
     transform: scale(0.6);
@@ -425,9 +449,13 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nara-send-failed-btn,
-  .nara-unsent-row.is-busy .nara-send-failed-btn {
+  .nara-outbox-marker,
+  .nara-outbox-marker.is-waiting > .nara-outbox-glyph,
+  .nara-unsent-row.is-busy .nara-outbox-marker {
     animation: none;
+  }
+  .nara-outbox-marker.is-sending > .nara-outbox-glyph {
+    animation: nara-send-reveal 140ms 600ms ease-out forwards;
   }
 }
 

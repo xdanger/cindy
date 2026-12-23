@@ -1,7 +1,8 @@
 import { CreationButton } from './BuddyCreation';
 import { handleMenuKeyDown } from './menuNavigation';
 import { useDismissableLayer } from './useDismissableLayer';
-import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
+import { MessageSquareDashed } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n';
 import type { BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
@@ -24,6 +25,8 @@ import {
 import type { BuddyProfile, UnifiedThread } from '../types';
 import { useMinuteClock } from '../useMinuteClock';
 import { BuddyAvatar } from './BuddyAvatar';
+import { OutboxCountsContext, sumUnsent, useUnsentLabel } from './OutboxMark';
+import { groupConversationId } from '../outbox';
 import { BotGroupAvatar } from './botGroups/BotGroupAvatar';
 import { resolveBuddyPresence, useExecutorPresence } from '../executorPresence';
 import { resolveContextMenuAnchor, type Point } from '../threadContextMenuModel';
@@ -139,6 +142,8 @@ export function BuddyStrip({
 }) {
   const { t, locale } = useI18n();
   const presence = useExecutorPresence();
+  const outboxCounts = useContext(OutboxCountsContext);
+  const unsentLabel = useUnsentLabel();
   const ref = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState(false);
   const [focus, setFocus] = useState(false);
@@ -438,7 +443,12 @@ export function BuddyStrip({
           }
         }}
       >
-        {visible.map(({ key, name, buddy, group, avatar, needs, running, offline, failed }, i) => {
+        {visible.map(({ key, name, buddy, group, primary, avatar, needs, running, offline, failed }, i) => {
+          const unsent = sumUnsent(
+            outboxCounts,
+            (id) =>
+              id === (group ? groupConversationId(group.id) : (primary?.id ?? buddy?.canonicalThreadId)),
+          );
           const label = [
             name,
             buddy?.executorName,
@@ -446,6 +456,7 @@ export function BuddyStrip({
             needs && t('threads.needYou'),
             running && t('threads.running'),
             failed && t('buddy.tasks.status.error'),
+            unsentLabel(unsent),
           ]
             .filter(Boolean)
             .join(' · ');
@@ -488,7 +499,13 @@ export function BuddyStrip({
             >
               <span className="nara-strip-face">
                 <span style={{ animationDelay: -i * 0.37 + 's' }}>{avatar}</span>
-                {failed && <b>!</b>}
+                {failed || unsent.failed > 0 ? (
+                  <b>!</b>
+                ) : unsent.waiting > 0 ? (
+                  <b className="is-waiting">
+                    <MessageSquareDashed size={9} strokeWidth={2.6} aria-hidden="true" />
+                  </b>
+                ) : null}
               </span>
               <span className="nara-strip-name">{name}</span>
             </button>
