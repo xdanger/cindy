@@ -69,9 +69,13 @@ export function unsentTimelineRow(entry: UnsentQueuedInput): UnsentTimelineRow {
           ),
         )
       : stored;
-  const item: UserItem = built
-    ? { ...built, key, clientId }
-    : { kind: 'user', key, clientId, text: entry.item.text };
+  const { sharedAuthor } = entry.item;
+  const item: UserItem = {
+    ...(built ?? { kind: 'user', text: entry.item.text }),
+    key,
+    clientId,
+    ...(sharedAuthor ? { sharedAuthor } : {}),
+  };
   return { kind: 'unsent', key, entry, item };
 }
 

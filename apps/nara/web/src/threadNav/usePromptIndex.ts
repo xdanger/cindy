@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
+import { ViewerAccountContext } from '../viewerAccount';
 import type { RawMessage } from '../types';
 import type { TranscriptItem } from '../transcriptModel';
 import {
@@ -31,6 +32,7 @@ export function usePromptIndex({
   online: boolean;
   wanted: boolean;
 }): { prompts: PromptEntry[]; hasEarlier: boolean; loading: boolean; loadEarlier: () => void } {
+  const viewerAccountId = useContext(ViewerAccountContext);
   const [index, setIndex] = useState<IndexState | null>(null);
   const [loading, setLoading] = useState(false);
   const requestRef = useRef(0);
@@ -49,6 +51,7 @@ export function usePromptIndex({
               ? { clearedAtMs: from.clearedAtMs }
               : {}),
           }),
+          viewerAccountId,
         );
         if (requestRef.current !== request) return;
         setIndex({
@@ -69,7 +72,7 @@ export function usePromptIndex({
         if (requestRef.current === request) setLoading(false);
       }
     },
-    [threadId],
+    [threadId, viewerAccountId],
   );
 
   useEffect(() => {
@@ -81,7 +84,7 @@ export function usePromptIndex({
     if (wanted && online) void load(null);
   }, [wanted, online, load]);
 
-  const loaded = useMemo(() => loadedPrompts(items), [items]);
+  const loaded = useMemo(() => loadedPrompts(items, viewerAccountId), [items, viewerAccountId]);
   const prompts = useMemo(
     () =>
       current ? mergePrompts(dropRemovedPrompts(current.entries, messages, loaded), loaded) : loaded,

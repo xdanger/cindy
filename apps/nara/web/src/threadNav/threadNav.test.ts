@@ -23,6 +23,29 @@ describe('prompt index', () => {
     expect(page.before).toEqual({ id: 'a' });
   });
 
+  it('tells your shared messages from other members’ by account', () => {
+    const shared = (id: string, sender: Record<string, unknown>, extra = {}) => ({
+      id,
+      isOwn: false,
+      preview: id,
+      sender: { sharedAuthorName: 'Name', ...sender },
+      ...extra,
+    });
+    const page = {
+      entries: [
+        shared('mine', { sharedAuthorAccountId: 'me' }),
+        shared('mine-from-phone', { sharedAuthorAccountId: 'me', sourceDevice: { name: 'Phone' } }),
+        shared('theirs', { sharedAuthorAccountId: 'mei' }),
+        shared('theirs-unnamed', { sharedAuthorAccountId: 'mei', sharedAuthorName: undefined }, { isOwn: true }),
+        shared('automated', { sharedAuthorAccountId: 'me', automationOrigin: { scheduleId: 's' } }),
+        shared('worker', { sharedAuthorAccountId: 'me' }, { orcaSource: 'worker' }),
+        shared('no-account', {}),
+      ],
+    };
+    expect(parsePromptPage(page, 'me').entries.map((item) => item.clientId)).toEqual(['mine', 'mine-from-phone']);
+    expect(parsePromptPage(page, null).entries.map((item) => item.clientId)).toEqual(['theirs-unnamed']);
+  });
+
   it('accepts the bare list of an older host', () => {
     expect(parsePromptPage([{ id: 'a', preview: 'x' }])).toMatchObject({ before: null });
     expect(() => parsePromptPage({ ok: false })).toThrow();

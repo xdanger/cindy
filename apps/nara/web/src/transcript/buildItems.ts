@@ -968,6 +968,7 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
         ...(ev.files ? { files: ev.files } : {}),
         ...(ev.automationOrigin ? { automationOrigin: ev.automationOrigin } : {}),
         ...(ev.sender ? { sender: ev.sender } : {}),
+        ...(ev.sharedAuthor ? { sharedAuthor: ev.sharedAuthor } : {}),
         ...(ev.followUpEvent ? { followUpEvent: true } : {}),
         ...(ev.fallbackRoute ? { fallbackRoute: ev.fallbackRoute } : {}),
         ...(ev.hookSource ? { hookSource: ev.hookSource } : {}),

@@ -11,6 +11,7 @@ import type {
 } from '@cindy/maker-shared/schedule-model';
 import type { NaraSerializedAttachment } from './attachments';
 import type { ModelRetryProgress } from './modelRetry';
+import type { SharedAuthor } from './sharedAuthor';
 
 export interface UsageLimitWait {
   resumeAt: number;
@@ -612,6 +613,7 @@ export interface QueuedInputItem {
   nonEditable?: boolean;
   nonSteerable?: boolean;
   held?: boolean;
+  sharedAuthor?: SharedAuthor;
 }
 
 export interface UnsentQueuedInput {

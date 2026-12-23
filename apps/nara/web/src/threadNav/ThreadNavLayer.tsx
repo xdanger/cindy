@@ -51,12 +51,13 @@ function useNavMode(anchorRef: RefObject<HTMLElement | null>): NavMode {
 function useCurrentPrompt(
   scrollRef: RefObject<HTMLDivElement | null>,
   enabled: boolean,
-  contentKey: unknown,
+  prompts: readonly PromptEntry[],
 ): string | null {
   const [current, setCurrent] = useState<string | null>(null);
   useEffect(() => {
     const container = scrollRef.current;
     if (!enabled || !container) return;
+    const known = new Set(prompts.map((prompt) => prompt.clientId));
     let frame: number | null = null;
     const measure = () => {
       frame = null;
@@ -67,8 +68,10 @@ function useCurrentPrompt(
       for (const row of container.querySelectorAll<HTMLElement>(
         '.nara-msg-user-row[data-message-client-id]',
       )) {
+        const clientId = row.dataset.messageClientId;
+        if (!clientId || !known.has(clientId)) continue;
         const passed = row.getBoundingClientRect().top <= line;
-        if (passed || found === null) found = row.dataset.messageClientId ?? found;
+        if (passed || found === null) found = clientId;
         if (!passed) break;
       }
       setCurrent(found);
@@ -82,7 +85,7 @@ function useCurrentPrompt(
       container.removeEventListener('scroll', onScroll);
       if (frame !== null) window.cancelAnimationFrame(frame);
     };
-  }, [scrollRef, enabled, contentKey]);
+  }, [scrollRef, enabled, prompts]);
   return current;
 }
 
@@ -207,7 +210,10 @@ export function ThreadNavLayer({
     online,
     wanted: open,
   });
-  const available = prompts.length >= MIN_PROMPTS || (hasMoreOlder && prompts.length > 0);
+  const available =
+    prompts.length >= MIN_PROMPTS ||
+    (hasMoreOlder &&
+      (prompts.length > 0 || items.some((item) => item.kind === 'user' && item.sharedAuthor)));
   const current = useCurrentPrompt(scrollRef, active && available, prompts);
   const findCombo = shortcutBindings?.findInThread ?? '';
 
@@ -337,6 +343,7 @@ export function ThreadNavLayer({
               aria-expanded={open}
               onClick={() => setOpen(true)}
             >
+              {ticks.length === 0 && <span className="nara-prompts-tick" />}
               {ticks.map((prompt) => (
                 <span
                   key={prompt.clientId}

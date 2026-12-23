@@ -669,6 +669,16 @@
   white-space: nowrap;
 }
 
+.nara-input-queue-item-member {
+  flex: 0 0 auto;
+  max-width: 35%;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--nara-fg-muted);
+}
+
 .nara-input-queue-item-files {
   display: inline-flex;
   align-items: center;
