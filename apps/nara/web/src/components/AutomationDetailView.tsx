@@ -530,7 +530,7 @@ export function AutomationDetailView({
   }
   const hasRunSummary = runSummaryParts.length > 0 || runsSummary.highRounds;
 
-  const cadence = formatScheduleCadence(schedule, translateFn);
+  const cadence = formatScheduleCadence(schedule, translateFn, locale);
   const nextRel =
     schedule.status === 'active' && !schedule.manual
       ? formatRelativeScheduleTime(schedule.nextFireAt, translateFn)

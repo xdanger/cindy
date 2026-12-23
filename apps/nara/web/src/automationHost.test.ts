@@ -58,6 +58,12 @@ describe('automationHost', () => {
   it('treats missing capability flags as unsupported', () => {
     expect(Object.values(parseScheduleWriteSupport(null))).toEqual([false, false, false, false]);
   });
+
+  it('tells a refused desktop notification apart from an unknown one', () => {
+    const read = (value?: unknown) =>
+      parseScheduleWriteSupport({ supportsScheduleDesktopNotification: value }).desktopNotification;
+    expect([read(false), read(true), read(), read('no')]).toEqual([false, true, undefined, undefined]);
+  });
 });
 
 describe('the reply to an approved import', () => {

@@ -79,6 +79,9 @@ export function parseScheduleWriteSupport(raw: unknown): ScheduleWriteSupport {
     modelSelection: flags.supportsScheduleModelSelection === true,
     preRunHook: flags.supportsSchedulePreRunHook === true,
     agentDeviceSelection: flags.supportsScheduleAgentDeviceSelection === true,
+    ...(typeof flags.supportsScheduleDesktopNotification === 'boolean'
+      ? { desktopNotification: flags.supportsScheduleDesktopNotification }
+      : {}),
   };
 }
 

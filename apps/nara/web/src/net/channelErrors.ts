@@ -21,6 +21,10 @@ export function isDeviceMissingChannelError(error: unknown): boolean {
   return ANCHORED_MISSING_CHANNEL_RE.test(error instanceof Error ? error.message : '');
 }
 
+export function isAgentNotRegisteredError(error: unknown): boolean {
+  return /Agent '[^']+' is not registered/i.test(extractErrorMessage(error));
+}
+
 export function isUnsupportedChannelError(error: unknown): boolean {
   return UNSUPPORTED_CHANNEL_RE.test(extractErrorMessage(error));
 }
