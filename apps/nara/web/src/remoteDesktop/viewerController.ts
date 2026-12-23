@@ -763,8 +763,7 @@ export class NaraDesktopViewer {
   }
 
   private effectiveSwap(): boolean | null {
-    return !this.options.handoff &&
-      isCrossPlatformKeyMapping(this.options.viewerPlatform, this.state.caps?.platform)
+    return isCrossPlatformKeyMapping(this.options.viewerPlatform, this.state.caps?.platform)
       ? this.swapPreferred
       : null;
   }

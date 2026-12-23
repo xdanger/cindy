@@ -3584,13 +3584,21 @@ describe('NaraDesktopViewer', () => {
       h.viewer.dispose();
     });
 
+    it('applies to an input handoff', async () => {
+      const h = await mountKeys('win32', MAC, 'req-1');
+      expect(h.last().swapCmdCtrl).toBe(true);
+      h.press('keydown', 'MetaLeft', { metaKey: true });
+      h.press('keyup', 'MetaLeft');
+      expect(await h.typed()).toEqual(['+ControlLeft', '-ControlLeft']);
+      h.viewer.dispose();
+    });
+
     it.each([
-      ['the same system', 'darwin', 'darwin', undefined],
-      ['an unknown browser system', 'darwin', undefined, undefined],
-      ['an unknown host system', undefined, 'darwin', undefined],
-      ['an input handoff', 'win32', 'darwin', 'req-1'],
-    ])('does not apply to %s', async (_name, host, viewerPlatform, handoff) => {
-      const h = await mountKeys(host, { viewerPlatform }, handoff);
+      ['the same system', 'darwin', 'darwin'],
+      ['an unknown browser system', 'darwin', undefined],
+      ['an unknown host system', undefined, 'darwin'],
+    ])('does not apply to %s', async (_name, host, viewerPlatform) => {
+      const h = await mountKeys(host, { viewerPlatform });
       expect(h.last().swapCmdCtrl).toBeNull();
       h.viewer.setSwapCmdCtrl(false);
       h.viewer.setSwapCmdCtrl(true);
