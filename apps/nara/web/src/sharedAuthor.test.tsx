@@ -28,7 +28,7 @@ import {
   NO_MESSAGE_TOOLS,
   resolveMessageToolActions,
 } from './messageTools/messageTools';
-import { otherMemberName, readSharedAuthor } from './sharedAuthor';
+import { isOtherMember, otherMemberName, readSharedAuthor } from './sharedAuthor';
 import { loadedPrompts } from './threadNav/promptIndex';
 import { ThreadNavLayer } from './threadNav/ThreadNavLayer';
 import { buildTranscriptItems } from './transcriptModel';
@@ -64,6 +64,16 @@ describe('readSharedAuthor', () => {
   ])('never offers an identifier or an invisible name: %j', (displayName) => {
     expect(readSharedAuthor(authored({ displayName }))).toEqual({ accountId: 'synthetic-account' });
   });
+
+  it.each([[undefined], ['synthetic-member']])(
+    'still marks a member known only by member id, without a name: %j',
+    (displayName) => {
+      const author = readSharedAuthor(authored({ accountId: undefined, displayName }));
+      expect(author).toEqual({});
+      expect(isOtherMember(author, 'me')).toBe(true);
+      expect(otherMemberName(author, 'me')).toBeUndefined();
+    },
+  );
 
   it('keeps real names and hides the name on your own account only', () => {
     const author = readSharedAuthor(authored({ displayName: ' Mei  Lin ' }));

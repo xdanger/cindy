@@ -26,7 +26,7 @@ export function readSharedAuthor(source: unknown): SharedAuthor | undefined {
     key && key !== visibleNameKey(accountId) && key !== visibleNameKey(memberId)
       ? sanitizeSourceName(rawName)
       : undefined;
-  if (!accountId && !name) return undefined;
+  if (!accountId && !memberId && !key) return undefined;
   return { ...(accountId ? { accountId } : {}), ...(name ? { name } : {}) };
 }
 

@@ -1,3 +1,4 @@
+import { isOwnQuestion } from '@cindy/maker-shared/message-search';
 import type { RawMessage } from '../types';
 import { isOtherMember } from '../sharedAuthor';
 import type { TranscriptItem } from '../transcriptModel';
@@ -26,14 +27,23 @@ function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 240);
 }
 
-export function parsePromptPage(raw: unknown): PromptPage {
+function isOwnPrompt(item: Record<string, unknown>, viewerAccountId: string | null): boolean {
+  const sender = asRecord(item.sender);
+  const accountId = sender?.sharedAuthorAccountId;
+  if (viewerAccountId && typeof accountId === 'string' && accountId) {
+    return accountId === viewerAccountId && isOwnQuestion({ ...sender, sharedAuthorName: undefined }, null);
+  }
+  return item.isOwn !== false;
+}
+
+export function parsePromptPage(raw: unknown, viewerAccountId: string | null = null): PromptPage {
   const page = asRecord(raw);
   const list = Array.isArray(raw) ? raw : page?.entries;
   if (!Array.isArray(list)) throw new Error('Unexpected message index');
   const entries = list.flatMap((entry): PromptEntry[] => {
     const item = asRecord(entry);
     if (!item || typeof item.id !== 'string' || !item.id) return [];
-    if (item.isAnswer === true || item.isOwn === false || item.orcaSource) return [];
+    if (item.isAnswer === true || item.orcaSource || !isOwnPrompt(item, viewerAccountId)) return [];
     const preview = typeof item.preview === 'string' ? oneLine(item.preview) : '';
     if (!preview && item.attachmentsOnly !== true) return [];
     return [
