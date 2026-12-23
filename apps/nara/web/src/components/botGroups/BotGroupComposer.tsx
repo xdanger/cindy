@@ -55,9 +55,10 @@ import type { NaraSerializedAttachment } from '../../attachments';
 import { api } from '../../api';
 import { useI18n } from '../../i18n';
 import { isImeComposing } from '../../ime';
+import type { CacheInvalidationGenerations } from '../../scopedStorage';
 import type { ComposerSendMode } from '../../shortcuts';
 import type { FailedSend } from '../../failedSends';
-import type { GroupSelectionQuotes } from '../../groupSelectionQuotes';
+import type { GroupSelectionQuotes, UpdateGroupSelectionQuotes } from '../../groupSelectionQuotes';
 import type {
   SendBotGroupMessageParams,
   SendBotGroupMessageResult,
@@ -120,9 +121,8 @@ export const BotGroupComposer = forwardRef<
     busyAction: string | null;
     onClearQuote: () => void;
     onRestoreQuote: (quote: BotGroupMessageView) => void;
-    onSelectionQuotesChange: (
-      change: (current: GroupSelectionQuotes) => GroupSelectionQuotes,
-    ) => void;
+    onSelectionQuotesChange: UpdateGroupSelectionQuotes;
+    captureDraftGenerations: () => CacheInvalidationGenerations;
     onSend: (params: SendBotGroupMessageParams) => Promise<SendBotGroupMessageResult>;
     onStop: () => void;
     onSendHeldChange: (held: boolean) => void;
@@ -139,6 +139,7 @@ export const BotGroupComposer = forwardRef<
     onClearQuote,
     onRestoreQuote,
     onSelectionQuotesChange,
+    captureDraftGenerations,
     onSend,
     onStop,
     onSendHeldChange,
@@ -421,7 +422,7 @@ export const BotGroupComposer = forwardRef<
   );
 
   const restore = useCallback(
-    (send: FailedSend) => {
+    (send: FailedSend, updateQuotes: UpdateGroupSelectionQuotes = onSelectionQuotesChange) => {
       const current = textRef.current;
       const { quotes, body } = parseBotGroupSelectionQuotes(send.text);
       const nextText = [body, current].filter(Boolean).join('\n');
@@ -462,7 +463,7 @@ export const BotGroupComposer = forwardRef<
         ...prev,
       ]);
       if (quote) onRestoreQuote(quote);
-      if (quotes.length > 0) onSelectionQuotesChange((present) => [...quotes, ...present]);
+      if (quotes.length > 0) updateQuotes((present) => [...quotes, ...present]);
       requestAnimationFrame(() => {
         textareaRef.current?.focus();
         textareaRef.current?.setSelectionRange(body.length, body.length);
@@ -476,7 +477,7 @@ export const BotGroupComposer = forwardRef<
   useImperativeHandle(
     ref,
     () => ({
-      restore,
+      restore: (send: FailedSend) => restore(send),
       insertMemberMention(member: BotGroupMemberView) {
         if (!canSend) return;
         const label = member.displayName || member.name;
@@ -635,6 +636,7 @@ export const BotGroupComposer = forwardRef<
     const afterSequence = retry?.afterSequence ??
       group.messages.reduce((last, msg) => Math.max(last, msg.sequence), 0);
 
+    const draftGenerations = captureDraftGenerations();
     setSendingGroups((prev) => new Set([...prev, submitGroupId]));
     setText('');
     setCaret(0);
@@ -685,7 +687,7 @@ export const BotGroupComposer = forwardRef<
           afterSequence,
           placedAfter: afterSequence,
         },
-      });
+      }, (change) => onSelectionQuotesChange(change, draftGenerations));
     }
   }, [
     submitDisabled,
@@ -701,6 +703,7 @@ export const BotGroupComposer = forwardRef<
     selectionQuotes,
     onClearQuote,
     onSelectionQuotesChange,
+    captureDraftGenerations,
     onSend,
     executorId,
     disposeAttachmentItems,

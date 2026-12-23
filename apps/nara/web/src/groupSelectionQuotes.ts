@@ -5,6 +5,7 @@ import {
 } from '@cindy/maker-shared/botGroupChat';
 import {
   extractCacheScope,
+  isAccountScopeSigningOut,
   isGenerationStale,
   readInvalidationGenerations,
   registerAccountStoreInvalidator,
@@ -13,6 +14,11 @@ import {
 import { readSelectionContent } from './selectionContent';
 
 export type GroupSelectionQuotes = readonly BotGroupSelectionQuote[];
+
+export type UpdateGroupSelectionQuotes = (
+  change: (current: GroupSelectionQuotes) => GroupSelectionQuotes,
+  expectedGenerations?: CacheInvalidationGenerations,
+) => void;
 
 const NO_QUOTES: GroupSelectionQuotes = [];
 const drafts = new Map<
@@ -41,12 +47,19 @@ export function useGroupSelectionQuotes(accountScope: string, groupId: string) {
   const key = JSON.stringify([accountScope, groupId]);
   const read = useCallback(() => drafts.get(key)?.quotes ?? NO_QUOTES, [key]);
   const quotes = useSyncExternalStore(subscribe, read, read);
-  const update = useCallback(
-    (change: (current: GroupSelectionQuotes) => GroupSelectionQuotes) => {
-      const next = change(drafts.get(key)?.quotes ?? NO_QUOTES);
+  const captureGenerations = useCallback(
+    () => readInvalidationGenerations(extractCacheScope(accountScope)),
+    [accountScope],
+  );
+  const update = useCallback<UpdateGroupSelectionQuotes>(
+    (change, expectedGenerations) => {
       const scope = extractCacheScope(accountScope);
+      const current = readInvalidationGenerations(scope);
+      if (isAccountScopeSigningOut(scope)) return;
+      if (expectedGenerations && isGenerationStale(expectedGenerations, current)) return;
+      const next = change(drafts.get(key)?.quotes ?? NO_QUOTES);
       if (next.length > 0) {
-        drafts.set(key, { scope, generations: readInvalidationGenerations(scope), quotes: next });
+        drafts.set(key, { scope, generations: current, quotes: next });
       } else {
         drafts.delete(key);
       }
@@ -54,7 +67,7 @@ export function useGroupSelectionQuotes(accountScope: string, groupId: string) {
     },
     [key, accountScope],
   );
-  return { quotes, update };
+  return { quotes, update, captureGenerations };
 }
 
 export function readGroupSelectionQuotes(root: Element, range: Range): BotGroupSelectionQuote[] {

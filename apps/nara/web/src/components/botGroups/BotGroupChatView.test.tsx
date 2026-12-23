@@ -26,6 +26,7 @@ import {
 } from '@cindy/maker-shared/botGroupChat';
 import { api } from '../../api';
 import { formatBotGroupSelectionQuotes } from '@cindy/maker-shared/botGroupChat';
+import { useGroupSelectionQuotes, type UpdateGroupSelectionQuotes } from '../../groupSelectionQuotes';
 import { groupConversationId, listFailedSends } from '../../failedSends';
 import { reconcileGroupSends, type PendingBotGroupSend } from '../../useBotGroupChat';
 import {
@@ -39,7 +40,12 @@ import {
   buildUnifiedBotGroups,
   type BotGroupHostEntry,
 } from '../../net/botGroups';
-import { bumpInvalidationGeneration, invalidateAccountStores } from '../../scopedStorage';
+import {
+  beginAccountStoreSignOut,
+  bumpInvalidationGeneration,
+  endAccountStoreSignOut,
+  invalidateAccountStores,
+} from '../../scopedStorage';
 import type { BuddyProfile, RunnerDevice } from '../../types';
 import { BuddyStrip } from '../BuddyStrip';
 import { BotGroupChatView } from './BotGroupChatView';
@@ -695,6 +701,78 @@ describe('BuddyStrip and BotGroupChatView', () => {
     bumpInvalidationGeneration('test-scope-snippet');
     act(() => invalidateAccountStores('test-scope-snippet', { onlyIfStale: true }));
     expect(chips()).toEqual([]);
+    demo.dispose();
+  });
+
+  it.each([
+    ['while the account is still signing out', true],
+    ['after sign-out advanced the generation', false],
+  ])('does not bring snippets back when a send fails %s', async (_when, signingOut) => {
+    const scope = `test-scope-sign-out-${signingOut}`;
+    const demo = createDemoBotGroups('default', () => undefined);
+    vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
+    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async (deviceId, req) =>
+      demo.handleGet(deviceId, req),
+    );
+    let rejectSend: (err: Error) => void = () => undefined;
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (deviceId, req) =>
+      req.actionId === 'send'
+        ? new Promise((_resolve, reject) => { rejectSend = reject; })
+        : demo.handleInvoke(deviceId, req),
+    );
+    let updateQuotes!: UpdateGroupSelectionQuotes;
+    function Probe() {
+      updateQuotes = useGroupSelectionQuotes(scope, DEMO_HOUSEHOLD_GROUP_ID).update;
+      return null;
+    }
+    const render = async () => {
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <Probe />
+            <BotGroupChatView
+              authenticated
+              accountScope={scope}
+              groupId={DEMO_HOUSEHOLD_GROUP_ID}
+              unifiedGroup={null}
+              buddies={[]}
+              runners={[makeRunner()]}
+              sendMode="enter"
+              isMobile={false}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushUi(6);
+    };
+    const chips = () => container.querySelectorAll('.nara-bg-composer-snippets .nara-bg-composer-quote');
+    const snippet = { authorName: 'Maya Lin', text: 'private words' };
+
+    await render();
+    act(() => updateQuotes(() => [snippet]));
+    expect(chips()).toHaveLength(1);
+    act(() => container.querySelector<HTMLButtonElement>('.nara-send-circle')!.click());
+    await flushUi(2);
+    expect(chips()).toHaveLength(0);
+
+    if (signingOut) beginAccountStoreSignOut(scope);
+    else bumpInvalidationGeneration(scope);
+    act(() => invalidateAccountStores(scope));
+    await act(async () => rejectSend(new Error('RPC timeout')));
+    await flushUi(3);
+    expect(listFailedSends(scope, groupConversationId(DEMO_HOUSEHOLD_GROUP_ID))).toEqual([]);
+    if (signingOut) {
+      act(() => updateQuotes(() => [snippet]));
+      endAccountStoreSignOut(scope);
+    }
+
+    act(() => root.render(null));
+    await render();
+    expect(chips()).toHaveLength(0);
+    act(() => updateQuotes(() => [snippet]));
+    expect(chips()).toHaveLength(1);
     demo.dispose();
   });
 

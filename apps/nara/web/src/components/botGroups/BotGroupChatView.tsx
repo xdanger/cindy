@@ -162,10 +162,11 @@ export function BotGroupChatView({
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [initialReadSeq, setInitialReadSeq] = useState<string | null>(null);
   const quoteTarget = quoteState?.groupId === groupId ? quoteState.message : null;
-  const { quotes: selectionQuotes, update: updateSelectionQuotes } = useGroupSelectionQuotes(
-    accountScope ?? '',
-    groupId,
-  );
+  const {
+    quotes: selectionQuotes,
+    update: updateSelectionQuotes,
+    captureGenerations,
+  } = useGroupSelectionQuotes(accountScope ?? '', groupId);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<BotGroupComposerHandle | null>(null);
@@ -694,6 +695,7 @@ export function BotGroupChatView({
         quoteTarget={quoteTarget}
         selectionQuotes={selectionQuotes}
         onSelectionQuotesChange={updateSelectionQuotes}
+        captureDraftGenerations={captureGenerations}
         busyAction={busyAction}
         onClearQuote={() =>
           setQuoteState((cur) => (cur?.groupId === groupId ? null : cur))
