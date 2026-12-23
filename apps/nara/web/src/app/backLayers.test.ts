@@ -18,7 +18,10 @@ function fakeBrowser(url = '/a') {
           stopped = true;
         },
       } as unknown as PopStateEvent;
-      for (const listener of listeners) listener(event);
+      for (const listener of listeners) {
+        listener(event);
+        if (stopped) break;
+      }
       if (!stopped) passed.push(entries[index]!.url);
     }, 5);
   };
@@ -204,6 +207,22 @@ describe('phone Back closes open layers', () => {
     await settle();
     expect(app.index()).toBe(0);
     expect(app.here()).toBe('/a2');
+  });
+
+  it('keeps the page listener out of its own steps when the first layer opens later', async () => {
+    const app = setup();
+    const page = vi.fn();
+    app.env.addEventListener('popstate', page, false);
+    const drawer = app.openLayer();
+    await settle();
+    const menu = app.openLayer();
+    await settle();
+    menu.dispose();
+    app.navigate('push', '/projects');
+    await settle();
+    expect(drawer.closed).not.toHaveBeenCalled();
+    expect(app.here()).toBe('/projects');
+    expect(page).not.toHaveBeenCalled();
   });
 
   it('leaves the page and its layer in one step on request', async () => {
