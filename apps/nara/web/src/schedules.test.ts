@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { loadLocaleCatalog, translate, type MessageKey } from './i18n';
+import type { SupportedLocale } from './i18n/core';
 import {
   applyScheduleBindingsToThreads,
   buildThreadScheduleIndex,
@@ -208,30 +209,35 @@ describe('Nara schedules model & Amp-style formatting', () => {
       formatScheduleCadence(
         { manual: false, recurring: true, intervalMs: null, cronExpr: '0 9 * * 1-5', hasWebhook: false },
         tEn,
+        'en',
       ),
     ).toBe('Weekdays 09:00');
     expect(
       formatScheduleCadence(
         { manual: false, recurring: true, intervalMs: null, cronExpr: '0 9 * * 1-5', hasWebhook: false },
         tZh,
+        'zh-CN',
       ),
     ).toBe('周一至周五 09:00');
     expect(
       formatScheduleCadence(
         { manual: false, recurring: true, intervalMs: 30 * 60_000, cronExpr: '0 9 * * *', hasWebhook: false },
         tEn,
+        'en',
       ),
     ).toBe('Every 30m');
     expect(
       formatScheduleCadence(
         { manual: true, recurring: true, intervalMs: null, cronExpr: '0 9 * * *', hasWebhook: true },
         tZh,
+        'zh-CN',
       ),
     ).toBe('事件触发');
     expect(
       formatScheduleCadence(
         { manual: false, recurring: false, intervalMs: null, cronExpr: '0 9 * * *', hasWebhook: false },
         tEn,
+        'en',
       ),
     ).toBe('One-time');
 
@@ -1317,5 +1323,42 @@ describe('Nara schedules model & Amp-style formatting', () => {
     expect(
       isFailureReconcileConclusive(eightSkips, FAILURE_RECONCILE_RUN_LIMIT, { hasActiveFailure: true }),
     ).toBe(true);
+  });
+});
+
+describe('weekday cadences', () => {
+  beforeAll(async () => {
+    await Promise.all([loadLocaleCatalog('zh-CN'), loadLocaleCatalog('zh-Hans-x-lzh')]);
+  });
+
+  const label = (weekdays: string, locale: SupportedLocale = 'en') =>
+    formatScheduleCadence(
+      { manual: false, recurring: true, intervalMs: null, cronExpr: `0 9 * * ${weekdays}`, hasWebhook: false },
+      (key, params) => translate(locale, key as MessageKey, params),
+      locale,
+    );
+
+  it.each([
+    ['1,3,5', 'Mon, Wed, Fri 09:00'],
+    ['0,2-3', 'Tue, Wed, Sun 09:00'],
+    ['7', 'Sun 09:00'],
+    ['01', 'Mon 09:00'],
+    ['1,2,3,4,5', 'Weekdays 09:00'],
+    ['1-3,4-5', 'Weekdays 09:00'],
+    ['6,7', 'Weekends 09:00'],
+    ['6-7', 'Weekends 09:00'],
+    ['6,0', 'Weekends 09:00'],
+    ['0-6', 'Daily 09:00'],
+    ['1-7', 'Daily 09:00'],
+    ['1-5/2', '0 9 * * 1-5/2'],
+    ['5-1', '0 9 * * 5-1'],
+    ['9', '0 9 * * 9'],
+  ])('says %s as %s', (weekdays, expected) => {
+    expect(label(weekdays)).toBe(expected);
+  });
+
+  it('joins the days the way each language does', () => {
+    expect(label('1,3,5', 'zh-CN')).toMatch(/^每周一、周三(、|和)周五 09:00$/);
+    expect(label('1,3', 'zh-Hans-x-lzh')).toMatch(/^每周一(、|和)周三 09:00$/);
   });
 });

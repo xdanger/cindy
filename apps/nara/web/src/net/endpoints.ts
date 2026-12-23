@@ -115,6 +115,7 @@ import {
 } from '../projectArchive';
 import {
   classifyThreadSessionLookup,
+  isAgentNotRegisteredError,
   isAuthoritativeSessionNotFoundError,
   isDeviceMissingChannelError,
   type ThreadSessionLookupResult,
@@ -1487,12 +1488,23 @@ export const HOST_ENDPOINTS = {
     timeout: 'runnerInvoke',
     parse: parseScheduleTemplates,
   }),
-  getScheduleWriteSupport: deviceEndpoint<[deviceId: string], ScheduleWriteSupport, unknown>({
-    channel: 'maker:get-capabilities',
-    payload: () => ['claude-code'],
+  getScheduleWriteSupport: proxyEndpoint<[deviceId: string], ScheduleWriteSupport>({
     retryOnFailover: true,
     timeout: 'runnerInvoke',
-    parse: parseScheduleWriteSupport,
+    local: async (host, deviceId) => {
+      const read = async (agent: string) =>
+        parseScheduleWriteSupport(
+          await host.controller.invoke(deviceId, 'maker:get-capabilities', [agent]),
+        );
+      for (const agent of ['claude-code', 'codex']) {
+        try {
+          return await read(agent);
+        } catch (error) {
+          if (!isAgentNotRegisteredError(error)) throw error;
+        }
+      }
+      return read('pi');
+    },
   }),
   getScheduleRuntimeState: deviceEndpoint<[deviceId: string], ScheduleRuntimeState, unknown>({
     channel: 'maker:schedule:get-runtime-state',

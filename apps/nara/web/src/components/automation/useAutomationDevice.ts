@@ -80,11 +80,39 @@ export function useAutomationDevice(deviceId: string): AutomationDevice {
 }
 
 const supportByDevice = new Map<string, ScheduleWriteSupport>();
+const refreshing = new Map<string, Promise<ScheduleWriteSupport>>();
 
 export async function readWriteSupport(deviceId: string): Promise<ScheduleWriteSupport> {
+  await refreshing.get(deviceId)?.catch(() => undefined);
   const known = supportByDevice.get(deviceId);
-  if (known?.modelSelection) return known;
-  const support = await api.getScheduleWriteSupport(deviceId);
-  supportByDevice.set(deviceId, support);
-  return support;
+  if (known?.modelSelection && known.desktopNotification !== undefined) return known;
+  return refreshWriteSupport(deviceId);
+}
+
+export async function refreshWriteSupport(deviceId: string): Promise<ScheduleWriteSupport> {
+  const request = api.getScheduleWriteSupport(deviceId);
+  refreshing.set(deviceId, request);
+  try {
+    const support = await request;
+    if (refreshing.get(deviceId) === request) supportByDevice.set(deviceId, support);
+    return support;
+  } finally {
+    if (refreshing.get(deviceId) === request) refreshing.delete(deviceId);
+  }
+}
+
+export function useDesktopNotificationSupport(deviceId: string, reachable: boolean): boolean {
+  const [, setLoaded] = useState(0);
+  useEffect(() => {
+    if (!deviceId || !reachable) return;
+    let active = true;
+    refreshWriteSupport(deviceId).then(
+      () => active && setLoaded((count) => count + 1),
+      () => undefined,
+    );
+    return () => {
+      active = false;
+    };
+  }, [deviceId, reachable]);
+  return supportByDevice.get(deviceId)?.desktopNotification !== false;
 }

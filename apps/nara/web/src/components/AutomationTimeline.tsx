@@ -99,7 +99,7 @@ export function AutomationTimeline({
         {lanes.map(({ schedule, runs, fires, denseFrom, denseTo }) => {
           const failed = isScheduleInFailedState(schedule);
           const name = formatAutomationDisplayName(schedule.name, t);
-          const cadence = formatScheduleCadence(schedule, translate);
+          const cadence = formatScheduleCadence(schedule, translate, locale);
           const upcoming =
             schedule.status === 'active' && !schedule.manual
               ? formatRelativeScheduleTime(schedule.nextFireAt, translate, now)

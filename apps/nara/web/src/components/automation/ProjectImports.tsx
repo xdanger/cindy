@@ -68,10 +68,11 @@ const CHIPS: Readonly<Record<ImportChip, readonly [LucideIcon, MessageKey]>> = {
 };
 
 function PendingDetails({ item }: { item: PendingAutomation }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const cadence = formatScheduleCadence(
     { ...item, hasWebhook: false },
     t as (key: string, params?: Record<string, string | number>) => string,
+    locale,
   );
   const settings = readImportSettings(item);
   return (

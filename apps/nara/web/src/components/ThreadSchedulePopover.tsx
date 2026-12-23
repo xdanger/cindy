@@ -121,7 +121,7 @@ export function ThreadSchedulePopover({
   const allPaused = schedules.every((s) => s.status !== 'active');
 
   const translateFn = t as (k: string, p?: Record<string, string | number>) => string;
-  const primaryCadence = formatScheduleCadence(activeSchedule, translateFn);
+  const primaryCadence = formatScheduleCadence(activeSchedule, translateFn, locale);
   const triggerLabel = anyRunning
     ? t('automations.thread.running')
     : schedules.length > 1

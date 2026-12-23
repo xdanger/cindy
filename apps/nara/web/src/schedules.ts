@@ -28,6 +28,7 @@ import type {
   UnifiedThread,
 } from './types';
 import { modernLocaleOf, translate, type SupportedLocale } from './i18n/core';
+import { readWeekdays } from './scheduleWhen';
 import { makeThreadKey } from './threadKey';
 import { collapseWorktreeDir, extractProjectBasename } from './net/projectNaming';
 
@@ -1180,6 +1181,7 @@ const NUM_RE = /^\d+$/;
 export function formatScheduleCadence(
   schedule: Pick<UnifiedSchedule, 'manual' | 'recurring' | 'intervalMs' | 'cronExpr' | 'hasWebhook'>,
   t: TranslateFn,
+  locale: SupportedLocale,
 ): string {
   if (schedule.manual) {
     return schedule.hasWebhook
@@ -1240,12 +1242,17 @@ export function formatScheduleCadence(
     const time = `${pad2(Number(hh))}:${pad2(Number(mm))}`;
     if (dom === '*' && mon === '*') {
       if (dow === '*') return t('automations.cadence.dailyAt', { time });
-      if (dow === '1-5') return t('automations.cadence.weekdaysAt', { time });
-      if (dow === '0,6' || dow === '6,0') return t('automations.cadence.weekendsAt', { time });
-      if (NUM_RE.test(dow)) {
-        const wd = Number(dow) % 7;
-        const dayKey = WEEKDAY_KEYS[wd] ?? WEEKDAY_KEYS[1];
-        return t('automations.cadence.weeklyAt', { day: t(dayKey), time });
+      const weekdays = readWeekdays(dow);
+      if (weekdays) {
+        const set = weekdays.join('');
+        if (set === '0123456') return t('automations.cadence.dailyAt', { time });
+        if (set === '12345') return t('automations.cadence.weekdaysAt', { time });
+        if (set === '06') return t('automations.cadence.weekendsAt', { time });
+        const fromMonday = [...weekdays.filter((day) => day > 0), ...weekdays.filter((day) => day === 0)];
+        const day = new Intl.ListFormat(modernLocaleOf(locale), { type: 'conjunction', style: 'narrow' }).format(
+          fromMonday.map((weekday) => t(WEEKDAY_KEYS[weekday]!)),
+        );
+        return t('automations.cadence.weeklyAt', { day, time });
       }
     }
     if (NUM_RE.test(dom) && mon === '*' && dow === '*') {
