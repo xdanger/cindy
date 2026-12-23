@@ -490,6 +490,7 @@ describe('Nara URL router', () => {
       value: {
         location: loc,
         history: { pushState, replaceState },
+        addEventListener: vi.fn(),
         dispatchEvent,
       },
       configurable: true,

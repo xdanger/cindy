@@ -44,7 +44,6 @@ export function createBackLayers(env: BackLayersEnv): BackLayers {
   let depth = readDepth(env.history.state);
   let coveredUrl = '';
   let rewrite: { state: unknown; url: string } | null = null;
-  let listening = false;
   let traversal: { silent: boolean; timer: number } | null = null;
   let syncScheduled = false;
 
@@ -133,21 +132,15 @@ export function createBackLayers(env: BackLayersEnv): BackLayers {
     scheduleSync();
   };
 
-  const listen = () => {
-    if (listening) return;
-    listening = true;
-    env.addEventListener('popstate', onPopState, true);
-  };
+  env.addEventListener('popstate', onPopState, true);
 
   if (depth > 0) {
     rewrite = { state: withoutDepth(env.history.state), url: currentUrl() };
-    listen();
     scheduleSync();
   }
 
   return {
     open(close) {
-      listen();
       const layer = { close };
       layers.push(layer);
       scheduleSync();
