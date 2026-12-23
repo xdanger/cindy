@@ -57,7 +57,7 @@ describe('botGroupNoticeText', () => {
 
   it('sends each kind of member to where its model is really set', () => {
     const at = (members: BotGroupMemberView[]) => text({ runtimeFailureCode: 'MODEL_UNAVAILABLE' }, members);
-    expect(at([member({})])).toMatch(/Group runtime settings.*Smart routing → Buddy models/);
+    expect(at([member({})])).toMatch(/Group runtime settings or Buddy models/);
     expect(at([member({ assistant: true })])).toContain('execution computer');
     expect(at([])).toContain('Check that member’s model');
   });

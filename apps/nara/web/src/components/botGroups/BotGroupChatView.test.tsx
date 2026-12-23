@@ -515,6 +515,12 @@ describe('BuddyStrip and BotGroupChatView', () => {
       ref: botGroupResourceRef(DEMO_SQUAD_GROUP_ID),
     })!.blocks[0]!.data as { messages: Array<{ authorName: string }> };
     squadData.messages[0]!.authorName = '';
+    squadData.messages[1]!.authorName = '';
+    const householdData = demo.handleGet('runner-studio', {
+      client: { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE], locale: 'en' },
+      ref: botGroupResourceRef(DEMO_HOUSEHOLD_GROUP_ID),
+    })!.blocks[0]!.data as { messages: Array<{ authorName: string }> };
+    householdData.messages[0]!.authorName = '';
     const sent: Array<Record<string, unknown>> = [];
     vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (deviceId, req) => {
       if (req.actionId !== 'send') return demo.handleInvoke(deviceId, req);
@@ -630,6 +636,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
     await flushUi(2);
     expect(chips()).toHaveLength(1);
     expect(chips()[0]).toContain('Account Name');
+    expect(body('Ran the preflight').dataset.selectionQuoteAuthor).toBe('Dash');
     act(() => invalidateAccountStores('test-scope-snippet', { onlyIfStale: true }));
     expect(chips()).toHaveLength(1);
     act(() => invalidateAccountStores('another-scope'));

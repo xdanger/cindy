@@ -692,7 +692,7 @@ export function BotGroupMessageRow({
               {message.content.trim() && (
                 <div
                   className="nara-bg-bot-text"
-                  data-selection-quote-author={message.authorName || undefined}
+                  data-selection-quote-author={displayName}
                 >
                   <AssistantBody
                     text={message.content}
@@ -766,7 +766,7 @@ export function BotGroupMessageRow({
               {message.title && <h3 className="nara-bg-topic-title">{message.title}</h3>}
               <HumanMessageText
                 message={message}
-                authorName={message.authorName}
+                authorName={displayName}
                 mentionLabels={mentionLabels}
               />
               <GroupMessageAttachments
