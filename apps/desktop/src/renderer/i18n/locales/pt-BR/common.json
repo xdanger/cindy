@@ -4985,6 +4985,7 @@
           "inconclusive": "Não foi possível confirmar a conexão. Verifique o endereço ou a rede antes de tentar novamente; a requisição anterior pode ter sido executada.",
           "exhausted": "Todas as interfaces candidatas foram testadas. Nenhuma conexão funcional foi encontrada.",
           "model": "Modelo testado: {{model}}",
+          "responsesNotFound": "O teste de conexão recebeu uma resposta HTTP 404.",
           "costHint": "O teste envia requisições curtas de geração e pode gerar uma pequena cobrança.",
           "details": "Ver tentativas",
           "stop": "Parar teste"
@@ -19634,6 +19635,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Configurações → Provedores de modelos → Roteamento inteligente no computador principal. Depois, tente enviar a mensagem original novamente.",
+      "companionDefaultModelHint": "{{message}} Se você acabou de alterar o modelo padrão dos amigos, pode voltar ao anterior em Provedores → Roteamento inteligente.",
       "codexHelperUnavailable": "cindy_helper está ativado, mas não está disponível nesta tarefa. Talvez não seja possível comunicar o resultado da tarefa.",
       "codexHelperUnverified": "Não foi possível verificar se cindy_helper está disponível nesta tarefa. Talvez não seja possível comunicar o resultado da tarefa.",
       "requestFormatError": "O aplicativo enviou uma solicitação inválida, por isso não foi possível concluir esta resposta.",
@@ -19759,6 +19761,9 @@
       "inputItemLimit": "A solicitação tem muitos itens de entrada. Crie uma tarefa só com as informações necessárias para continuar.",
       "contextOverflow": "Esta solicitação excede o limite de contexto do modelo. Crie uma tarefa com o objetivo e as informações necessárias para continuar. Se o texto ou os anexos forem grandes, envie-os em partes.",
       "attachmentAccessDeniedTitle": "O Cindy não consegue ler o anexo original; a mensagem não foi enviada.",
+      "attachmentSourceUnavailableNamed": "O anexo “{{name}}” não está mais disponível",
+      "attachmentSourceUnavailable": "Um anexo não está mais disponível",
+      "attachmentSourceUnavailableRecovery": "Remova o anexo ou adicione-o novamente antes de enviar a mensagem.",
       "attachmentAccessDeniedRecovery": "Salve uma cópia em Downloads ou em outra pasta acessível, remova o anexo original e adicione a cópia usando o botão de anexo antes de enviar novamente.",
       "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajuste sua solicitação ou troque de modelo para tentar novamente.",
       "overloadRetryingWithProvider": "{{provider}} está temporariamente sobrecarregado. Tentando novamente ({{attempt}}/{{maxAttempts}})…",
