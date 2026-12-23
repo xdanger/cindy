@@ -9,12 +9,16 @@ import {
   isWithdrawing,
   outboxFiles,
   removeOutboxEntries,
-  readOutboxFiles,
   requeueOutboxEntry,
   withLocalPreviews,
   type OutboxEntry,
 } from '../../outbox';
-import { kickOutbox, useOutboxSending, withdrawOutboxEntry } from '../../outboxRunner';
+import {
+  kickOutbox,
+  readFilesToRestore,
+  useOutboxSending,
+  withdrawOutboxEntry,
+} from '../../outboxRunner';
 import { randomUuid } from '../../net/browserCrypto';
 import { createPendingSend, type PendingSend } from '../../pendingSends';
 import type { ThreadInputProjection, UnifiedThread } from '../../types';
@@ -155,9 +159,9 @@ export function useThreadOutboxActions({
       if (!queueEditor.composerReadyForEdit()) return;
       const files = outboxFiles(entry);
       const local = entry.attachments.some(isLocalAttachment)
-        ? await readOutboxFiles(outboxScope, entry)
+        ? await readFilesToRestore(outboxScope, threadId, entry)
         : [];
-      if (activeThreadIdRef.current !== threadId || !queueEditor.composerReadyForEdit()) return;
+      if (!local || activeThreadIdRef.current !== threadId || !queueEditor.composerReadyForEdit()) return;
       if (!attachments.hasRoomFor(files.length + local.length)) return;
       const taken = withdrawOutboxEntry(outboxScope, threadId, entry.clientId);
       if (!taken) return;
@@ -173,7 +177,7 @@ export function useThreadOutboxActions({
       });
       if (reused) attachments.reuploadProtectedItems();
       if (local.length > 0) attachments.addFiles(local.flatMap(({ file }) => file ?? []));
-      dropOutboxFiles(outboxScope, taken);
+      dropOutboxFiles(outboxScope, local);
     },
     discard: (entry) => {
       const inFlightElsewhere = entry.attachments.some((attachment) =>

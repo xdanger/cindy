@@ -60,6 +60,13 @@ const store = createScopedStore<PendingThreadCreation | null, CreationAddress>({
 });
 
 const writtenHere = new Set<string>();
+const unsaved = new Set<string>();
+
+export const hasUnsavedCreations = (): boolean =>
+  [...unsaved].some((key) => {
+    const address = readAddress(key);
+    return address !== null && store.get(address, { fresh: true }) !== null;
+  });
 
 export function readStoredCreations(accountScope: string): PendingCreations {
   const scope = extractCacheScope(accountScope);
@@ -91,16 +98,21 @@ export function storeCreationsPatch(
     if (!creation) {
       store.remove(address);
       writtenHere.delete(key);
+      unsaved.delete(key);
       continue;
     }
     const { draftFiles, ...rest } = creation;
-    store.set(address, {
+    const record = {
       ...rest,
       ...(draftFiles
         ? { draftFiles: draftFiles.map(({ uploaded }) => ({ file: null, uploaded })) }
         : {}),
-    });
+    };
+    store.set(address, record);
     writtenHere.add(key);
+    const saved = getDefaultLocalStorage()?.getItem(key)?.includes(JSON.stringify(record));
+    if (saved) unsaved.delete(key);
+    else unsaved.add(key);
   }
 }
 

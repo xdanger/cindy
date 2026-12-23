@@ -3,7 +3,7 @@ import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import { api } from '../../api';
 import type { ComposerActionButtonState } from '../../composerState';
 import { threadDraftSync } from '../../draftSync';
-import { putOutboxEntry, stageLocalAttachment, type OutboxEntry } from '../../outbox';
+import { putOutboxEntry, stageLocalAttachment, turnsPlanOff, type OutboxEntry } from '../../outbox';
 import { kickOutbox, outboxNotReady, registerOutboxRoute } from '../../outboxRunner';
 import { createPendingSend } from '../../pendingSends';
 import type { SlashCommandRange } from '../../slashCommands';
@@ -143,7 +143,7 @@ export function useThreadSubmit(params: UseThreadSubmitParams) {
         ...(resolved.slashCommandRanges ? { slashCommandRanges: resolved.slashCommandRanges } : {}),
         ...(entry.planMode !== undefined && mode !== 'steer' ? { planMode: entry.planMode } : {}),
       });
-      if (entry.planMode) void api.setThreadPlanMode(targetId, false).catch(() => undefined);
+      if (turnsPlanOff(latest.outboxScope, targetId, entry)) void api.setThreadPlanMode(targetId, false).catch(() => undefined);
       show(resolved.text, true, resolved.slashCommandRanges);
     } catch (err) {
       latest.draftBridge.updatePendingSends(pendingKey, (list) =>

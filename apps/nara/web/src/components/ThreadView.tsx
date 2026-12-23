@@ -94,7 +94,7 @@ import {
   useComposerAttachments,
   type LightboxImageTarget,
 } from './ComposerAttachments';
-import { useOutbox, type OutboxEntry } from '../outbox';
+import { keepPlanChoice, useOutbox, type OutboxEntry } from '../outbox';
 import { useVirtualKeyboardActive, type MarkdownComposerHandle } from './MarkdownComposer';
 import type { MarkdownMediaContext } from './MarkdownProse';
 import { McpAppCard } from './McpAppCard';
@@ -680,6 +680,7 @@ export function ThreadView({
     canCompact: compactChannel !== null,
     compactDisabledReason,
     onCompact: handleCompactThread,
+    onPlanChosen: () => keepPlanChoice(outboxScope, activeThread.id),
     onError: setSendError,
     onToast,
   });

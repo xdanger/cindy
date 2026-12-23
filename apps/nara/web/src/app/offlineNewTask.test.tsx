@@ -23,7 +23,7 @@ import {
   enqueueCoordinatedModelSwitch,
   flushCoordinatedModelSwitch,
 } from '../components/thread/modelSwitchCoordinator';
-import { listOutbox, putOutboxEntry, removeOutboxEntries, type OutboxEntry } from '../outbox';
+import { leavingLosesOutbox, listOutbox, putOutboxEntry, removeOutboxEntries, type OutboxEntry } from '../outbox';
 import { kickOutbox, withdrawOutboxEntry } from '../outboxRunner';
 import { readStoredCreations, storeCreationsPatch } from '../pendingCreationStore';
 import type { NewThreadDraftSubmission, PendingThreadCreation } from '../pendingThreadCreation';
@@ -246,6 +246,31 @@ describe('new task without a connection', () => {
     expect(Object.keys(readStoredCreations(AUTH)).sort()).toEqual(['a', 'b']);
     storeCreationsPatch(AUTH, { a: null });
     expect(Object.keys(readStoredCreations(AUTH))).toEqual(['b']);
+  });
+
+  it('starts a stored task this tab has not been told about', async () => {
+    await render(false);
+    const threadId = await submit();
+    state.pendingCreationsRef.current = {};
+    await render(true);
+    await flush();
+    expect(createThread).toHaveBeenCalledTimes(1);
+    expect(listOutbox(SCOPE, threadId)).toEqual([]);
+    expect(readStoredCreations(AUTH)).toEqual({});
+  });
+
+  it('warns before leaving when a task could not be saved', async () => {
+    const setItem = localStorage.setItem.bind(localStorage);
+    const full = vi.spyOn(localStorage, 'setItem').mockImplementation((key, value) => {
+      if (key.startsWith('nara_pending_tasks_v1::')) throw new Error('QuotaExceededError');
+      setItem(key, value);
+    });
+    await render(false);
+    const threadId = await submit();
+    expect(leavingLosesOutbox()).toBe(true);
+    full.mockRestore();
+    act(() => actions.handleDismissPendingCreation(threadId));
+    expect(leavingLosesOutbox()).toBe(false);
   });
 
   it('sends what another tab left behind, but never into a task that moved away', async () => {

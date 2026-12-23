@@ -9,6 +9,7 @@ import type { MessageKey } from '../i18n';
 import {
   conversationGroupId,
   listOutbox,
+  turnsPlanOff,
   useOutboxRevision,
   type OutboxEntry,
 } from '../outbox';
@@ -154,7 +155,7 @@ export function useOutboxDelivery(params: OutboxDeliveryParams): void {
               ...(entry.planMode !== undefined && !entry.steer ? { planMode: entry.planMode } : {}),
             },
           );
-          if (entry.planMode) void api.setThreadPlanMode(threadId, false).catch(() => undefined);
+          if (turnsPlanOff(scope, threadId, entry)) void api.setThreadPlanMode(threadId, false).catch(() => undefined);
           if (thread) {
             void unarchiveAfterSend.afterSendAccepted(
               thread,

@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { api } from './api';
 import { isMaintenanceRetryError, toMaintenanceRetryWireMessage } from './codedError';
+import type { StashedDraftAttachment } from './composerState';
 import { extractErrorCode } from './net/channelErrors';
 import { isTransientAgentNetMediaError } from './net/browserMedia';
 import { isUncertainDeliveryError } from './net/tabSyncHub';
@@ -12,6 +13,7 @@ import {
   isLocalAttachment,
   listOutbox,
   outboxCounts,
+  readOutboxFiles,
   removeOutboxEntries,
   updateOutboxEntry,
   uploadLocalAttachment,
@@ -204,6 +206,25 @@ function fail(scope: string, id: string, clientId: string, patch: Partial<Outbox
   attempts.delete(clientId);
   updateOutboxEntry(scope, id, clientId, { state: 'failed', ...patch });
   holdOutboxAfter(scope, id, clientId);
+}
+
+export async function readFilesToRestore(
+  scope: string,
+  id: string,
+  entry: OutboxEntry,
+): Promise<StashedDraftAttachment[] | null> {
+  const read = await readOutboxFiles(scope, entry);
+  const found = read.filter(({ file }) => file !== null);
+  if (found.length === read.length || entry.reason === ATTACHMENT_LOST) return found;
+  const latest = find(scope, id, entry.clientId);
+  const missing = read.some(
+    ({ file, uploaded }) =>
+      !file && latest?.attachments.some((attachment) => attachment.path === uploaded.path),
+  );
+  if (missing && latest?.state !== 'withdrawn') {
+    fail(scope, id, entry.clientId, { reason: ATTACHMENT_LOST });
+  }
+  return null;
 }
 
 async function settleWithdrawal(

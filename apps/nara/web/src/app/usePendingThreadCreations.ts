@@ -26,7 +26,6 @@ import {
   moveOutbox,
   outboxFiles,
   putOutboxEntry,
-  readOutboxFiles,
   type OutboxEntry,
 } from '../outbox';
 import {
@@ -34,6 +33,7 @@ import {
   isLinkError,
   kickOutbox,
   outboxNotReady,
+  readFilesToRestore,
   withConversationLock,
   withdrawOutboxEntry,
 } from '../outboxRunner';
@@ -593,8 +593,10 @@ export function usePendingThreadCreations({
       resolved: { text: string; slashCommandRanges?: SlashCommandRange[] },
     ): Promise<void> => {
       const startScope = shared.authScopeKeyRef.current;
-      const creation = pendingCreationsRef.current[threadId];
+      const shown = pendingCreationsRef.current[threadId];
+      const creation = shown ?? readStoredCreations(startScope)[threadId];
       if (creation?.status !== 'waiting') throw outboxNotReady();
+      if (!shown) updatePendingCreations((prev) => ({ ...prev, [threadId]: creation }));
       const { clientId, attachments } = message;
       const payload = {
         ...creation.payload,
@@ -819,7 +821,7 @@ export function usePendingThreadCreations({
       const restore = (local: readonly StashedDraftAttachment[]) => {
         if (pendingCreationsRef.current[threadId] !== entry) return;
         const unsent = entry.sessionCreated ? [] : takeUnsentMessages(threadId);
-        for (const message of unsent) dropOutboxFiles(scope, message);
+        dropOutboxFiles(scope, local);
         updatePendingCreations((prev) => {
           if (!prev[threadId]) return prev;
           const next = { ...prev };
@@ -859,9 +861,11 @@ export function usePendingThreadCreations({
         setNewThreadOpen(true);
       };
       if (kept.some(({ attachments }) => attachments.some(isLocalAttachment))) {
-        void Promise.all(kept.map((message) => readOutboxFiles(scope, message))).then((local) =>
-          restore(local.flat()),
-        );
+        void Promise.all(
+          kept.map((message) => readFilesToRestore(scope, threadId, message)),
+        ).then((local) => {
+          if (local.every((found) => found !== null)) restore(local.flat());
+        });
       } else {
         restore([]);
       }

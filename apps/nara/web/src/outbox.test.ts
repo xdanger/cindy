@@ -20,9 +20,11 @@ import {
   deliveredOutboxEntries,
   outboxFiles,
   listOutbox,
+  keepPlanChoice,
   moveFailedSends,
   putOutboxEntry,
   removeOutboxEntries,
+  turnsPlanOff,
   subscribeOutbox,
   type OutboxEntry,
 } from './outbox';
@@ -109,7 +111,20 @@ describe('outbox', () => {
     expect(JSON.parse(localStorage.getItem(source)!).data).toMatchObject([{ clientId: 'no-room' }]);
     full.mockRestore();
     moveFailedSends();
-    removeOutboxEntries(SCOPE, THREAD, new Set(['old', 'no-room']));
+    expect(localStorage.getItem(source)).toBeNull();
+    const saved = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!);
+    expect(saved.filter((key) => key.startsWith('nara_outbox_v1::'))).toHaveLength(2);
+    expect(listOutbox(SCOPE, THREAD).map((send) => send.clientId)).toEqual(['old', 'no-room']);
+  });
+
+  it('leaves Plan alone when it was chosen again after the message was queued', () => {
+    const plan = failed('plan', { state: 'waiting', planMode: true });
+    putOutboxEntry(SCOPE, THREAD, plan);
+    putOutboxEntry(SCOPE, THREAD, failed('plain', { state: 'waiting' }));
+    expect(turnsPlanOff(SCOPE, THREAD, plan)).toBe(true);
+    expect(turnsPlanOff(SCOPE, THREAD, failed('plain'))).toBe(false);
+    keepPlanChoice(SCOPE, THREAD);
+    expect(turnsPlanOff(SCOPE, THREAD, plan)).toBe(false);
   });
 
   it('hands back local files while they are in memory and forgets them once removed', () => {

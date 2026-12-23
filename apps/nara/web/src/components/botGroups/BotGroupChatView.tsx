@@ -26,10 +26,9 @@ import {
   dropOutboxFiles,
   groupConversationId,
   outboxFiles,
-  readOutboxFiles,
   type OutboxEntry,
 } from '../../outbox';
-import { withdrawOutboxEntry } from '../../outboxRunner';
+import { readFilesToRestore, withdrawOutboxEntry } from '../../outboxRunner';
 import { useI18n } from '../../i18n';
 import type { FilePreviewTarget } from '../../filePreview';
 import { lazyView } from '../../lazyView';
@@ -510,14 +509,14 @@ export function BotGroupChatView({
         onRetry={failed ? () => resendEntry(entry) : undefined}
         onEdit={async () => {
           const files = outboxFiles(entry);
-          const local = await readOutboxFiles(outboxScope, entry);
-          if (!composerRef.current || groupIdRef.current !== groupId) return;
+          const local = await readFilesToRestore(outboxScope, conversation, entry);
+          if (!local || !composerRef.current || groupIdRef.current !== groupId) return;
           if (!composerRef.current.hasRoomFor(files.length + local.length)) return;
           const taken = withdrawOutboxEntry(outboxScope, conversation, entry.clientId);
           if (!taken) return;
           composerRef.current.restore(taken, files);
           composerRef.current.addFiles(groupId, local.flatMap(({ file }) => file ?? []));
-          dropOutboxFiles(outboxScope, taken);
+          dropOutboxFiles(outboxScope, local);
         }}
         onDelete={() =>
           withdrawOutboxEntry(outboxScope, conversation, entry.clientId, { discard: true })

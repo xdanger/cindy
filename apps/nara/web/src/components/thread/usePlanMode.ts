@@ -24,12 +24,14 @@ export function usePlanMode({
   shortcut,
   shortcutActive,
   onError,
+  onChosen,
 }: {
   thread: Pick<UnifiedThread, 'id' | 'planModeEnabled'>;
   available: boolean;
   shortcut: string;
   shortcutActive: boolean;
   onError: (message: string) => void;
+  onChosen?: () => void;
 }): PlanModeControl {
   const threadId = thread.id;
   const committed = thread.planModeEnabled === true;
@@ -67,8 +69,10 @@ export function usePlanMode({
   );
 
   const toggle = useCallback(() => {
-    if (available) apply(!enabled);
-  }, [apply, available, enabled]);
+    if (!available) return;
+    onChosen?.();
+    apply(!enabled);
+  }, [apply, available, enabled, onChosen]);
 
   const toggleRef = useRef(toggle);
   toggleRef.current = toggle;

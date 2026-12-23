@@ -17,6 +17,7 @@ import {
   sanitizeSerializedAttachment,
 } from './draftStorage';
 import { LocalDraftBlobStore, makeDraftBlobId } from './newThreadDraftBlobStore';
+import { hasUnsavedCreations } from './pendingCreationStore';
 import { isRecord } from './record';
 import {
   createScopedStore,
@@ -58,6 +59,7 @@ export interface OutboxEntry {
   hostKept?: boolean;
   steer?: boolean;
   planMode?: boolean;
+  planKept?: boolean;
   approved?: boolean;
   group?: OutboxGroupSend;
 }
@@ -125,6 +127,7 @@ function readEntry(raw: unknown): OutboxEntry | null {
     ...(raw.approved === true ? { approved: true } : {}),
     ...(raw.steer === true ? { steer: true } : {}),
     ...(typeof raw.planMode === 'boolean' ? { planMode: raw.planMode } : {}),
+    ...(raw.planKept === true ? { planKept: true } : {}),
     ...(group ? { group } : {}),
   };
 }
@@ -240,17 +243,28 @@ export function moveFailedSends(): void {
     const conversation = decodeScopedSubStorageKey(FAILED_SENDS_PREFIX, key);
     try {
       const parsed: unknown = JSON.parse(storage?.getItem(key) ?? '');
-      storage?.removeItem(key);
-      if (!conversation || !isRecord(parsed) || !Array.isArray(parsed.data)) continue;
+      if (!conversation || !isRecord(parsed) || !Array.isArray(parsed.data)) {
+        storage?.removeItem(key);
+        continue;
+      }
       const { scope, subKey: id } = conversation;
-      const unsaved = parsed.data.filter((raw, index) => {
+      const unsaved = parsed.data.flatMap((raw, index) => {
         const entry = readEntry(raw);
-        if (!entry || store.get({ scope, id, clientId: entry.clientId })) return false;
-        save(scope, id, { ...entry, order: entry.createdAt * 1_000 + index });
-        return !isOutboxEntrySaved(scope, id, entry.clientId);
+        if (!entry) return [];
+        const address = { scope, id, clientId: entry.clientId };
+        if (store.get(address)) {
+          if (isOutboxEntrySaved(scope, id, entry.clientId)) return [];
+          store.remove(address);
+        }
+        const moved = { ...entry, order: raw.order ?? entry.createdAt * 1_000 + index };
+        save(scope, id, moved);
+        return isOutboxEntrySaved(scope, id, entry.clientId) ? [] : [moved];
       });
-      if (unsaved.length > 0) storage?.setItem(key, JSON.stringify({ ...parsed, data: unsaved }));
-    } catch {}
+      if (unsaved.length === 0) storage?.removeItem(key);
+      else storage?.setItem(key, JSON.stringify({ ...parsed, data: unsaved }));
+    } catch {
+      console.warn('[nara-outbox] could not carry over older failed messages');
+    }
   }
 }
 
@@ -473,21 +487,29 @@ export async function uploadLocalAttachment(
   return api.uploadAttachment(deviceId, file);
 }
 
-export async function readOutboxFiles(
+export const readOutboxFiles = (
   scope: string,
   entry: OutboxEntry,
-): Promise<StashedDraftAttachment[]> {
-  const read = await Promise.all(
+): Promise<StashedDraftAttachment[]> =>
+  Promise.all(
     entry.attachments
       .filter(isLocalAttachment)
       .map(async (uploaded) => ({ file: await readLocalAttachment(scope, uploaded), uploaded })),
   );
-  return read.filter(({ file }) => file !== null);
+
+export function dropOutboxFiles(scope: string, files: readonly StashedDraftAttachment[]): void {
+  for (const { uploaded } of files) dropLocalAttachment(scope, uploaded);
 }
 
-export function dropOutboxFiles(scope: string, entry: OutboxEntry): void {
-  for (const attachment of entry.attachments) dropLocalAttachment(scope, attachment);
+export function keepPlanChoice(scope: string, id: string): void {
+  for (const entry of listOutbox(scope, id)) {
+    if (entry.planMode) updateOutboxEntry(scope, id, entry.clientId, { planKept: true });
+  }
 }
+
+export const turnsPlanOff = (scope: string, id: string, sent: OutboxEntry): boolean =>
+  sent.planMode === true &&
+  !(store.get({ scope, id, clientId: sent.clientId }, { fresh: true }) ?? sent).planKept;
 
 export function withLocalPreviews(
   scope: string,
@@ -512,7 +534,7 @@ export function withLocalPreviews(
 }
 
 export const leavingLosesOutbox = (): boolean =>
-  unsavedBlobs.size > 0 || unsavedEntries.size > 0;
+  unsavedBlobs.size > 0 || unsavedEntries.size > 0 || hasUnsavedCreations();
 
 function bindStorage(): void {
   if (storageBound || typeof window === 'undefined') return;

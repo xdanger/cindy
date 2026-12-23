@@ -19,6 +19,7 @@ vi.hoisted(() => {
 import { api } from './api';
 import type { NaraSerializedAttachment } from './attachments';
 import {
+  ATTACHMENT_LOST,
   listOutbox,
   putOutboxEntry,
   requeueOutboxEntry,
@@ -30,6 +31,7 @@ import {
   onTooLateWithdrawal,
   outboxNotReady,
   pauseOutbox,
+  readFilesToRestore,
   registerOutboxRoute,
   resumeOutbox,
   setFallbackOutboxRoute,
@@ -331,6 +333,19 @@ describe('outbox runner', () => {
     resumeOutbox(SCOPE);
     await flush();
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a message whose file cannot be read, and gives back the words on a second try', async () => {
+    const lost = {
+      id: 'l', name: 'a.txt', originalName: 'a.txt', ext: 'txt', mimeType: 'text/plain',
+      category: 'text' as const, path: 'nara-local:gone', sha256: '', size: 1,
+    };
+    put(waiting('a', { attachments: [lost] }), waiting('b'));
+    const entry = () => listOutbox(SCOPE, THREAD)[0]!;
+    expect(await readFilesToRestore(SCOPE, THREAD, entry())).toBeNull();
+    expect(entry()).toMatchObject({ state: 'failed', reason: ATTACHMENT_LOST, attachments: [{ id: 'l' }] });
+    expect(states()).toEqual(['a:failed', 'b:failed']);
+    expect(await readFilesToRestore(SCOPE, THREAD, entry())).toEqual([]);
   });
 
   it('remembers which host a message went to before it goes out', async () => {
