@@ -253,7 +253,11 @@ function resolvePatchPath(filePath: string, cwd: string | null): string {
   const sep = cwd.includes('\\') && !cwd.includes('/') ? '\\' : '/';
   const base = cwd.replace(/[\\/]+$/, '');
   const rel = filePath.replace(/^(?:\.[\\/])+/, '');
-  return base ? `${base}${sep}${sep === '\\' ? rel.replace(/\//g, '\\') : rel}` : filePath;
+  const normalizedRel = sep === '\\' ? rel.replace(/\//g, '\\') : rel;
+  if (!base) {
+    return /^[\\/]+$/.test(cwd) ? `${sep}${normalizedRel}` : filePath;
+  }
+  return `${base}${sep}${normalizedRel}`;
 }
 
 function describeEditToolCall(ctx: ToolCallContext, filePath: string | null): ActivityStep {

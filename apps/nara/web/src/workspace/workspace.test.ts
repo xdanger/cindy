@@ -1066,6 +1066,39 @@ describe('tool steps', () => {
     expect(sameToolStepInput(multilineStep.toolInput, updatedCwdStep.toolInput)).toBe(false);
     expect(stripAnsi('\u001b[31mred\u001b[0m')).toBe('red');
   });
+
+  it('resolves relative apply_patch paths against root cwd "/"', () => {
+    const singleRootStep = describeToolCall({
+      id: 'p-root-1',
+      toolName: 'apply_patch',
+      input: {
+        cwd: '/',
+        patch: ['*** Begin Patch', '*** Update File: etc/example.conf', '@@', '-a', '+b', '*** End Patch'].join('\n'),
+      },
+    });
+    expect(singleRootStep.filePath).toBe('/etc/example.conf');
+
+    const dotRelRootStep = describeToolCall({
+      id: 'p-root-2',
+      toolName: 'apply_patch',
+      input: {
+        cwd: '/',
+        patch: [
+          '*** Begin Patch',
+          '*** Update File: ./etc/a.conf',
+          '@@',
+          '-a',
+          '+b',
+          '*** Update File: etc/b.conf',
+          '@@',
+          '-c',
+          '+d',
+          '*** End Patch',
+        ].join('\n'),
+      },
+    });
+    expect(dotRelRootStep.changedFiles).toEqual(['/etc/a.conf', '/etc/b.conf']);
+  });
 });
 
 describe('undo failures', () => {

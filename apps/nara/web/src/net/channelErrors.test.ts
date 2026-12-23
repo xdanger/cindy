@@ -54,13 +54,19 @@ describe('channel error classifiers', () => {
     for (const err of nonStrictCases) {
       expect(isDeviceMissingChannelError(err)).toBe(false);
     }
-    for (const transportErr of [
+    for (const refusalErr of [
       Object.assign(new Error('Untrusted transport mode'), { code: 'CHANNEL_NOT_ALLOWED' }),
       Object.assign(new Error('Transport disabled by current host policy'), { code: 'CHANNEL_NOT_ALLOWED' }),
       { code: 'CHANNEL_NOT_ALLOWED', message: 'Encrypted transport required' },
+      Object.assign(new Error('Caller is not allowed'), { code: 'audience_denied' }),
+      new Error('[IPC_ERROR] [audience_denied] Caller is not allowed'),
+      new Error('Caller is not allowed'),
+      { code: 'audience_denied', message: 'Forbidden' },
+      { error: 'audience_denied', message: 'Forbidden' },
     ]) {
-      expect(isUnsupportedChannelError(transportErr)).toBe(false);
-      expect(isExplicitUnsupportedChannelError(transportErr)).toBe(false);
+      expect(isDeviceMissingChannelError(refusalErr)).toBe(false);
+      expect(isUnsupportedChannelError(refusalErr)).toBe(false);
+      expect(isExplicitUnsupportedChannelError(refusalErr)).toBe(false);
     }
     expect(isUnsupportedChannelError(new Error('unsupported operation'))).toBe(true);
     expect(isUnsupportedChannelError(new Error('not allowed by policy'))).toBe(true);
