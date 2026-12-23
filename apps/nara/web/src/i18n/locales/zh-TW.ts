@@ -1625,6 +1625,7 @@ const zhTW: MessageCatalog = {
   'threadMenu.delete': '刪除',
   'threadMenu.deleteModal.title': '刪除任務？',
   'threadMenu.deleteModal.body': '確定要永久刪除「{title}」嗎？此操作無法復原。',
+  'threadMenu.deleteModal.leadWarning': '刪除此任務不會結束協同，Worker 可能仍會繼續執行。',
   'threadMenu.archiveModal.title': '歸檔任務？',
   'threadMenu.archiveModal.body': '確定要歸檔「{title}」嗎？',
   'threadMenu.archiveModal.discardAndArchive': '捨棄變更並歸檔',

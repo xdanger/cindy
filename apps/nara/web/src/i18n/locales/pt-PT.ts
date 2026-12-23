@@ -1628,6 +1628,7 @@ const ptPT: MessageCatalog = {
   'threadMenu.delete': 'Eliminar',
   'threadMenu.deleteModal.title': 'Eliminar tarefa?',
   'threadMenu.deleteModal.body': 'Eliminar permanentemente «{title}»? Esta ação não pode ser anulada.',
+  'threadMenu.deleteModal.leadWarning': 'Eliminar esta tarefa não termina a colaboração. Os Workers podem continuar em execução.',
   'threadMenu.archiveModal.title': 'Arquivar tarefa?',
   'threadMenu.archiveModal.body': 'Arquivar «{title}»?',
   'threadMenu.archiveModal.discardAndArchive': 'Descartar alterações e arquivar',

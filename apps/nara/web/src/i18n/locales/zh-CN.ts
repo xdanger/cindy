@@ -1504,6 +1504,7 @@ const zhCN: MessageCatalog = {
   'threadMenu.delete': '删除',
   'threadMenu.deleteModal.title': '删除任务？',
   'threadMenu.deleteModal.body': '确定永久删除「{title}」吗？此操作无法撤销。',
+  'threadMenu.deleteModal.leadWarning': '删除此任务不会结束协同，Worker 可能仍会继续运行。',
   'threadMenu.archiveModal.title': '归档任务？',
   'threadMenu.archiveModal.body': '确定归档「{title}」吗？',
   'threadMenu.archiveModal.discardAndArchive': '丢弃改动并归档',

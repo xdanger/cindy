@@ -1625,6 +1625,7 @@ const zhHansLzh: MessageCatalog = {
   'threadMenu.delete': '删除',
   'threadMenu.deleteModal.title': '删此差事乎？',
   'threadMenu.deleteModal.body': '确定永久删除「{title}」乎？删之则不可复原。',
+  'threadMenu.deleteModal.leadWarning': '删此差事，协同不自罢，Worker 或犹行。',
   'threadMenu.archiveModal.title': '封存差事乎？',
   'threadMenu.archiveModal.body': '确定封存「{title}」乎？',
   'threadMenu.archiveModal.discardAndArchive': '弃改动并封存',

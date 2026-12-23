@@ -1628,6 +1628,7 @@ const ko: MessageCatalog = {
   'threadMenu.delete': '삭제',
   'threadMenu.deleteModal.title': '작업을 삭제할까요?',
   'threadMenu.deleteModal.body': '“{title}”을(를) 영구적으로 삭제할까요? 이 작업은 되돌릴 수 없습니다.',
+  'threadMenu.deleteModal.leadWarning': '이 작업을 삭제해도 협업은 종료되지 않으며 Worker가 계속 실행될 수 있습니다.',
   'threadMenu.archiveModal.title': '작업을 보관할까요?',
   'threadMenu.archiveModal.body': '“{title}”을(를) 보관할까요?',
   'threadMenu.archiveModal.discardAndArchive': '변경 사항 버리고 보관',

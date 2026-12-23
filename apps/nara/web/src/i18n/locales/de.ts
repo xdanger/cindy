@@ -1628,6 +1628,7 @@ const de: MessageCatalog = {
   'threadMenu.delete': 'Löschen',
   'threadMenu.deleteModal.title': 'Aufgabe löschen?',
   'threadMenu.deleteModal.body': '„{title}“ dauerhaft löschen? Dies lässt sich nicht rückgängig machen.',
+  'threadMenu.deleteModal.leadWarning': 'Das Löschen dieser Aufgabe beendet die Zusammenarbeit nicht. Worker laufen möglicherweise weiter.',
   'threadMenu.archiveModal.title': 'Aufgabe archivieren?',
   'threadMenu.archiveModal.body': '„{title}“ archivieren?',
   'threadMenu.archiveModal.discardAndArchive': 'Änderungen verwerfen und archivieren',

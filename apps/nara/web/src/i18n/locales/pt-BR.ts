@@ -1628,6 +1628,7 @@ const ptBR: MessageCatalog = {
   'threadMenu.delete': 'Excluir',
   'threadMenu.deleteModal.title': 'Excluir tarefa?',
   'threadMenu.deleteModal.body': 'Excluir permanentemente “{title}”? Isso não pode ser desfeito.',
+  'threadMenu.deleteModal.leadWarning': 'Excluir esta tarefa não encerra a colaboração. Os Workers podem continuar em execução.',
   'threadMenu.archiveModal.title': 'Arquivar tarefa?',
   'threadMenu.archiveModal.body': 'Arquivar “{title}”?',
   'threadMenu.archiveModal.discardAndArchive': 'Descartar alterações e arquivar',

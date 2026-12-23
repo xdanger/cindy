@@ -1628,6 +1628,7 @@ const ja: MessageCatalog = {
   'threadMenu.delete': '削除',
   'threadMenu.deleteModal.title': 'タスクを削除しますか？',
   'threadMenu.deleteModal.body': '「{title}」を完全に削除しますか？この操作は取り消せません。',
+  'threadMenu.deleteModal.leadWarning': 'このタスクを削除しても協調は終了せず、Worker が動作し続ける場合があります。',
   'threadMenu.archiveModal.title': 'タスクをアーカイブしますか？',
   'threadMenu.archiveModal.body': '「{title}」をアーカイブしますか？',
   'threadMenu.archiveModal.discardAndArchive': '変更を破棄してアーカイブ',

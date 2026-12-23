@@ -1628,6 +1628,7 @@ const fr: MessageCatalog = {
   'threadMenu.delete': 'Supprimer',
   'threadMenu.deleteModal.title': 'Supprimer la tâche ?',
   'threadMenu.deleteModal.body': 'Supprimer définitivement « {title} » ? Cette action est irréversible.',
+  'threadMenu.deleteModal.leadWarning': 'Supprimer cette tâche ne met pas fin à la collaboration. Des Workers peuvent continuer à s’exécuter.',
   'threadMenu.archiveModal.title': 'Archiver la tâche ?',
   'threadMenu.archiveModal.body': 'Archiver « {title} » ?',
   'threadMenu.archiveModal.discardAndArchive': 'Supprimer les modifications et archiver',

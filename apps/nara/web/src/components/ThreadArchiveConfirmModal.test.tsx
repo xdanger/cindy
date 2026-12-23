@@ -255,4 +255,32 @@ describe('ThreadArchiveConfirmModal', () => {
       expect(alert?.textContent).toBe(expectedWarning);
     }
   });
+
+  it.each<[string | null, WorktreeRemovalPreflight, string[]]>([
+    ['lead', 'clean', ['Deleting this task won’t end its collaboration. Workers may keep running.']],
+    [
+      'lead',
+      'dirty',
+      [
+        'This task’s worktree has uncommitted changes.',
+        'Deleting this task won’t end its collaboration. Workers may keep running.',
+      ],
+    ],
+    ['worker', 'clean', []],
+    [null, 'clean', []],
+  ])('warns that collaboration continues when deleting role %s with %s worktree', (orcaRole, preflight, expected) => {
+    act(() => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <ThreadDeleteConfirmModal
+            thread={{ ...THREAD, orcaRole }}
+            preflight={preflight}
+            onClose={() => undefined}
+            onConfirm={async () => undefined}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect([...container.querySelectorAll('[role="alert"]')].map((el) => el.textContent)).toEqual(expected);
+  });
 });

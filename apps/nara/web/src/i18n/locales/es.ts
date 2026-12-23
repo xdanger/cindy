@@ -1628,6 +1628,7 @@ const es: MessageCatalog = {
   'threadMenu.delete': 'Eliminar',
   'threadMenu.deleteModal.title': '¿Eliminar tarea?',
   'threadMenu.deleteModal.body': '¿Eliminar permanentemente «{title}»? Esta acción no se puede deshacer.',
+  'threadMenu.deleteModal.leadWarning': 'Eliminar esta tarea no finaliza la colaboración. Es posible que los Workers sigan en ejecución.',
   'threadMenu.archiveModal.title': '¿Archivar tarea?',
   'threadMenu.archiveModal.body': '¿Archivar «{title}»?',
   'threadMenu.archiveModal.discardAndArchive': 'Descartar cambios y archivar',

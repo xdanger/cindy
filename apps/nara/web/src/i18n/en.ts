@@ -1505,6 +1505,7 @@ export const en = {
   'threadMenu.delete': 'Delete',
   'threadMenu.deleteModal.title': 'Delete task?',
   'threadMenu.deleteModal.body': 'Permanently delete “{title}”? This cannot be undone.',
+  'threadMenu.deleteModal.leadWarning': 'Deleting this task won’t end its collaboration. Workers may keep running.',
   'threadMenu.archiveModal.title': 'Archive task?',
   'threadMenu.archiveModal.body': 'Archive “{title}”?',
   'threadMenu.archiveModal.discardAndArchive': 'Discard changes & archive',
