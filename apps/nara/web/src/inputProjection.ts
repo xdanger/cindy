@@ -21,6 +21,7 @@ import { readNetworkRecoveryWait, readUsageLimitWait } from './autoContinueWait'
 import { readPendingAutoResume } from './autoResume';
 import { readAutoResumeRecovery } from './modelRetry';
 import { asRecord } from './record';
+import { readSharedAuthor } from './sharedAuthor';
 import type { SlashCommandRange } from './slashCommandTypes';
 import type {
   QueuedInputItem,
@@ -160,6 +161,7 @@ export function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedI
         hasStructuredRefs ||
         hasNonRoundTripAttachments;
       const nonSteerable = synthetic || answeredQuestion || autoSent;
+      const sharedAuthor = readSharedAuthor(item);
       return {
         clientId,
         text: synthetic ? '' : visible,
@@ -170,6 +172,7 @@ export function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedI
         ...(nonEditable && !synthetic ? { nonEditable: true } : {}),
         ...(nonSteerable && !synthetic ? { nonSteerable: true } : {}),
         ...(item.held === true ? { held: true } : {}),
+        ...(sharedAuthor ? { sharedAuthor } : {}),
       };
     })
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null)

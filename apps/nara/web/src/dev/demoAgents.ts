@@ -480,7 +480,7 @@ export function createDemoAgents(ports: DemoAgentsPorts) {
           entries: own.slice(start, end).map((message) => ({
             id: keyOf(message),
             sender: 'user',
-            isOwn: !(message.agentMeta as { origin?: unknown } | undefined)?.origin,
+            isOwn: !message.agentMeta?.origin && !message.agentMeta?.sharedTaskAuthor,
             preview: text(message).slice(0, 200),
           })),
           hasMore: start > 0,

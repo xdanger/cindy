@@ -1,4 +1,5 @@
 import type { RawMessage } from '../types';
+import { isOtherMember } from '../sharedAuthor';
 import type { TranscriptItem } from '../transcriptModel';
 
 export const PROMPT_PAGE = 200;
@@ -46,10 +47,14 @@ export function parsePromptPage(raw: unknown): PromptPage {
   };
 }
 
-export function loadedPrompts(items: readonly TranscriptItem[]): PromptEntry[] {
+export function loadedPrompts(
+  items: readonly TranscriptItem[],
+  viewerAccountId: string | null = null,
+): PromptEntry[] {
   return items.flatMap((item): PromptEntry[] => {
     if (item.kind !== 'user' || !item.clientId) return [];
     if (item.sender || item.automationOrigin || item.hookSource) return [];
+    if (isOtherMember(item.sharedAuthor, viewerAccountId)) return [];
     const preview = oneLine(item.text);
     if (preview) return [{ clientId: item.clientId, preview }];
     return item.images?.length || item.files?.length

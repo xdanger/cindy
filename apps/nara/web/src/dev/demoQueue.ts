@@ -7,6 +7,14 @@ export const DEMO_QUEUE_SESSION_ID = 'sess-queue';
 
 const MIN = 60 * 1000;
 
+const sharedTaskAuthor = {
+  sharedTaskId: 'demo-shared-queue',
+  sessionId: DEMO_QUEUE_SESSION_ID,
+  memberId: 'demo-member-mei',
+  accountId: 'demo-user-mei',
+  displayName: 'Mei Lin',
+};
+
 const persisted = (text: string) => JSON.stringify({ text });
 
 const queued = (clientId: string, text: string) => ({
@@ -44,6 +52,20 @@ export function buildDemoQueueMessages(now: number): RawMessage[] {
       content: '`pnpm lint` 没有新增告警，端到端测试仍在后台运行。',
       createdAt: now - 11 * MIN,
     },
+    {
+      id: 'm-queue-5',
+      clientId: 'm-queue-5',
+      role: 'user',
+      content: '顺便确认一下 Node 22 下能不能正常构建。',
+      createdAt: now - 8 * MIN,
+      agentMeta: { sharedTaskAuthor },
+    },
+    {
+      id: 'm-queue-6',
+      role: 'assistant',
+      content: 'Node 22 下 `pnpm build` 正常通过。',
+      createdAt: now - 7 * MIN,
+    },
   ];
 }
 
@@ -56,10 +78,13 @@ export function buildDemoQueueProjection(now: number): Record<string, unknown> {
         '[UI_ACTION_TRIGGER]Background command bg_1 completed (exit code 0).',
       ),
       queued('demo-queued-readme', '测试通过后顺便更新 README 的安装步骤。'),
-      queued(
-        'demo-queued-changelog',
-        '再把这次改动整理进 CHANGELOG：按新增、修复、性能三类分组，每条附上对应的 PR 编号和一句话说明，涉及配置变更的条目单独标注需要用户手动迁移的步骤。',
-      ),
+      {
+        ...queued(
+          'demo-queued-changelog',
+          '再把这次改动整理进 CHANGELOG：按新增、修复、性能三类分组，每条附上对应的 PR 编号和一句话说明，涉及配置变更的条目单独标注需要用户手动迁移的步骤。',
+        ),
+        sharedTaskAuthor,
+      },
       { ...queued('demo-queued-tag', '最后打一个 v0.9.0-rc.1 的预发布 tag。'), held: true },
     ],
     unsentInputs: [

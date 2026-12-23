@@ -8,6 +8,7 @@ import type { AutoResumeCardInfo } from '../autoResume';
 import type { HistoryWorkSummary } from '../historyView';
 import type { PluginNames } from '../pluginCalls';
 import type { FallbackDispatchRoute, RouteDivider } from '../routeDivider';
+import type { SharedAuthor } from '../sharedAuthor';
 import type { TaskMoveDivider } from '../taskMove';
 import type { MessageAutomationOriginInfo } from '../types';
 import type { TranscriptSystemCard } from './systemCards';
@@ -67,6 +68,7 @@ export type TranscriptItem =
       files?: TranscriptUserFile[];
       automationOrigin?: MessageAutomationOriginInfo;
       sender?: MessageSender;
+      sharedAuthor?: SharedAuthor;
       followUpEvent?: true;
       fallbackRoute?: FallbackDispatchRoute;
       hookSource?: TranscriptHookSource;
@@ -254,6 +256,7 @@ export type FlatEvent =
       files?: TranscriptUserFile[];
       automationOrigin?: MessageAutomationOriginInfo;
       sender?: MessageSender;
+      sharedAuthor?: SharedAuthor;
       followUpEvent?: true;
       fallbackRoute?: FallbackDispatchRoute;
       hookSource?: TranscriptHookSource;
