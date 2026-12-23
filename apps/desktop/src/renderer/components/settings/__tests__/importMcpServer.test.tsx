@@ -8,7 +8,7 @@ import { customMcpSecretStorageKey } from '../../../../shared/providerSecrets';
 import { importMcpServer, planMcpImport } from '../importMcpServer';
 
 const api = vi.hoisted(() => ({
-  list: vi.fn(), create: vi.fn(), update: vi.fn(), store: vi.fn(), remove: vi.fn(), read: vi.fn(), success: vi.fn(), info: vi.fn(), error: vi.fn(),
+  list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), read: vi.fn(), refresh: vi.fn(), success: vi.fn(), info: vi.fn(), error: vi.fn(),
 }));
 vi.mock('@/lib/customMcpServers', () => ({ listCustomMcpServers: api.list, readCustomMcpToken: api.read }));
 vi.mock('@/lib/toast', () => ({ toast: { success: api.success, info: api.info, error: api.error } }));
@@ -30,14 +30,12 @@ beforeEach(() => {
   api.list.mockResolvedValue([]);
   api.create.mockResolvedValue({ ok: true });
   api.update.mockResolvedValue({ ok: true });
-  api.read.mockResolvedValue('old-token');
-  api.store.mockReset().mockResolvedValue(true);
+  api.read.mockResolvedValue(null);
   api.remove.mockResolvedValue({ success: true });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.stubGlobal('electronAPI', {
-    safeStorageStore: api.store,
     safeStorageRemove: api.remove,
-    maker: { createCustomMcpServer: api.create, updateCustomMcpServer: api.update },
+    maker: { createCustomMcpServer: api.create, updateCustomMcpServer: api.update, refreshCustomMcpCodex: api.refresh },
   });
 });
 
@@ -49,22 +47,14 @@ afterEach(() => {
 describe('planMcpImport', () => {
   it('creates a namespaced connection when nothing matches', () => {
     expect(planMcpImport([], incoming)).toEqual({
-      action: 'create', config: { ...incoming, id: 'custom_ruk', headers: {} }, token: 'new-secret',
+      action: 'create', config: { ...incoming, id: 'custom_ruk' },
     });
   });
 
   it('rotates credentials in place and keeps unrelated headers', () => {
     expect(planMcpImport([existing], incoming)).toEqual({
       action: 'update',
-      config: { ...existing, headers: { 'X-Mine': 'keep' } },
-      token: 'new-secret',
-    });
-  });
-
-  it('keeps other authorization schemes as an encrypted header', () => {
-    const headers = { Authorization: 'Basic abc' };
-    expect(planMcpImport([existing], { ...incoming, headers })).toEqual({
-      action: 'update', config: { ...existing, headers: { 'X-Mine': 'keep', ...headers } }, token: null,
+      config: { ...existing, headers: { 'X-Mine': 'keep', Authorization: 'Bearer new-secret' } },
     });
   });
 
@@ -98,9 +88,8 @@ describe('importMcpServer', () => {
     });
     await importMcpServer(incoming, confirm, t);
     expect(confirm).toHaveBeenCalledOnce();
-    expect(api.store).toHaveBeenCalledExactlyOnceWith(tokenKey, 'new-secret');
-    expect(api.create).toHaveBeenCalledExactlyOnceWith({ ...incoming, id: 'custom_ruk', headers: {} });
-    expect(api.store.mock.invocationCallOrder[0]).toBeLessThan(api.create.mock.invocationCallOrder[0]!);
+    expect(api.create).toHaveBeenCalledExactlyOnceWith({ ...incoming, id: 'custom_ruk' });
+    expect(api.remove).not.toHaveBeenCalled();
     expect(api.success).toHaveBeenCalledWith('settings.mcp.toast.created');
   });
 
@@ -111,51 +100,42 @@ describe('importMcpServer', () => {
     expect(api.error).not.toHaveBeenCalled();
   });
 
-  it('rotates the stored token in place with one refreshing write', async () => {
+  it('rotates credentials in place with a single write', async () => {
     api.list.mockResolvedValue([existing]);
     await importMcpServer(incoming, async () => true, t);
     expect(api.create).not.toHaveBeenCalled();
-    expect(api.store).toHaveBeenCalledExactlyOnceWith(tokenKey, 'new-secret');
-    expect(api.update).toHaveBeenCalledExactlyOnceWith({ ...existing, headers: { 'X-Mine': 'keep' } });
+    expect(api.update).toHaveBeenCalledExactlyOnceWith(
+      { ...existing, headers: { 'X-Mine': 'keep', Authorization: 'Bearer new-secret' } },
+    );
+    expect(api.remove).not.toHaveBeenCalled();
     expect(api.success).toHaveBeenCalledWith('settings.mcp.toast.updated');
   });
 
-  it('drops the stored token once another authorization scheme has replaced it', async () => {
+  it('drops a separately stored token only after the new authorization is saved', async () => {
     api.list.mockResolvedValue([existing]);
-    await importMcpServer({ ...incoming, headers: { Authorization: 'Basic abc' } }, async () => true, t);
-    expect(api.store).not.toHaveBeenCalled();
-    expect(api.remove).toHaveBeenCalledExactlyOnceWith(tokenKey);
-    expect(api.remove.mock.invocationCallOrder[0]).toBeLessThan(api.update.mock.invocationCallOrder[0]!);
-  });
-
-  it('fails instead of reporting success when the replaced token cannot be removed', async () => {
-    api.list.mockResolvedValue([existing]);
-    api.remove.mockResolvedValue({ success: false });
-    await importMcpServer({ ...incoming, headers: { Authorization: 'Basic abc' } }, async () => true, t);
-    expect(api.update).not.toHaveBeenCalled();
-    expect(api.success).not.toHaveBeenCalled();
-    expect(api.error).toHaveBeenCalledWith('settings.mcp.toast.saveFailed');
-  });
-
-  it('puts the previous token back when the connection cannot be updated', async () => {
-    api.list.mockResolvedValue([existing]);
-    api.update.mockRejectedValue(new Error('[INTERNAL] write failed'));
+    api.read.mockResolvedValue('old-token');
     await importMcpServer(incoming, async () => true, t);
-    expect(api.store.mock.calls).toEqual([[tokenKey, 'new-secret'], [tokenKey, 'old-token']]);
-    expect(api.error).toHaveBeenCalledWith('settings.mcp.toast.saveFailed');
+    expect(api.remove).toHaveBeenCalledExactlyOnceWith(tokenKey);
+    expect(api.update.mock.invocationCallOrder[0]).toBeLessThan(api.remove.mock.invocationCallOrder[0]!);
+    expect(api.refresh).toHaveBeenCalledOnce();
   });
 
-  it('leaves no orphaned token when the connection cannot be created', async () => {
-    api.create.mockRejectedValue(new Error('[INTERNAL] write failed'));
+  it.each([
+    ['created', [], api.create],
+    ['updated', [existing], api.update],
+  ])('leaves stored credentials untouched when the connection cannot be %s', async (_label, servers, write) => {
+    api.list.mockResolvedValue(servers);
+    api.read.mockResolvedValue('old-token');
+    write.mockRejectedValue(new Error('[ALREADY_EXISTS] taken'));
     await importMcpServer(incoming, async () => true, t);
-    expect(api.store).toHaveBeenCalledExactlyOnceWith(tokenKey, 'new-secret');
-    expect(api.remove).toHaveBeenCalledExactlyOnceWith(tokenKey);
+    expect(api.remove).not.toHaveBeenCalled();
+    expect(api.error).toHaveBeenCalledWith('settings.mcp.toast.saveFailed');
   });
 
   it('leaves the stored token alone when the link only changes other headers', async () => {
     api.list.mockResolvedValue([{ ...existing, headers: { Authorization: 'Basic abc' } }]);
+    api.read.mockResolvedValue('old-token');
     await importMcpServer({ ...incoming, headers: { 'X-Mine': 'changed' } }, async () => true, t);
-    expect(api.store).not.toHaveBeenCalled();
     expect(api.remove).not.toHaveBeenCalled();
     expect(api.update).toHaveBeenCalledOnce();
   });
@@ -173,7 +153,9 @@ describe('importMcpServer', () => {
     const edited = { ...existing, name: 'Renamed', headers: { 'X-New': 'later' } };
     api.list.mockResolvedValueOnce([existing]).mockResolvedValueOnce([edited]);
     await importMcpServer(incoming, async () => true, t);
-    expect(api.update).toHaveBeenCalledExactlyOnceWith(edited);
+    expect(api.update).toHaveBeenCalledExactlyOnceWith(
+      { ...edited, headers: { 'X-New': 'later', Authorization: 'Bearer new-secret' } },
+    );
   });
 
   it('stops when the reviewed target disappeared', async () => {
@@ -194,30 +176,20 @@ describe('importMcpServer', () => {
     expect(api.error).not.toHaveBeenCalled();
   });
 
-  it('does not touch the next account when the switch happens while the token is being stored', async () => {
-    api.store.mockImplementation(async () => {
-      setDataOwnerGeneration('someone-else', 2);
-      return true;
-    });
+  it('does not touch the next account when the switch happens during the save', async () => {
+    api.read.mockResolvedValue('next-account-token');
+    api.create.mockImplementation(async () => { setDataOwnerGeneration('someone-else', 2); });
     await importMcpServer(incoming, async () => true, t);
-    expect(api.store).toHaveBeenCalledOnce();
-    expect(api.create).not.toHaveBeenCalled();
+    expect(api.remove).not.toHaveBeenCalled();
     expect(api.success).not.toHaveBeenCalled();
     expect(api.error).not.toHaveBeenCalled();
   });
 
-  it('clears a leftover token before reusing its id without credentials', async () => {
+  it('clears a leftover token when reusing its id without credentials', async () => {
+    api.read.mockResolvedValue('leftover');
     await importMcpServer({ ...incoming, headers: {} }, async () => true, t);
-    expect(api.remove).toHaveBeenCalledExactlyOnceWith(tokenKey);
     expect(api.create).toHaveBeenCalledOnce();
-  });
-
-  it('leaves the connection unchanged when the token cannot be encrypted', async () => {
-    api.list.mockResolvedValue([existing]);
-    api.store.mockResolvedValue(false);
-    await importMcpServer(incoming, async () => true, t);
-    expect(api.update).not.toHaveBeenCalled();
-    expect(api.error).toHaveBeenCalledWith('settings.mcp.toast.saveFailed');
+    expect(api.remove).toHaveBeenCalledExactlyOnceWith(tokenKey);
   });
 
   it('reports a failed save without logging its details', async () => {
