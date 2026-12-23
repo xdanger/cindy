@@ -42,6 +42,7 @@ import {
 import { AutomationsOverview } from './AutomationsOverview';
 import { AutomationTitle } from './automation/AutomationTitle';
 import { automationActionErrorText } from './automation/automationErrors';
+import type { AutomationTemplateRef } from './automation/TemplateCards';
 import { DeleteAutomationDialog } from './automation/DeleteAutomationDialog';
 import { DeleteRunDialog } from './automation/DeleteRunDialog';
 import { useScheduleHold } from './automation/useScheduleHold';
@@ -157,7 +158,7 @@ export function AutomationDetailView({
   onOpenThread: (threadId: string) => void;
   onBackToList: () => void;
   runners?: readonly RunnerDevice[];
-  onCreate?: (templateId?: string) => void;
+  onCreate?: (template?: AutomationTemplateRef) => void;
   onEdit?: (schedule: UnifiedSchedule) => void;
   onDuplicate?: (schedule: UnifiedSchedule) => void;
 }) {

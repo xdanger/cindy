@@ -550,8 +550,8 @@ export function AppSidebarSwitch({
           closeSearchAndDrawerOnMobile();
         }}
         runners={runners}
-        onCreate={(templateId) => {
-          onNavigate({ kind: 'automations', view: 'new', ...(templateId ? { templateId } : {}) });
+        onCreate={(template) => {
+          onNavigate({ kind: 'automations', view: 'new', ...template });
           closeSearchAndDrawerOnMobile();
         }}
       />

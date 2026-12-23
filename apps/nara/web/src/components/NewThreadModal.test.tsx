@@ -1840,6 +1840,32 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     await visit(null);
     expect(pill()).toBe('feature-a');
     expect(planOn()).toBe('true');
+
+    const onSubmitDraft = vi.fn();
+    const target = { preferredExecutorId: 'dev-mac', preferredWorkingDir: '/workspace/repo-b' };
+    const press = async () => {
+      renderModal({ open: true, ...target, onSubmitDraft });
+      act(() => {
+        container.querySelector('.ProseMirror')!.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Enter',
+            ctrlKey: true,
+            metaKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      await settle();
+    };
+    await visit(target.preferredWorkingDir);
+    await choose('feature-b');
+    await press();
+    expect(onSubmitDraft).not.toHaveBeenCalled();
+    expect(pill()).toBe('feature-b');
+    await choose('main');
+    await press();
+    expect(onSubmitDraft).toHaveBeenCalledOnce();
   });
 
   // Test value:

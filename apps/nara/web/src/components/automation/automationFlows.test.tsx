@@ -216,6 +216,35 @@ describe('AutomationEditor safeguards', () => {
     expect(create.mock.calls[1]?.[1]).toMatchObject({ recurring: true });
   });
 
+  it('fixes the folder of a continuing automation once it has its task', async () => {
+    const read = vi.spyOn(api, 'readScheduleRecord').mockResolvedValue({
+      ...record,
+      workspaceKind: 'project',
+      workingDir: '/work/a',
+      persistentSession: true,
+      targetSessionId: 's1',
+    });
+    const folder = () => find<HTMLButtonElement>('button[title="/work/a"]');
+    await render(editor({ source: { scheduleId: 'dev-1::sch-1' } }));
+    expect(folder().disabled).toBe(true);
+    expect(host.textContent).not.toContain('Worktree');
+    read.mockResolvedValue({ ...record, workspaceKind: 'project', workingDir: '/work/a' });
+    await render(editor({ source: { scheduleId: 'dev-1::sch-2' } }));
+    expect(folder().disabled).toBe(false);
+    expect(host.textContent).toContain('Worktree');
+  });
+
+  it('opens a template on the device it was listed from', async () => {
+    const list = vi.spyOn(api, 'listScheduleTemplates').mockResolvedValue([]);
+    await render(
+      editor({
+        runners: [runner, { ...runner, deviceId: 'dev-2' }],
+        source: { templateId: 'mine', deviceId: 'dev-2' },
+      }),
+    );
+    expect(list).toHaveBeenCalledWith('dev-2');
+  });
+
   it('never shows raw device errors', async () => {
     const read = vi.spyOn(api, 'readScheduleRecord').mockResolvedValue(record);
     const update = vi
@@ -255,6 +284,25 @@ describe('AutomationTitle', () => {
     );
     await settle();
   };
+
+  it('reports a rename that arrived while the name was being typed', async () => {
+    onError.mockReset();
+    const title = (name: string) => (
+      <AutomationTitle schedule={{ ...schedule, name }} className="title" editable onError={onError} />
+    );
+    vi.spyOn(api, 'readScheduleRecord').mockResolvedValue({ ...record, name: 'Other' });
+    const update = vi.spyOn(api, 'updateSchedule').mockResolvedValue(undefined);
+    await render(title('Digest'));
+    await click('.nara-auto-title-button');
+    await type('input', 'Weekly digest');
+    await render(title('Other'));
+    await act(async () =>
+      find('input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
+    );
+    await settle();
+    expect(update).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining('Renamed elsewhere'));
+  });
 
   it('renames on top of an unrelated change made in between', async () => {
     const newer = { ...record, prompt: 'Changed elsewhere' };

@@ -25,6 +25,7 @@ import {
   chooseDraftModel,
   draftFromRecord,
   isTimingLocked,
+  pinModelLocation,
   rebaseDraft,
   saveScheduleEdit,
   scheduleCreateInput,
@@ -96,7 +97,8 @@ export function AutomationEditor(props: AutomationEditorProps) {
     }
     let active = true;
     setResult({ status: 'loading' });
-    const { firstDevice: deviceId, ...context } = latest.current;
+    const { firstDevice, ...context } = latest.current;
+    const deviceId = source.deviceId ?? firstDevice;
     readAutomationSeed(source, {
       ...context,
       deviceId,
@@ -186,9 +188,12 @@ function AutomationForm({
   const edit = (patch: Partial<MobileScheduleDraft>) => setDraft((current) => ({ ...current, ...patch }));
 
   const mode = deriveMobileScheduleSessionMode(draft);
-  const boundThread =
-    mode === 'bound' ? threads.find((item) => item.id === makeThreadKey(deviceId, draft.targetSessionId)) : undefined;
+  const target = draft.targetSessionId
+    ? threads.find((item) => item.id === makeThreadKey(deviceId, draft.targetSessionId))
+    : undefined;
+  const boundThread = mode === 'bound' ? target : undefined;
   const isBound = mode === 'bound';
+  const placeFixed = isBound || (mode === 'persistent' && Boolean(draft.targetSessionId.trim()));
 
   useEffect(() => {
     if (editing || modelChosen || device.catalog.allItems.length === 0) return;
@@ -256,7 +261,7 @@ function AutomationForm({
     const resolved = resolveSelectedModel(next, device.catalog);
     if (!resolved) return;
     setModelChosen(true);
-    setDraft((current) => chooseDraftModel(current, resolved));
+    setDraft((current) => chooseDraftModel(current, resolved, Boolean(target?.agentDeviceId)));
   };
   const chooseDevice = (next: string) => {
     if (next === deviceId) return;
@@ -358,7 +363,7 @@ function AutomationForm({
       key: 'useWorktree',
       icon: <GitBranch size={13} />,
       label: t('automationEditor.worktree'),
-      shown: draft.workspaceKind === 'project' && !isBound,
+      shown: draft.workspaceKind === 'project' && !placeFixed,
     },
   ] as const;
 
@@ -452,7 +457,7 @@ function AutomationForm({
               resolveDirName={resolveDirName}
               deviceName={runner?.name}
               loading={device.loading}
-              disabled={isBound}
+              disabled={placeFixed}
               open={openPicker === 'folder'}
               onOpenChange={(open) => setOpenPicker(open ? 'folder' : null)}
               onSelect={chooseFolder}
@@ -497,16 +502,23 @@ function AutomationForm({
                   { value: 'bound', label: t('automationEditor.mode.bound'), icon: <MessageSquare size={14} /> },
                 ]}
                 onChange={(next) =>
-                  setDraft((current) =>
-                    updateDraftSessionMode(
+                  setDraft((current) => {
+                    const kept = next === 'persistent' && record?.persistentSession ? draftFromRecord(record) : null;
+                    return updateDraftSessionMode(
                       {
                         ...current,
-                        targetSessionId:
-                          next === 'persistent' && record?.persistentSession ? (record.targetSessionId ?? '') : '',
+                        ...(kept?.targetSessionId
+                          ? {
+                              workspaceKind: kept.workspaceKind,
+                              workingDir: kept.workingDir,
+                              useWorktree: kept.useWorktree,
+                            }
+                          : {}),
+                        targetSessionId: kept?.targetSessionId ?? '',
                       },
                       next,
-                    ),
-                  )
+                    );
+                  })
                 }
               />
               {isBound && (
@@ -517,7 +529,7 @@ function AutomationForm({
                     onSelect={(thread) =>
                       setDraft((current) =>
                         updateDraftBoundSessionId(
-                          current,
+                          thread.agentDeviceId && !target?.agentDeviceId ? pinModelLocation(current) : current,
                           thread.sessionId,
                           (thread.agentKind ?? undefined) as Parameters<typeof updateDraftBoundSessionId>[2],
                         ),

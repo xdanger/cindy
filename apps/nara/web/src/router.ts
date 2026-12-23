@@ -403,6 +403,7 @@ export type NaraRoute =
       scheduleId?: string;
       view?: 'new' | 'edit';
       templateId?: string;
+      deviceId?: string;
       copyId?: string;
       threadId?: string;
     }
@@ -663,12 +664,13 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
     if (rest.length === 1 && rest[0] === 'new') {
       const params = new URLSearchParams(search);
       const templateId = params.get('template')?.trim();
+      const deviceId = params.get('device')?.trim();
       const copyId = params.get('copy')?.trim();
       const threadId = params.get('thread')?.trim();
       return {
         kind: 'automations',
         view: 'new',
-        ...(templateId ? { templateId } : {}),
+        ...(templateId ? { templateId, ...(deviceId ? { deviceId } : {}) } : {}),
         ...(copyId && parseThreadKey(copyId) ? { copyId } : {}),
         ...(threadId && parseThreadKey(threadId) ? { threadId } : {}),
       };
@@ -826,6 +828,7 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
       if (route.view === 'new') {
         pathname = '/automations/new';
         if (route.templateId) outParams.set('template', route.templateId);
+        if (route.templateId && route.deviceId) outParams.set('device', route.deviceId);
         if (route.copyId) outParams.set('copy', route.copyId);
         if (route.threadId) outParams.set('thread', route.threadId);
       } else if (route.scheduleId) {
@@ -914,6 +917,7 @@ export function routesEqual(a: NaraRoute, b: NaraRoute): boolean {
         (a.scheduleId ?? null) === (b.scheduleId ?? null) &&
         (a.view ?? null) === (b.view ?? null) &&
         (a.templateId ?? null) === (b.templateId ?? null) &&
+        (a.deviceId ?? null) === (b.deviceId ?? null) &&
         (a.copyId ?? null) === (b.copyId ?? null) &&
         (a.threadId ?? null) === (b.threadId ?? null)
       );

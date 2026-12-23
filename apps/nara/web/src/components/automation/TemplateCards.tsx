@@ -15,9 +15,14 @@ const ICONS: Record<string, typeof FileText> = {
   'knowledge-freshness': BookOpenCheck,
 };
 
+export interface AutomationTemplateRef {
+  templateId: string;
+  deviceId: string;
+}
+
 const known = new Map<string, RemoteScheduleTemplate[]>();
 
-export function TemplateCards({ deviceId, onSelect }: { deviceId: string; onSelect: (id: string) => void }) {
+export function TemplateCards({ deviceId, onSelect }: { deviceId: string; onSelect: (template: AutomationTemplateRef) => void }) {
   const { t } = useI18n();
   const [templates, setTemplates] = useState(() => known.get(deviceId) ?? []);
   useEffect(() => {
@@ -49,7 +54,7 @@ export function TemplateCards({ deviceId, onSelect }: { deviceId: string; onSele
               className="nara-auto-template nara-m-rise"
               style={{ '--nara-i': index } as CSSProperties}
               title={template.description}
-              onClick={() => onSelect(template.id)}
+              onClick={() => onSelect({ templateId: template.id, deviceId })}
             >
               <Icon size={17} strokeWidth={1.6} aria-hidden="true" />
               <span className="nara-auto-template-name">{template.name}</span>

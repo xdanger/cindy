@@ -87,6 +87,14 @@ export function RewindDialog({
     if (!running) void loadPreview();
   }, [running, loadPreview]);
 
+  useEffect(() => {
+    if (!running || committing) return;
+    requestRef.current += 1;
+    setPhase((current) =>
+      current.kind === 'running' ? current : { kind: 'running', stopping: false },
+    );
+  }, [running, committing]);
+
   useEffect(
     () => () => {
       requestRef.current += 1;

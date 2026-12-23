@@ -87,6 +87,9 @@ const isBlank = (value: unknown) => value === undefined || value === null || val
 const sameValue = (a: unknown, b: unknown) =>
   (isBlank(a) && isBlank(b)) || stable(a) === stable(b);
 
+const pinsLocalModel = (input: { modelAgentDeviceId?: unknown; model?: unknown }) =>
+  input.modelAgentDeviceId === '' && !isBlank(input.model);
+
 export function scheduleEditBlock(record: ScheduleRecord): ScheduleEditBlock | null {
   if (record.source === 'project') return 'project';
   if (record.source === 'bot') return 'buddy';
@@ -141,8 +144,9 @@ export function duplicateDraft(record: ScheduleRecord, name: string): MobileSche
 export function chooseDraftModel(
   draft: MobileScheduleDraft,
   { item, harness, effort, speed }: ResolvedModelSelection,
+  targetRunsElsewhere = false,
 ): MobileScheduleDraft {
-  return {
+  const chosen: MobileScheduleDraft = {
     ...draft,
     agentKind: harness.id,
     modelAgentKind: harness.id,
@@ -154,6 +158,13 @@ export function chooseDraftModel(
     fastMode: item.kind === 'plugin' ? false : speed,
     ...(draft.modelGroup === undefined ? {} : { modelGroup: null }),
   };
+  return targetRunsElsewhere ? pinModelLocation(chosen) : chosen;
+}
+
+export function pinModelLocation(draft: MobileScheduleDraft): MobileScheduleDraft {
+  return draft.model.trim() && draft.modelAgentDeviceId === undefined
+    ? { ...draft, modelAgentDeviceId: '' }
+    : draft;
 }
 
 export function sameDefinition(a: ScheduleRecord, b: ScheduleRecord): boolean {
@@ -209,8 +220,12 @@ export function buildSchedulePatch(
   if (PLACE_FIELDS.some(changed)) {
     include(PLACE_FIELDS.filter((key) => changed(key) || key === 'workspaceKind'));
   }
-  if (changed('agentKind') || ROUTE_FIELDS.some((key) => !sameValue(baseline[key], edited[key]))) {
+  const routeChanged =
+    pinsLocalModel(baseline) !== pinsLocalModel(edited) ||
+    ROUTE_FIELDS.some((key) => !sameValue(baseline[key], edited[key]));
+  if (changed('agentKind') || routeChanged) {
     include(ROUTE_FIELDS);
+    if (pinsLocalModel(after)) patch.modelAgentDeviceId = '';
     patch.fastMode = after.fastMode ?? false;
   }
   return patch;
@@ -233,7 +248,9 @@ export function scheduleCreateInput(
   const full = buildMobileScheduleInput(draft);
   const input = compatible(once ? { ...full, recurring: false } : full, support);
   return Object.fromEntries(
-    Object.entries(input).filter(([, value]) => !isBlank(value)),
+    Object.entries(input).filter(
+      ([key, value]) => !isBlank(value) || (key === 'modelAgentDeviceId' && pinsLocalModel(input)),
+    ),
   ) as unknown as RemoteScheduleWriteInput;
 }
 

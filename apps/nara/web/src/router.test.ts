@@ -94,6 +94,10 @@ describe('Nara URL router', () => {
         expected: '/automations/new?template=domain-radar',
       },
       {
+        route: { kind: 'automations', view: 'new', templateId: 'mine', deviceId: 'dev-mac' },
+        expected: '/automations/new?template=mine&device=dev-mac',
+      },
+      {
         route: { kind: 'automations', view: 'new', copyId: 'dev-mac::sch-daily' },
         expected: '/automations/new?copy=dev-mac%3A%3Asch-daily',
       },

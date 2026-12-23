@@ -4,13 +4,14 @@ import { parseSubagentRunsPage } from '../subagents/subagentModel';
 import type { ThreadInputProjection, UnifiedThread } from '../types';
 import type { BulkTaskReason } from './bulkTasks';
 
-const SUBAGENT_PAGE = 25;
+const SUBAGENT_PAGE = 100;
+const SUBAGENT_PAGES = 10;
 const openGoals = new Set<string>();
 
 export interface TaskActivityApi {
   getThreadInputProjection(threadId: string): Promise<ThreadInputProjection | null>;
   listBackgroundCommands(threadId: string): Promise<unknown>;
-  listSubagentRuns(threadId: string, page: { limit: number }): Promise<unknown>;
+  listSubagentRuns(threadId: string, page: { cursor?: string; limit: number }): Promise<unknown>;
 }
 
 export function noteThreadGoal(threadId: string, goal: Pick<ThreadGoal, 'status'> | null): void {
@@ -46,17 +47,27 @@ async function readOne(read: Promise<BulkTaskReason | null>): Promise<BulkTaskRe
   }
 }
 
+async function readSubagentBlock(
+  threadId: string,
+  api: TaskActivityApi,
+): Promise<BulkTaskReason | null> {
+  let cursor: string | null = null;
+  for (let read = 0; read < SUBAGENT_PAGES; read += 1) {
+    const page = parseSubagentRunsPage(
+      await api.listSubagentRuns(threadId, { ...(cursor ? { cursor } : {}), limit: SUBAGENT_PAGE }),
+    );
+    if (page.runs.some((run) => run.status === 'running')) return 'subagents';
+    if (!page.nextCursor) return null;
+    cursor = page.nextCursor;
+  }
+  return 'unchecked';
+}
+
 async function readOwnActivity(threadId: string, api: TaskActivityApi): Promise<BulkTaskReason | null> {
   if (openGoals.has(threadId)) return 'goal';
   const reads = await Promise.all([
     readOne(api.getThreadInputProjection(threadId).then(readQueueBlock)),
-    readOne(
-      api
-        .listSubagentRuns(threadId, { limit: SUBAGENT_PAGE })
-        .then((raw) =>
-          parseSubagentRunsPage(raw).runs.some((run) => run.status === 'running') ? 'subagents' : null,
-        ),
-    ),
+    readOne(readSubagentBlock(threadId, api)),
     readOne(api.listBackgroundCommands(threadId).then(readBackgroundBlock)),
   ]);
   return reads.find((reason) => reason && reason !== 'unchecked') ?? reads.find(Boolean) ?? null;

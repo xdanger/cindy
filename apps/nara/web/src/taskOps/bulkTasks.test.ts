@@ -33,8 +33,11 @@ describe('what keeps a task out of a bulk archive', () => {
   });
 
   it('archives only when the worktree is known to be clean', () => {
-    const block = (preflight: WorktreeRemovalPreflight, boundScheduleCount = 0) =>
-      readInspectionBlock({ preflight, boundScheduleCount });
+    const block = (
+      preflight: WorktreeRemovalPreflight,
+      boundScheduleCount = 0,
+      schedulesChecked = true,
+    ) => readInspectionBlock({ preflight, boundScheduleCount, schedulesChecked });
     expect(block('clean')).toBeNull();
     for (const preflight of ['dirty', 'dirty-discardable', 'unmerged', 'git-operation'] as const) {
       expect(block(preflight)).toBe('changes');
@@ -42,6 +45,8 @@ describe('what keeps a task out of a bulk archive', () => {
     expect(block('unknown')).toBe('unchecked');
     expect(block('timed-out')).toBe('unchecked');
     expect(block('clean', 1)).toBe('automation');
+    expect(block('clean', 0, false)).toBe('unchecked');
+    expect(block('clean', 1, false)).toBe('automation');
   });
 });
 

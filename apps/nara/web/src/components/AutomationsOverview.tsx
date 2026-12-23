@@ -6,7 +6,7 @@ import type { RunnerDevice, UnifiedSchedule } from '../types';
 import { useTimelineRunHistory } from '../useTimelineRunHistory';
 import { MarkAllRunsRead } from './automation/MarkAllRunsRead';
 import { ProjectImports } from './automation/ProjectImports';
-import { TemplateCards } from './automation/TemplateCards';
+import { TemplateCards, type AutomationTemplateRef } from './automation/TemplateCards';
 import { isRunnerReady } from './automation/useAutomationDevice';
 import { AutomationTimeline } from './AutomationTimeline';
 
@@ -23,7 +23,7 @@ export function AutomationsOverview({
   isMobile: boolean;
   leadingControl?: ReactNode;
   onSelect: (schedule: UnifiedSchedule) => void;
-  onCreate?: (templateId?: string) => void;
+  onCreate?: (template?: AutomationTemplateRef) => void;
 }) {
   const { t } = useI18n();
   const spanHours = isMobile ? 6 : 12;

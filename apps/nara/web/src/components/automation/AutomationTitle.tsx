@@ -46,19 +46,21 @@ export function AutomationTitle({
   const [value, setValue] = useState<string | null>(null);
   const [pending, setPending] = useState<{ from: string; to: string } | null>(null);
   const leaving = useRef(false);
+  const opened = useRef(schedule);
   const name = pending?.from === schedule.name ? pending.to : shown;
   const finish = (save: boolean) => {
     if (leaving.current) return;
     leaving.current = true;
     const next = value?.trim() ?? '';
     setValue(null);
-    if (!save || !next || next === schedule.name) return;
-    setPending({ from: schedule.name, to: next });
+    const original = opened.current;
+    if (!save || !next || next === original.name) return;
+    setPending({ from: original.name, to: next });
     const fail = (message: string) => {
       setPending(null);
       onError(message);
     };
-    renameSchedule(schedule, next).then(
+    renameSchedule(original, next).then(
       (status) => {
         if (status === 'missing') fail(t('automations.unavailableTitle'));
         if (status === 'conflict') fail(t('automationEditor.renameConflict'));
@@ -96,6 +98,7 @@ export function AutomationTitle({
           title={`${name} · ${t('automationEditor.rename')}`}
           onClick={() => {
             leaving.current = false;
+            opened.current = schedule;
             setValue(name);
           }}
         >

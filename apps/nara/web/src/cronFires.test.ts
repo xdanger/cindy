@@ -28,6 +28,12 @@ describe('nextFires', () => {
     ]);
   });
 
+  it('moves only the plain monthly form to the last day', () => {
+    expect(iso(nextFires(repeat('0 9 31 1-12 *'), at('2026-02-01T00:00'), 1))).toEqual([
+      '2026-03-31T09:00',
+    ]);
+  });
+
   it('matches either day field when both are set', () => {
     expect(iso(nextFires(repeat('0 0 15 * 1'), at('2026-12-10T00:00'), 3))).toEqual([
       '2026-12-14T00:00',

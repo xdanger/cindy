@@ -67,7 +67,7 @@ export function createNewThreadSubmitHandler({
   pendingSend: IdempotentSendController;
   slash: UseSlashCommandsResult;
   isRetainedAttachmentExpired: RetainedAttachmentExpiryCheck;
-  launch: Pick<ThreadLaunchOptions, 'fields' | 'reset'>;
+  launch: Pick<ThreadLaunchOptions, 'fields' | 'reset' | 'worktree'>;
   t: TranslateFn;
   refs: NewThreadSharedRefs;
   onClose: () => void;
@@ -177,6 +177,7 @@ export function createNewThreadSubmitHandler({
     const submittedAccountScope = accountScope;
     const submittedExecutorId = executorId;
     const rawTrimmedPrompt = prompt.trim();
+    if (launch.worktree && !rawTrimmedPrompt && attachments.readyAttachments.length === 0) return;
     setSubmitting(true);
     setError(null);
     const resolvedSend = rawTrimmedPrompt

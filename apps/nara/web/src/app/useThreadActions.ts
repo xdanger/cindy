@@ -1878,12 +1878,12 @@ export function useThreadActions({
           roster,
           activeLead.leadId === thread.id ? activeLead.workers.map((worker) => worker.id) : [],
         );
-        const index = await readArchiveScheduleIndex(
+        const { index, complete } = await readArchiveScheduleIndex(
           listArchiveScheduleExecutorIds(thread, workerIds, shared.threadsRef.current),
           scheduleIndexRef.current,
           api.listSchedules,
         );
-        return { workerIds, index, roster };
+        return { workerIds, index, complete, roster };
       };
       const [preflight, bindings] = await Promise.all([
         preflightHint && isDirtyWorktreePreflight(preflightHint)
@@ -1893,6 +1893,7 @@ export function useThreadActions({
       ]);
       return {
         preflight,
+        schedulesChecked: bindings.complete,
         boundSchedules: collectArchiveBoundSchedules(
           thread,
           bindings.workerIds,

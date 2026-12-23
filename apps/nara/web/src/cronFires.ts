@@ -20,6 +20,7 @@ interface WallTime {
 
 const DAY_MS = 86_400_000;
 const MAX_DAYS = 366 * 5;
+const MONTHLY_PRESET = /^\d+\s+\d+\s+\d+\s+\*\s+\*$/;
 
 function parseField(token: string, min: number, max: number): number[] | null {
   const values = new Set<number>();
@@ -128,10 +129,7 @@ function cronFires(expr: string, timezone: string, now: number, limit: number, u
   const cron = parseCron(expr);
   const formatter = formatterFor(timezone);
   if (!cron || !formatter) return [];
-  const clampToMonthEnd =
-    cron.anyWeekday &&
-    cron.months.length === 12 &&
-    [cron.minutes, cron.hours, cron.days].every((field) => field.length === 1);
+  const clampToMonthEnd = MONTHLY_PRESET.test(expr.trim());
   const start = wallTime(now, formatter);
   const fires: number[] = [];
   for (let offset = 0; offset < MAX_DAYS; offset += 1) {

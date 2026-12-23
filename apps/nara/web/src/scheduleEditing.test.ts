@@ -3,6 +3,7 @@ import { applyScheduleWhen, readScheduleWhen } from './scheduleWhen';
 import {
   buildSchedulePatch,
   chooseDraftModel,
+  pinModelLocation,
   draftFromRecord,
   duplicateDraft,
   findCreatedSchedule,
@@ -90,13 +91,28 @@ describe('schedule patches', () => {
     expect(buildSchedulePatch(current, base, chooseDraftModel(base, model))).toEqual({
       agentKind: 'codex',
       modelAgentKind: 'codex',
-      modelAgentDeviceId: null,
+      modelAgentDeviceId: '',
       model: 'gpt-wire',
       providerId: 'p2',
       effort: 'high',
       fastMode: true,
       modelGroup: null,
     });
+  });
+
+  it('keeps a model picked for the automation computer there when the task runs elsewhere', () => {
+    const current = record({ targetSessionId: 's1', model: 'old', modelAgentKind: 'codex' });
+    const base = draftFromRecord(current);
+    const local = chooseDraftModel(base, model, true);
+    expect(buildSchedulePatch(current, base, local)).toMatchObject({ modelAgentDeviceId: '' });
+    expect(buildSchedulePatch(current, base, pinModelLocation(base))).toMatchObject({
+      modelAgentDeviceId: '',
+      model: 'old',
+    });
+    expect(scheduleCreateInput(local, support)).toMatchObject({ modelAgentDeviceId: '' });
+    expect(scheduleCreateInput(chooseDraftModel(base, model), support)).not.toHaveProperty(
+      'modelAgentDeviceId',
+    );
   });
 
   it('moves between a bound task and a project', () => {

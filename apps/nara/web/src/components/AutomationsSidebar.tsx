@@ -8,7 +8,7 @@ import {
 import type { RunnerDevice, UnifiedSchedule } from '../types';
 import { MarkAllRunsRead } from './automation/MarkAllRunsRead';
 import { ProjectImports } from './automation/ProjectImports';
-import { TemplateCards } from './automation/TemplateCards';
+import { TemplateCards, type AutomationTemplateRef } from './automation/TemplateCards';
 import { isRunnerReady } from './automation/useAutomationDevice';
 import { formatAutomationDisplayName, useI18n } from '../i18n';
 import { useMinuteClock } from '../useMinuteClock';
@@ -61,7 +61,7 @@ export function AutomationsSidebar({
   sidebarBottomSlot?: ReactNode;
   onToggleSidebar: () => void;
   onSelectSchedule: (schedule: UnifiedSchedule) => void;
-  onCreate?: (templateId?: string) => void;
+  onCreate?: (template?: AutomationTemplateRef) => void;
   runners?: readonly RunnerDevice[];
 }) {
   const { t } = useI18n();

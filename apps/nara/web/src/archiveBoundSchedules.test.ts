@@ -208,17 +208,18 @@ describe('readArchiveScheduleIndex', () => {
   ]);
 
   it('trusts a fresh read, including one that found no automations left', async () => {
-    const index = await readArchiveScheduleIndex(['dev-1'], cached, async () => ({
+    const { index, complete } = await readArchiveScheduleIndex(['dev-1'], cached, async () => ({
       schedules: [schedule({ scheduleId: 'fresh' })],
       errors: [],
     }));
     expect([...index.byScheduleKey.keys()]).toEqual(['dev-1::fresh']);
-    const empty = await readArchiveScheduleIndex(['dev-1'], cached, async () => ({ schedules: [], errors: [] }));
+    const { index: empty, complete: emptyComplete } = await readArchiveScheduleIndex(['dev-1'], cached, async () => ({ schedules: [], errors: [] }));
     expect(empty.byScheduleKey.size).toBe(0);
+    expect([complete, emptyComplete]).toEqual([true, true]);
   });
 
   it('keeps loaded bindings for devices the read did not reach', async () => {
-    const partial = await readArchiveScheduleIndex(['dev-1', 'dev-2'], cached, async () => ({
+    const { index: partial, complete: partialComplete } = await readArchiveScheduleIndex(['dev-1', 'dev-2'], cached, async () => ({
       schedules: [schedule({ scheduleId: 'other', executorId: 'dev-3' })],
       errors: [],
       directoryComplete: false,
@@ -228,18 +229,20 @@ describe('readArchiveScheduleIndex', () => {
       'dev-2::cached-dev-2',
       'dev-3::other',
     ]);
-    const failed = await readArchiveScheduleIndex(['dev-1', 'dev-2'], cached, async () => ({
+    const { index: failed, complete: failedComplete } = await readArchiveScheduleIndex(['dev-1', 'dev-2'], cached, async () => ({
       schedules: [schedule({ scheduleId: 'fresh' })],
       errors: [{ executorId: 'dev-2', executorName: 'Linux', error: 'boom' }],
     }));
     expect([...failed.byScheduleKey.keys()].sort()).toEqual(['dev-1::fresh', 'dev-2::cached-dev-2']);
+    expect([partialComplete, failedComplete]).toEqual([false, false]);
   });
 
   it('falls back to what is already loaded when the read fails', async () => {
-    const index = await readArchiveScheduleIndex(['dev-1'], cached, async () => {
+    const { index, complete } = await readArchiveScheduleIndex(['dev-1'], cached, async () => {
       throw new Error('DEVICE_OFFLINE');
     });
     expect(index).toBe(cached);
+    expect(complete).toBe(false);
   });
 
   it('does not hold up archiving longer than the read budget', async () => {
@@ -247,7 +250,7 @@ describe('readArchiveScheduleIndex', () => {
     try {
       const pending = readArchiveScheduleIndex(['dev-1'], cached, () => new Promise(() => undefined));
       await vi.advanceTimersByTimeAsync(ARCHIVE_SCHEDULE_READ_WAIT_MS);
-      await expect(pending).resolves.toBe(cached);
+      await expect(pending).resolves.toEqual({ index: cached, complete: false });
     } finally {
       vi.useRealTimers();
     }

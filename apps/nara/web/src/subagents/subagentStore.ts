@@ -64,6 +64,7 @@ export class SubagentRunsStore {
   private again = false;
   private loaded = false;
   private stopped = true;
+  private epoch = 0;
 
   constructor(
     private readonly api: SubagentRunsApi,
@@ -114,11 +115,16 @@ export class SubagentRunsStore {
   async loadMore(): Promise<void> {
     const cursor = this.nextCursor;
     if (!cursor || this.snapshot.loadingMore) return;
+    const epoch = this.epoch;
     this.set({ loadingMore: true });
     try {
       const page = parseSubagentRunsPage(
         await this.api.listSubagentRuns(this.threadId, { cursor, limit: SUBAGENT_LIST_LIMIT }),
       );
+      if (epoch !== this.epoch) {
+        this.set({ loadingMore: false });
+        return;
+      }
       this.pagedPastHead = true;
       this.nextCursor = page.nextCursor;
       this.set({
@@ -138,6 +144,7 @@ export class SubagentRunsStore {
       const changed = readSubagentRunsChanged(event.data);
       if (changed) {
         if (changed.deviceId === this.executorId && changed.sessionId === this.sessionId) {
+          if (changed.runId === null) this.invalidate();
           this.schedule();
         }
         return;
@@ -154,7 +161,15 @@ export class SubagentRunsStore {
     this.refresh();
   }
 
+  private invalidate(): void {
+    this.epoch += 1;
+    this.loaded = false;
+    this.pagedPastHead = false;
+    this.nextCursor = null;
+  }
+
   private stop(): void {
+    this.invalidate();
     this.stopped = true;
     this.unsubscribe?.();
     this.unsubscribe = null;
@@ -184,6 +199,7 @@ export class SubagentRunsStore {
   }
 
   private async load(): Promise<void> {
+    const epoch = this.epoch;
     const [runs, tasks] = await Promise.allSettled([
       this.api.listSubagentRuns(this.threadId, { limit: SUBAGENT_LIST_LIMIT }),
       this.api.listBackgroundCommands(this.threadId),
@@ -197,6 +213,10 @@ export class SubagentRunsStore {
       if (isBackgroundCommandChannelMissing(runs.reason)) {
         unsupportedUntil.set(this.executorId, Date.now() + UNSUPPORTED_RECHECK_MS);
       }
+      return;
+    }
+    if (epoch !== this.epoch) {
+      this.again = true;
       return;
     }
     const page = parseSubagentRunsPage(runs.value);

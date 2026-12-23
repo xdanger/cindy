@@ -45,6 +45,23 @@ describe('what shows that an idle-looking task is still alive', () => {
     await expect(reading('completed')).resolves.toBeNull();
   });
 
+  it('reads older subagents before calling a task idle', async () => {
+    const pages = (last: string) =>
+      vi.fn(async (_id: string, page: { cursor?: string }) =>
+        page.cursor
+          ? { runs: [run(last)] }
+          : { runs: [run('completed')], nextCursor: 'older' },
+      );
+    const reading = (listSubagentRuns: ReturnType<typeof pages>) =>
+      readTaskActivity('d::a', null, api({ listSubagentRuns }));
+    await expect(reading(pages('running'))).resolves.toBe('subagents');
+    await expect(reading(pages('completed'))).resolves.toBeNull();
+    const endless = api({
+      listSubagentRuns: async () => ({ runs: [run('completed')], nextCursor: 'older' }),
+    });
+    await expect(readTaskActivity('d::a', null, endless)).resolves.toBe('unchecked');
+  });
+
   it('looks at the workers of a lead too', async () => {
     const lead = { orcaWorkers: [{ id: 'd::w' }] } as unknown as UnifiedThread;
     const reads = api({

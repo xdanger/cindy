@@ -46,6 +46,7 @@ describe('archiving a project', () => {
   let host: HTMLDivElement;
   let root: Root;
   let bulk: BulkTaskActions;
+  let schedulesChecked = true;
   const executeArchiveThread = vi.fn(
     async (
       _thread: UnifiedThread,
@@ -57,6 +58,7 @@ describe('archiving a project', () => {
   beforeEach(async () => {
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
     executeArchiveThread.mockClear();
+    schedulesChecked = true;
     apiMocks.applyProjectArchive.mockReset();
     apiMocks.previewProjectArchive.mockResolvedValue([
       { sessionId: 's1', blocked: null, hasWorktree: false },
@@ -70,7 +72,7 @@ describe('archiving a project', () => {
         describeArchiveFailure: () => 'failed',
         executeArchiveThread,
         findLatestThread: () => THREAD,
-        inspectThreadArchive: async () => ({ preflight: 'clean', boundSchedules: [] }),
+        inspectThreadArchive: async () => ({ preflight: 'clean', boundSchedules: [], schedulesChecked }),
         offerArchiveUndo: vi.fn(),
         showToast: vi.fn(),
       },
@@ -101,6 +103,13 @@ describe('archiving a project', () => {
   afterEach(() => {
     act(() => root.unmount());
     host.remove();
+  });
+
+  it('keeps a listed task when its automations could not be read', async () => {
+    schedulesChecked = false;
+    await act(async () => bulk.applyProjectArchive());
+    expect(executeArchiveThread).not.toHaveBeenCalled();
+    expect(bulk.projectArchive?.rows[0]).toMatchObject({ state: 'kept', reason: 'unchecked' });
   });
 
   it('asks the device to recheck a listed task and keeps it when it was pinned meanwhile', async () => {

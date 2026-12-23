@@ -1726,6 +1726,7 @@ export function App() {
       ? {
           scheduleId: effectiveBackgroundRoute.scheduleId,
           templateId: effectiveBackgroundRoute.templateId,
+          deviceId: effectiveBackgroundRoute.deviceId,
           copyId: effectiveBackgroundRoute.copyId,
           threadId: effectiveBackgroundRoute.threadId,
         }
@@ -2318,8 +2319,8 @@ export function App() {
                     ) : workspaceNavSection === 'automations' ? (
                       <AutomationDetailView
                         runners={runners}
-                        onCreate={(templateId) =>
-                          routing.navigate({ kind: 'automations', view: 'new', ...(templateId ? { templateId } : {}) })
+                        onCreate={(template) =>
+                          routing.navigate({ kind: 'automations', view: 'new', ...template })
                         }
                         onEdit={(schedule) =>
                           routing.navigate({ kind: 'automations', view: 'edit', scheduleId: schedule.id })

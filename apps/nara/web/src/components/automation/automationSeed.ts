@@ -23,6 +23,7 @@ import type { UnifiedThread } from '../../types';
 export interface AutomationSource {
   scheduleId?: string;
   templateId?: string;
+  deviceId?: string;
   copyId?: string;
   threadId?: string;
 }

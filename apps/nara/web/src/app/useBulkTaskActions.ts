@@ -147,6 +147,7 @@ export function useBulkTaskActions({
         readInspectionBlock({
           preflight: inspection.preflight,
           boundScheduleCount: inspection.boundSchedules.length,
+          schedulesChecked: inspection.schedulesChecked,
         }) ?? readArchiveBlock(read(), { pendingCreation: pending(thread.id) });
       if (blocked) return { reason: blocked };
       try {
@@ -270,6 +271,7 @@ export function useBulkTaskActions({
               readInspectionBlock({
                 preflight: inspection.preflight,
                 boundScheduleCount: inspection.boundSchedules.length,
+                schedulesChecked: inspection.schedulesChecked,
               }),
             () => 'unchecked' as const,
           )) ??

@@ -43,6 +43,7 @@ export type BulkStepResult = 'done' | { reason: BulkTaskReason; detail?: string 
 export type ThreadArchiveInspection = {
   preflight: WorktreeRemovalPreflight;
   boundScheduleCount: number;
+  schedulesChecked: boolean;
 };
 
 export function readArchiveBlock(
@@ -86,7 +87,11 @@ export function readUnlistedBlock(
 export function readInspectionBlock(inspection: ThreadArchiveInspection): BulkTaskReason | null {
   return (
     readWorktreeBlock(inspection.preflight) ??
-    (inspection.boundScheduleCount > 0 ? 'automation' : null)
+    (inspection.boundScheduleCount > 0
+      ? 'automation'
+      : inspection.schedulesChecked
+        ? null
+        : 'unchecked')
   );
 }
 

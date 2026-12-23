@@ -107,10 +107,10 @@ describe('run list refresh', () => {
       },
       'dev::s1',
     );
-    const push = (sessionId: string) =>
+    const push = (sessionId: string, runId: string | null = 'a') =>
       emit({
         type: 'remote-push',
-        data: { deviceId: 'dev', channel: 'local-db:subagent-runs:changed', payload: { sessionId, runId: 'a' } },
+        data: { deviceId: 'dev', channel: 'local-db:subagent-runs:changed', payload: { sessionId, runId } },
       });
     return { store, listSubagentRuns, push };
   }
@@ -127,6 +127,36 @@ describe('run list refresh', () => {
     await vi.advanceTimersByTimeAsync(SUBAGENT_REFRESH_DEBOUNCE_MS + 1);
     expect(listSubagentRuns).toHaveBeenCalledTimes(2);
     unwatch();
+    stop();
+  });
+
+  it('drops what was loaded before the history was cleared, even from a late page', async () => {
+    const { store, listSubagentRuns, push } = setup(true);
+    const page = (ids: string[], nextCursor: string | null) => ({
+      supported: true,
+      runs: ids.map(run),
+      nextCursor,
+      changePush: true,
+    });
+    const shown = () => store.getSnapshot().runs.map((item) => item.id);
+    listSubagentRuns.mockResolvedValueOnce(page(['a'], 'c1') as never);
+    const stop = store.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    listSubagentRuns.mockResolvedValueOnce(page(['b'], 'c2') as never);
+    await store.loadMore();
+    expect(shown().sort()).toEqual(['a', 'b']);
+
+    let release: (value: unknown) => void = () => undefined;
+    listSubagentRuns.mockReturnValueOnce(new Promise((resolve) => (release = resolve)) as never);
+    const late = store.loadMore();
+    push('s1', null);
+    listSubagentRuns.mockResolvedValueOnce(page(['n'], null) as never);
+    await vi.advanceTimersByTimeAsync(SUBAGENT_REFRESH_DEBOUNCE_MS + 1);
+    expect(shown()).toEqual(['n']);
+    release(page(['z'], null));
+    await late;
+    expect(shown()).toEqual(['n']);
+    expect(store.getSnapshot().loadingMore).toBe(false);
     stop();
   });
 
