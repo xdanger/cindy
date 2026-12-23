@@ -37,10 +37,9 @@ import type {
   LocalProviderIssue,
 } from '../../shared/localProviderImport.js';
 import type { LocalSourceEntry } from './local/sources.js';
+import { parseImportDeepLink } from '../importDeepLink.js';
 
 const IMPORT_TTL_MS = 10 * 60_000;
-const MAX_URL_LENGTH = 32 * 1024;
-const MAX_JSON_LENGTH = 24 * 1024;
 const MAX_API_KEY_LENGTH = 4 * 1024;
 const MAX_BUILTIN_API_KEY_LENGTH = 1024;
 const MAX_ENDPOINTS = 8;
@@ -684,18 +683,6 @@ function parsePayload(value: unknown, maxModels: number): ProviderImportDraft {
   };
 }
 
-function decodeBase64Url(value: string): string {
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) fail('data is not valid base64url');
-  const bytes = Buffer.from(value, 'base64url');
-  const canonical = bytes.toString('base64url');
-  if (canonical !== value.replace(/=+$/, '')) fail('data is not canonical base64url');
-  const decoded = bytes.toString('utf8');
-  if (Buffer.from(decoded, 'utf8').compare(bytes) !== 0) fail('data is not valid UTF-8');
-  if (bytes.length === 0 || bytes.length > MAX_JSON_LENGTH)
-    fail('decoded data exceeds the size limit');
-  return decoded;
-}
-
 function pruneExpired(now = Date.now()): void {
   for (const [id, record] of drafts)
     if (!record.confirming && record.expiresAt <= now) drafts.delete(id);
@@ -781,25 +768,9 @@ export function createProviderImportDraftsFromFile(
 }
 
 export function createProviderImportDraftFromRest(rest: string): string | null {
-  if (!rest.startsWith('provider/')) return null;
-  if (rest.length > MAX_URL_LENGTH || rest.includes('#')) return null;
-  const queryIndex = rest.indexOf('?');
-  if (queryIndex < 0 || rest.slice(0, queryIndex) !== 'provider/import') return null;
-  const params = new URLSearchParams(rest.slice(queryIndex + 1));
-  if ([...params.keys()].some((key) => key !== 'v' && key !== 'data')) return null;
-  if (
-    params.getAll('v').length !== 1 ||
-    params.getAll('data').length !== 1 ||
-    params.get('v') !== '1'
-  )
-    return null;
-  const encoded = params.get('data');
-  if (!encoded) return null;
-  try {
-    return createDraft(JSON.parse(decodeBase64Url(encoded)), MAX_MODELS_PER_ENDPOINT);
-  } catch {
-    return null;
-  }
+  return parseImportDeepLink(rest, 'provider/import', (payload) =>
+    createDraft(payload, MAX_MODELS_PER_ENDPOINT),
+  );
 }
 
 function normalizedUrl(value: string): string {

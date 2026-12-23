@@ -4188,6 +4188,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'new-session'; workingDir: string }
         | { type: 'share-import'; filePath: string }
         | { type: 'provider-import'; importId: string }
+        | { type: 'mcp-import' }
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
         | { type: 'installed-plugin'; ghostId?: string }
@@ -4332,6 +4333,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         p.importId.length > 0
       ) {
         callback({ type: 'provider-import', importId: p.importId });
+      } else if (p.type === 'mcp-import') {
+        callback({ type: 'mcp-import' });
       } else if (
         p.type === 'project' &&
         typeof p.workingDir === 'string' &&
@@ -4360,6 +4363,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | { type: 'new-session'; workingDir: string }
     | { type: 'share-import'; filePath: string }
     | { type: 'provider-import'; importId: string }
+    | { type: 'mcp-import'; server: import('../shared/mcpImport').McpImportServer }
     | { type: 'plugin'; pluginId: string }
     | { type: 'local-plugin-share'; snapshotId: string }
     | { type: 'installed-plugin'; ghostId?: string }

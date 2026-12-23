@@ -11939,6 +11939,11 @@
         "title": "Adicionar servidor MCP",
         "subtitle": "Insira um endpoint MCP remoto (http/sse)"
       },
+      "import": {
+        "update": "Atualizar servidor MCP",
+        "createNote": "Este link quer conectar um servidor de ferramentas externo. Suas tarefas poderão usar as ferramentas dele, então adicione-o somente se confiar na origem do link.",
+        "updateNote": "Este link quer substituir as credenciais salvas desta conexão. O nome e o endereço continuam os mesmos."
+      },
       "dialog": {
         "createTitle": "Adicionar servidor MCP",
         "editTitle": "Editar servidor MCP",

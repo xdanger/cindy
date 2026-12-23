@@ -17,6 +17,7 @@ import {
   readCustomMcpToken,
   updateCustomMcpServer,
 } from '@/lib/customMcpServers';
+import { customMcpServerId } from '@/lib/customMcpServerId';
 
 import type { McpSetupProposal } from '@/../shared/mcpSetup';
 import { MCP_TRANSPORTS, type CustomMcpConfig, type McpTransport } from '@/../shared/customMcp';
@@ -42,25 +43,6 @@ interface HeaderRow {
   name: string;
   value: string;
   _key: number;
-}
-
-const CUSTOM_ID_PREFIX = 'custom_';
-const MAX_SLUG_LEN = 40 - CUSTOM_ID_PREFIX.length - 3;
-
-function slugify(name: string): string {
-  const s = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .replace(/-+/g, '-');
-  return s || 'mcp';
-}
-function uniqueId(name: string, existing: ReadonlySet<string>): string {
-  const base = `${CUSTOM_ID_PREFIX}${slugify(name).slice(0, MAX_SLUG_LEN)}`;
-  if (!existing.has(base)) return base;
-  let i = 2;
-  while (existing.has(`${base}-${i}`)) i += 1;
-  return `${base}-${i}`;
 }
 
 export function McpServerDialog({ initial, proposal, embedded, teammate, existingIds, onSaved, onClose, persistence }: McpServerDialogProps) {
@@ -135,7 +117,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
       if (n) headerMap[n] = h.value.trim();
     }
     const configId =
-      editing && initial ? initial.id : uniqueId(trimmedName, new Set(existingIds ?? []));
+      editing && initial ? initial.id : customMcpServerId(trimmedName, new Set(existingIds ?? []));
     const config: CustomMcpConfig = {
       id: configId,
       name: trimmedName,

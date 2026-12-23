@@ -11835,6 +11835,11 @@
         "title": "Add MCP server",
         "subtitle": "Enter a remote MCP endpoint (http/sse)"
       },
+      "import": {
+        "update": "Update MCP server",
+        "createNote": "This link wants to connect an external tool server. Your sessions will be able to use its tools, so only add it if you trust where the link came from.",
+        "updateNote": "This link wants to replace the saved credentials for this connection. Its name and address stay the same."
+      },
       "dialog": {
         "createTitle": "Add MCP server",
         "editTitle": "Edit MCP server",

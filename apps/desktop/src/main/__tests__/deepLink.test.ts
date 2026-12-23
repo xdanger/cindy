@@ -702,6 +702,49 @@ describe('dual scheme (cindy primary + legacy xdt-maker)', () => {
   });
 });
 
+describe('MCP import links', () => {
+  const secret = 'ruk_dock_must_not_leak';
+  const url = `cindy://mcp/import?v=1&data=${Buffer.from(JSON.stringify({
+    id: 'ruk', name: 'ruk', url: 'http://127.0.0.1:43180/mcp',
+    headers: { Authorization: `Bearer ${secret}` },
+  })).toString('base64url')}`;
+
+  it('wakes the renderer without credentials, hands them over once and keeps them out of logs', () => {
+    for (const log of Object.values(logs)) log.mockClear();
+    const send = vi.fn();
+    setDeepLinkMainWindow({
+      isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
+      focus: vi.fn(), moveTop: vi.fn(), setAlwaysOnTop: vi.fn(),
+      webContents: { isLoading: () => false, send },
+    } as unknown as BrowserWindow);
+    try {
+      handleIncomingDeepLink(url, 'open-url');
+      handleIncomingDeepLink(url, 'second-instance');
+      expect(send.mock.calls).toEqual([
+        ['deep-link:navigate', { type: 'mcp-import' }],
+        ['deep-link:navigate', { type: 'mcp-import' }],
+      ]);
+      expect(takePendingDeepLink()).toEqual({
+        type: 'mcp-import',
+        server: {
+          id: 'ruk', name: 'ruk', transport: 'http', url: 'http://127.0.0.1:43180/mcp',
+          headers: { Authorization: `Bearer ${secret}` },
+        },
+      });
+      expect(takePendingDeepLink()).toBeNull();
+      expect(JSON.stringify(Object.values(logs).map((log) => log.mock.calls))).not.toContain(secret);
+    } finally {
+      setDeepLinkMainWindow(null);
+    }
+  });
+
+  it('scrubs every MCP import from argv, including malformed ones', () => {
+    const argv = ['electron', url, 'cindy://mcp/import?data=FAKE', url.replace('cindy:', 'xdt-maker:')];
+    redactConsumedDeepLinkInArgv(argv);
+    expect(argv).toEqual(['electron', 'cindy://consumed', 'cindy://consumed', 'cindy://consumed']);
+  });
+});
+
 describe('findDeepLinkInArgv', () => {
   it('returns the last xdt-maker URL in argv', () => {
     expect(

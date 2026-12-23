@@ -183,6 +183,8 @@ import { requestProjectFocus } from '@/state/pendingProjectFocus';
 import { openNewTaskInProject } from '@/features/cc-agent/lib/newTaskEntry';
 import { applyAskDeepLink } from '@/features/cc-agent/lib/askDeepLink';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { importMcpServer } from '@/components/settings/importMcpServer';
+import type { McpImportServer } from '../../../shared/mcpImport';
 import { cn } from '@/lib/utils';
 import { FloatingUpdateBanner } from '@/components/sidebar/UpdateBanner';
 import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
@@ -916,6 +918,7 @@ function MainLayoutContent() {
         | { type: 'new-session'; workingDir: string }
         | { type: 'share-import'; filePath: string }
         | { type: 'provider-import'; importId: string }
+        | { type: 'mcp-import'; server: McpImportServer }
         | { type: 'shared-task-join'; invitation: string; server: string; link?: string }
         | { type: 'chat-invite'; token: string }
         | { type: 'chat-invite-malformed' }
@@ -1030,6 +1033,11 @@ function MainLayoutContent() {
         navigate(`/settings?tab=providers&import=${encodeURIComponent(payload.importId)}`);
         return;
       }
+      if (payload.type === 'mcp-import') {
+        navigate('/settings?tab=builtin-tools');
+        void importMcpServer(payload.server, confirmDialog, t);
+        return;
+      }
       if (payload.type === 'settings-navigation') {
         if (payload.orgImConnect === 'wecom' || payload.orgImConnect === 'dingtalk') {
           requestOrgImConnect(payload.orgImConnect);
@@ -1079,7 +1087,7 @@ function MainLayoutContent() {
         void pullChatInvitations();
         return;
       }
-      if (payload.type === 'gift-card') {
+      if (payload.type === 'gift-card' || payload.type === 'mcp-import') {
         void pullChatInvitations();
         return;
       }

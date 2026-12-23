@@ -11772,6 +11772,11 @@
         "title": "增 MCP 服务器",
         "subtitle": "填远程 MCP 端点(http/sse)"
       },
+      "import": {
+        "update": "新 MCP 服务器",
+        "createNote": "此链接欲接一外器服务器。既增，则君之差事皆可用其器；来处可信者，乃可增之。",
+        "updateNote": "此链接欲易此连接所存之凭证，其名与址皆如故。"
+      },
       "dialog": {
         "createTitle": "增 MCP 服务器",
         "editTitle": "修 MCP 服务器",

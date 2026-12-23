@@ -14,6 +14,12 @@ describe('provider import wiring', () => {
     expect(preload).toMatch(/takePendingDeepLink:[\s\S]*?\{ type: 'provider-share-join'; link: string \}/);
   });
 
+  it('wakes the renderer for MCP imports without credentials and pulls them from the pending slot', () => {
+    expect(preload).toMatch(/p\.type === 'mcp-import'\) \{\s*callback\(\{ type: 'mcp-import' \}\);/);
+    expect(mainLayout).toMatch(/payload\.type === 'mcp-import'\) \{\s*void pullChatInvitations\(\);/);
+    expect(mainLayout).toContain('void importMcpServer(payload.server, confirmDialog, t);');
+  });
+
   it('consumes the main pending slot when an import wake-up reaches MainLayout', () => {
     expect(mainLayout).toMatch(/onDeepLinkNavigate\(\(payload\) => \{[\s\S]*?if \(payload.type !== 'provider-import' && payload.type !== 'shared-task-join' && payload.type !== 'provider-share-join' && payload.type !== 'plugin' && payload.type !== 'local-plugin-share'\) \{\s*handleDeepLinkPayload\(payload\);\s*return;\s*\}[\s\S]*?void pullChatInvitations\(\);/);
   });

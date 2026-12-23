@@ -11772,6 +11772,11 @@
         "title": "MCP 서버 추가",
         "subtitle": "원격 MCP 엔드포인트(http/sse)를 입력하세요"
       },
+      "import": {
+        "update": "MCP 서버 업데이트",
+        "createNote": "이 링크는 외부 도구 서버를 연결하려고 합니다. 추가하면 작업에서 해당 도구를 사용할 수 있으므로 링크의 출처를 신뢰하는 경우에만 추가하세요.",
+        "updateNote": "이 링크는 이 연결에 저장된 자격 증명을 교체하려고 합니다. 이름과 주소는 그대로 유지됩니다."
+      },
       "dialog": {
         "createTitle": "MCP 서버 추가",
         "editTitle": "MCP 서버 편집",

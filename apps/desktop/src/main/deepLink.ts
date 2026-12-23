@@ -24,6 +24,8 @@ import {
   type DeepLinkImBotApp,
 } from '../shared/deepLinkSchemes';
 import { cancelProviderImport, createProviderImportDraftFromRest } from './provider-import/providerImport';
+import { parseMcpImportFromRest } from './mcp-integrations/mcpImport';
+import type { McpImportServer } from '../shared/mcpImport';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, type DataOwnerBroadcastScope } from './device-link/broadcast-tap';
 
 const log = createLogger('deepLink');
@@ -48,6 +50,7 @@ export type DeepLinkPayload =
   | { type: 'new-session'; workingDir: string }
   | { type: 'share-import'; filePath: string }
   | { type: 'provider-import'; importId: string }
+  | { type: 'mcp-import'; server: McpImportServer }
   | {
       type: 'settings';
       tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups';
@@ -110,6 +113,10 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
   if (rest.startsWith('provider/')) {
     const importId = createProviderImportDraftFromRest(rest);
     return importId ? { type: 'provider-import', importId } : null;
+  }
+  if (rest.startsWith('mcp/')) {
+    const server = parseMcpImportFromRest(rest);
+    return server ? { type: 'mcp-import', server } : null;
   }
   if (/^plugins(?:[/?#]|$)/.test(rest)) {
     const rawId = rest.slice('plugins'.length).replace(/^\//, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
@@ -477,7 +484,7 @@ function safeDeepLinkLog(payload: DeepLinkPayload) {
       hasPrompt: Boolean(payload.prompt),
     };
   }
-  return payload.type === 'chat-invite' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'local-plugin-share' || payload.type === 'gift-card' ? { type: payload.type } : payload;
+  return payload.type === 'chat-invite' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'local-plugin-share' || payload.type === 'gift-card' || payload.type === 'mcp-import' ? { type: payload.type } : payload;
 }
 
 function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: DataOwnerBroadcastScope): void {
@@ -497,7 +504,7 @@ function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: 
     if (windowReady) win!.webContents.send('deep-link:navigate', payload);
     return;
   }
-  if (!windowReady || payload.type === 'provider-import' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'plugin' || payload.type === 'local-plugin-share' || payload.type === 'gift-card' || payload.type === 'ask') {
+  if (!windowReady || payload.type === 'provider-import' || payload.type === 'mcp-import' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'plugin' || payload.type === 'local-plugin-share' || payload.type === 'gift-card' || payload.type === 'ask') {
     if (pendingDeepLink) {
       if (pendingDeepLink.type === 'provider-import') {
         cancelProviderImport(pendingDeepLink.importId);
@@ -516,7 +523,7 @@ function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: 
     }
   }
   if (shouldFocus) focusMainWindow();
-  win!.webContents.send('deep-link:navigate', payload);
+  win!.webContents.send('deep-link:navigate', payload.type === 'mcp-import' ? { type: payload.type } : payload);
 }
 
 export function takePendingDeepLinkFromRenderer(
@@ -553,7 +560,7 @@ export function redactConsumedDeepLinkInArgv(argv: string[], deepLink?: string):
   for (let i = argv.length - 1; i >= 0; i -= 1) {
     const arg = argv[i];
     const prefix = typeof arg === 'string' ? matchDeepLinkPrefix(arg) : null;
-    if (arg !== deepLink && !(prefix && /^(chat-invite\/|public-group\/|provider\/|provider-share\/|shared-task\/|shared-session\?|ask(?:\/?\?|$))/.test(arg.slice(prefix.length)))) continue;
+    if (arg !== deepLink && !(prefix && /^(chat-invite\/|public-group\/|provider\/|mcp\/|provider-share\/|shared-task\/|shared-session\?|ask(?:\/?\?|$))/.test(arg.slice(prefix.length)))) continue;
     argv[i] = `${DEEP_LINK_PRIMARY_SCHEME}://consumed`;
   }
 }
