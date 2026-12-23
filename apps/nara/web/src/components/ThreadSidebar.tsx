@@ -432,7 +432,7 @@ export function ThreadSidebar({
   displayedThreadIdsRef?: MutableRefObject<readonly string[] | null>;
   rememberedTabId?: (thread: UnifiedThread) => string | undefined;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const resolvePresence = useExecutorPresence();
   const filters = useMemo(()=>scopedBuddy ? {...savedFilters,groupByProject:false} : savedFilters,[scopedBuddy,savedFilters]);
   const buddyOwnerResolver = useMemo(() => createBuddyOwnerResolver(buddies), [buddies]);
@@ -1043,6 +1043,7 @@ export function ThreadSidebar({
           const cadence = formatScheduleCadence(
             primarySchedule,
             t as (k: string, p?: Record<string, string | number>) => string,
+            locale,
           );
           const nextRel =
             primarySchedule.status === 'active' && !primarySchedule.manual

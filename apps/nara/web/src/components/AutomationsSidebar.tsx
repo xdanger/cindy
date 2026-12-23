@@ -64,7 +64,7 @@ export function AutomationsSidebar({
   onCreate?: (template?: AutomationTemplateRef) => void;
   runners?: readonly RunnerDevice[];
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [statusFilter, setStatusFilter] = useState<AutomationsStatusFilter>('all');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -329,7 +329,7 @@ export function AutomationsSidebar({
             </div>
             {visibleSchedules.map((schedule) => {
               const active = schedule.id === selectedScheduleId;
-              const cadence = formatScheduleCadence(schedule, translateFn);
+              const cadence = formatScheduleCadence(schedule, translateFn, locale);
               const nextRel =
                 schedule.status === 'active' && !schedule.manual
                   ? formatRelativeScheduleTime(schedule.nextFireAt, translateFn)
