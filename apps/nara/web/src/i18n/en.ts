@@ -273,6 +273,7 @@ export const en = {
   'remoteDesktop.paste': 'Paste',
   'remoteDesktop.holdKey': 'Hold {key} for the next key',
   'remoteDesktop.trackpad': 'Trackpad mode',
+  'remoteDesktop.swapCmdCtrl': 'Swap Cmd and Ctrl',
   'remoteDesktop.privacyScreen': 'Privacy screen',
   'remoteDesktop.privacyPending': 'Privacy screen not on yet',
   'remoteDesktop.privacyFailed': "Couldn't change the privacy screen",

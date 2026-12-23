@@ -275,6 +275,7 @@ const ko: MessageCatalog = {
   'remoteDesktop.paste': '붙여넣기',
   'remoteDesktop.holdKey': '다음 키에 {key} 함께 누르기',
   'remoteDesktop.trackpad': '트랙패드 모드',
+  'remoteDesktop.swapCmdCtrl': 'Cmd와 Ctrl 바꾸기',
   'remoteDesktop.privacyScreen': '프라이버시 화면',
   'remoteDesktop.privacyPending': '프라이버시 화면이 아직 켜지지 않았습니다',
   'remoteDesktop.privacyFailed': '프라이버시 화면을 전환하지 못했습니다',

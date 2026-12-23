@@ -275,6 +275,7 @@ const es: MessageCatalog = {
   'remoteDesktop.paste': 'Pegar',
   'remoteDesktop.holdKey': 'Mantener {key} para la siguiente tecla',
   'remoteDesktop.trackpad': 'Modo trackpad',
+  'remoteDesktop.swapCmdCtrl': 'Intercambiar Cmd y Ctrl',
   'remoteDesktop.privacyScreen': 'Pantalla de privacidad',
   'remoteDesktop.privacyPending': 'La pantalla de privacidad aún no está activa',
   'remoteDesktop.privacyFailed': 'No se pudo cambiar la pantalla de privacidad',

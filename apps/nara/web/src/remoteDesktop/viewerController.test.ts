@@ -56,6 +56,7 @@ function mountViewer(
   privacyScreen?: boolean,
   resume?: ViewerResume,
   handoff?: string,
+  keys: { macKeyboard?: boolean; viewerPlatform?: string; swapCmdCtrl?: boolean } = {},
 ) {
   const sent: RemoteDesktopRequest[] = [];
   const states: ViewerSnapshot[] = [];
@@ -72,7 +73,7 @@ function mountViewer(
     },
     root,
     (state) => states.push(state),
-    { macKeyboard: false, linkDirect, privacyScreen, resume, handoff },
+    { macKeyboard: false, linkDirect, privacyScreen, resume, handoff, ...keys },
   );
   return { viewer, sent, states, last: () => states[states.length - 1]! };
 }
@@ -3457,6 +3458,155 @@ describe('NaraDesktopViewer', () => {
       });
 
       second.viewer.dispose();
+    });
+  });
+
+  describe('Cmd and Ctrl swap', () => {
+    async function mountKeys(
+      host: string | undefined,
+      keys: { macKeyboard?: boolean; viewerPlatform?: string; swapCmdCtrl?: boolean },
+      handoff?: string,
+    ) {
+      let leases = 0;
+      const mounted = mountViewer(
+        (request) =>
+          request.op === 'capabilities'
+            ? { ...CAPS, platform: host, handoffWindow: true }
+            : request.op === 'start'
+              ? {
+                  lease: `lease-${++leases}`,
+                  display: CAPS.displays[0],
+                  controlling: true,
+                  ...(handoff ? { window: { app: 'Chrome' } } : {}),
+                }
+              : request.op === 'heartbeat'
+                ? { controlling: true }
+                : { ok: true },
+        false,
+        undefined,
+        undefined,
+        handoff,
+        keys,
+      );
+      const show = async () => {
+        await vi.advanceTimersByTimeAsync(0);
+        const internal = mounted.viewer as unknown as { message(message: Record<string, unknown>): void };
+        const epoch = `lease-${leases}`;
+        internal.message({ type: 'iceConfig', epoch, attemptId: epoch });
+        internal.message({ type: 'streaming', epoch, attemptId: epoch });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mounted.last().controlling).toBe(true);
+        mounted.viewer.focusKeyboard();
+      };
+      await show();
+      const press = (type: 'keydown' | 'keyup', code: string, init: KeyboardEventInit = {}) =>
+        document.activeElement!.dispatchEvent(
+          new KeyboardEvent(type, { code, bubbles: true, cancelable: true, ...init }),
+        );
+      const typed = async () => {
+        await vi.advanceTimersByTimeAsync(100);
+        const events = mounted.sent.flatMap((request) => (request.op === 'input' ? request.events : []));
+        mounted.sent.length = 0;
+        return events.flatMap((event) =>
+          event.kind === 'key' ? [`${event.down ? '+' : '-'}${event.code}`] : event.kind === 'release' ? ['release'] : [],
+        );
+      };
+      await typed();
+      return { ...mounted, press, typed, show };
+    }
+
+    const MAC = { macKeyboard: true, viewerPlatform: 'darwin' };
+
+    it.each(['KeyC', 'KeyV', 'KeyX'])('sends Cmd shortcut %s from a Mac to Windows as Ctrl', async (code) => {
+      const h = await mountKeys('win32', MAC);
+      expect(h.last().swapCmdCtrl).toBe(true);
+      h.press('keydown', 'MetaLeft', { metaKey: true });
+      h.press('keydown', code, { metaKey: true });
+      h.press('keyup', 'MetaLeft');
+      expect(await h.typed()).toEqual(['+ControlLeft', `+${code}`, `-${code}`, '-ControlLeft']);
+      h.viewer.dispose();
+    });
+
+    it.each(['KeyC', 'KeyV', 'KeyX'])('sends Ctrl shortcut %s from Windows to a Mac as Cmd', async (code) => {
+      const h = await mountKeys('darwin', { viewerPlatform: 'win32' });
+      h.press('keydown', 'ControlLeft', { ctrlKey: true });
+      h.press('keydown', code, { ctrlKey: true });
+      h.press('keyup', code, { ctrlKey: true });
+      h.press('keyup', 'ControlLeft');
+      expect(await h.typed()).toEqual(['+MetaLeft', `+${code}`, `-${code}`, '-MetaLeft']);
+      h.viewer.dispose();
+    });
+
+    it.each(['KeyC', 'KeyV'])('sends physical keys for %s when switched off', async (code) => {
+      const h = await mountKeys('win32', { ...MAC, swapCmdCtrl: false });
+      expect(h.last().swapCmdCtrl).toBe(false);
+      h.press('keydown', 'ControlLeft', { ctrlKey: true });
+      h.press('keydown', code, { ctrlKey: true });
+      h.press('keyup', code, { ctrlKey: true });
+      h.press('keyup', 'ControlLeft');
+      expect(await h.typed()).toEqual(['+ControlLeft', `+${code}`, `-${code}`, '-ControlLeft']);
+      h.viewer.dispose();
+    });
+
+    it('lets go of a held modifier when switched, then uses the new mapping', async () => {
+      const h = await mountKeys('win32', MAC);
+      h.press('keydown', 'MetaLeft', { metaKey: true });
+      expect(await h.typed()).toEqual(['+ControlLeft']);
+      h.viewer.setSwapCmdCtrl(false);
+      expect(h.last().swapCmdCtrl).toBe(false);
+      h.press('keyup', 'MetaLeft');
+      expect(await h.typed()).toEqual(['release']);
+      h.press('keydown', 'MetaLeft', { metaKey: true });
+      h.press('keyup', 'MetaLeft');
+      expect(await h.typed()).toEqual(['+MetaLeft', '-MetaLeft']);
+      h.viewer.dispose();
+    });
+
+    it('keeps the choice when the connection is made again', async () => {
+      const h = await mountKeys('win32', MAC);
+      h.viewer.setSwapCmdCtrl(false);
+      h.viewer.retry();
+      await h.show();
+      await h.typed();
+      h.press('keydown', 'MetaLeft', { metaKey: true });
+      h.press('keyup', 'MetaLeft');
+      expect(await h.typed()).toEqual(['+MetaLeft', '-MetaLeft']);
+      h.viewer.dispose();
+    });
+
+    it('leaves injected keys, which already name remote keys, alone', async () => {
+      const h = await mountKeys('win32', MAC);
+      h.viewer.inject([
+        { kind: 'key', code: 'MetaLeft', down: true },
+        { kind: 'key', code: 'MetaLeft', down: false },
+      ]);
+      expect(await h.typed()).toEqual(['+MetaLeft', '-MetaLeft']);
+      h.viewer.dispose();
+    });
+
+    it('applies to an input handoff', async () => {
+      const h = await mountKeys('win32', MAC, 'req-1');
+      expect(h.last().swapCmdCtrl).toBe(true);
+      h.press('keydown', 'MetaLeft', { metaKey: true });
+      h.press('keyup', 'MetaLeft');
+      expect(await h.typed()).toEqual(['+ControlLeft', '-ControlLeft']);
+      h.viewer.dispose();
+    });
+
+    it.each([
+      ['the same system', 'darwin', 'darwin'],
+      ['an unknown browser system', 'darwin', undefined],
+      ['an unknown host system', undefined, 'darwin'],
+    ])('does not apply to %s', async (_name, host, viewerPlatform) => {
+      const h = await mountKeys(host, { viewerPlatform });
+      expect(h.last().swapCmdCtrl).toBeNull();
+      h.viewer.setSwapCmdCtrl(false);
+      h.viewer.setSwapCmdCtrl(true);
+      expect(h.last().swapCmdCtrl).toBeNull();
+      h.press('keydown', 'ControlLeft', { ctrlKey: true });
+      h.press('keyup', 'ControlLeft');
+      expect(await h.typed()).toEqual(['+ControlLeft', '-ControlLeft']);
+      h.viewer.dispose();
     });
   });
 });

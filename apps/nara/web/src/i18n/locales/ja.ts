@@ -275,6 +275,7 @@ const ja: MessageCatalog = {
   'remoteDesktop.paste': 'ペースト',
   'remoteDesktop.holdKey': '次のキーに {key} を付ける',
   'remoteDesktop.trackpad': 'トラックパッドモード',
+  'remoteDesktop.swapCmdCtrl': 'Cmd と Ctrl を入れ替え',
   'remoteDesktop.privacyScreen': 'プライバシースクリーン',
   'remoteDesktop.privacyPending': 'プライバシースクリーンはまだオンになっていません',
   'remoteDesktop.privacyFailed': 'プライバシースクリーンを切り替えられませんでした',

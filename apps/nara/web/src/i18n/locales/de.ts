@@ -275,6 +275,7 @@ const de: MessageCatalog = {
   'remoteDesktop.paste': 'Einfügen',
   'remoteDesktop.holdKey': '{key} für die nächste Taste halten',
   'remoteDesktop.trackpad': 'Trackpad-Modus',
+  'remoteDesktop.swapCmdCtrl': 'Cmd und Ctrl tauschen',
   'remoteDesktop.privacyScreen': 'Sichtschutz',
   'remoteDesktop.privacyPending': 'Sichtschutz noch nicht aktiv',
   'remoteDesktop.privacyFailed': 'Sichtschutz konnte nicht umgeschaltet werden',

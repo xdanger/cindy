@@ -275,6 +275,7 @@ const zhTW: MessageCatalog = {
   'remoteDesktop.paste': '貼上',
   'remoteDesktop.holdKey': '下一個按鍵加上 {key}',
   'remoteDesktop.trackpad': '觸控板模式',
+  'remoteDesktop.swapCmdCtrl': '互換 Cmd 和 Ctrl',
   'remoteDesktop.privacyScreen': '隱私畫面',
   'remoteDesktop.privacyPending': '隱私畫面尚未開啟',
   'remoteDesktop.privacyFailed': '未能切換隱私畫面',

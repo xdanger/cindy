@@ -275,6 +275,7 @@ const ptPT: MessageCatalog = {
   'remoteDesktop.paste': 'Colar',
   'remoteDesktop.holdKey': 'Manter {key} para a tecla seguinte',
   'remoteDesktop.trackpad': 'Modo trackpad',
+  'remoteDesktop.swapCmdCtrl': 'Trocar Cmd e Ctrl',
   'remoteDesktop.privacyScreen': 'Ecrã de privacidade',
   'remoteDesktop.privacyPending': 'Ecrã de privacidade ainda não ativado',
   'remoteDesktop.privacyFailed': 'Não foi possível alterar o ecrã de privacidade',
