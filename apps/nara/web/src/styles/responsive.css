@@ -18,17 +18,21 @@
 
 .nara-mobile-drawer {
   position: fixed;
-  top: var(--nara-shell-top, 0px);
-  height: var(--nara-shell-height, 100dvh);
-  left: 0;
-  width: 100%;
-  padding: var(--nara-safe-top) var(--nara-safe-right) 0 var(--nara-safe-left);
+  top: calc(var(--nara-shell-top, 0px) + max(8px, var(--nara-safe-top)));
+  height: calc(
+    var(--nara-shell-height, 100dvh) - max(8px, var(--nara-safe-top)) - max(8px, var(--nara-safe-bottom))
+  );
+  left: max(8px, var(--nara-safe-left));
+  width: min(calc(100vw - 56px - var(--nara-safe-left) - var(--nara-safe-right)), 384px);
   z-index: var(--nara-z-drawer);
+  border: 1px solid var(--nara-border);
+  border-radius: 16px;
   background: var(--nara-shell);
+  box-shadow: var(--nara-shadow-modal);
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  transform: translate3d(-100%, 0, 0);
+  transform: translate3d(calc(-100% - 24px), 0, 0);
   pointer-events: none;
   visibility: hidden;
   transition:
@@ -136,7 +140,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 14px calc(10px + var(--nara-safe-bottom));
+  padding: 8px 12px 10px;
   border-top: 1px solid var(--nara-border);
   background: var(--nara-shell);
 }

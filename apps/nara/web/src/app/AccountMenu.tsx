@@ -1,6 +1,7 @@
 import type { RefObject } from 'react';
 import {
   Activity,
+  Folders,
   Gauge,
   Laptop,
   Loader2,
@@ -25,10 +26,13 @@ export interface AccountMenuProps {
   activeSyncErrors: number;
   onlineRunnerCount: number;
   displayShortcuts: DisplayShortcuts;
+  projectsMenuTitle: string;
+  projectsActive: boolean;
   statusMenuTitle: string;
   preferencesMenuTitle: string;
   signingOut: boolean;
   onThemeChange: (mode: ThemeMode) => void;
+  onOpenProjects: () => void;
   onOpenStatus: () => void;
   onOpenUsage: () => void;
   onOpenSettings: () => void;
@@ -45,10 +49,13 @@ export function AccountMenu({
   activeSyncErrors,
   onlineRunnerCount,
   displayShortcuts,
+  projectsMenuTitle,
+  projectsActive,
   statusMenuTitle,
   preferencesMenuTitle,
   signingOut,
   onThemeChange,
+  onOpenProjects,
   onOpenStatus,
   onOpenUsage,
   onOpenSettings,
@@ -133,6 +140,17 @@ export function AccountMenu({
       <div className="nara-account-divider" />
 
       <div className="nara-account-list">
+        <button
+          type="button"
+          className={`nara-account-item ${projectsActive ? 'active' : ''}`}
+          aria-current={projectsActive ? 'page' : undefined}
+          title={projectsMenuTitle}
+          onClick={onOpenProjects}
+        >
+          <Folders size={14} />
+          <span className="nara-account-item-label">{t('nav.projects')}</span>
+        </button>
+
         <button
           type="button"
           className={`nara-account-item ${navSection === 'status' ? 'active' : ''}`}

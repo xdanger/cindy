@@ -188,6 +188,19 @@
   font-weight: 500;
 }
 
+.nara-status-strip:has(> .nara-status-scope) .nara-status-pills {
+  gap: 2px;
+}
+
+.nara-status-strip:has(> .nara-status-scope) .nara-status-btn {
+  padding: 0 6px;
+  gap: 4px;
+}
+
+.nara-status-strip > .nara-status-scope {
+  margin-top: 1px;
+}
+
 .nara-status-count {
   font-variant-numeric: tabular-nums;
   font-weight: 600;

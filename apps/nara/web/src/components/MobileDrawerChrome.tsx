@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Clock, Folders, MessageSquare, PanelLeftOpen, Search, SquarePen, X } from 'lucide-react';
+import { Clock, MessageSquare, PanelLeftOpen, Search, SquarePen, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { resolveHorizontalScrollEdges, type HorizontalScrollEdges } from '../responsive';
 import type { BuddyProfile } from '../types';
@@ -59,11 +59,9 @@ export interface MobileDrawerChromeProps {
   newsSlot?: ReactNode;
   onSelectThreads: () => void;
   onSelectAutomations: () => void;
-  onSelectProjects: () => void;
   onToggleAccount: () => void;
   onCloseDrawer: () => void;
   onHome?: () => void;
-  hasPageBeneath?: boolean;
   onToggleSearch: () => void;
   onSearchChange: (q: string) => void;
   onCloseSearch: () => void;
@@ -84,7 +82,6 @@ export function MobileDrawerHeader({
   onToggleAccount,
   onCloseDrawer,
   onHome,
-  hasPageBeneath = true,
 }: Pick<
   MobileDrawerChromeProps,
   | 'title'
@@ -100,7 +97,6 @@ export function MobileDrawerHeader({
   | 'onToggleAccount'
   | 'onCloseDrawer'
   | 'onHome'
-  | 'hasPageBeneath'
 >) {
   const { t } = useI18n();
 
@@ -134,17 +130,15 @@ export function MobileDrawerHeader({
           onClick={onToggleAccount}
         />
 
-        {hasPageBeneath && (
-          <button
-            type="button"
-            className="nara-icon-btn nara-mobile-drawer-close"
-            onClick={onCloseDrawer}
-            title={t('nav.closeDrawer')}
-            aria-label={t('nav.closeDrawer')}
-          >
-            <X size={18} />
-          </button>
-        )}
+        <button
+          type="button"
+          className="nara-icon-btn nara-mobile-drawer-close"
+          onClick={onCloseDrawer}
+          title={t('nav.closeDrawer')}
+          aria-label={t('nav.closeDrawer')}
+        >
+          <X size={18} />
+        </button>
       </div>
     </div>
   );
@@ -164,7 +158,6 @@ export function MobileDrawerDock({
   searchInputRef,
   onSelectThreads,
   onSelectAutomations,
-  onSelectProjects,
   onToggleSearch,
   onSearchChange,
   onCloseSearch,
@@ -185,7 +178,6 @@ export function MobileDrawerDock({
   | 'searchQuery'
   | 'onSelectThreads'
   | 'onSelectAutomations'
-  | 'onSelectProjects'
   | 'onToggleSearch'
   | 'onSearchChange'
   | 'onCloseSearch'
@@ -385,18 +377,6 @@ export function MobileDrawerDock({
             ) : null}
           </span>
           <span className="nara-mobile-dock-tab-label">{t('nav.automations')}</span>
-        </button>
-
-        <button
-          type="button"
-          className={`nara-mobile-dock-tab ${navSection === 'projects' ? 'active' : ''}`}
-          onClick={onSelectProjects}
-          aria-current={navSection === 'projects' ? 'page' : undefined}
-        >
-          <span className="nara-mobile-dock-tab-icon">
-            <Folders size={18} />
-          </span>
-          <span className="nara-mobile-dock-tab-label">{t('nav.projects')}</span>
         </button>
       </div>
 

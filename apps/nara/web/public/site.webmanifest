@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Cindy",
   "short_name": "Cindy",
-  "description": "Run Cindy threads and companions from anywhere.",
+  "description": "Run Cindy tasks and companions from anywhere.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

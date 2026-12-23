@@ -317,7 +317,7 @@ describe('InlineNaraLink / InternalLinkChip', () => {
       return meta ? `${label} · ${meta}` : label;
     };
     expect(chips.map(visibleChipText)).toEqual([
-      'Threads',
+      'Tasks',
       'Recently archived',
       'Fix cross-region session retry · Terminal',
       'Buddies',

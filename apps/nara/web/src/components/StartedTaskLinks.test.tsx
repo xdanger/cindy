@@ -166,7 +166,7 @@ describe('Threads a reply handed work to', () => {
     render([task({ created: true }), task({ sessionId: 'sess-c', title: null })]);
     expect(rows()).toEqual([
       { text: 'StartedFrom receipt', href: '/threads/dev-mac/sess-b', status: null },
-      { text: 'Handed toUntitled thread', href: '/threads/dev-mac/sess-c', status: null },
+      { text: 'Handed toUntitled task', href: '/threads/dev-mac/sess-c', status: null },
     ]);
   });
 

@@ -1219,9 +1219,6 @@ export function ThreadSidebar({
     `${scopedBuddy?.id}:${needsYouCount}:${runningCount}:${filterBadge.active ? filterBadge.label : ''}:${needYouLabel}:${runningLabel}:${isMobile}`,
   );
 
-  useLayoutEffect(()=>{
-    if(scopedBuddy) statusPillsScroll.ref.current?.querySelector<HTMLElement>('[data-buddy-exit]')?.scrollIntoView?.({inline:'nearest',block:'nearest'});
-  },[scopedBuddy?.id,statusPillsScroll.ref]);
   const hideSidebarLabel = t('nav.hideSidebar', { shortcut: shortcuts.toggleSidebar });
   const searchThreadsLabel = t('threads.search', { shortcut: shortcuts.searchThreads });
   return (
@@ -1402,11 +1399,22 @@ export function ThreadSidebar({
             <span>{runningLabel}</span>
             {runningCount > 0 && <span className="nara-running-dot" />}
           </button>
-          {scopedBuddy&&<button type="button" className="nara-status-btn active" aria-pressed="true"
-            data-buddy-exit aria-label={t('buddy.strip.all')} title={t('buddy.strip.all')} onClick={onClearBuddy}>
-            <BuddyAvatar buddy={scopedBuddy} size={15}/>{visibleThreads.length}<X size={12}/>
-          </button>}
         </div>
+        {scopedBuddy && (
+          <button
+            type="button"
+            className="nara-status-btn nara-status-scope active"
+            aria-pressed="true"
+            data-buddy-exit
+            aria-label={t('buddy.strip.all')}
+            title={t('buddy.strip.all')}
+            onClick={onClearBuddy}
+          >
+            <BuddyAvatar buddy={scopedBuddy} size={15} />
+            {visibleThreads.length}
+            <X size={12} />
+          </button>
+        )}
 
         {/* Amp Filters button & popover */}
         <div className="nara-filter-wrap" hidden={!!scopedBuddy} ref={filterWrapRef}>

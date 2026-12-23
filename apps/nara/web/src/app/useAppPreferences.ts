@@ -69,7 +69,7 @@ import {
   useIsMobileViewport,
   useMobileViewportLock,
 } from '../responsive';
-import { readCurrentRoute, type NaraRoute } from '../router';
+import { readCurrentRoute } from '../router';
 import {
   SEND_MODE_STORAGE_KEY,
   formatShortcutForDisplay,
@@ -104,7 +104,6 @@ export interface UseAppPreferencesParams {
   authScopeKey: string;
   authScopeKeyRef: MutableRefObject<string>;
   isMac: boolean;
-  routeRef: MutableRefObject<NaraRoute>;
   signingOutScopeRef: MutableRefObject<string | null>;
   shellSwipeBlockedRef: MutableRefObject<boolean>;
   setAccountOpen: Dispatch<SetStateAction<boolean>>;
@@ -114,7 +113,6 @@ export function useAppPreferences({
   authScopeKey,
   authScopeKeyRef,
   isMac,
-  routeRef,
   signingOutScopeRef,
   shellSwipeBlockedRef,
   setAccountOpen,
@@ -184,13 +182,13 @@ export function useAppPreferences({
     const prev = prevIsMobileRef.current;
     prevIsMobileRef.current = isMobile;
     if (!prev && isMobile) {
-      setMobileDrawerOpenRaw(shouldAutoOpenMobileDrawer(routeRef.current));
+      setMobileDrawerOpenRaw(false);
       setMobileRightDrawerOpenRaw(false);
       setAccountOpen(false);
     } else if (prev && !isMobile) {
       setMobileRightDrawerOpenRaw(false);
     }
-  }, [isMobile, routeRef, setAccountOpen]);
+  }, [isMobile, setAccountOpen]);
 
   const [filtersState, setFiltersState] = useState<{
     scope: string;

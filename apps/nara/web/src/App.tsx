@@ -82,7 +82,6 @@ import {
 import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
-  shouldAutoOpenMobileDrawer,
 } from './responsive';
 import {
   isOverlayRoute,
@@ -415,7 +414,6 @@ export function App() {
     authScopeKey,
     authScopeKeyRef,
     isMac,
-    routeRef: routing.routeRef,
     signingOutScopeRef,
     shellSwipeBlockedRef,
     setAccountOpen,
@@ -1308,7 +1306,7 @@ export function App() {
   }, [accountOpen, prefs.isMobile, prefs.mobileDrawerOpen]);
 
   useBackLayer(
-    prefs.isMobile && prefs.mobileDrawerOpen && !shouldAutoOpenMobileDrawer(routing.route),
+    bootstrapped && Boolean(auth?.authenticated) && prefs.isMobile && prefs.mobileDrawerOpen,
     () => prefs.setMobileDrawerOpen(false),
   );
 
@@ -1770,7 +1768,7 @@ export function App() {
     'nav.automationsWithShortcut',
     prefs.displayShortcuts.goAutomations,
   );
-  const projectsRailTitle = withShortcut(
+  const projectsMenuTitle = withShortcut(
     'nav.projects',
     'nav.projectsWithShortcut',
     prefs.displayShortcuts.goProjects,
@@ -1894,12 +1892,10 @@ export function App() {
           threads: threadsSectionNeedsYou ? 'needs' : threadsSectionRunning ? 'running' : null,
           automations:
             automationsAlertCount > 0 ? 'failed' : automationsRunningCount > 0 ? 'running' : null,
-          projects: null,
         },
         navTitles: {
           threads: threadsRailTitle,
           automations: automationsRailTitle,
-          projects: projectsRailTitle,
         },
         newsSlot: renderNewsButton('footer'),
         initials,
@@ -2040,6 +2036,16 @@ export function App() {
     routing.navigate(target);
   };
 
+  const openProjectsFromAccount = () => {
+    setAccountOpen(false);
+    if (prefs.isMobile) {
+      setSearchQuery('');
+      setSearchOpen(false);
+      prefs.setMobileDrawerOpen(true);
+    }
+    routing.navigate({ kind: 'projects' });
+  };
+
   const accountMenuElement = accountOpen ? (
     <AccountMenu
       menuRef={accountMenuRef}
@@ -2051,10 +2057,13 @@ export function App() {
       activeSyncErrors={activeSyncErrors}
       onlineRunnerCount={onlineRunnerCount}
       displayShortcuts={prefs.displayShortcuts}
+      projectsMenuTitle={projectsMenuTitle}
+      projectsActive={workspaceNavSection === 'projects' && !routing.isOverlayOpen}
       statusMenuTitle={statusMenuTitle}
       preferencesMenuTitle={preferencesMenuTitle}
       signingOut={signingOut}
       onThemeChange={prefs.handleThemeChange}
+      onOpenProjects={openProjectsFromAccount}
       onOpenStatus={() => openOverlayFromAccount({ kind: 'status', tab: routing.statusTab }, true)}
       onOpenUsage={() => openOverlayFromAccount({ kind: 'usage' })}
       onOpenSettings={() => openOverlayFromAccount({ kind: 'settings', section: 'general' })}
@@ -2103,7 +2112,6 @@ export function App() {
                     activeBuddy={activeBuddy}
                     threadsRailTitle={threadsRailTitle}
                     automationsRailTitle={automationsRailTitle}
-                    projectsRailTitle={projectsRailTitle}
                     automationsAlertCount={automationsAlertCount}
                     automationsRunningCount={automationsRunningCount}
                     onlineRunnerCount={onlineRunnerCount}
