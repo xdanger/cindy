@@ -119,6 +119,18 @@ describe('importMcpServer', () => {
     expect(api.remove.mock.invocationCallOrder[0]).toBeLessThan(api.refresh.mock.invocationCallOrder[0]!);
   });
 
+  it('does not refresh the next account when the switch happens during token cleanup', async () => {
+    api.list.mockResolvedValue([existing]);
+    api.read.mockResolvedValue('old-token');
+    api.remove.mockImplementation(async () => {
+      setDataOwnerGeneration('someone-else', 2);
+      return { success: true };
+    });
+    await importMcpServer(incoming, async () => true, t);
+    expect(api.refresh).not.toHaveBeenCalled();
+    expect(api.success).not.toHaveBeenCalled();
+  });
+
   it('still reports the saved update when the superseded token cannot be removed', async () => {
     api.list.mockResolvedValue([existing]);
     api.read.mockResolvedValue('old-token');

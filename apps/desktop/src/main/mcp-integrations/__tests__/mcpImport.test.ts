@@ -53,6 +53,7 @@ describe('parseMcpImport', () => {
     ['a non-string header', { headers: { 'X-Test': 1 } }],
     ['duplicate headers', { headers: { Authorization: 'Basic a', authorization: 'Basic b' } }],
     ['too many headers', { headers: Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`X-${i}`, 'a'])) }],
+    ['a header the transport negotiates', { headers: { 'Mcp-Session-Id': 'stale' } }],
     ['a blank header', { headers: { 'X-Test': ' ' } }],
     ['a blank Authorization header', { headers: { Authorization: '' } }],
     ['a Bearer scheme without a token', { headers: { Authorization: 'Bearer ' } }],

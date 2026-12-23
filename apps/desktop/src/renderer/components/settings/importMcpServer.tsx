@@ -113,7 +113,7 @@ export async function importMcpServer(
     if (!isOwnerCurrent()) return;
     if (updating && incoming.headers.Authorization && (await readCustomMcpToken(latest.config.id)) && isOwnerCurrent()) {
       await removeStoredToken(latest.config.id)
-        .then(() => window.electronAPI.maker.refreshCustomMcpCodex())
+        .then(() => (isOwnerCurrent() ? window.electronAPI.maker.refreshCustomMcpCodex() : undefined))
         .catch(() => console.warn('[mcpImport] superseded token cleanup failed'));
     }
     if (!isOwnerCurrent()) return;

@@ -5,6 +5,10 @@ import { parseImportDeepLink } from '../importDeepLink.js';
 import { isUnsafeMcpServerId, validateCustomMcpConfig } from '../maker-host/custom-mcp-store.js';
 
 const MAX_HEADERS = 24;
+const TRANSPORT_HEADERS = new Set([
+  'accept', 'connection', 'content-length', 'content-type', 'host',
+  'last-event-id', 'mcp-protocol-version', 'mcp-session-id', 'transfer-encoding',
+]);
 
 const payloadSchema = z.object({
   id: z.string().max(30).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).optional(),
@@ -40,8 +44,8 @@ function parseHeaders(raw: unknown): Record<string, string> {
   const headers: Record<string, string> = {};
   for (const [name, value] of entries) {
     const key = name.toLowerCase();
-    if (!name || name !== name.trim() || name.length > 128 || isUnsafeMcpServerId(key) || seen.has(key))
-      throw new Error('header names must be unique HTTP tokens');
+    if (!name || name !== name.trim() || name.length > 128 || isUnsafeMcpServerId(key) || TRANSPORT_HEADERS.has(key) || seen.has(key))
+      throw new Error('header names must be unique HTTP tokens that the transport does not manage');
     if (typeof value !== 'string' || !value.trim() || value.length > 4096)
       throw new Error('header values must be non-empty bounded strings');
     seen.add(key);
