@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBackLayers, type BackLayersEnv } from './backLayers';
 
 function fakeBrowser(url = '/a') {
@@ -71,7 +71,6 @@ function fakeBrowser(url = '/a') {
 const settle = () => vi.advanceTimersByTimeAsync(60);
 
 function setup(url?: string) {
-  vi.useFakeTimers();
   const browser = fakeBrowser(url);
   const layers = createBackLayers(browser.env);
   const navigate = (mode: 'push' | 'replace', next: string, state: unknown = null) => {
@@ -87,6 +86,14 @@ function setup(url?: string) {
 }
 
 describe('phone Back closes open layers', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('leaves history alone while no layer opens', async () => {
     const app = setup();
     app.navigate('push', '/b');
@@ -200,7 +207,6 @@ describe('phone Back closes open layers', () => {
   });
 
   it('removes the entry a reload left behind', async () => {
-    vi.useFakeTimers();
     const app = fakeBrowser('/a');
     app.env.history.pushState({ naraLayer: 1 }, '', '/a2');
     createBackLayers(app.env);

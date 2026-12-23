@@ -15,6 +15,10 @@ export default defineConfig({
     },
   },
   test: {
+    setupFiles: ['./vitest.setup.ts'],
+    poolOptions: {
+      forks: { execArgv: ['--no-experimental-webstorage'] },
+    },
     deps: {
       optimizer: {
         web: {

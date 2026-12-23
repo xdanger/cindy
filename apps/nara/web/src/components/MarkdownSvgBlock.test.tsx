@@ -4,21 +4,6 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RichNode } from '@cindy/maker-shared/rich-answer';
 
-vi.hoisted(() => {
-  const store = new Map<string, string>();
-  const storage: Storage = {
-    getItem: (key: string) => store.get(key) ?? null,
-    setItem: (key: string, value: string) => void store.set(key, String(value)),
-    removeItem: (key: string) => void store.delete(key),
-    clear: () => store.clear(),
-    key: (index: number) => [...store.keys()][index] ?? null,
-    get length() {
-      return store.size;
-    },
-  };
-  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
-});
-
 import { I18nProvider } from '../i18n';
 import { clearRichAnswerViewState } from '../richAnswerHost';
 import { readSelectionContent } from '../selectionContent';

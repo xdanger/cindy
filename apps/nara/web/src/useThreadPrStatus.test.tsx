@@ -12,27 +12,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrDetails, PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
 import type { ThreadPrEntry } from './prStatus';
 
-const { getThreadPrStatus, getPrDetails, runtimeListeners } = vi.hoisted(() => {
-  const store = new Map<string, string>();
-  const storage: Storage = {
-    getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => void store.set(k, String(v)),
-    removeItem: (k: string) => void store.delete(k),
-    clear: () => store.clear(),
-    key: (i: number) => [...store.keys()][i] ?? null,
-    get length() {
-      return store.size;
-    },
-  };
-  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
-  return {
-    getThreadPrStatus:
-      vi.fn<(threadId: string, skip?: readonly string[], signal?: AbortSignal) => Promise<ThreadPrEntry[]>>(),
-    getPrDetails:
-      vi.fn<(threadId: string, ref: unknown, kinds: readonly string[], refresh?: boolean) => Promise<PrDetails>>(),
-    runtimeListeners: new Set<(event: { type: string; data: unknown }) => void>(),
-  };
-});
+const { getThreadPrStatus, getPrDetails, runtimeListeners } = vi.hoisted(() => ({
+  getThreadPrStatus:
+    vi.fn<(threadId: string, skip?: readonly string[], signal?: AbortSignal) => Promise<ThreadPrEntry[]>>(),
+  getPrDetails:
+    vi.fn<(threadId: string, ref: unknown, kinds: readonly string[], refresh?: boolean) => Promise<PrDetails>>(),
+  runtimeListeners: new Set<(event: { type: string; data: unknown }) => void>(),
+}));
 vi.mock('./api', () => ({
   api: {
     getThreadPrStatus,

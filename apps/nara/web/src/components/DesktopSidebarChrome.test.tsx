@@ -7,23 +7,6 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.hoisted(() => {
-  const store = new Map<string, string>();
-  Object.defineProperty(globalThis, 'localStorage', {
-    value: {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => void store.set(k, String(v)),
-      removeItem: (k: string) => void store.delete(k),
-      clear: () => store.clear(),
-      key: (i: number) => [...store.keys()][i] ?? null,
-      get length() {
-        return store.size;
-      },
-    } satisfies Storage,
-    configurable: true,
-  });
-});
-
 import { AccountMenu, type AccountMenuProps } from '../app/AccountMenu';
 import { I18nProvider } from '../i18n';
 import { DesktopSidebarHeader, type DesktopSidebarChromeProps } from './DesktopSidebarChrome';

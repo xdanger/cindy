@@ -4,21 +4,6 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { commandDirectiveSegments } from '@cindy/maker-shared/ghost-command';
 
-vi.hoisted(() => {
-  const store = new Map<string, string>();
-  const storage: Storage = {
-    getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => void store.set(k, String(v)),
-    removeItem: (k: string) => void store.delete(k),
-    clear: () => store.clear(),
-    key: (i: number) => [...store.keys()][i] ?? null,
-    get length() {
-      return store.size;
-    },
-  };
-  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
-});
-
 import { I18nProvider, LOCALE_STORAGE_KEY, loadLocaleCatalog } from '../i18n';
 import { BuddyLookupContext } from '../messageLinks';
 import type { TurnChangeSetDetail, TurnChangeSetSummary } from '../net/gitReview';

@@ -1,24 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.hoisted(() => {
-  const store = new Map<string, string>();
-  const storage: Storage = {
-    getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => void store.set(k, String(v)),
-    removeItem: (k: string) => void store.delete(k),
-    clear: () => store.clear(),
-    key: (i: number) => [...store.keys()][i] ?? null,
-    get length() {
-      return store.size;
-    },
-  };
-  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
-  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-});
-
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { I18nProvider, LOCALE_STORAGE_KEY } from '../i18n';
 import { normalizeInputProjection } from '../inputProjection';
 import { buildTranscriptItems, type TranscriptItem } from '../transcriptModel';
@@ -26,6 +9,8 @@ import { flattenMessage } from '../transcript/flatten';
 import { isUserTurnBoundaryMessage } from '../transcript/turnUsage';
 import type { RawMessage } from '../types';
 import { TranscriptItemRow } from './thread/TranscriptItemRow';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const noopPreviewImage = () => {};
 
