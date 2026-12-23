@@ -61,8 +61,11 @@
 }
 
 .nara-side-compose[aria-disabled='true'] {
-  opacity: 0.45;
   cursor: not-allowed;
+}
+
+.nara-side-compose[aria-disabled='true'] > svg {
+  opacity: 0.45;
 }
 
 .nara-side-switch {

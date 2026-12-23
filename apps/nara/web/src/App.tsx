@@ -414,7 +414,6 @@ export function App() {
     authScopeKey,
     authScopeKeyRef,
     isMac,
-    routeRef: routing.routeRef,
     signingOutScopeRef,
     shellSwipeBlockedRef,
     setAccountOpen,
