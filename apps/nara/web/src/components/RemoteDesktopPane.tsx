@@ -169,7 +169,8 @@ export function RemoteDesktopPane({
   const remoteHeld = useCallback(() => remoteModifiers(physicalModifiers.current, swapRef.current), []);
 
   const syncRemoteKeys = useCallback((controlling: boolean, swap: boolean, status: string | null) => {
-    if (!controlling || swapRef.current !== swap || inputStatusRef.current !== status) {
+    const fellBack = status !== 'live' && inputStatusRef.current !== status;
+    if (!controlling || swapRef.current !== swap || fellBack) {
       physicalModifiers.current.clear();
     }
     inputStatusRef.current = status;

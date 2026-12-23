@@ -10,6 +10,7 @@ describe('browserDesktopPlatform', () => {
     expect(browser('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 10)).toBe('win32');
     expect(browser('Linux x86_64', 'Mozilla/5.0 (X11; Linux x86_64)', 10)).toBe('linux');
     expect(browser('Linux aarch64', 'Mozilla/5.0 (X11; Linux aarch64)')).toBe('linux');
+    expect(browser('Linux aarch64', 'Mozilla/5.0 (X11; Linux aarch64; rv:140.0)', 10)).toBe('linux');
   });
   it('leaves phones, tablets and unknown systems unnamed', () => {
     expect(browser('iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 19_0) Mobile/15E148', 5)).toBeUndefined();

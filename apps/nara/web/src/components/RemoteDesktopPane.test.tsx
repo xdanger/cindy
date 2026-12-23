@@ -650,6 +650,16 @@ describe('RemoteDesktopPane safety', () => {
       expect(viewers[0]!.inject).toHaveBeenLastCalledWith(PRESSED_CTRL_TAB);
     });
 
+    it('keeps a modifier pressed during a fallback when the video comes back', () => {
+      show(true);
+      act(() => viewers[0]!.changed({ ...SNAPSHOT, status: 'compatibility', swapCmdCtrl: true }));
+      hold('MetaLeft');
+      show(true);
+      tap('Control');
+      tap('Tab');
+      expect(viewers[0]!.inject).toHaveBeenLastCalledWith([key('Tab', true), key('Tab', false)]);
+    });
+
     it('ignores a modifier pressed in the hidden text field, which the viewer does not send', () => {
       show(true);
       container.querySelector<HTMLElement>('#keyboard-input')!.focus();

@@ -1,4 +1,5 @@
 const DESKTOP_PLATFORMS: ReadonlySet<string> = new Set(['darwin', 'win32', 'linux']);
+const ARM = /arm|aarch/i;
 
 type BrowserIdentity = Pick<Navigator, 'platform' | 'userAgent' | 'maxTouchPoints'>;
 
@@ -10,7 +11,10 @@ export function browserDesktopPlatform(
   if (/Android|Mobile/i.test(userAgent)) return undefined;
   if (/^Mac/.test(platform)) return maxTouchPoints > 1 ? undefined : 'darwin';
   if (/^Win/.test(platform)) return 'win32';
-  if (/^Linux/.test(platform)) return /arm|aarch/i.test(platform) && maxTouchPoints > 0 ? undefined : 'linux';
+  if (/^Linux/.test(platform)) {
+    const disguisedAndroid = ARM.test(platform) && !ARM.test(userAgent) && maxTouchPoints > 0;
+    return disguisedAndroid ? undefined : 'linux';
+  }
   return undefined;
 }
 
