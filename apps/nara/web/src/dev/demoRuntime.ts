@@ -135,6 +135,7 @@ import {
 } from './demoFiles';
 import { DEMO_GHOST_CARDS_SESSION_ID, createDemoGhostCardController } from './demoGhostCards';
 import { demoWorkspaceFileText, invokeDemoFileBrowser, invokeDemoGitReview } from './demoWorkspace';
+import { seedDemoOutbox } from './demoOutbox';
 import { failDemoSendOnce } from './demoSendFailure';
 import { createDemoMcpManagement } from './demoMcpManagement';
 import { createDemoMcpAppsHost } from './demoMcpApps';
@@ -177,6 +178,7 @@ export type DemoNaraRuntime = NaraRuntime & {
   dispose(): void;
   emit(event: NaraRuntimeEvent): void;
   focusDemoWindowDisplay(displayId: string): { id: string; serial: number } | null;
+  setOnline(online: boolean): void;
 };
 
 interface DemoDeviceProjects {
@@ -738,6 +740,7 @@ function createDemoController(
   projectsOf(deviceId: string): DemoDeviceProjects;
   buddiesForSnapshot(now: number): BuddyProfile[];
   focusDemoWindowDisplay(displayId: string): { id: string; serial: number } | null;
+  setOnline(online: boolean): void;
   dispose(): void;
 } {
   const { runners, records, orcaWorkersByLead, logs } = seed;
@@ -3152,15 +3155,43 @@ function createDemoController(
     }
   };
 
+  let linkUp = scenario !== 'offline';
+  const present = (runner: RunnerDevice): RunnerDevice => ({
+    ...runner,
+    online: runner.online && linkUp,
+  });
+  const assertLink = (): void => {
+    if (!linkUp) {
+      throw demoError('not connected to relay', { code: 'NOT_CONNECTED', uncertainDelivery: false });
+    }
+  };
+  const setOnline = (online: boolean): void => {
+    if (online === linkUp) return;
+    linkUp = online;
+    emit({ type: 'status', data: getStatusSnapshot() });
+    for (const runner of runners) {
+      if (!runner.online) continue;
+      emit({
+        type: 'presence',
+        data: {
+          ...present(runner),
+          lastSeenAt: Date.now(),
+          becameConnectable: online,
+          connectivityChanged: true,
+        },
+      } as BrowserControllerEvent);
+    }
+  };
+
   const getStatusSnapshot = (): ControllerStatus => {
     const signedIn = auth.getState().authenticated;
-    const offline = scenario === 'offline' || !signedIn;
+    const offline = !linkUp || !signedIn;
     return {
       status: !signedIn ? 'offline' : offline ? 'reconnecting' : 'online',
       primaryEncrypted: !offline,
       agentNetActive: !offline,
       issue:
-        scenario === 'offline' && signedIn
+        !linkUp && signedIn
           ? {
               kind: 'relay_unreachable',
               detail: 'Simulated offline state (?demo=offline): waiting for relay reconnect.',
@@ -3173,10 +3204,10 @@ function createDemoController(
 
   const listDevices = async (): Promise<RunnerDevice[]> =>
     attachDeviceListSnapshotMeta(
-      runners.map((r) => ({ ...r })),
+      runners.map(present),
       {
-        directoryConfirmed: scenario !== 'offline',
-        allDirectoriesConfirmed: scenario !== 'offline',
+        directoryConfirmed: linkUp,
+        allDirectoriesConfirmed: linkUp,
         presenceEpoch: 0,
       },
     );
@@ -3204,9 +3235,9 @@ function createDemoController(
     getStatusSnapshot,
     listDevices,
     getLatestDirectorySnapshot: () => ({
-      runners: runners.map((r) => ({ ...r })),
-      directoryConfirmed: scenario !== 'offline',
-      directoryComplete: scenario !== 'offline',
+      runners: runners.map(present),
+      directoryConfirmed: linkUp,
+      directoryComplete: linkUp,
       presenceEpoch: 0,
     }),
     reconcileDevicesWithLivePresence: (devices) => [...devices],
@@ -3248,6 +3279,7 @@ function createDemoController(
       args: unknown[] = [],
       opts?: Parameters<BrowserControllerPort['invoke']>[3],
     ): Promise<T> => {
+      assertLink();
       opts?.beforeDispatch?.();
       opts?.preSend?.();
       opts?.checkCarrier?.('primary');
@@ -3287,6 +3319,7 @@ function createDemoController(
     },
     uploadAttachment: async (_deviceId, file, opts): Promise<NaraSerializedAttachment> => {
       opts?.signal?.throwIfAborted();
+      assertLink();
       if (file.size <= 0) throw new Error('Cannot upload an empty file');
       opts?.onProgress?.(Math.floor(file.size / 2), file.size);
       const sha256 = await sha256BlobHex(file, { signal: opts?.signal });
@@ -3351,6 +3384,7 @@ function createDemoController(
     },
     loadRemoteDesktopIce: async () => ({ kind: 'stun' }),
     focusDemoWindowDisplay,
+    setOnline,
   };
 }
 
@@ -3494,11 +3528,30 @@ export function createDemoRuntime(scenario: DemoScenario): DemoNaraRuntime {
     }
     baseEmit(event);
   };
+  demo.setOnline = controller.setOnline;
+  const followBrowser = () => controller.setOnline(navigator.onLine);
+  if (typeof window !== 'undefined' && scenario !== 'offline') {
+    window.addEventListener('online', followBrowser);
+    window.addEventListener('offline', followBrowser);
+  }
   demo.dispose = () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', followBrowser);
+      window.removeEventListener('offline', followBrowser);
+    }
     controller.dispose();
     baseDispose();
   };
   demo.focusDemoWindowDisplay = (displayId: string) => controller.focusDemoWindowDisplay(displayId);
+  if (scenario === 'default') {
+    demo.bootstrap = async () => {
+      const state = await baseBootstrap();
+      if (typeof sessionStorage !== 'undefined') {
+        await seedDemoOutbox(`${state.auth.region}:${state.auth.user?.id ?? ''}`, now);
+      }
+      return state;
+    };
+  }
   if (scenario === 'offline') {
     const schedulesCache = runtime.state.schedulesCacheByDevice;
     demo.bootstrap = async () => {
