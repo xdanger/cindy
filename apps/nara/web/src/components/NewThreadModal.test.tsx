@@ -239,6 +239,7 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
       root.unmount();
     });
     container.remove();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -1792,9 +1793,10 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     const pill = () =>
       container.querySelector<HTMLElement>('.nara-branch-pill')?.textContent?.trim();
     const planOn = () => container.querySelector('.nara-plan-toggle')?.getAttribute('aria-pressed');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const settle = async () => {
       await act(async () => {
-        await new Promise((resolve) => window.setTimeout(resolve, 140));
+        await vi.advanceTimersByTimeAsync(140);
       });
       await flushMicrotasks();
     };
