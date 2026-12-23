@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import type { ReactNode, RefObject } from 'react';
-import { Clock, Folders, MessageSquare, PanelLeftOpen, SquarePen } from 'lucide-react';
+import { Clock, MessageSquare, PanelLeftOpen, SquarePen } from 'lucide-react';
 import { api } from '../api';
 import { AccountAvatarButton, type ServerConnectionState } from '../components/AccountAvatarButton';
 import type { BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
@@ -45,7 +45,6 @@ export interface AppIconRailProps {
   activeBuddy: BuddyProfile | null;
   threadsRailTitle: string;
   automationsRailTitle: string;
-  projectsRailTitle: string;
   automationsAlertCount: number;
   automationsRunningCount: number;
   onlineRunnerCount: number;
@@ -78,7 +77,6 @@ export function AppIconRail({
   activeBuddy,
   threadsRailTitle,
   automationsRailTitle,
-  projectsRailTitle,
   automationsAlertCount,
   automationsRunningCount,
   onlineRunnerCount,
@@ -103,7 +101,6 @@ export function AppIconRail({
   const { versionUpdate, reloadShortcutLabel, handleTriggerReload: onTriggerReload } = lifecycle;
   const { isOverlayOpen, navigate } = routing;
   const onSelectAutomations = () => navigate({ kind: 'automations' });
-  const onSelectProjects = () => navigate({ kind: 'projects' });
   const buddiesNeedsYou = buddies.some((b) => b.needsYou) || botGroupsNeedsYou;
   const buddiesRunning = buddies.some((b) => b.running) || botGroupsRunning;
   const showSidebarTitle = t('nav.showSidebar', { shortcut: displayShortcuts.toggleSidebar });
@@ -162,16 +159,6 @@ export function AppIconRail({
           ) : automationsRunningCount > 0 ? (
             <span className="nara-rail-indicator-dot running" />
           ) : null}
-        </button>
-
-        <button
-          type="button"
-          className={`nara-rail-btn ${workspaceNavSection === 'projects' ? 'active' : ''}`}
-          onClick={onSelectProjects}
-          title={projectsRailTitle}
-          aria-label={projectsRailTitle}
-        >
-          <Folders size={18} />
         </button>
       </div>
 
@@ -414,21 +401,11 @@ export function AppSidebarSwitch({
       onSetAccountOpen(false);
       onNavigate({ kind: 'automations' });
     },
-    onSelectProjects: () => {
-      onSetSearchQuery('');
-      onSetSearchOpen(false);
-      onSetAccountOpen(false);
-      onNavigate({ kind: 'projects' });
-    },
     onToggleAccount: () => onSetAccountOpen((v) => !v),
     onCloseDrawer: () => {
       onSetAccountOpen(false);
       onSetMobileDrawerOpen(false);
     },
-    hasPageBeneath: Boolean(
-      activeThreadId || activeGroupId || (workspaceNavSection === 'automations' && selectedAutomationId) ||
-        (workspaceNavSection === 'projects' && selectedProjectId),
-    ),
     onHome: () => {
       onSetSearchQuery('');
       onSetSearchOpen(false);

@@ -478,14 +478,14 @@ export function useThreadsAndSchedulesSync({
         shared.appendLog({
           at: finishedAt,
           level: 'error',
-          message: `同步 Thread 失败 (${reason}): ${message}`,
+          message: `同步任务失败 (${reason}): ${message}`,
         });
         diagnosticsReporter.record({
           ts: finishedAt,
           level: 'error',
           category: 'sync-error',
           code: errorCode,
-          message: `Threads sync failed (${errorCode})`,
+          message: `Tasks sync failed (${errorCode})`,
           meta: {
             reason,
             durationMs: finishedAt - startedAt,

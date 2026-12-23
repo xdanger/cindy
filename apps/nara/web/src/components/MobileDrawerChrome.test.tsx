@@ -50,7 +50,7 @@ function makeBuddy(overrides: Partial<BuddyProfile> = {}): BuddyProfile {
 
 function makeDockProps(overrides: Partial<MobileDrawerChromeProps> = {}): MobileDrawerChromeProps {
   return {
-    title: 'Threads',
+    title: 'Tasks',
     navSection: 'threads',
     buddies: [makeBuddy()],
     activeBuddyId: 'buddy:cindy',
@@ -71,7 +71,6 @@ function makeDockProps(overrides: Partial<MobileDrawerChromeProps> = {}): Mobile
     onSelectBuddies: vi.fn(),
     onSelectThreads: vi.fn(),
     onSelectAutomations: vi.fn(),
-    onSelectProjects: vi.fn(),
     onToggleAccount: vi.fn(),
     onCloseDrawer: vi.fn(),
     onToggleSearch: vi.fn(),
@@ -102,7 +101,7 @@ describe('MobileDrawerDock', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders Threads, Automations, and Projects without Status and routes their taps', () => {
+  it('renders only Tasks and Automations, routes their taps, and highlights neither on Projects', () => {
     const props = makeDockProps({ navSection: 'buddy' });
     act(() => {
       root.render(
@@ -118,9 +117,8 @@ describe('MobileDrawerDock', () => {
     expect(
       tabs.map((tab) => tab.querySelector('.nara-mobile-dock-tab-label')?.textContent?.trim()),
     ).toEqual([
-      'Threads',
+      'Tasks',
       'Automations',
-      'Projects',
     ]);
     expect(tabs[0]?.getAttribute('aria-current')).toBe('page');
     expect(tabs[0]?.classList.contains('active')).toBe(true);
@@ -133,9 +131,18 @@ describe('MobileDrawerDock', () => {
     expect(props.onSelectBuddies).not.toHaveBeenCalled();
     expect(props.onSelectThreads).toHaveBeenCalledTimes(1);
     act(() => {
-      tabs[2]?.click();
+      tabs[1]?.click();
     });
-    expect(props.onSelectProjects).toHaveBeenCalledTimes(1);
+    expect(props.onSelectAutomations).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <MobileDrawerDock {...makeDockProps({ navSection: 'projects' })} />
+        </I18nProvider>,
+      );
+    });
+    expect(container.querySelector('.nara-mobile-dock-tab[aria-current]')).toBeNull();
 
     act(() => {
       root.render(
@@ -164,7 +171,7 @@ describe('MobileDrawerDock', () => {
     const labels = [...container.querySelectorAll<HTMLButtonElement>('.nara-mobile-dock-tab')].map(
       (tab) => tab.textContent?.trim(),
     );
-    expect(labels).toEqual(['Threads', 'Automations', 'Projects']);
+    expect(labels).toEqual(['Tasks', 'Automations']);
   });
 
   it('prioritizes needs-you over running on Threads and failed over running on Automations with accessible descriptions', () => {
@@ -297,25 +304,23 @@ describe('MobileDrawerDock', () => {
 });
 
 describe('MobileDrawerHeader', () => {
-  it('reaches Home from the list and offers Close only when a page sits beneath it', () => {
+  it('reaches Home from the list and always offers Close', () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const container = document.createElement('div');
     const root = createRoot(container);
     const onHome = vi.fn();
-    const render = (hasPageBeneath: boolean) =>
-      act(() =>
-        root.render(
-          <I18nProvider>
-            <MobileDrawerHeader {...makeDockProps({ onHome, hasPageBeneath })} />
-          </I18nProvider>,
-        ),
-      );
-    render(false);
-    expect(container.querySelector('.nara-mobile-drawer-close')).toBeNull();
+    const props = makeDockProps({ onHome });
+    act(() =>
+      root.render(
+        <I18nProvider>
+          <MobileDrawerHeader {...props} />
+        </I18nProvider>,
+      ),
+    );
     act(() => container.querySelector<HTMLElement>('[aria-label="Home"]')!.click());
     expect(onHome).toHaveBeenCalledOnce();
-    render(true);
-    expect(container.querySelector('.nara-mobile-drawer-close')).not.toBeNull();
+    act(() => container.querySelector<HTMLElement>('.nara-mobile-drawer-close')!.click());
+    expect(props.onCloseDrawer).toHaveBeenCalledOnce();
     act(() => root.unmount());
   });
 });

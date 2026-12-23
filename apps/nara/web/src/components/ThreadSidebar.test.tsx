@@ -630,7 +630,7 @@ describe('Thread list keyboard navigation', () => {
     const onMobileSearchChange = vi.fn();
     const onMobileCloseSearch = vi.fn();
     const mobileChrome: MobileDrawerChromeProps = {
-      title: 'Threads',
+      title: 'Tasks',
       navSection: 'threads',
       buddies: [],
       activeBuddyId: null,
@@ -1233,14 +1233,14 @@ describe('Thread list keyboard navigation', () => {
     const cindyNewBtn = cindyGroup.querySelector<HTMLButtonElement>('button.nara-group-new-thread-btn');
     expect(cindyNewBtn).not.toBeNull();
     expect(cindyNewBtn!.disabled).toBe(false);
-    expect(cindyNewBtn!.getAttribute('aria-label')).toBe('New thread in home-mac · /Users/on/cindy');
+    expect(cindyNewBtn!.getAttribute('aria-label')).toBe('New task in home-mac · /Users/on/cindy');
     expect(cindyToggle.getAttribute('aria-expanded')).toBe('true');
 
     act(() => {
       cindyNewBtn!.focus();
     });
     const tooltip = document.body.querySelector<HTMLElement>('[role="tooltip"].nara-group-action-tooltip');
-    expect(tooltip?.textContent).toBe('New thread in home-mac · /Users/on/cindy');
+    expect(tooltip?.textContent).toBe('New task in home-mac · /Users/on/cindy');
     expect(cindyNewBtn!.getAttribute('aria-describedby')).toBe(tooltip?.id);
 
     act(() => {

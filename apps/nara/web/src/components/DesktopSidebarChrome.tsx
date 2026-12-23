@@ -1,7 +1,6 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import {
   Clock,
-  Folders,
   MessageSquare,
   PanelLeftClose,
   Search,
@@ -15,17 +14,18 @@ import { UpdateNoticeButton } from './UpdateNoticeButton';
 
 export type DesktopNavSection = 'threads' | 'automations' | 'projects';
 export type DesktopNavSignal = 'needs' | 'failed' | 'running' | null;
+type DesktopSwitchSection = Exclude<DesktopNavSection, 'projects'>;
 
-type NavDensity = 'full' | 'labels' | 'icons';
-
-const ICON_AND_LABEL_CHROME_PX = 30;
-const LABEL_CHROME_PX = 3;
-const NAV_ORDER: readonly DesktopNavSection[] = ['threads', 'automations', 'projects'];
-const NAV_ICONS: Record<DesktopNavSection, LucideIcon> = {
+const SWITCH_ORDER: readonly DesktopSwitchSection[] = ['threads', 'automations'];
+const SWITCH_ICONS: Record<DesktopSwitchSection, LucideIcon> = {
   threads: MessageSquare,
   automations: Clock,
-  projects: Folders,
 };
+const SIGNAL_LABEL_KEYS = {
+  needs: 'threads.needYou',
+  failed: 'automations.filter.failed',
+  running: 'threads.running',
+} as const;
 
 export interface DesktopSidebarChromeProps {
   section: DesktopNavSection;
@@ -34,8 +34,8 @@ export interface DesktopSidebarChromeProps {
   canCreateThread: boolean;
   newThreadShortcut: string;
   toggleSidebarShortcut: string;
-  signals: Record<DesktopNavSection, DesktopNavSignal>;
-  navTitles: Record<DesktopNavSection, string>;
+  signals: Record<DesktopSwitchSection, DesktopNavSignal>;
+  navTitles: Record<DesktopSwitchSection, string>;
   newsSlot?: ReactNode;
   initials: string;
   accountAvatarUrl?: string | null;
@@ -48,7 +48,7 @@ export interface DesktopSidebarChromeProps {
   updateNotice: { updating: boolean; shortcutLabel: string; onTrigger: () => void } | null;
   onHome: () => void;
   onNewThread: () => void;
-  onNavigate: (section: DesktopNavSection) => void;
+  onNavigate: (section: DesktopSwitchSection) => void;
   onToggleSidebar: () => void;
   onToggleAccount: () => void;
 }
@@ -64,31 +64,7 @@ export function DesktopSidebarHeader({
   searchLabel: string;
   onToggleSearch: () => void;
 }) {
-  const { t, locale } = useI18n();
-  const navRef = useRef<HTMLElement | null>(null);
-  const [density, setDensity] = useState<NavDensity>('full');
-  useLayoutEffect(() => {
-    const nav = navRef.current;
-    if (!nav || typeof ResizeObserver === 'undefined') return;
-    const labels = [...nav.querySelectorAll<HTMLElement>('.nara-side-nav-label')];
-    const measure = () => {
-      const segment = nav.clientWidth / NAV_ORDER.length;
-      if (segment === 0) return;
-      const widest = Math.max(...labels.map((label) => label.scrollWidth));
-      setDensity(
-        widest + ICON_AND_LABEL_CHROME_PX <= segment
-          ? 'full'
-          : widest + LABEL_CHROME_PX <= segment
-            ? 'labels'
-            : 'icons',
-      );
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(nav);
-    for (const label of labels) observer.observe(label);
-    return () => observer.disconnect();
-  }, [locale, chrome.section]);
+  const { t } = useI18n();
   const hideLabel = t('nav.hideSidebar', { shortcut: chrome.toggleSidebarShortcut });
   const newThreadLabel = chrome.canCreateThread
     ? t('threads.newThread', { shortcut: chrome.newThreadShortcut })
@@ -106,66 +82,73 @@ export function DesktopSidebarHeader({
         >
           <ThreadCrystal running={chrome.working} size={20} />
         </button>
-        <button
-          type="button"
-          className="nara-side-compose"
-          disabled={!chrome.canCreateThread}
-          title={newThreadLabel}
-          aria-label={t('newThread.title')}
-          onClick={chrome.onNewThread}
+        <nav
+          className="nara-side-switch"
+          aria-label={t('nav.primary')}
+          data-section={chrome.section}
         >
-          <SquarePen size={14} strokeWidth={2} />
-          <span>{t('home.newThread')}</span>
-        </button>
+          {SWITCH_ORDER.map((section) => {
+            const Icon = SWITCH_ICONS[section];
+            const signal = chrome.signals[section];
+            const signalLabel = signal ? t(SIGNAL_LABEL_KEYS[signal]) : undefined;
+            const active = chrome.section === section;
+            return (
+              <button
+                key={section}
+                type="button"
+                className={`nara-side-switch-item nara-side-tip ${active ? 'active' : ''}`}
+                aria-current={active ? 'page' : undefined}
+                aria-label={t(`nav.${section}`)}
+                aria-description={signalLabel}
+                data-tooltip={
+                  signalLabel
+                    ? `${chrome.navTitles[section]} · ${signalLabel}`
+                    : chrome.navTitles[section]
+                }
+                onClick={() => chrome.onNavigate(section)}
+              >
+                <span className="nara-side-switch-icon">
+                  <Icon size={16} strokeWidth={active ? 2.1 : 1.85} />
+                  {signal && <span className={`nara-side-switch-dot ${signal}`} aria-hidden="true" />}
+                </span>
+              </button>
+            );
+          })}
+        </nav>
         <span className="nara-side-head-tools">
           <button
             type="button"
-            className={`nara-icon-btn ${searchOpen ? 'active' : ''}`}
+            className="nara-icon-btn nara-side-compose nara-side-tip is-end"
+            aria-disabled={!chrome.canCreateThread}
+            data-tooltip={newThreadLabel}
+            aria-label={t('newThread.title')}
+            aria-description={chrome.canCreateThread ? undefined : newThreadLabel}
+            onClick={() => {
+              if (chrome.canCreateThread) chrome.onNewThread();
+            }}
+          >
+            <SquarePen size={15} strokeWidth={2} />
+          </button>
+          <button
+            type="button"
+            className={`nara-icon-btn nara-side-tip is-end ${searchOpen ? 'active' : ''}`}
             onClick={onToggleSearch}
-            title={searchLabel}
+            data-tooltip={searchLabel}
             aria-label={searchLabel}
           >
             <Search size={15} />
           </button>
           <button
             type="button"
-            className="nara-icon-btn"
+            className="nara-icon-btn nara-side-tip is-end"
             onClick={chrome.onToggleSidebar}
-            title={hideLabel}
+            data-tooltip={hideLabel}
             aria-label={hideLabel}
           >
             <PanelLeftClose size={15} />
           </button>
         </span>
       </div>
-      <nav
-        ref={navRef}
-        className={`nara-side-nav is-${density}`}
-        aria-label={t('nav.primary')}
-        data-index={NAV_ORDER.indexOf(chrome.section)}
-      >
-        {NAV_ORDER.map((section) => {
-          const Icon = NAV_ICONS[section];
-          const signal = chrome.signals[section];
-          const active = chrome.section === section;
-          return (
-            <button
-              key={section}
-              type="button"
-              className={`nara-side-nav-item ${active ? 'active' : ''}`}
-              aria-current={active ? 'page' : undefined}
-              title={chrome.navTitles[section]}
-              onClick={() => chrome.onNavigate(section)}
-            >
-              <span className="nara-side-nav-icon">
-                <Icon size={14} strokeWidth={active ? 2.1 : 1.85} />
-                {signal && <span className={`nara-side-nav-dot ${signal}`} aria-hidden="true" />}
-              </span>
-              <span className="nara-side-nav-label">{t(`nav.${section}`)}</span>
-            </button>
-          );
-        })}
-      </nav>
     </div>
   );
 }

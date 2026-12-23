@@ -220,7 +220,7 @@ describe('Projects page', () => {
 
     await click(container.querySelector('.nara-project-thread-row'));
     expect(onOpenThread).toHaveBeenCalledWith('dev-mac::t1');
-    await click(byLabel('New thread in The App'));
+    await click(byLabel('New task in The App'));
     expect(onNewThread).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'dev-mac', dir: '/work/app' }));
   });
 
@@ -250,7 +250,7 @@ describe('Projects page', () => {
     expect(counts).toEqual(['1+', '0']);
     renderView(idOf('/work/app'));
     expect(container.querySelector('.nara-project-threads-partial')?.textContent).toBe(
-      'Only the most recent threads on this device are shown',
+      'Only the most recent tasks on this device are shown',
     );
   });
 
@@ -299,7 +299,7 @@ describe('Projects page', () => {
     expect(chip?.classList.contains('is-missing')).toBe(true);
     expect(chip?.getAttribute('title')).toBe('This folder is no longer on that device');
     // Nothing can be started in a folder that is not there.
-    expect(byLabel('New thread in gone')?.disabled).toBe(true);
+    expect(byLabel('New task in gone')?.disabled).toBe(true);
 
     await click(byLabel('Remove project'));
     await click(container.querySelector('.nara-action-modal .nara-btn-danger'));

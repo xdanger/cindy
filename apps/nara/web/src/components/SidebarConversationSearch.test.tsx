@@ -253,7 +253,7 @@ describe('SidebarConversationSearch', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(20);
     });
-    expect(host.textContent).toContain('No matching threads');
+    expect(host.textContent).toContain('No matching tasks');
 
     const list = host.querySelector<HTMLElement>('[data-testid="sidebar-conversation-search-results"]')!;
     act(() => {
@@ -391,7 +391,7 @@ describe('SidebarConversationSearch', () => {
       await vi.advanceTimersByTimeAsync(260);
     });
     expect(apiMocks.searchRunnerConversations).toHaveBeenCalledTimes(1);
-    expect(host.textContent).toContain('No matching threads');
+    expect(host.textContent).toContain('No matching tasks');
 
     act(() => {
       root.render(
@@ -484,7 +484,7 @@ describe('SidebarConversationSearch', () => {
       );
     });
     expect(host.textContent).toContain('Searching');
-    expect(host.textContent).not.toContain('No matching threads');
+    expect(host.textContent).not.toContain('No matching tasks');
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(260);
@@ -510,6 +510,6 @@ describe('SidebarConversationSearch', () => {
       await vi.advanceTimersByTimeAsync(20);
     });
     expect(apiMocks.searchRunnerConversations).toHaveBeenCalledTimes(2);
-    expect(host.textContent).toContain('No matching threads');
+    expect(host.textContent).toContain('No matching tasks');
   });
 });

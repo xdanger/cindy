@@ -585,23 +585,23 @@ describe('BuddyStrip', () => {
       Array.from(container.querySelectorAll('.nara-status-count, [data-buddy-exit]'), (el) => el.textContent);
 
     renderBuddyTasks(tasks);
-    expect(sections()).toEqual([['Threads', '3', 'Waiting', 'Working', 'Idle']]);
+    expect(sections()).toEqual([['Tasks', '3', 'Waiting', 'Working', 'Idle']]);
     renderBuddyTasks(pinned);
-    expect(sections()).toEqual([['Pinned', '1', 'Working'], ['Threads', '2', 'Waiting', 'Idle']]);
+    expect(sections()).toEqual([['Pinned', '1', 'Working'], ['Tasks', '2', 'Waiting', 'Idle']]);
     const header = container.querySelector<HTMLButtonElement>('[data-scroll-key="g:section:pinned"]')!;
     act(() => header.click());
-    expect(sections()).toEqual([['Pinned', '1'], ['Threads', '2', 'Waiting', 'Idle']]);
+    expect(sections()).toEqual([['Pinned', '1'], ['Tasks', '2', 'Waiting', 'Idle']]);
     expect(counts()).toEqual(['1', '1', '3']);
     act(() => header.click());
     renderBuddyTasks(pinned, 'running');
     expect(sections()).toEqual([['Pinned', '1', 'Working']]);
     expect(counts()).toEqual(['1', '1', '1']);
     renderBuddyTasks(pinned, 'needs_you');
-    expect(sections()).toEqual([['Threads', '1', 'Waiting']]);
+    expect(sections()).toEqual([['Tasks', '1', 'Waiting']]);
     expect(counts()).toEqual(['1', '1', '1']);
     renderBuddyTasks(pinned);
     renderBuddyTasks(tasks);
-    expect(sections()).toEqual([['Threads', '3', 'Waiting', 'Working', 'Idle']]);
+    expect(sections()).toEqual([['Tasks', '3', 'Waiting', 'Working', 'Idle']]);
   });
 
   it('renders buddy tasks as standard rows, preserving owner URLs, selection and the all-threads exit', () => {
@@ -614,7 +614,7 @@ describe('BuddyStrip', () => {
     expect(container.querySelector('a.nara-thread-row.active')?.getAttribute('href')).toContain(
       '/buddies/exec-1/bot-1/threads/exec-1/task-4',
     );
-    const chip = container.querySelector<HTMLButtonElement>('button[aria-label="All threads"]')!;
+    const chip = container.querySelector<HTMLButtonElement>('button[aria-label="All tasks"]')!;
     expect(chip.textContent).toContain('4');
     act(() => chip.click());
     expect(clear).toHaveBeenCalledOnce();

@@ -113,7 +113,7 @@ describe('ThreadArchiveConfirmModal', () => {
   it('warns that linked automations keep running, without a worktree warning on a clean tree', () => {
     render([bound('Daily digest'), bound('Repo sync', false)]);
     expect(body()).toContain(
-      'Linked automations “Daily digest”, “Repo sync” will restore this thread the next time they run.',
+      'Linked automations “Daily digest”, “Repo sync” will restore this task the next time they run.',
     );
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(checkbox()?.checked).toBe(false);
@@ -133,7 +133,7 @@ describe('ThreadArchiveConfirmModal', () => {
       checkbox()!.click();
     });
     expect(body()).toContain('Linked automation “Daily digest” will be deleted for good.');
-    expect(body()).toContain('Linked automation “Repo sync” will restore this thread the next time it runs.');
+    expect(body()).toContain('Linked automation “Repo sync” will restore this task the next time it runs.');
     expect(primary().className).toContain('nara-btn-danger');
     expect(primary().textContent).toContain('Delete & archive');
     await act(async () => {
@@ -181,7 +181,7 @@ describe('ThreadArchiveConfirmModal', () => {
 
   it('only promises to restore the thread for automations bound to it, not to its workers', () => {
     render([bound('Daily digest'), bound('Worker check', true, false)]);
-    expect(body()).toContain('Linked automation “Daily digest” will restore this thread the next time it runs.');
+    expect(body()).toContain('Linked automation “Daily digest” will restore this task the next time it runs.');
     expect(body()).toContain('Linked automation “Worker check” will be kept.');
     expect(body()).not.toContain('“Worker check” will restore');
   });
@@ -202,17 +202,17 @@ describe('ThreadArchiveConfirmModal', () => {
     ['unknown', 'Could not check worktree status before archiving.', false],
     [
       'git-operation',
-      'This thread’s worktree has an in-progress Git operation or unresolved conflicts.',
+      'This task’s worktree has an in-progress Git operation or unresolved conflicts.',
       false,
     ],
     [
       'git-operation-discardable',
-      'This thread’s worktree has an in-progress Git operation or unresolved conflicts.',
+      'This task’s worktree has an in-progress Git operation or unresolved conflicts.',
       true,
     ],
     [
       'unmerged',
-      'This thread’s worktree has unmerged commits or uncommitted changes.',
+      'This task’s worktree has unmerged commits or uncommitted changes.',
       false,
     ],
   ])('renders archive warning for %s preflight', (preflight, expectedWarning, expectDiscard) => {
@@ -227,14 +227,14 @@ describe('ThreadArchiveConfirmModal', () => {
     ['unknown', 'Could not check worktree status before deleting.'],
     [
       'git-operation',
-      'This thread’s worktree has an in-progress Git operation or unresolved conflicts.',
+      'This task’s worktree has an in-progress Git operation or unresolved conflicts.',
     ],
     [
       'git-operation-discardable',
-      'This thread’s worktree has an in-progress Git operation or unresolved conflicts.',
+      'This task’s worktree has an in-progress Git operation or unresolved conflicts.',
     ],
-    ['unmerged', 'This thread’s worktree has unmerged commits or uncommitted changes.'],
-    ['dirty', 'This thread’s worktree has uncommitted changes.'],
+    ['unmerged', 'This task’s worktree has unmerged commits or uncommitted changes.'],
+    ['dirty', 'This task’s worktree has uncommitted changes.'],
   ])('renders honest delete confirmation warning for %s preflight', (preflight, expectedWarning) => {
     act(() => {
       root.render(

@@ -125,9 +125,9 @@ describe('OrcaWorkerPane', () => {
       act(() => container.querySelector<HTMLButtonElement>('.nara-header-more')!.click());
     }
     const archive = isMobile
-      ? container.querySelector<HTMLButtonElement>('button[aria-label="Archive thread"]')!
+      ? container.querySelector<HTMLButtonElement>('button[aria-label="Archive task"]')!
       : Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
-          (item) => item.textContent === 'Archive thread',
+          (item) => item.textContent === 'Archive task',
         )!;
     await act(async () => archive.click());
     const dialog = document.body.querySelector('.nara-orca-confirm-modal')!;
