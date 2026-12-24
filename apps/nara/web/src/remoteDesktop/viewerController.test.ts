@@ -662,7 +662,7 @@ describe('NaraDesktopViewer', () => {
       expect(viewer.dispose(false)).toBeNull();
     });
 
-    it('keeps the lease when the input path breaks so retry can resume it', async () => {
+    it('reconnects by itself and resumes the lease when input backs up', async () => {
       const { viewer, ops, present, last } = mountSafe();
       await vi.advanceTimersByTimeAsync(0);
       present('lease-1');
@@ -670,14 +670,32 @@ describe('NaraDesktopViewer', () => {
         type: 'inputOverflow',
         epoch: 'lease-1',
       });
-      expect(last().error).toBe('controlUnavailable');
-      await vi.advanceTimersByTimeAsync(0);
-      expect(ops('stop')).toEqual([]);
-      viewer.retry();
-      await vi.advanceTimersByTimeAsync(0);
+      expect(last()).toMatchObject({ status: 'reconnecting', error: null });
+      await vi.advanceTimersByTimeAsync(6_000);
       expect(ops('stop')).toEqual([]);
       expect(ops('start')[1]).toMatchObject({ resume: true });
       expect(ops('start')[1]).not.toHaveProperty('takeover');
+      present('lease-2');
+      expect(last()).toMatchObject({ controlling: true, error: null });
+      viewer.dispose();
+    });
+
+    it.each([
+      ['cannot resume', { automaticReconnect: false }],
+      ['does not keep the lease', { idleLock: false }],
+    ])('connects afresh when input backs up on a computer that %s', async (_name, missing) => {
+      const { viewer, ops, present, last } = mountSafe({ caps: { ...SAFE_CAPS, ...missing } });
+      await vi.advanceTimersByTimeAsync(0);
+      present('lease-1');
+      (viewer as unknown as { message(message: Record<string, unknown>): void }).message({
+        type: 'inputOverflow',
+        epoch: 'lease-1',
+      });
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-1' }]);
+      expect(ops('start')[1]).not.toHaveProperty('resume');
+      present('lease-2');
+      expect(last()).toMatchObject({ controlling: true, error: null });
       viewer.dispose();
     });
 
