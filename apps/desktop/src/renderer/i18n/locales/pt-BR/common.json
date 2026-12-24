@@ -2777,19 +2777,6 @@
       },
       "title": "Aparência",
       "modeLabel": "Modo de aparência",
-      "limitedAppearance": {
-        "label": "Efeitos da interface",
-        "mascot": "Gato festivo",
-        "options": {
-          "off": "Nenhum",
-          "christmas": "Natal branco"
-        },
-        "menu": {
-          "hideMascot": "Ocultar gato",
-          "closeAll": "Desativar tudo",
-          "openSettings": "Abrir configurações de aparência"
-        }
-      },
       "appIcon": {
         "label": "Ícone do Dock",
         "description": "Escolha o ícone que o app usa no Dock",
@@ -3121,6 +3108,12 @@
           "label": "Mostrar tela de privacidade após",
           "hint": "Tempo sem tocar no teclado ou no mouse antes de mostrar a tela de privacidade. Por padrão, o tempo em que o sistema desliga a tela.",
           "system": "Tempo de desligar a tela"
+        },
+        "appearance": {
+          "label": "Aparência da tela de privacidade",
+          "hint": "O padrão mostra a ilustração, o logotipo e o status. Preto total mostra apenas uma tela preta.",
+          "default": "Padrão",
+          "black": "Preto total"
         },
         "hintWindows": "Impede que o computador entre em suspensão por inatividade. A tela permanece ligada enquanto tarefas deste computador estão em execução ou prestes a começar. Sem tarefas, ela ainda pode desligar ou bloquear. Quando você sai, uma tela de privacidade cobre a tela e a IA pode continuar trabalhando enquanto ela não estiver bloqueada; pressionar uma tecla ou clicar bloqueia.",
         "hintLinux": "O sistema deixa de desligar e bloquear a tela por conta própria. Quando você sai, uma tela de privacidade a cobre para a IA continuar trabalhando; pressionar uma tecla ou clicar bloqueia.",
@@ -18784,6 +18777,7 @@
       "taskInactive": "Esta tarefa não pode receber mensagens no momento.",
       "inputNotSupported": "Este computador não oferece suporte ao envio deste tipo de mensagem para a tarefa.",
       "taskClearedBeforeSend": "A tarefa foi limpa ou está sendo limpa. A mensagem continua salva neste dispositivo.",
+      "pluginEngineLeadOnly": "O outro computador só aceita mensagens para esta tarefa com motor de plugin vindas do computador do Lead.",
       "invalidInput": "O computador recusou a mensagem porque o conteúdo é inválido.",
       "maintenanceRetry": "O host está se preparando para manutenção. Seu rascunho foi mantido. Tente novamente mais tarde.",
       "profileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",
@@ -20008,6 +20002,7 @@
       "networkReconnecting": "Conexão interrompida — reconectando ({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "O provedor de modelos está temporariamente sobrecarregado. Tentando novamente ({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "Limite de solicitações atingido — tentando novamente automaticamente ({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "Limite de solicitações atingido — tentando novamente automaticamente ({{attempt}}/{{maxAttempts}})… Previsão de nova tentativa após {{resetAt}}.",
       "overloadBusy": "O provedor de modelos está temporariamente sobrecarregado e sem capacidade disponível. Clique em «Tentar novamente» ou troque de modelo.",
       "overloadBusyNoRetry": "O provedor de modelos está temporariamente sobrecarregado e sem capacidade disponível. Tente mais tarde ou troque de modelo.",
       "streamInterrupted": "A resposta do provedor de modelos foi interrompida no meio da transmissão. Clique em «Tentar novamente».",
@@ -26189,6 +26184,7 @@
       "cleared": "Meta removida"
     },
     "wake": "Acordar meta",
+    "wakeByMessage": "Envie uma mensagem para continuar.",
     "networkResumeNotice": "Rede restabelecida — retomando o objetivo"
   },
   "review": {
@@ -29046,6 +29042,10 @@
   "crashDiagnosis": {
     "title": "O Cindy encerrou inesperadamente",
     "description": "Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar. Um encerramento forçado ou uma queda de energia também pode ser a causa.",
+    "windowProcessKilled": {
+      "title": "O processo de janela do Cindy foi encerrado externamente",
+      "description": "O processo de janela foi encerrado à força por outro programa ou pelo sistema, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar."
+    },
     "diagnose": "Diagnosticar problema",
     "later": "Agora não",
     "logExcerpt": "Registros relevantes (trecho, possivelmente incompleto)",
