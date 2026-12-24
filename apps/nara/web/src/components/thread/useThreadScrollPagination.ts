@@ -315,11 +315,12 @@ export function useThreadScrollPagination({
       el: HTMLDivElement,
       top: number,
       anchor: { key: string; offsetFromContainerTop: number } | null,
+      followAtEnd = true,
     ) => {
       const scrollable = el.scrollHeight - el.clientHeight;
       const atEnd = scrollable - top <= 2;
-      nearBottomRef.current = atEnd;
-      readAnchorRef.current = atEnd ? null : anchor;
+      nearBottomRef.current = atEnd && followAtEnd;
+      readAnchorRef.current = nearBottomRef.current ? null : anchor;
       hasScrolledThreadRef.current = activeThreadIdRef.current;
       setScrollTopProgrammatically(el, top);
       setShowScrollToBottom(!atEnd && scrollable > 120);

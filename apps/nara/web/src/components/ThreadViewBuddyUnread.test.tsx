@@ -458,4 +458,64 @@ describe('opening a buddy chat', () => {
     await render({ messages: replies(20, 41), readAt: readThrough(5), hasMoreOlder: true, onLoadOlder });
     expect(scroller().scrollTop).toBe(top);
   });
+
+  describe('with exchanges folded into one line', () => {
+    const relayed = (from: number, to: number) =>
+      replies(from, to).map((message): RawMessage =>
+        message.role === 'user'
+          ? { ...message, agentMeta: { origin: { kind: 'session', senderSessionTitle: 'CI' } } }
+          : message,
+      );
+    const head = () => container.querySelector<HTMLButtonElement>('.nara-relay-fold-head');
+    const endUser: RawMessage = {
+      id: 'end',
+      clientId: 'end',
+      role: 'user',
+      content: 'Thanks',
+      createdAt: readThrough(12) + 500,
+    };
+    const headTop = () => head()!.getBoundingClientRect().top;
+
+    it('lands on the fold holding the first unread reply and stays there when it is opened', async () => {
+      const props = {
+        messages: [...replies(1, 4), ...relayed(5, 8), ...replies(9, 14)],
+        readAt: readThrough(5),
+      };
+      await render({ ...props, historyFresh: false });
+      expect(headTop()).toBe(FIRST_UNREAD_CONTEXT_PX);
+      expect(head()!.getAttribute('aria-expanded')).toBe('false');
+      expect(head()!.textContent).toContain('4');
+      await act(async () => head()!.click());
+      expect(head()!.getAttribute('aria-expanded')).toBe('true');
+      expect(topOf('r6')).not.toBeNull();
+      await render({ ...props, historyFresh: true });
+      expect(headTop()).toBe(FIRST_UNREAD_CONTEXT_PX);
+    });
+
+    it('prefers the fold over later exchanges that are still in view', async () => {
+      await render({ messages: [...replies(1, 4), ...relayed(5, 12)], readAt: readThrough(6) });
+      expect(topOf('r12')).not.toBeNull();
+      expect(topOf('r7')).toBeNull();
+      expect(headTop()).toBeGreaterThanOrEqual(FIRST_UNREAD_CONTEXT_PX);
+      expect(headTop()).toBeLessThan(VIEW);
+    });
+
+    it('does not count a fully folded tail as read until its newest reply is opened', async () => {
+      const props = {
+        messages: [...replies(1, 8), ...relayed(9, 12), endUser],
+        readAt: readThrough(8),
+      };
+      await render(props);
+      expect(headTop()).toBeLessThan(VIEW);
+      await act(() => vi.advanceTimersByTimeAsync(FIRST_UNREAD_DEADLINE_MS));
+      expect(report).not.toHaveBeenCalled();
+      await act(async () => head()!.click());
+      await act(async () => {
+        scroller().scrollTop = scroller().scrollHeight - VIEW;
+        scroller().dispatchEvent(new Event('scroll', { bubbles: true }));
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(report).toHaveBeenLastCalledWith(expect.anything(), readThrough(12));
+    });
+  });
 });

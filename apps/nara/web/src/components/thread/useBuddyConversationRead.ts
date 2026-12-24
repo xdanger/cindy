@@ -3,7 +3,7 @@ import { buddyReadReports } from '../../buddyReadReports';
 import { BuddyLookupContext } from '../../messageLinks';
 import { parseMessageTimestamp } from '../../messageOrder';
 import { findBuddyReadMark } from '../../net/buddies';
-import { READ_RECEIPT_DWELL_MS, READ_RECEIPT_TAIL_SLACK_PX } from '../../readReceipt';
+import { READ_RECEIPT_DWELL_MS } from '../../readReceipt';
 import type { DisplayRow } from '../../relayFold';
 import { doesUrlTargetThread, type ThreadUrlAnchorContext } from '../../router';
 import {
@@ -63,26 +63,34 @@ export function unreadMayPrecedeLoaded(messages: readonly RawMessage[], readAt: 
   return true;
 }
 
+interface CountedReply {
+  key: string;
+  at: number;
+  foldKey?: string;
+}
+
 export function listCountedReplies(
   rows: readonly DisplayRow[],
   messages: readonly RawMessage[],
-): Array<{ key: string; at: number }> {
+): CountedReply[] {
   const times = new Map<string, number>();
   for (const message of messages) {
     const at = countedReplyTime(message);
     if (at !== null) times.set(message.clientId || message.id!, at);
   }
-  const replies: Array<{ key: string; at: number }> = [];
-  const add = (item: ReplyItem) => {
+  const replies: CountedReply[] = [];
+  const add = (item: ReplyItem, foldKey?: string) => {
     if (item.isLive) return;
     const at = item.clientId
       ? times.get(item.clientId)
       : (times.get(item.key) ?? times.get(item.key.replace(/-\d+$/, '')));
-    if (at !== undefined) replies.push({ key: item.key, at });
+    if (at !== undefined) replies.push({ key: item.key, at, ...(foldKey ? { foldKey } : {}) });
   };
   for (const row of rows) {
     for (const entry of row.kind === 'relay' ? row.rounds.flat() : [row]) {
-      if (entry.kind === 'item' && entry.item.kind === 'assistant') add(entry.item);
+      if (entry.kind === 'item' && entry.item.kind === 'assistant') {
+        add(entry.item, row.kind === 'relay' ? row.key : undefined);
+      }
     }
   }
   return replies;
@@ -91,6 +99,7 @@ export function listCountedReplies(
 function transcriptNodes(el: HTMLElement): Map<string, HTMLElement> {
   const nodes = new Map<string, HTMLElement>();
   for (const node of el.querySelectorAll<HTMLElement>('[data-transcript-key]')) {
+    if (node.closest('.nara-fold-section[data-open="false"]')) continue;
     if (node.dataset.transcriptKey) nodes.set(node.dataset.transcriptKey, node);
   }
   return nodes;
@@ -164,10 +173,11 @@ export function useBuddyConversationRead(view: {
       return;
     }
     const nodes = transcriptNodes(el);
-    const targetKey =
-      listCountedReplies(now.displayRows, now.messages).find(
-        (reply) => reply.at > readAt && nodes.has(reply.key),
-      )?.key ?? null;
+    const unread = listCountedReplies(now.displayRows, now.messages)
+      .filter((reply) => reply.at > readAt)
+      .map((reply) => ({ reply, key: nodes.has(reply.key) ? reply.key : reply.foldKey }))
+      .find((entry) => entry.key !== undefined && nodes.has(entry.key));
+    const targetKey = unread?.key ?? null;
     const freshNow = now.historyFresh && !visit.placedFresh;
     if (
       targetKey !== null &&
@@ -179,6 +189,7 @@ export function useBuddyConversationRead(view: {
         el,
         Math.max(0, el.scrollTop + offset - FIRST_UNREAD_CONTEXT_PX),
         { key: targetKey, offsetFromContainerTop: FIRST_UNREAD_CONTEXT_PX },
+        targetKey === unread?.reply.key,
       );
     } else if (targetKey === null && visit.targetKey !== null) {
       now.scroll.holdReadingPosition(el, el.scrollHeight, null);
@@ -261,11 +272,13 @@ export function useBuddyConversationRead(view: {
       settle(visit);
     };
     window.addEventListener('pointerdown', takeOver, { capture: true, passive: true });
+    window.addEventListener('click', takeOver, true);
     window.addEventListener('wheel', takeOver, { capture: true, passive: true });
     window.addEventListener('keydown', takeOverByKey, true);
     position();
     return () => {
       window.removeEventListener('pointerdown', takeOver, true);
+      window.removeEventListener('click', takeOver, true);
       window.removeEventListener('wheel', takeOver, true);
       window.removeEventListener('keydown', takeOverByKey, true);
       if (visitRef.current === visit) visitRef.current = null;
@@ -292,9 +305,10 @@ export function useBuddyConversationRead(view: {
     if (newestReply.at <= Math.max(mark.lastReadAt, buddyReadReports.position(mark))) return;
     const replyOnScreen = () => {
       const node = transcriptNodes(el).get(newestReply.key);
-      return Boolean(
-        node && node.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom + 1,
-      );
+      if (!node) return false;
+      const end = node.getBoundingClientRect().bottom;
+      const frame = el.getBoundingClientRect();
+      return end > frame.top && end <= frame.bottom + 1;
     };
     const isSeen = () =>
       document.visibilityState === 'visible' &&
@@ -302,7 +316,6 @@ export function useBuddyConversationRead(view: {
       !isUnattendedSwapPending() &&
       !locatingHashTargetRef.current &&
       el.clientHeight > 0 &&
-      el.scrollHeight - el.scrollTop - el.clientHeight <= READ_RECEIPT_TAIL_SLACK_PX &&
       replyOnScreen();
     let dwell: number | undefined;
     const check = () => {
@@ -319,6 +332,8 @@ export function useBuddyConversationRead(view: {
     };
     check();
     const stopUnattended = onUserInteractionAfterUnattendedSwap(check);
+    const resized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(check);
+    if (el.firstElementChild) resized?.observe(el.firstElementChild);
     el.addEventListener('scroll', check, { passive: true });
     window.addEventListener('focus', check);
     window.addEventListener('blur', check);
@@ -326,6 +341,7 @@ export function useBuddyConversationRead(view: {
     return () => {
       window.clearTimeout(dwell);
       stopUnattended();
+      resized?.disconnect();
       el.removeEventListener('scroll', check);
       window.removeEventListener('focus', check);
       window.removeEventListener('blur', check);
