@@ -499,6 +499,7 @@ const ja: MessageCatalog = {
   'thread.error.maintenanceRetry': 'メンテナンス準備中です。再試行前に前回の送信状況を確認してください。',
   'thread.error.providerSafetyRefusal': 'プロバイダーの安全ポリシーにより返信がブロックされました。内容を調整するかモデルを切り替えてください。',
   'thread.error.acpModelNotOffered': 'プラグインエンジンの起動時に、選択したモデルを利用できませんでした。',
+  'thread.error.workdirMissing': '作業ディレクトリが見つかりません。メッセージは未送信です。',
   'thread.error.turnPolicyUnsupported': 'このエンジンは、このチャットで必要なメッセージごとの権限確認に対応していません。Codex など別のエンジンに切り替え、元のチャットから再送してください。',
   'thread.error.routeSwitchUnavailable': '「{name}」には、今このタスクで使えるソースがありません。モデルは変更していません。',
   'thread.error.routeSelectedUnavailable': '選択したルートには現在利用できるソースがないため、メッセージは送信されていません。',

@@ -499,6 +499,7 @@ const fr: MessageCatalog = {
   'thread.error.maintenanceRetry': 'Maintenance en cours ; vérifiez l’envoi précédent avant de réessayer.',
   'thread.error.providerSafetyRefusal': 'Bloqué par la politique de sécurité du fournisseur. Modifiez votre demande ou changez de modèle.',
   'thread.error.acpModelNotOffered': 'Au démarrage, le moteur du plugin ne proposait pas le modèle sélectionné.',
+  'thread.error.workdirMissing': 'Dossier de travail introuvable ; message non envoyé.',
   'thread.error.turnPolicyUnsupported': 'Ce moteur ne peut pas confirmer les autorisations pour chaque message de ce chat. Choisissez un autre moteur, comme Codex, puis renvoyez le message dans le chat d’origine.',
   'thread.error.routeSwitchUnavailable': '« {name} » n’a pour l’instant aucune source utilisable par cette tâche. Le modèle n’a pas changé.',
   'thread.error.routeSelectedUnavailable': 'La route sélectionnée n’a pas de source disponible pour le moment. Le message n’a pas été envoyé.',

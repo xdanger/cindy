@@ -499,6 +499,7 @@ const zhTW: MessageCatalog = {
   'thread.error.maintenanceRetry': '維護準備中，重試前請先確認先前訊息是否已送達。',
   'thread.error.providerSafetyRefusal': '模型供應商安全政策攔截了本次回覆，請調整內容或換模型重試。',
   'thread.error.acpModelNotOffered': '上次啟動時，插件引擎未提供所選模型。',
+  'thread.error.workdirMissing': '找不到工作目錄，訊息未傳送。',
   'thread.error.turnPolicyUnsupported': '目前的引擎不支援此對話所需的逐則權限確認。請改用其他引擎（如 Codex），再從原對話傳送訊息。',
   'thread.error.routeSwitchUnavailable': '「{name}」裡現在沒有能給這個任務用的來源，模型沒換。',
   'thread.error.routeSelectedUnavailable': '所選路由暫時沒有可用來源，訊息未傳送。',

@@ -499,6 +499,7 @@ const zhHansLzh: MessageCatalog = {
   'thread.error.maintenanceRetry': '修缮将行，再试前请先核前书是否已达。',
   'thread.error.providerSafetyRefusal': '模型供方安策阻此覆，可修所请或易模型复试。',
   'thread.error.acpModelNotOffered': '上次启动，法器引擎未备所选模型。',
+  'thread.error.workdirMissing': '工作目录已亡，消息未发。',
   'thread.error.turnPolicyUnsupported': '此引擎不能逐条核权。请易用他者（如 Codex），再于原处发讯。',
   'thread.error.routeSwitchUnavailable': '「{name}」今无可供此差事之源，模型未易。',
   'thread.error.routeSelectedUnavailable': '所择路由暂无可用之源，消息未发。',

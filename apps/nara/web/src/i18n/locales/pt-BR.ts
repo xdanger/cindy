@@ -499,6 +499,7 @@ const ptBR: MessageCatalog = {
   'thread.error.maintenanceRetry': 'Manutenção em andamento; verifique o envio anterior antes de tentar novamente.',
   'thread.error.providerSafetyRefusal': 'Bloqueado pela política de segurança do provedor. Ajuste sua solicitação ou troque de modelo.',
   'thread.error.acpModelNotOffered': 'O mecanismo do plugin não oferecia o modelo selecionado na inicialização.',
+  'thread.error.workdirMissing': 'Pasta de trabalho não encontrada; mensagem não enviada.',
   'thread.error.turnPolicyUnsupported': 'Este mecanismo não permite confirmar as permissões de cada mensagem como o chat exige. Escolha outro, como o Codex, e reenvie a mensagem no chat original.',
   'thread.error.routeSwitchUnavailable': '“{name}” não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado.',
   'thread.error.routeSelectedUnavailable': 'A rota selecionada não tem fontes disponíveis no momento. A mensagem não foi enviada.',

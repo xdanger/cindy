@@ -499,6 +499,7 @@ const ptPT: MessageCatalog = {
   'thread.error.maintenanceRetry': 'Manutenção em curso; confirme a entrega anterior antes de tentar novamente.',
   'thread.error.providerSafetyRefusal': 'Bloqueado pela política de segurança do fornecedor. Ajuste o pedido ou mude de modelo.',
   'thread.error.acpModelNotOffered': 'O motor do plugin não disponibilizou o modelo selecionado ao iniciar.',
+  'thread.error.workdirMissing': 'Pasta de trabalho não encontrada; mensagem não enviada.',
   'thread.error.turnPolicyUnsupported': 'Este motor não permite confirmar as permissões de cada mensagem como a conversa exige. Escolha outro, como o Codex, e reenvie a mensagem na conversa original.',
   'thread.error.routeSwitchUnavailable': '«{name}» não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado.',
   'thread.error.routeSelectedUnavailable': 'De momento, a rota selecionada não tem fontes disponíveis. A mensagem não foi enviada.',

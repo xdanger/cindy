@@ -497,6 +497,7 @@ export const en = {
   'thread.error.maintenanceRetry': 'Maintenance in progress; check prior delivery before retrying.',
   'thread.error.providerSafetyRefusal': 'Blocked by provider safety policy. Adjust your request or switch models.',
   'thread.error.acpModelNotOffered': 'The plugin engine didn’t offer the selected model at startup.',
+  'thread.error.workdirMissing': 'Working folder not found; message not sent.',
   'thread.error.turnPolicyUnsupported': 'This engine cannot confirm permissions for each message as this chat requires. Choose another engine, such as Codex, then resend from the original chat.',
   'thread.error.routeSwitchUnavailable': '“{name}” has no source this task can use right now. The model was not changed.',
   'thread.error.routeSelectedUnavailable': 'The selected route has no available sources right now. The message was not sent.',

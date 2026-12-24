@@ -1,4 +1,5 @@
 import { remoteInputRefusal } from '@cindy/device-link';
+import { isWorkdirMissingProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import {
   isAcpModelNotOfferedStartupError,
@@ -143,6 +144,23 @@ function isQueueHeadRecovery(projection: LocalizeCodedErrorOptions['projection']
   );
 }
 
+export function resolveWorkdirBlockedClientId(
+  projection: Pick<
+    ThreadInputProjection,
+    'pendingQueue' | 'recoveryClientId' | 'recoveryKind' | 'queueHoldPerMessage' | 'error'
+  >,
+): string | null {
+  if (
+    !projection.error ||
+    !isWorkdirMissingProjectionError(stripTransportPrefix(projection.error)) ||
+    !isQueueHeadRecovery(projection)
+  ) {
+    return null;
+  }
+  const row = projection.pendingQueue.find((item) => item.clientId === projection.recoveryClientId);
+  return row && row.held !== true ? row.clientId : null;
+}
+
 export function isCompanionModelRefusal(message: string | null | undefined): boolean {
   return message ? isCompanionModelRequiredError(stripTransportPrefix(message)) : false;
 }
@@ -210,6 +228,9 @@ export function localizeCodedError(
     }
     if (remoteInputRefusal(unwrapped) === 'maintenanceRetry') {
       return t('thread.error.maintenanceRetry');
+    }
+    if (isWorkdirMissingProjectionError(unwrapped)) {
+      return t('thread.error.workdirMissing');
     }
     if (unwrapped.includes(PI_IMAGE_INPUT_UNSUPPORTED_MARKER)) {
       return t('thread.error.piImageInputUnsupported');

@@ -14,6 +14,7 @@ import {
   isSafetyRefusalError,
   isTurnPermissionPolicyUnsupportedReason,
   localizeCodedError,
+  resolveWorkdirBlockedClientId,
   MAINTENANCE_RETRY_WIRE_MESSAGE,
   toMaintenanceRetryWireMessage,
 } from './codedError';
@@ -251,6 +252,36 @@ describe('localizeCodedError', () => {
       }),
     ).toBe(en['thread.error.codexStartupAuthBlocked']);
     expect(localizeCodedError(error, tEn)).toBe(en['thread.error.codexAuthRequired']);
+  });
+
+  it('says a missing working folder kept the message unsent and names only the row the Host failed', async () => {
+    await loadAllLocaleCatalogs();
+    const error = 'WORKDIR_MISSING: working directory is missing for session s-1';
+    for (const locale of SUPPORTED_LOCALES) {
+      const tLoc = (key: MessageKey) => translate(locale, key);
+      for (const raw of [error, `[IPC_ERROR] ${error}`]) {
+        expect(localizeCodedError(raw, tLoc, { locale })).toBe(translate(locale, 'thread.error.workdirMissing'));
+      }
+      expect(tLoc('thread.error.workdirMissing')).not.toContain('WORKDIR_MISSING');
+    }
+    expect(localizeCodedError('LAZY_CREATE_FAILED: WORKDIR_MISSING: x', tEn)).toBe('LAZY_CREATE_FAILED: WORKDIR_MISSING: x');
+
+    const blocked = (overrides: Record<string, unknown> = {}) =>
+      resolveWorkdirBlockedClientId({ ...makeProjection('queue-head'), error, ...overrides });
+    expect(blocked()).toBe('cid-1');
+    expect(blocked({ error: `[IPC_ERROR] ${error}` })).toBe('cid-1');
+    expect(
+      blocked({
+        pendingQueue: [{ clientId: 'h', text: 'h', held: true }, { clientId: 'cid-1', text: 'a' }],
+        queueHoldPerMessage: true,
+      }),
+    ).toBe('cid-1');
+    expect(blocked({ error: null })).toBeNull();
+    expect(blocked({ error: 'LAZY_CREATE_FAILED: other' })).toBeNull();
+    expect(blocked({ recoveryKind: 'active-turn' })).toBeNull();
+    expect(blocked({ pendingQueue: [{ clientId: 'newer', text: 'n' }, { clientId: 'cid-1', text: 'a' }] })).toBeNull();
+    expect(blocked({ pendingQueue: [{ clientId: 'cid-1', text: 'a', held: true }] })).toBeNull();
+    expect(blocked({ pendingQueue: [] })).toBeNull();
   });
 
   it('localizes a Pi exit that left a tool result unknown', () => {

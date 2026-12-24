@@ -499,6 +499,7 @@ const zhCN: MessageCatalog = {
   'thread.error.maintenanceRetry': '维护准备中，重试前请先确认先前消息是否已送达。',
   'thread.error.providerSafetyRefusal': '模型供应商安全策略拦截了本次回复，请调整内容或换模型重试。',
   'thread.error.acpModelNotOffered': '上次启动时，插件引擎未提供所选模型。',
+  'thread.error.workdirMissing': '找不到工作目录，消息未发送。',
   'thread.error.turnPolicyUnsupported': '当前引擎不支持此对话所需的逐条权限确认。请换用其他引擎（如 Codex），再从原对话发送消息。',
   'thread.error.routeSwitchUnavailable': '「{name}」里现在没有能给这个任务用的来源，模型没换。',
   'thread.error.routeSelectedUnavailable': '所选路由暂时没有可用来源，消息未发送。',

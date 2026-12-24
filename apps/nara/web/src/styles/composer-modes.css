@@ -266,6 +266,12 @@
   color: var(--nara-amber);
 }
 
+.nara-queue-blocked-mark {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--nara-red);
+}
+
 .nara-input-queue-item.is-held .nara-input-queue-item-text {
   opacity: 0.6;
 }

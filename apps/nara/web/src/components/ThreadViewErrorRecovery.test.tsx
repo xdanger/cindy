@@ -430,6 +430,43 @@ describe('ThreadView error localization and model-switch recovery', () => {
     expect(findRetryButton()).not.toBeNull();
   });
 
+  it('marks the message a missing working folder stopped as not sent instead of queued', () => {
+    const projection: ThreadInputProjection = {
+      pendingQueue: [{ clientId: 'cid-1', text: 'original prompt' }],
+      queuePaused: false,
+      turnInProgress: false,
+      error: 'WORKDIR_MISSING: working directory is missing for session s-err',
+      errorRetryText: 'original prompt',
+      recoveryKind: 'queue-head',
+      recoveryClientId: 'cid-1',
+    };
+    const header = () => container.querySelector('.nara-input-queue-label')?.textContent;
+    const marks = () =>
+      [...container.querySelectorAll('.nara-input-queue-item')].map(
+        (row) => row.querySelector('.nara-queue-blocked-mark')?.getAttribute('title') ?? null,
+      );
+
+    renderView({ inputProjection: projection });
+    expect(container.querySelector('.nara-input-error-text')?.textContent).toBe(
+      en['thread.error.workdirMissing'],
+    );
+    expect(header()).toBe(en['thread.unsentLabel']);
+    expect(marks()).toEqual([en['thread.unsentLabel']]);
+
+    renderView({
+      inputProjection: {
+        ...projection,
+        pendingQueue: [...projection.pendingQueue, { clientId: 'cid-2', text: 'next' }],
+      },
+    });
+    expect(header()).toBe('Queued (1)');
+    expect(marks()).toEqual([en['thread.unsentLabel'], null]);
+
+    renderView({ inputProjection: { ...projection, error: null } });
+    expect(header()).toBe('Queued (1)');
+    expect(marks()).toEqual([null]);
+  });
+
   it('renders localized MODEL_SELECTION_UNAVAILABLE reserve-floor error in the live error bar', () => {
     renderView({
       inputProjection: {

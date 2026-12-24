@@ -499,6 +499,7 @@ const de: MessageCatalog = {
   'thread.error.maintenanceRetry': 'Wartung läuft; vor erneutem Versuch bisherige Zustellung prüfen.',
   'thread.error.providerSafetyRefusal': 'Durch die Sicherheitsrichtlinie des Anbieters blockiert. Anfrage anpassen oder Modell wechseln.',
   'thread.error.acpModelNotOffered': 'Beim Start bot die Plugin-Engine das ausgewählte Modell nicht an.',
+  'thread.error.workdirMissing': 'Arbeitsordner nicht gefunden; Nachricht nicht gesendet.',
   'thread.error.turnPolicyUnsupported': 'Diese Unterhaltung erfordert eine Berechtigungsabfrage pro Nachricht. Wechsle zu einer anderen Engine wie Codex und sende die Nachricht im ursprünglichen Chat erneut.',
   'thread.error.routeSwitchUnavailable': '„{name}“ hat gerade keine Quelle, die diese Aufgabe nutzen kann. Das Modell wurde nicht geändert.',
   'thread.error.routeSelectedUnavailable': 'Die ausgewählte Route hat derzeit keine verfügbaren Quellen. Die Nachricht wurde nicht gesendet.',
