@@ -932,6 +932,101 @@ describe('BuddyStrip and BotGroupChatView', () => {
     demo.dispose();
   });
 
+  it('sends a chosen option to the buddy that offered it unless the option names another', async () => {
+    const demo = createDemoBotGroups('default', () => undefined);
+    vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
+    const invoke = vi
+      .spyOn(api, 'remoteResourceInvoke')
+      .mockImplementation(async (deviceId, req) => demo.handleInvoke(deviceId, req));
+    const resource = demo.handleGet('runner-studio', {
+      client: { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE], locale: 'en' },
+      ref: botGroupResourceRef(DEMO_HOUSEHOLD_GROUP_ID),
+    })!;
+    const data = resource.blocks[0]!.data as unknown as BotGroupRemoteChatData;
+    const clara = data.members.find((member) => member.botId === 'bot-clara')!;
+    const cindy = data.members.find((member) => member.assistant)!;
+    const sam = (botId: string) => ({ ...clara, botId, name: 'Sam' });
+    const members = [...data.members, sam('bot-sam-1'), sam('bot-sam-2')];
+    const base = data.messages[0]!;
+    const option = (id: string, send: string, from: Partial<typeof base>) => ({
+      ...base,
+      id,
+      replyCount: 0,
+      threadPreview: undefined,
+      ...from,
+      content: [
+        '```cindy-ui',
+        JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'b', kind: 'button', props: { label: id, send } }),
+        '```',
+      ].join('\n'),
+    });
+    const fromClara = { authorKind: 'bot', authorBotId: clara.botId } as const;
+    const messages = [
+      option('plain', 'Option B', fromClara),
+      option('named', `@${cindy.name} please check`, fromClara),
+      option('departed', '@Dash please check', fromClara),
+      option('address', 'Mail home@example.com about @types/node', fromClara),
+      option('ambiguous', '@Sam please check', fromClara),
+      option('everyone', '@all dinner is ready', fromClara),
+      option('assistant', 'Option A', { authorKind: 'bot', authorBotId: cindy.botId }),
+      option('gone', 'Option C', { authorKind: 'bot', authorBotId: 'bot-gone' }),
+    ];
+    const show = async (scope: string, assistantEnabled: boolean) => {
+      vi.spyOn(api, 'remoteResourceGet').mockResolvedValue({
+        ...resource,
+        blocks: [
+          { ...resource.blocks[0]!, data: { ...data, members, messages, supportsGroupAssistant: true, assistantEnabled } },
+        ],
+      } as unknown as typeof resource);
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <BotGroupChatView
+              key={scope}
+              authenticated
+              accountScope={scope}
+              groupId={DEMO_HOUSEHOLD_GROUP_ID}
+              unifiedGroup={null}
+              buddies={[]}
+              runners={[makeRunner()]}
+              sendMode="enter"
+              isMobile={false}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushUi(6);
+    };
+    await show('test-scope-options', true);
+
+    const mentionsAfter = async (label: string) => {
+      invoke.mockClear();
+      act(() => {
+        [...container.querySelectorAll<HTMLButtonElement>('button')]
+          .find((el) => el.textContent?.includes(label))!
+          .click();
+      });
+      await flushUi(6);
+      const request = invoke.mock.calls.map(([, req]) => req).find((req) => req.actionId === 'send');
+      return (request?.input as { mentions?: unknown } | undefined)?.mentions;
+    };
+    expect(await mentionsAfter('plain')).toEqual({ all: false, botIds: [clara.botId] });
+    expect(await mentionsAfter('named')).toEqual({ all: false, botIds: [cindy.botId] });
+    expect(await mentionsAfter('departed')).toEqual({ all: false, botIds: [] });
+    expect(await mentionsAfter('address')).toEqual({ all: false, botIds: [clara.botId] });
+    expect(await mentionsAfter('ambiguous')).toEqual({ all: false, botIds: [] });
+    expect(await mentionsAfter('everyone')).toEqual({ all: true, botIds: [] });
+    expect(await mentionsAfter('assistant')).toEqual({ all: false, botIds: [cindy.botId] });
+    expect(await mentionsAfter('gone')).toEqual({ all: false, botIds: [] });
+
+    await show('test-scope-options-off', false);
+    expect(await mentionsAfter('named')).toEqual({ all: false, botIds: [] });
+    expect(await mentionsAfter('assistant')).toEqual({ all: false, botIds: [] });
+    demo.dispose();
+  });
+
   it('keeps the bottom in view when content grows only for a reader who is there', async () => {
     const observers = new Map<Element, () => void>();
     vi.stubGlobal(
