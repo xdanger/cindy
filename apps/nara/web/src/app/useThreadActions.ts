@@ -34,6 +34,7 @@ import {
   resolveMessageSenderHome,
   resolveMessageSenderTarget,
 } from '../orca';
+import { isOrcaWorkerActivityThread } from '../orcaWorkerActivity';
 import {
   ORCA_WORKER_ARCHIVE_REFUSAL_KEYS,
   OrcaWorkerArchiveKeptError,
@@ -966,7 +967,9 @@ export function useThreadActions({
               ...(confirmedToken ? { activityCompletionToken: confirmedToken } : {}),
             };
           });
-          notifications?.setThreadActiveAttention(thread.id, true);
+          if (!isOrcaWorkerActivityThread(thread.id, thread, shared.orcaRosterWorkerThreadIdsRef.current)) {
+            notifications?.setThreadActiveAttention(thread.id, true);
+          }
           syncBuddyNeedsYouForThread(thread.id, true);
           scheduleThreadsSync('mark-unread', true, [thread.executorId]);
           return confirmedToken;

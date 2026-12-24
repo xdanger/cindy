@@ -1477,6 +1477,12 @@ a.nara-started-task-link:focus-visible {
   white-space: nowrap;
 }
 
+.nara-auto-metric-value.is-cadence,
+.nara-sched-pop-v.is-cadence {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .nara-auto-metric-sub {
   font-size: 0.71875rem;
   color: var(--nara-fg-muted);

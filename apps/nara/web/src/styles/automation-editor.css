@@ -457,6 +457,7 @@
   color: var(--nara-fg);
 }
 
+.nara-fire-zone,
 .nara-fire-rel {
   color: var(--nara-fg-muted);
 }

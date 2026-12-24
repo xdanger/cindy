@@ -36,6 +36,8 @@ import {
 } from '../net/threadAggregator/normalize';
 import { parseOrcaRemoteLead } from '../orca';
 import {
+  countsTowardAppBadge,
+  decideActivityBadge,
   isOrcaWorkerActivityThread,
   isSidebarOnlyActivity,
   notifiableActivityDescriptor,
@@ -66,6 +68,7 @@ import {
 import { settledStoredCreations } from '../pendingCreationStore';
 import { isThreadOnDevice, parseThreadKey } from '../threadKey';
 import {
+  hasBlockingPendingInteraction,
   nextActivityCompletionToken,
   nextUnreadAttention,
   type LiveInteractionIds,
@@ -410,6 +413,7 @@ export interface UseRuntimeEventsParams {
       items: readonly UnifiedThread[],
       buddyList?: readonly BuddyProfile[],
     ) => void;
+    activeAttentionThreadIdsRef: MutableRefObject<ReadonlySet<string>>;
     setThreadActiveAttention: (threadKey: string, needsAttention: boolean) => void;
     handleOpenNotificationRef: MutableRefObject<(payload: NotificationOpenPayload) => void>;
     getNotificationContext: () => NotificationDispatchContext;
@@ -459,6 +463,40 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
       lastTerminalActivityAt = Number.NEGATIVE_INFINITY;
     };
 
+    const questionBadges = new Set<string>();
+    const activeRowLookups = new Map<string, symbol>();
+
+    const countFromActiveRows = async (deviceId: string, threadKeys: ReadonlySet<string>) => {
+      const { shared } = paramsRef.current;
+      const authScope = shared.authScopeKeyRef.current;
+      const sessionGen = shared.authSessionGenRef?.current ?? 0;
+      const lookup = Symbol(deviceId);
+      for (const threadKey of threadKeys) activeRowLookups.set(threadKey, lookup);
+      const res = await api
+        .listThreads('active', shared.limitPerRunnerRef.current, null, false, [deviceId])
+        .catch(() => null);
+      const current = paramsRef.current;
+      const superseded =
+        disposed ||
+        current.shared.authScopeKeyRef.current !== authScope ||
+        (current.shared.authSessionGenRef?.current ?? 0) !== sessionGen;
+      const incomplete =
+        !res ||
+        Boolean(res.cancelled || res.interruptedBySuspend || res.runnersUnresolved) ||
+        res.errors.some((error) => error.executorId === deviceId) ||
+        Boolean(res.unhealthyRunners?.some((runner) => runner.executorId === deviceId));
+      for (const threadKey of threadKeys) {
+        if (activeRowLookups.get(threadKey) !== lookup) continue;
+        activeRowLookups.delete(threadKey);
+        if (superseded) continue;
+        const row = res?.threads.find((thread) => thread.id === threadKey);
+        const counts = row
+          ? countsTowardAppBadge(row, current.shared.orcaRosterWorkerThreadIdsRef.current)
+          : incomplete;
+        current.notifications.setThreadActiveAttention(threadKey, counts);
+      }
+    };
+
     const applySessionActivityBatch = (
       batch: ReadonlyArray<{
         push: SessionActivityPush;
@@ -491,6 +529,14 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
       const capturedScope = curShared.authScopeKeyRef.current;
       const currentSessionGen = curShared.authSessionGenRef?.current ?? 0;
       let readReceiptChanged = false;
+      const unlistedKeysByDevice = new Map<string, Set<string>>();
+      let cachedActiveThreads: readonly UnifiedThread[] | null = null;
+      const findUnlistedThread = (threadKey: string): UnifiedThread | undefined => {
+        const deepLinkThread = curShared.deepLinkThreadRef?.current;
+        if (deepLinkThread?.id === threadKey) return deepLinkThread;
+        cachedActiveThreads ??= api.getCachedThreads('active')?.threads ?? [];
+        return cachedActiveThreads.find((thread) => thread.id === threadKey);
+      };
 
       for (const entry of batch) {
         if (entry.authScope !== capturedScope || entry.sessionGen !== currentSessionGen) {
@@ -602,10 +648,48 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           classified === 'running' || classified === 'completed' || classified === 'error';
         const clearsWaitingOn =
           clearsPhase || (effectiveAttention === false && !hasKnownPendingInteraction);
-        if (listNeedsAttention) {
+        const reportsUnread =
+          listNeedsAttention &&
+          !running &&
+          !needsInteraction &&
+          classified !== 'error' &&
+          !hasKnownPendingInteraction;
+        const badgeThread =
+          currentThread ?? (reportsUnread ? findUnlistedThread(threadKey) : undefined);
+        const unreadOnly = reportsUnread && !(badgeThread && hasBlockingPendingInteraction(badgeThread));
+        const orcaWorker = isOrcaWorkerActivityThread(
+          threadKey,
+          badgeThread,
+          curShared.orcaRosterWorkerThreadIdsRef.current,
+        );
+        const decision = decideActivityBadge({
+          needsAttention: listNeedsAttention,
+          clearsAttention: effectiveAttention === false || clearsPhase,
+          unreadOnly,
+          orcaWorker,
+          knownThread: badgeThread !== undefined,
+          knownBuddy: isKnownBuddy,
+          openQuestion: questionBadges.has(threadKey),
+        });
+        activeRowLookups.delete(threadKey);
+        unlistedKeysByDevice.get(item.deviceId)?.delete(threadKey);
+        if (decision === 'count') {
+          if (needsInteraction || hasKnownPendingInteraction) {
+            questionBadges.add(threadKey);
+          } else if (!curNotifications.activeAttentionThreadIdsRef.current.has(threadKey)) {
+            questionBadges.delete(threadKey);
+          }
           curNotifications.setThreadActiveAttention(threadKey, true);
-        } else if (effectiveAttention === false || clearsPhase) {
+        } else if (decision === 'clear') {
+          questionBadges.delete(threadKey);
           curNotifications.setThreadActiveAttention(threadKey, false);
+        } else if (decision === 'lookup') {
+          if (curShared.statusModeRef.current === 'active') {
+            latest.sync.scheduleThreadsSync('activity-unlisted', false, [item.deviceId]);
+          } else {
+            const keys = unlistedKeysByDevice.get(item.deviceId) ?? new Set<string>();
+            unlistedKeysByDevice.set(item.deviceId, keys.add(threadKey));
+          }
         }
         const update: SessionActivityThreadUpdate = {
           running,
@@ -647,6 +731,10 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         if (!entry.storeApplied) {
           curStore.applyRemotePush(item, curPushCallbacks);
         }
+      }
+
+      for (const [deviceId, threadKeys] of unlistedKeysByDevice) {
+        if (threadKeys.size > 0) void countFromActiveRows(deviceId, threadKeys);
       }
 
       if (traceItems.length > 0) {
@@ -929,6 +1017,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           const filtered = prev.filter((t) => t.id !== threadKey);
           return filtered.length === prev.length ? prev : filtered;
         });
+        activeRowLookups.delete(threadKey);
         notifications.setThreadActiveAttention(threadKey, false);
         void closeThreadNotifications(threadKey);
         const activeThreadsById = new Map<string, UnifiedThread>(
@@ -1781,6 +1870,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
                 return filtered.length === prev.length ? prev : filtered;
               });
             }
+            activeRowLookups.delete(threadKey);
             notifications.setThreadActiveAttention(threadKey, false);
             void closeThreadNotifications(threadKey);
             const activeThreadsById = new Map<string, UnifiedThread>(

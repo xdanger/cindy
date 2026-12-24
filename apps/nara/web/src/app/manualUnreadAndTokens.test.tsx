@@ -205,6 +205,7 @@ describe('manual unread hold-while-viewed, completion tokens, and unsupported fa
       bumpReadReceiptTickExternal = () => setReadReceiptTick((n) => n + 1);
 
       const shared = {
+        orcaRosterWorkerThreadIdsRef: { current: new Set<string>() },
         authScopeKeyRef,
         authSessionGenRef: { current: 1 },
         statusModeRef: { current: 'active' as const },

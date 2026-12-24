@@ -237,7 +237,7 @@ export function ThreadSchedulePopover({
           .filter(Boolean)
           .join(' ')}
         onClick={() => setOpen((v) => !v)}
-        title={triggerTitle}
+        title={schedules.length > 1 ? triggerTitle : `${triggerTitle} · ${primaryCadence}`}
         aria-label={triggerTitle}
         aria-expanded={open}
         aria-haspopup="dialog"
@@ -362,7 +362,7 @@ export function ThreadSchedulePopover({
             <div className="nara-sched-pop-kv">
               <span className="nara-sched-pop-k">{t('automations.field.schedule')}</span>
               <span
-                className="nara-sched-pop-v"
+                className="nara-sched-pop-v is-cadence"
                 title={activeSchedule.cronExpr || undefined}
               >
                 {primaryCadence}

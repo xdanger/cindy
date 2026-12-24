@@ -837,7 +837,7 @@ export function AutomationDetailView({
           <section className="nara-auto-summary-grid" aria-label={t('automations.field.schedule')}>
             <div className="nara-auto-metric-card">
               <div className="nara-auto-metric-label">{t('automations.field.schedule')}</div>
-              <div className="nara-auto-metric-value">{cadence}</div>
+              <div className="nara-auto-metric-value is-cadence">{cadence}</div>
               {schedule.cronExpr && !schedule.manual && schedule.intervalMs == null && (
                 <div className="nara-auto-metric-sub mono">{schedule.cronExpr}</div>
               )}

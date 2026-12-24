@@ -4,6 +4,7 @@ import { useI18n } from '../../i18n';
 import { modernLocaleOf } from '../../i18n/locales';
 import type { ScheduleRepeat } from '../../scheduleWhen';
 import { formatRelativeScheduleTime } from '../../schedules';
+import { foreignZoneNames } from '../../scheduleZone';
 import { useMinuteClock } from '../../useMinuteClock';
 
 const HOUR = 3_600_000;
@@ -87,6 +88,7 @@ export function FirePreview({ repeat, once = false }: { repeat: ScheduleRepeat; 
   );
   const position = (at: number) => ({ '--at': `${((at - now) / span) * 100}%` }) as CSSProperties;
   const next = preview?.fires[0];
+  const shownZone = manual || intervalMs ? null : foreignZoneNames(timezone, locale)?.browser;
   return (
     <div className="nara-fire-preview">
       <div className="nara-fire-axis" aria-hidden="true">
@@ -112,6 +114,11 @@ export function FirePreview({ repeat, once = false }: { repeat: ScheduleRepeat; 
         {next ? (
           <>
             <span>{nextFormat.format(next)}</span>
+            {shownZone && (
+              <span className="nara-fire-zone" title={t('automationEditor.timezone')}>
+                {shownZone}
+              </span>
+            )}
             <span className="nara-fire-rel">
               {formatRelativeScheduleTime(next, t as (key: string, params?: Record<string, string | number>) => string, now)}
             </span>
