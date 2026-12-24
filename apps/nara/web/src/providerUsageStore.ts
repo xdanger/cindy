@@ -43,6 +43,7 @@ export interface ProviderUsageSnapshot {
   accounts: UsageAccount[];
   overview: UsageOverview | null;
   overviewDeviceName: string | null;
+  overviewSourceName: string | null;
   loading: boolean;
   hasOnlineRunner: boolean;
   unreadableDeviceIds: string[];
@@ -95,6 +96,7 @@ export const EMPTY_USAGE_SNAPSHOT: ProviderUsageSnapshot = {
   accounts: [],
   overview: null,
   overviewDeviceName: null,
+  overviewSourceName: null,
   loading: false,
   hasOnlineRunner: false,
   unreadableDeviceIds: [],
@@ -812,6 +814,7 @@ export class ProviderUsageStore {
       accounts: mergeUsageAccounts(accounts),
       overview,
       overviewDeviceName: overview?.scope === 'local' ? (overviewSource?.name ?? null) : null,
+      overviewSourceName: overview ? (overviewSource?.name ?? null) : null,
       loading,
       hasOnlineRunner,
       unreadableDeviceIds,

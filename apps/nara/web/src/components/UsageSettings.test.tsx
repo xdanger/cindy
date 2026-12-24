@@ -92,6 +92,60 @@ describe('UsageSettings', () => {
     ]);
   }
 
+  it('lists official provider balances by currency instead of the empty state', () => {
+    const balance = { providerId: 'ds', name: 'DeepSeek', currency: 'USD', totalBalance: '0', fetchedAtMs: NOW - 2 * MINUTE };
+    renderPage({
+      overview: {
+        ...makeOverview([]),
+        scope: 'all',
+        providerBalances: [
+          balance,
+          { ...balance, currency: 'CNY', totalBalance: '1268.4', fetchedAtMs: NOW - 3 * HOUR },
+          { ...balance, currency: 'EUR', totalBalance: '-0.004' },
+          { ...balance, currency: 'JPY', totalBalance: '8.123456789012345678' },
+        ],
+      },
+      overviewSourceName: 'Mac Studio',
+    });
+
+    const rows = [...container.querySelectorAll('.nara-usage-provider-balance')];
+    expect(rows.map((row) => row.querySelector('.nara-usage-value')?.textContent)).toEqual(['$0.00', 'CN¥1,268.40', '-€0.004', '¥8.123456789012345678']);
+    expect(rows[0]!.textContent).toContain('DeepSeek');
+    expect(rows[0]!.textContent).toContain('Balance · Mac Studio');
+    expect(rows.map((row) => row.querySelector('.nara-usage-reset')?.textContent)).toEqual(['2 min. ago', '3 hr. ago', '2 min. ago', '2 min. ago']);
+    expect(rows[1]!.querySelector('.lucide-cloud-off')).not.toBeNull();
+    expect(container.querySelector('.nara-usage-verdict')).toBeNull();
+    expect(container.querySelector('.nara-empty-muted')).toBeNull();
+
+    renderPage({ overview: makeOverview([]), overviewSourceName: 'Mac Studio' });
+    expect(container.querySelector('.nara-usage-provider-balance')).toBeNull();
+    expect(container.querySelector('.nara-empty-muted')).not.toBeNull();
+  });
+
+  it('blames only the subscriptions when a provider balance is left', () => {
+    const accounts = [
+      makePluginAccount({
+        windows: [{ id: 'w', kind: 'week', label: null, usedPercent: 100, resetsAtMs: NOW + 5 * HOUR, windowMinutes: 10_080 }],
+      }),
+    ];
+    const withBalance = (totalBalance: string, fetchedAtMs = NOW) => ({
+      ...makeOverview([]),
+      providerBalances: [{ providerId: 'ds', name: 'DeepSeek', currency: 'USD', totalBalance, fetchedAtMs }],
+    });
+    const verdictText = () => container.querySelector('.nara-usage-verdict-text')?.textContent;
+
+    renderPage({ accounts, overview: withBalance('8.20') });
+    expect(verdictText()).toBe('Subscriptions are used up');
+    expect(container.querySelector('.nara-usage-verdict-detail')?.textContent).toContain('5h');
+
+    renderPage({ accounts, overview: withBalance('0.00') });
+    expect(verdictText()).toBe('Everything is used up');
+
+    renderPage({ accounts, overview: withBalance('8.20', NOW - HOUR) });
+    expect(verdictText()).toBe('Everything is used up');
+    expect(container.querySelector('.nara-usage-provider-balance')).not.toBeNull();
+  });
+
   it('shows No estimate instead of $0.00+ for unpriced ACP days without a quote and keeps ACP in the readout', () => {
     renderPage({
       overview: makeOverview([

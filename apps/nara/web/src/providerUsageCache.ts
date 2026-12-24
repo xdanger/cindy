@@ -3,6 +3,7 @@ import type { BalanceAccountUsage } from '@cindy/maker-shared/mixed-balance';
 import type { PluginQuotaWindow } from '@cindy/maker-shared/plugin-engine-quota';
 import { sanitizeSubscriptionCapacityEstimates } from '@cindy/maker-shared/subscription-capacity';
 import type { ProviderUsageDeviceRead } from './net/providerUsageRead';
+import { parseProviderBalances } from './providerUsage';
 import type {
   UsageAccount,
   UsageAccountStatus,
@@ -451,12 +452,14 @@ function sanitizeOverview(raw: unknown): UsageOverview | null {
     return null;
   }
   const rawDays = ownGet(rec, 'days');
+  const providerBalances = parseProviderBalances(ownGet(rec, 'providerBalances'));
   const rawModels = ownGet(rec, 'models');
   return {
     generatedAtMs,
     moneySymbol,
     scope,
     balance: sanitizeBalance(ownGet(rec, 'balance')),
+    ...(providerBalances.length > 0 ? { providerBalances } : {}),
     days: Array.isArray(rawDays)
       ? rawDays.map(sanitizeHistoryDay).filter((day): day is UsageHistoryDay => day !== null)
       : [],

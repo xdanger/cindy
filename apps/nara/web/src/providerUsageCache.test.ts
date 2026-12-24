@@ -179,6 +179,20 @@ describe('providerUsageCache', () => {
     expect(cache.load(scope)).toBeNull();
   });
 
+  it('keeps provider balances across a reload and drops tampered ones', () => {
+    const storage = createMemoryStorage();
+    const scope = 'global:u1:orgA';
+    const balance = { providerId: 'ds', name: 'DeepSeek', currency: 'CNY', totalBalance: '8.20', fetchedAtMs: 1_900_000_000_000 };
+    const overview: UsageOverview = {
+      ...makeOverview(),
+      providerBalances: [balance, { ...balance, currency: 'USD', totalBalance: 'lots' }],
+    };
+
+    createProviderUsageCachePort(storage).saveOverview(scope, overview, 'mac', 1_900_000_200_000);
+
+    expect(createProviderUsageCachePort(storage).load(scope)!.overview!.providerBalances).toEqual([balance]);
+  });
+
   it('merges devices and overview monotonically without letting older reads overwrite newer ones', () => {
     const storage = createMemoryStorage();
     const cache = createProviderUsageCachePort(storage);
