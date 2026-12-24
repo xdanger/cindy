@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" width="640" height="240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FAF6F0"/>
+      <stop offset="55%" stop-color="#F6EDE3"/>
+      <stop offset="100%" stop-color="#EFE4D7"/>
+    </linearGradient>
+    <radialGradient id="glowLeft" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(130 120) rotate(32) scale(170 125)">
+      <stop offset="0%" stop-color="#F4B084" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#F4B084" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowRight" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(500 175) rotate(-18) scale(165 110)">
+      <stop offset="0%" stop-color="#76B3A6" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#76B3A6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="chartArea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3E9B8C" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#3E9B8C" stop-opacity="0.03"/>
+    </linearGradient>
+    <linearGradient id="unreadAccent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E46348"/>
+      <stop offset="100%" stop-color="#EE8A5B"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-8%" y="-8%" width="116%" height="122%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#5B3F28" flood-opacity="0.1"/>
+    </filter>
+    <filter id="pillShadow" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#5B3F28" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <ellipse cx="130" cy="120" rx="170" ry="125" fill="url(#glowLeft)"/>
+  <ellipse cx="500" cy="175" rx="165" ry="110" fill="url(#glowRight)"/>
+  <circle cx="56" cy="212" r="46" stroke="#DFCBB5" stroke-width="1.2" stroke-opacity="0.5"/>
+  <circle cx="352" cy="18" r="54" stroke="#DFCBB5" stroke-width="1.2" stroke-opacity="0.45"/>
+
+  <g filter="url(#cardShadow)">
+    <rect x="28" y="28" width="202" height="184" rx="16" fill="#FFFFFF" stroke="#E8DDD0" stroke-width="1.2"/>
+  </g>
+  <circle cx="48" cy="48" r="9" fill="#F6DFC9"/>
+  <circle cx="48" cy="46.5" r="3" fill="#C97343"/>
+  <path d="M42.8 53.5C44.1 51.2 46 50.2 48 50.2C50 50.2 51.9 51.2 53.2 53.5" stroke="#C97343" stroke-width="1.7" stroke-linecap="round"/>
+  <rect x="64" y="42" width="66" height="6" rx="3" fill="#D5C8BA"/>
+  <rect x="64" y="52" width="42" height="4.5" rx="2.25" fill="#E9DFD4"/>
+
+  <rect x="42" y="68" width="132" height="24" rx="8" fill="#F6F2EC"/>
+  <rect x="52" y="75" width="84" height="4.5" rx="2.25" fill="#CFC4B8"/>
+  <rect x="52" y="83" width="54" height="4" rx="2" fill="#E0D6CA"/>
+
+  <line x1="42" y1="104" x2="108" y2="104" stroke="#E46348" stroke-width="1.5" stroke-linecap="round" stroke-opacity="0.65"/>
+  <rect x="114" y="96" width="38" height="16" rx="8" fill="url(#unreadAccent)"/>
+  <circle cx="124" cy="104" r="2.6" fill="#FFFFFF"/>
+  <path d="M132 101.5L135.5 105L139 101.5" stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="158" y1="104" x2="216" y2="104" stroke="#E46348" stroke-width="1.5" stroke-linecap="round" stroke-opacity="0.65"/>
+
+  <rect x="42" y="118" width="174" height="46" rx="10" fill="#FFF4EE" stroke="#F4C7B4" stroke-width="1.2"/>
+  <rect x="42" y="126" width="3.5" height="30" rx="1.75" fill="#E46348"/>
+  <rect x="55" y="129" width="118" height="5.5" rx="2.75" fill="#8C543E"/>
+  <rect x="55" y="140" width="142" height="4.5" rx="2.25" fill="#C99F8D"/>
+  <rect x="55" y="150" width="92" height="4.5" rx="2.25" fill="#DEC0B2"/>
+
+  <rect x="42" y="174" width="130" height="26" rx="8" fill="#F8F5F0"/>
+  <rect x="52" y="182" width="86" height="4.5" rx="2.25" fill="#CFC4B8"/>
+  <rect x="52" y="190" width="60" height="4" rx="2" fill="#E3D9CE"/>
+
+  <g filter="url(#pillShadow)">
+    <rect x="180" y="178" width="36" height="22" rx="11" fill="#E8F5F1" stroke="#BBE0D6" stroke-width="1"/>
+  </g>
+  <path d="M189.5 189.2L193 192.6L199.5 185.6" stroke="#2D8B7B" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M196.5 189.2L200 192.6L206.5 185.6" stroke="#2D8B7B" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <g filter="url(#cardShadow)">
+    <rect x="246" y="28" width="206" height="184" rx="16" fill="#FFFFFF" stroke="#E8DDD0" stroke-width="1.2"/>
+  </g>
+  <circle cx="268" cy="49" r="10" fill="#DDE6FA"/>
+  <circle cx="268" cy="49" r="4.2" fill="#4D6FD1"/>
+  <rect x="285" y="42" width="82" height="6" rx="3" fill="#4C5870"/>
+  <rect x="285" y="52" width="146" height="4.5" rx="2.25" fill="#CBD2DF"/>
+  <rect x="260" y="68" width="176" height="5" rx="2.5" fill="#B9C2D3"/>
+  <rect x="260" y="78" width="136" height="4.5" rx="2.25" fill="#D9DFEA"/>
+
+  <path d="M270 92V172C270 179 275 184 282 184H288" stroke="#C5CFE3" stroke-width="2" stroke-linecap="round"/>
+  <path d="M270 138C270 144 275 148 282 148H288" stroke="#C5CFE3" stroke-width="2" stroke-linecap="round"/>
+
+  <rect x="288" y="96" width="148" height="22" rx="7" fill="#EEF3FD"/>
+  <circle cx="301" cy="107" r="4.5" fill="#4D6FD1"/>
+  <rect x="311" y="104.5" width="44" height="5" rx="2.5" fill="#5D77C4"/>
+  <rect x="363" y="101" width="26" height="12" rx="6" fill="#FDE7DF"/>
+  <circle cx="371" cy="107" r="2.5" fill="#E46348"/>
+  <rect x="376" y="105.5" width="8" height="3" rx="1.5" fill="#E46348"/>
+  <rect x="395" y="101" width="32" height="12" rx="6" fill="#DCE8FF"/>
+  <rect x="403" y="105.5" width="16" height="3" rx="1.5" fill="#4D6FD1"/>
+
+  <rect x="288" y="126" width="148" height="32" rx="9" fill="#F9FAFD" stroke="#E4E9F4" stroke-width="1"/>
+  <circle cx="302" cy="142" r="6" fill="#F8DFC6"/>
+  <circle cx="302" cy="142" r="2.5" fill="#D07A3B"/>
+  <rect x="315" y="135" width="52" height="4.5" rx="2.25" fill="#7D899F"/>
+  <rect x="315" y="144" width="108" height="4.5" rx="2.25" fill="#C4CCD9"/>
+
+  <rect x="288" y="166" width="148" height="32" rx="9" fill="#F9FAFD" stroke="#E4E9F4" stroke-width="1"/>
+  <circle cx="302" cy="182" r="6" fill="#D5EFE7"/>
+  <circle cx="302" cy="182" r="2.5" fill="#2E8E7C"/>
+  <rect x="315" y="175" width="60" height="4.5" rx="2.25" fill="#7D899F"/>
+  <rect x="315" y="184" width="92" height="4.5" rx="2.25" fill="#C4CCD9"/>
+  <path d="M417 180.5L421 184.5L425 180.5" stroke="#8592A9" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <g filter="url(#pillShadow)">
+    <rect x="468" y="28" width="56" height="44" rx="13" fill="#FFFFFF" stroke="#E8DDD0" stroke-width="1.2"/>
+  </g>
+  <circle cx="496" cy="50" r="12.5" fill="#FFF5E6" stroke="#E39D41" stroke-width="1.7"/>
+  <ellipse cx="496" cy="50" rx="5.5" ry="12" stroke="#E39D41" stroke-width="1.2" stroke-opacity="0.55"/>
+  <line x1="484" y1="50" x2="508" y2="50" stroke="#E39D41" stroke-width="1.2" stroke-opacity="0.55"/>
+  <path d="M496 44V50L500.5 52.5" stroke="#C5771B" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <g filter="url(#cardShadow)">
+    <rect x="468" y="86" width="144" height="126" rx="16" fill="#FFFFFF" stroke="#E8DDD0" stroke-width="1.2"/>
+  </g>
+  <rect x="479" y="96" width="122" height="22" rx="7" fill="#2F3742"/>
+  <path d="M489 103.5L493.5 107L489 110.5" stroke="#8CE0C8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="497" y1="110.5" x2="504" y2="110.5" stroke="#8CE0C8" stroke-width="1.8" stroke-linecap="round"/>
+  <rect x="511" y="105" width="46" height="4" rx="2" fill="#8C99AA"/>
+  <circle cx="589" cy="107" r="3" fill="#52C4A8"/>
+
+  <rect x="479" y="126" width="122" height="75" rx="10" fill="#F4FAF8" stroke="#D3EAE3" stroke-width="1.2"/>
+  <line x1="490" y1="186" x2="590" y2="186" stroke="#CDE2DC" stroke-width="1.2" stroke-linecap="round"/>
+  <line x1="490" y1="166" x2="590" y2="166" stroke="#DDEEE9" stroke-width="1" stroke-dasharray="3 3"/>
+  <line x1="490" y1="146" x2="590" y2="146" stroke="#DDEEE9" stroke-width="1" stroke-dasharray="3 3"/>
+
+  <rect x="496" y="168" width="12" height="18" rx="3" fill="#9ED6C8"/>
+  <rect x="515" y="156" width="12" height="30" rx="3" fill="#6BBFB0"/>
+  <rect x="534" y="162" width="12" height="24" rx="3" fill="#F0B174"/>
+  <rect x="553" y="145" width="12" height="41" rx="3" fill="#3E9B8C"/>
+  <rect x="572" y="138" width="12" height="48" rx="3" fill="#E47A59"/>
+
+  <path d="M502 162L521 150L540 154L559 139L578 133V186H502V162Z" fill="url(#chartArea)"/>
+  <path d="M502 162L521 150L540 154L559 139L578 133" stroke="#2D8B7B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="578" cy="133" r="3.2" fill="#FFFFFF" stroke="#E46348" stroke-width="2"/>
+</svg>
