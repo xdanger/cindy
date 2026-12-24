@@ -29,6 +29,7 @@ import type {
 } from './types';
 import { modernLocaleOf, translate, type SupportedLocale } from './i18n/core';
 import { readWeekdays } from './scheduleWhen';
+import { foreignZoneNames } from './scheduleZone';
 import { makeThreadKey } from './threadKey';
 import { collapseWorktreeDir, extractProjectBasename } from './net/projectNaming';
 
@@ -1178,8 +1179,34 @@ const WEEKDAY_KEYS = [
 
 const NUM_RE = /^\d+$/;
 
+type CadenceSource = Pick<UnifiedSchedule, 'manual' | 'recurring' | 'intervalMs' | 'cronExpr' | 'hasWebhook'>;
+
+function cadenceDependsOnZone(schedule: CadenceSource): boolean {
+  if (schedule.manual || schedule.recurring === false) return false;
+  if (schedule.intervalMs != null && schedule.intervalMs > 0) return false;
+  const expr = schedule.cronExpr.trim();
+  if (!expr) return false;
+  const parts = expr.split(/\s+/);
+  if (parts.length !== 5) return true;
+  const [mm, hh, ...days] = parts as [string, string, string, string, string];
+  if (days.some((part) => part !== '*')) return true;
+  const readsAsInterval =
+    hh === '*' ? /^(?:0|\*(?:\/\d+)?)$/.test(mm) : mm === '0' && /^\*\/\d+$/.test(hh);
+  return !readsAsInterval;
+}
+
 export function formatScheduleCadence(
-  schedule: Pick<UnifiedSchedule, 'manual' | 'recurring' | 'intervalMs' | 'cronExpr' | 'hasWebhook'>,
+  schedule: CadenceSource & { timezone?: string | null },
+  t: TranslateFn,
+  locale: SupportedLocale,
+): string {
+  const cadence = formatCadence(schedule, t, locale);
+  const names = cadenceDependsOnZone(schedule) ? foreignZoneNames(schedule.timezone, locale) : null;
+  return names ? t('automations.cadence.inZone', { cadence, zone: names.zone }) : cadence;
+}
+
+function formatCadence(
+  schedule: CadenceSource,
   t: TranslateFn,
   locale: SupportedLocale,
 ): string {

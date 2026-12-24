@@ -710,6 +710,13 @@
 }
 
 @media (max-width: 767px) {
+  .nara-timeline-text {
+    padding-block: 6px;
+  }
+  .nara-timeline-sub {
+    white-space: normal;
+  }
+
   .nara-desk {
     gap: 24px;
     padding: calc(56px + var(--nara-safe-top)) 16px calc(28px + var(--nara-safe-bottom));

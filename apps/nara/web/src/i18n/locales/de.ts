@@ -1810,6 +1810,7 @@ const de: MessageCatalog = {
   'automations.cadence.weekendsAt': 'Wochenenden {time}',
   'automations.cadence.weeklyAt': '{day} {time}',
   'automations.cadence.monthlyAt': 'Tag {day}, {time}',
+  'automations.cadence.inZone': '{cadence}, {zone}',
   'automations.weekday.sun': 'So',
   'automations.weekday.mon': 'Mo',
   'automations.weekday.tue': 'Di',

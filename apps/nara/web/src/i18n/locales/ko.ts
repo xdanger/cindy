@@ -1810,6 +1810,7 @@ const ko: MessageCatalog = {
   'automations.cadence.weekendsAt': '주말 {time}',
   'automations.cadence.weeklyAt': '매주 {day} {time}',
   'automations.cadence.monthlyAt': '매월 {day}일 {time}',
+  'automations.cadence.inZone': '{cadence}({zone})',
   'automations.weekday.sun': '일',
   'automations.weekday.mon': '월',
   'automations.weekday.tue': '화',

@@ -436,6 +436,7 @@ export function App() {
     threadsRef,
     buddiesRef,
     orcaWorkerViewRef,
+    orcaRosterWorkerThreadIdsRef,
     tRef,
     setAccountOpen,
     setMobileDrawerOpen: prefs.setMobileDrawerOpen,
