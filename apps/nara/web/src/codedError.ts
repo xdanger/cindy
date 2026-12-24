@@ -1,4 +1,5 @@
 import { remoteInputRefusal } from '@cindy/device-link';
+import { isWorkdirMissingProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import {
   isAcpModelNotOfferedStartupError,
@@ -9,6 +10,7 @@ import {
   PROVIDER_SAFETY_REFUSAL_REASON,
   REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { isCompanionModelRequiredError } from './companionModelRequired';
 import type { MessageKey } from './i18n/en';
 import { isSupportedLocale, modernLocaleOf } from './i18n/locales';
@@ -110,6 +112,15 @@ const CODEX_AUTH_ERRORS = new Set([
 
 const PI_SWITCH_SESSION_TIMEOUT_RE =
   /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED): pi rpc timeout after \d+ms: switch_session$/;
+const PI_MODEL_UNAVAILABLE_RE =
+  /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED): Model '([^'\r\n]+)' is unavailable in the current Pi catalog\.(?: Choose a different model for this task\.)?$/;
+
+const SHARE_LIMIT_ERROR_KEYS: ReadonlyArray<readonly [marker: string, key: MessageKey]> = [
+  ['[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]', 'thread.error.ownerTokenLimitPaused'],
+  ['[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]', 'thread.error.memberTokenLimitPaused'],
+  ['[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]', 'thread.error.memberBudgetPaused'],
+];
+
 const REMOTE_INVOKE_PREFIX = 'Error invoking remote method ';
 const REMOTE_INVOKE_SEPARATOR = ': Error:';
 
@@ -143,6 +154,23 @@ function isQueueHeadRecovery(projection: LocalizeCodedErrorOptions['projection']
   );
 }
 
+export function resolveWorkdirBlockedClientId(
+  projection: Pick<
+    ThreadInputProjection,
+    'pendingQueue' | 'recoveryClientId' | 'recoveryKind' | 'queueHoldPerMessage' | 'error'
+  >,
+): string | null {
+  if (
+    !projection.error ||
+    !isWorkdirMissingProjectionError(stripTransportPrefix(projection.error)) ||
+    !isQueueHeadRecovery(projection)
+  ) {
+    return null;
+  }
+  const row = projection.pendingQueue.find((item) => item.clientId === projection.recoveryClientId);
+  return row && row.held !== true ? row.clientId : null;
+}
+
 export function isCompanionModelRefusal(message: string | null | undefined): boolean {
   return message ? isCompanionModelRequiredError(stripTransportPrefix(message)) : false;
 }
@@ -151,6 +179,28 @@ export function isAcpModelNotOfferedError(message: string | null | undefined): b
   const trimmed = message?.trim();
   if (!trimmed) return false;
   return isAcpModelNotOfferedStartupError(stripTransportPrefix(trimmed));
+}
+
+export function readUnavailablePiModel(error: string | null | undefined): string | null {
+  return error ? (PI_MODEL_UNAVAILABLE_RE.exec(stripTransportPrefix(error))?.[1] ?? null) : null;
+}
+
+export function canSwitchFromUnavailablePiModel(
+  projection: ThreadInputProjection | null | undefined,
+): boolean {
+  if (!projection?.error || !projection.errorRetryText || !isQueueHeadRecovery(projection)) {
+    return false;
+  }
+  const clientId = projection.recoveryClientId;
+  const rows = projection.pendingQueue.filter((row) => row.clientId === clientId);
+  return (
+    readUnavailablePiModel(projection.error) !== null &&
+    projection.tailRecovery?.action === 'retry' &&
+    projection.tailRecovery.targetClientId === clientId &&
+    !isHiddenPendingQueueClientId(clientId) &&
+    rows.length === 1 &&
+    rows[0]?.held !== true
+  );
 }
 
 export function isTurnPermissionPolicyUnsupportedReason(
@@ -211,6 +261,13 @@ export function localizeCodedError(
     if (remoteInputRefusal(unwrapped) === 'maintenanceRetry') {
       return t('thread.error.maintenanceRetry');
     }
+    const shareLimit = SHARE_LIMIT_ERROR_KEYS.find(([marker]) => unwrapped.includes(marker));
+    if (shareLimit) {
+      return t(shareLimit[1]);
+    }
+    if (isWorkdirMissingProjectionError(unwrapped)) {
+      return t('thread.error.workdirMissing');
+    }
     if (unwrapped.includes(PI_IMAGE_INPUT_UNSUPPORTED_MARKER)) {
       return t('thread.error.piImageInputUnsupported');
     }
@@ -229,6 +286,12 @@ export function localizeCodedError(
     }
     if (CODEX_AUTH_ERRORS.has(unwrapped)) {
       return t('thread.error.codexAuthRequired');
+    }
+    const piModelId = PI_MODEL_UNAVAILABLE_RE.exec(unwrapped)?.[1];
+    if (piModelId) {
+      return t('thread.error.piModelUnavailable', {
+        model: piModelId.slice(piModelId.lastIndexOf('/') + 1) || piModelId,
+      });
     }
     if (isAcpModelNotOfferedStartupError(unwrapped)) {
       return t('thread.error.acpModelNotOffered');

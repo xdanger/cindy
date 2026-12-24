@@ -1,5 +1,6 @@
 import { useContext, type Dispatch, type SetStateAction } from 'react';
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
   ChevronDown,
@@ -12,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
+import { resolveWorkdirBlockedClientId } from '../../codedError';
 import { useI18n } from '../../i18n';
 import { otherMemberName } from '../../sharedAuthor';
 import { ViewerAccountContext } from '../../viewerAccount';
@@ -102,16 +104,20 @@ export function ThreadQueuedInputsStrip({
   const queueCount = visibleQueue.length + queuedPendingSends.length;
   if (queueCount === 0 && !queuePause.showPausedStrip) return null;
   const moveLimit = queueMoveLimit(inputProjection);
+  const blockedClientId = resolveWorkdirBlockedClientId(inputProjection);
+  const waitingCount = blockedClientId ? queueCount - 1 : queueCount;
   return (
     <div
       className={`nara-input-queue-strip ${queuePause.showPausedStrip ? 'is-paused' : ''}`}
-      data-waiting={isStreaming && !queuePause.paused ? '' : undefined}
+      data-waiting={isStreaming && !queuePause.paused && !blockedClientId ? '' : undefined}
     >
       <div className="nara-input-queue-header">
         <span className="nara-input-queue-label">
           {queuePause.showPausedStrip
             ? t('thread.queuePaused')
-            : t('thread.queueCount', { count: queueCount })}
+            : waitingCount > 0
+              ? t('thread.queueCount', { count: waitingCount })
+              : t('thread.unsentLabel')}
         </span>
         {queuePause.showPausedStrip && onResumeQueue && acceptsInput && (
           <button
@@ -214,6 +220,11 @@ export function ThreadQueuedInputsStrip({
                       role="img"
                       aria-label={t('composerMode.held')}
                     />
+                  )}
+                  {item.clientId === blockedClientId && (
+                    <span className="nara-queue-blocked-mark" title={t('thread.unsentLabel')}>
+                      <AlertCircle size={12} role="img" aria-label={t('thread.unsentLabel')} />
+                    </span>
                   )}
                   {memberName && (
                     <span className="nara-input-queue-item-member" title={memberName}>

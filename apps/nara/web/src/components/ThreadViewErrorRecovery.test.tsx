@@ -430,6 +430,132 @@ describe('ThreadView error localization and model-switch recovery', () => {
     expect(findRetryButton()).not.toBeNull();
   });
 
+  it('marks the message a missing working folder stopped as not sent instead of queued', () => {
+    const projection: ThreadInputProjection = {
+      pendingQueue: [{ clientId: 'cid-1', text: 'original prompt' }],
+      queuePaused: false,
+      turnInProgress: false,
+      error: 'WORKDIR_MISSING: working directory is missing for session s-err',
+      errorRetryText: 'original prompt',
+      recoveryKind: 'queue-head',
+      recoveryClientId: 'cid-1',
+    };
+    const header = () => container.querySelector('.nara-input-queue-label')?.textContent;
+    const marks = () =>
+      [...container.querySelectorAll('.nara-input-queue-item')].map(
+        (row) => row.querySelector('.nara-queue-blocked-mark')?.getAttribute('title') ?? null,
+      );
+
+    renderView({ inputProjection: projection });
+    expect(container.querySelector('.nara-input-error-text')?.textContent).toBe(
+      en['thread.error.workdirMissing'],
+    );
+    expect(header()).toBe(en['thread.unsentLabel']);
+    expect(marks()).toEqual([en['thread.unsentLabel']]);
+
+    renderView({
+      inputProjection: {
+        ...projection,
+        pendingQueue: [...projection.pendingQueue, { clientId: 'cid-2', text: 'next' }],
+      },
+    });
+    expect(header()).toBe('Queued (1)');
+    expect(marks()).toEqual([en['thread.unsentLabel'], null]);
+
+    renderView({ inputProjection: { ...projection, error: null } });
+    expect(header()).toBe('Queued (1)');
+    expect(marks()).toEqual([null]);
+  });
+
+  it('offers Choose another model for a Pi catalog miss at the queue head', () => {
+    const onRetryInputError = vi.fn(async () => undefined);
+    const projection: ThreadInputProjection = {
+      pendingQueue: [{ clientId: 'cid-1', text: 'original prompt' }],
+      queuePaused: false,
+      turnInProgress: false,
+      error: "LAZY_CREATE_FAILED: Model 'moonshot/kimi-k3' is unavailable in the current Pi catalog.",
+      errorRetryText: 'original prompt',
+      recoveryKind: 'queue-head',
+      recoveryClientId: 'cid-1',
+      tailRecovery: { id: 'tail-1', action: 'retry', targetClientId: 'cid-1' },
+    };
+    const onSwitchModel = vi.fn(async () => ({
+      deferred: false,
+      kind: 'set-model' as const,
+      intent: null,
+    }));
+    renderView({
+      thread: makeThread({ agentKind: 'pi', providerId: 'moonshot', model: 'moonshot/kimi-k3' }),
+      inputProjection: projection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    expect(container.querySelector('.nara-input-error-text')?.textContent).toBe(
+      'kimi-k3 is unavailable in Pi.',
+    );
+    const pills = findErrorPills();
+    expect(pills.map((pill) => pill.textContent)).toEqual([en['thread.chooseAnotherModel']]);
+    expect(findRetryButton()).not.toBeNull();
+    act(() => {
+      pills[0]!.click();
+    });
+    expect(container.querySelector('.nara-model-popover')).not.toBeNull();
+    expect(onRetryInputError).not.toHaveBeenCalled();
+
+    renderView({
+      thread: makeThread({ agentKind: 'pi', providerId: 'moonshot', model: 'moonshot/kimi-k3' }),
+      inputProjection: { ...projection, tailRecovery: null },
+      onSwitchModel,
+      onRetryInputError,
+    });
+    expect(findErrorPills()).toHaveLength(0);
+
+    const piThread = makeThread({ agentKind: 'pi', providerId: 'moonshot', model: 'moonshot/kimi-k3' });
+    const show = (
+      thread: UnifiedThread,
+      modelSwitchIntent: ThreadModelSwitchIntent | null = null,
+      tailId = 'tail-1',
+      failedModel = 'moonshot/kimi-k3',
+    ) => {
+      renderView({
+        thread,
+        inputProjection: {
+          ...projection,
+          error: `LAZY_CREATE_FAILED: Model '${failedModel}' is unavailable in the current Pi catalog.`,
+          tailRecovery: { id: tailId, action: 'retry', targetClientId: 'cid-1' },
+        },
+        modelSwitchIntent,
+        onSwitchModel,
+        onRetryInputError,
+      });
+      return findErrorPills().length;
+    };
+    const intent: ThreadModelSwitchIntent = {
+      targetAgentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+      agentDeviceId: null,
+      effort: 'high',
+      fastMode: false,
+    };
+    expect(show(piThread)).toBe(1);
+    expect(show(piThread, intent)).toBe(0);
+    expect(findRetryButton()).not.toBeNull();
+    expect(show(piThread, { ...intent, preparation: 'failed' })).toBe(1);
+    const switched = makeThread({ agentKind: 'pi', providerId: 'moonshot', model: 'kimi-k2' });
+    expect(show(switched)).toBe(0);
+    expect(show({ ...switched, executorOnline: false })).toBe(0);
+    expect(show(switched)).toBe(0);
+    expect(show(switched, null, 'tail-2', 'kimi-k2')).toBe(1);
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    expect(show(switched)).toBe(0);
+    const unset = makeThread({ agentKind: 'pi', providerId: null, model: 'moonshot/kimi-k3' });
+    expect(show(unset, null, 'tail-3')).toBe(1);
+    expect(show(piThread, null, 'tail-3')).toBe(0);
+  });
+
   it('renders localized MODEL_SELECTION_UNAVAILABLE reserve-floor error in the live error bar', () => {
     renderView({
       inputProjection: {

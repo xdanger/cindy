@@ -26,9 +26,11 @@ import {
 import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { ThreadPlan } from '../../agentPlan';
 import {
+  canSwitchFromUnavailablePiModel,
   isAcpModelNotOfferedError,
   isCompanionModelRefusal,
   isTurnPermissionPolicyUnsupportedReason,
+  readUnavailablePiModel,
   localizeCodedError,
 } from '../../codedError';
 import type { ComposerActionButtonState } from '../../composerState';
@@ -79,6 +81,7 @@ import { Spinner } from '../Spinner';
 import {
   hasAlternativeModelForError,
   isDifferentEngineRoute,
+  isDifferentModelRoute,
   useTurnPolicyFailedRoute,
   type ErrorModelRecoveryRequirement,
 } from './errorModelRecovery';
@@ -484,11 +487,27 @@ export function ThreadComposerDock({
     liveTurnPolicyEpisodeKey !== null &&
     modelSwitchIntent?.preparation !== 'failed' &&
     isDifferentEngineRoute(liveTurnPolicyFailedRoute, effectiveModelRoute, activeThread.executorId);
-  const isInputAcpModelNotOffered = isAcpModelNotOfferedError(inputProjection?.error);
+  const livePiModelEpisodeKey = canSwitchFromUnavailablePiModel(inputProjection)
+    ? `${activeThread.id}\u0000${inputProjection?.tailRecovery?.id ?? ''}\u0000${inputProjection?.error ?? ''}`
+    : null;
+  const livePiModelFailedRoute = useTurnPolicyFailedRoute(
+    livePiModelEpisodeKey,
+    committedModelRoute,
+  );
+  const canLeaveUnavailablePiModel =
+    livePiModelEpisodeKey !== null &&
+    (modelSwitchIntent?.preparation === 'failed' ||
+      !isDifferentModelRoute(
+        { ...livePiModelFailedRoute, model: readUnavailablePiModel(inputProjection?.error) },
+        effectiveModelRoute,
+        activeThread.executorId,
+      ));
+  const isInputModelUnavailable =
+    isAcpModelNotOfferedError(inputProjection?.error) || canLeaveUnavailablePiModel;
   const recoveryRequirement: ErrorModelRecoveryRequirement | null =
     isInputTurnPolicyUnsupported && !liveTurnPolicyRecovered
       ? 'different-engine'
-      : isInputAcpModelNotOffered
+      : isInputModelUnavailable
         ? 'different-route'
         : null;
   const recoveryCurrentRoute =
