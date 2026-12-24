@@ -422,7 +422,11 @@ export function BotGroupChatView({
   const canMarkRead =
     Boolean(activeEntry?.verified) && allowMarkRead && documentVisible && hostOnline;
   const reportRead = () => {
-    if (!group || !canMarkRead || !isNearBottomRef.current) return;
+    const el = scrollRef.current;
+    if (!group || !canMarkRead || !isNearBottomRef.current || !el) return;
+    const latest = visibleMessages.at(-1);
+    const row = latest && findMessageRow(el, latest.id);
+    if (row && row.getBoundingClientRect().bottom > el.getBoundingClientRect().bottom + 1) return;
     visitRef.current.read = true;
     void markRead(group);
   };

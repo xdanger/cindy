@@ -90,6 +90,7 @@ describe('opening a group with unread messages', () => {
   let hidden: boolean;
   let resizers: Map<Element, () => void>;
   let extraAbove: number;
+  let extraTail: number;
   let listeners: Set<Parameters<typeof api.subscribeEvents>[0]>;
   let reads: Record<string, unknown>[];
 
@@ -103,7 +104,9 @@ describe('opening a group with unread messages', () => {
     [...container.querySelectorAll<HTMLElement>('.nara-bg-column > *')].filter(
       (el) => el.matches('.nara-bg-unread-divider') || el.dataset.botGroupMsgId,
     );
-  const heightOf = (el: HTMLElement) => (el.matches('.nara-bg-unread-divider') ? DIVIDER : ROW);
+  const heightOf = (el: HTMLElement) =>
+    (el.matches('.nara-bg-unread-divider') ? DIVIDER : ROW) +
+    (el === blocks().at(-1) ? extraTail : 0);
   const contentHeight = () =>
     extraAbove + blocks().reduce((total, el) => total + heightOf(el), 0);
   const topOf = (target: Element) => {
@@ -212,6 +215,7 @@ describe('opening a group with unread messages', () => {
     heldGet = null;
     hidden = false;
     extraAbove = 0;
+    extraTail = 0;
     reads = [];
     resizers = new Map();
     listeners = new Set();
@@ -253,8 +257,14 @@ describe('opening a group with unread messages', () => {
       this: Element,
     ) {
       const height = this.matches('.nara-bg-column') ? contentHeight() : 0;
-      const top = blocks().includes(this as HTMLElement) ? topOf(this) - scroller().scrollTop : 0;
-      return { top, height } as DOMRect;
+      const isBlock = blocks().includes(this as HTMLElement);
+      const top = isBlock ? topOf(this) - scroller().scrollTop : 0;
+      const bottom = isBlock
+        ? top + heightOf(this as HTMLElement)
+        : this.matches('.nara-bg-scroll')
+          ? VIEW
+          : top + height;
+      return { top, bottom, height } as DOMRect;
     });
     Element.prototype.scrollTo = function (this: Element, options?: ScrollToOptions | number) {
       this.scrollTop = (options as ScrollToOptions).top ?? 0;
@@ -335,6 +345,19 @@ describe('opening a group with unread messages', () => {
     render();
     await settle();
     expect(afterDivider()).toBe('m29');
+    expect(reads).toEqual([{ messageId: 'm30' }]);
+  });
+
+  it('waits until the end of the last unread message is really on screen', async () => {
+    extraTail = 50;
+    served.g1 = unreadGroup({ readSequence: '27', serverUnread: { count: 3, mentioned: false } });
+    render();
+    await settle(2_000);
+    expect(afterDivider()).toBe('m28');
+    expect(maxTop() - scroller().scrollTop).toBe(38);
+    expect(reads).toEqual([]);
+    scrollBy(maxTop());
+    await settle();
     expect(reads).toEqual([{ messageId: 'm30' }]);
   });
 
