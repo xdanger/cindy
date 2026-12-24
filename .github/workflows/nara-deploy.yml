@@ -15,15 +15,45 @@ concurrency:
 
 env:
   WRANGLER_SEND_METRICS: 'false'
+  NARA_SPARSE_PATHS: |
+    /package.json
+    /pnpm-lock.yaml
+    /pnpm-workspace.yaml
+    /.npmrc
+    /.github/actions/nara-setup/
+    /.github/workflows/nara-ci.yml
+    /.github/workflows/nara-deploy.yml
+    /apps/*/package.json
+    /apps/mobile/modules/*/package.json
+    /packages/*/package.json
+    /apps/nara/
+    /packages/agent-net/
+    /packages/agent-net-core/
+    !/packages/agent-net-core/sim/
+    /packages/agent-net-protocol/
+    /packages/agent-net-relay/
+    /packages/auth-client/
+    /packages/device-link/
+    /packages/device-link-protocol/
+    /packages/device-link-relay/
+    /packages/device-link-sharing/
+    /packages/maker-shared/
+    /packages/model-compat/
+    /packages/model-providers/
+    /dependency-patches/
+    /config/
+    /i18n/glossary.json
+    /scripts/shared/glossary-rules.mjs
 
 jobs:
-  deploy:
-    name: Deploy RunCindy (runcindy.com)
+  test:
+    name: test (${{ matrix.shard }}/6)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment:
-      name: production
-      url: https://runcindy.com
+    strategy:
+      fail-fast: true
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - name: Checkout Nara workspace closure
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,44 +61,39 @@ jobs:
           filter: blob:none
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /package.json
-            /pnpm-lock.yaml
-            /pnpm-workspace.yaml
-            /.npmrc
-            /.github/actions/nara-setup/
-            /.github/workflows/nara-ci.yml
-            /.github/workflows/nara-deploy.yml
-            /apps/*/package.json
-            /apps/mobile/modules/*/package.json
-            /packages/*/package.json
-            /apps/nara/
-            /packages/agent-net/
-            /packages/agent-net-core/
-            !/packages/agent-net-core/sim/
-            /packages/agent-net-protocol/
-            /packages/agent-net-relay/
-            /packages/auth-client/
-            /packages/device-link/
-            /packages/device-link-protocol/
-            /packages/device-link-relay/
-            /packages/device-link-sharing/
-            /packages/maker-shared/
-            /packages/model-compat/
-            /packages/model-providers/
-            /dependency-patches/
-            /config/
-            /i18n/glossary.json
-            /scripts/shared/glossary-rules.mjs
+          sparse-checkout: ${{ env.NARA_SPARSE_PATHS }}
 
-      - name: Setup Nara dependencies and Wrangler
+      - name: Setup Nara dependencies
         uses: ./.github/actions/nara-setup
         with:
-          install-wrangler: 'true'
-          save-verified-lockfile: ${{ github.event_name == 'push' && github.ref == 'refs/heads/nara' }}
+          install-wrangler: 'false'
+          save-pnpm-store: ${{ matrix.shard == 1 }}
 
       - name: Run Nara unit tests
-        run: pnpm --filter @cindy/nara test
+        working-directory: apps/nara
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: pnpm exec vitest run --shard="${SHARD}/6"
+
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Nara workspace closure
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.NARA_SPARSE_PATHS }}
+
+      - name: Setup Nara dependencies
+        uses: ./.github/actions/nara-setup
+        with:
+          install-wrangler: 'false'
+          save-pnpm-store: 'false'
+          save-verified-lockfile: ${{ github.event_name == 'push' && github.ref == 'refs/heads/nara' }}
 
       - name: Typecheck & build web bundle
         run: |
@@ -92,6 +117,44 @@ jobs:
           fi
           exit "$build_status"
 
+      - name: Upload Nara web bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nara-web-dist
+          path: apps/nara/dist/web
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Deploy RunCindy (runcindy.com)
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: https://runcindy.com
+    steps:
+      - name: Checkout Nara workspace closure
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.NARA_SPARSE_PATHS }}
+
+      - name: Setup Wrangler
+        uses: ./.github/actions/nara-setup
+        with:
+          install-deps: 'false'
+          install-wrangler: 'true'
+          save-pnpm-store: 'false'
+
+      - name: Download Nara web bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nara-web-dist
+          path: apps/nara/dist/web
+
       - name: Deploy to Cloudflare Workers (runcindy.com)
         working-directory: apps/nara
         env:
@@ -101,8 +164,8 @@ jobs:
 
       - name: Verify live health endpoint
         run: |
-          for i in 1 2 3 4 5; do
-            if curl -fsS https://runcindy.com/proxy/health | grep -q '"ok":true'; then
+          for _ in 1 2 3 4 5; do
+            if body="$(curl -fsS https://runcindy.com/proxy/health)" && grep -q '"ok":true' <<<"$body"; then
               echo "runcindy.com is live and healthy"
               exit 0
             fi

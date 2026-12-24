@@ -2,6 +2,10 @@ name: Setup Nara CI environment
 description: Configure pnpm, Node.js 22, narrowed Linux x64 Nara dependencies, lockfile verification cache, and optional cached Wrangler binary.
 
 inputs:
+  install-deps:
+    description: Setup pnpm and install narrowed Linux x64 Nara workspace dependencies
+    required: false
+    default: 'true'
   install-wrangler:
     description: Install and cache the Wrangler version pinned in apps/nara/package.json
     required: false
@@ -19,6 +23,7 @@ runs:
   using: composite
   steps:
     - name: Setup pnpm
+      if: inputs.install-deps == 'true'
       uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
       with:
         run_install: false
@@ -29,6 +34,7 @@ runs:
         node-version: 22
 
     - name: Select Linux x64 dependencies and pnpm paths
+      if: inputs.install-deps == 'true'
       shell: bash
       run: |
         echo "pnpm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
@@ -36,6 +42,7 @@ runs:
         pnpm config set --location=project --json supportedArchitectures '{"os":["linux"],"cpu":["x64"],"libc":["glibc"]}'
 
     - name: Restore Nara pnpm store
+      if: inputs.install-deps == 'true'
       id: pnpm-store
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -45,6 +52,7 @@ runs:
           nara-pnpm-store-${{ runner.os }}-${{ runner.arch }}-v1-
 
     - name: Restore pnpm lockfile verification
+      if: inputs.install-deps == 'true'
       id: pnpm-verification
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -52,6 +60,7 @@ runs:
         key: nara-pnpm-verified-${{ runner.os }}-${{ runner.arch }}-v1-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
 
     - name: Install Nara workspace dependencies
+      if: inputs.install-deps == 'true'
       shell: bash
       env:
         SAVE_PNPM_STORE: ${{ inputs.save-pnpm-store }}
@@ -64,14 +73,14 @@ runs:
         fi
 
     - name: Save Nara pnpm store
-      if: inputs.save-pnpm-store == 'true' && steps.pnpm-store.outputs.cache-hit != 'true'
+      if: inputs.install-deps == 'true' && inputs.save-pnpm-store == 'true' && steps.pnpm-store.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/pnpm-store
         key: ${{ steps.pnpm-store.outputs.cache-primary-key }}
 
     - name: Save verified lockfile
-      if: inputs.save-verified-lockfile == 'true' && steps.pnpm-verification.outputs.cache-hit != 'true'
+      if: inputs.install-deps == 'true' && inputs.save-verified-lockfile == 'true' && steps.pnpm-verification.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
