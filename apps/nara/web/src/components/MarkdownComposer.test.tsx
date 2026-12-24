@@ -410,6 +410,52 @@ describe('MarkdownComposer & NewThreadModal React #185 regression', () => {
     },
   );
 
+  it('reserves marker room for the widest number as an ordered list grows, shrinks or starts late', async () => {
+    let setControlledValue: ((next: string) => void) | null = null;
+    const lines = (from: number, count: number) =>
+      Array.from({ length: count }, (_, index) => `${from + index}. item`).join('\n');
+    function ControlledComposer() {
+      const [val, setVal] = useState(lines(1, 9));
+      setControlledValue = setVal;
+      return <MarkdownComposer value={val} onChange={setVal} />;
+    }
+    root.render(<ControlledComposer />);
+    await flushUi();
+
+    const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor?: any };
+    const list = () => editorEl.querySelector('ol')!;
+    const digits = () => [list().dataset.markerDigits, list().style.getPropertyValue('--marker-digits')];
+    const pressKey = async (key: string) => {
+      editorEl.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      await flushUi();
+    };
+    expect(digits()).toEqual([undefined, '']);
+
+    const typedInto = list();
+    editorEl.editor.commands.focus('end');
+    await pressKey('Enter');
+    expect(list().children).toHaveLength(10);
+    expect(list()).toBe(typedInto);
+    expect(digits()).toEqual(['2', '2']);
+    await pressKey('Backspace');
+    expect(digits()).toEqual([undefined, '']);
+
+    for (const [from, count, expected] of [
+      [98, 2, '2'],
+      [99, 2, '3'],
+      [100, 1, '3'],
+    ] as const) {
+      setControlledValue!(lines(from, count));
+      await flushUi();
+      expect(list().getAttribute('start')).toBe(String(from));
+      expect(digits()).toEqual([expected, expected]);
+    }
+    setControlledValue!('1. short');
+    await flushUi();
+    expect(list().hasAttribute('start')).toBe(false);
+    expect(digits()).toEqual([undefined, '']);
+  });
+
   it('merges paragraphs across list boundaries without re-wrapping on Backspace or Delete', async () => {
     let latestValue = '';
     let setControlledValue: ((next: string) => void) | null = null;

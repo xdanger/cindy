@@ -2,6 +2,7 @@ import { Node, mergeAttributes, textblockTypeInputRule, wrappingInputRule } from
 import HardBreak from '@tiptap/extension-hard-break';
 import { lift, liftEmptyBlock, splitBlock } from '@tiptap/pm/commands';
 import { sinkListItem, splitListItem } from '@tiptap/pm/schema-list';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { TextSelection } from '@tiptap/pm/state';
 import { detectIsMac } from '../shortcuts';
 import {
@@ -433,6 +434,34 @@ export const ComposerOrderedList = Node.create({
   },
   renderHTML({ HTMLAttributes }) {
     return ['ol', mergeAttributes(HTMLAttributes), 0];
+  },
+  addNodeView() {
+    return ({ node }) => {
+      const dom = document.createElement('ol');
+      const sync = (list: ProseMirrorNode) => {
+        const start = Number(list.attrs.start) || 1;
+        if (start === 1) dom.removeAttribute('start');
+        else dom.setAttribute('start', String(start));
+        const digits = String(start + Math.max(list.childCount - 1, 0)).length;
+        if (digits === 1) {
+          delete dom.dataset.markerDigits;
+          dom.style.removeProperty('--marker-digits');
+          return;
+        }
+        dom.dataset.markerDigits = String(digits);
+        dom.style.setProperty('--marker-digits', String(digits));
+      };
+      sync(node);
+      return {
+        dom,
+        contentDOM: dom,
+        update: (next) => {
+          if (next.type !== node.type) return false;
+          sync(next);
+          return true;
+        },
+      };
+    };
   },
   addInputRules() {
     return [

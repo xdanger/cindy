@@ -9,6 +9,7 @@ import { useI18n } from '../i18n';
 import type { HistoryWorkReference, HistoryWorkSummary } from '../historyView';
 import { pluginNamesSignature, type PluginNames } from '../pluginCalls';
 import type { RawMessage } from '../types';
+import { groupMediaBySteps, withoutInlineStepMedia, type StepMediaGroup } from '../stepMedia';
 import { useElapsedMs } from '../useElapsedMs';
 import {
   MAX_LIVE_ACTIVITY_STEPS,
@@ -72,6 +73,7 @@ function ActivityStepRow({
   fileLinks,
   detailLoadState,
   onRetryDetails,
+  media,
 }: {
   step: ActivityStep;
   live: boolean;
@@ -81,6 +83,7 @@ function ActivityStepRow({
   fileLinks?: ActivityFileLinks;
   detailLoadState?: StepDetailLoadState;
   onRetryDetails?: () => void;
+  media?: ReactNode;
 }) {
   const { t, locale } = useI18n();
   const { filePath } = step;
@@ -305,6 +308,8 @@ function ActivityStepRow({
           )}
         </div>
       )}
+
+      {media}
     </div>
   );
 }
@@ -689,6 +694,10 @@ export function ActivityGroup({
   deferredWork,
   onLoadWorkDetails,
   detailsInvalidationRev = 0,
+  media,
+  mediaScope = '',
+  replyMediaUrls,
+  onInlineMediaChange,
   renderHydratedMedia,
   headless = false,
   fileLinks,
@@ -713,6 +722,10 @@ export function ActivityGroup({
     opts?: { signal?: AbortSignal; after?: string },
   ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
   detailsInvalidationRev?: number;
+  media?: readonly TranscriptToolMedia[];
+  mediaScope?: string;
+  replyMediaUrls?: readonly string[];
+  onInlineMediaChange?: (urls: readonly string[]) => void;
   renderHydratedMedia?: (media: readonly TranscriptToolMedia[], cacheScope: string) => ReactNode;
   headless?: boolean;
   fileLinks?: ActivityFileLinks;
@@ -1398,6 +1411,31 @@ export function ActivityGroup({
     return () => window.clearTimeout(timer);
   }, [closing]);
   const renderedSteps = closing ? effectiveSteps.slice(-retainedCount) : view.visibleSteps;
+  const hydratedMedia = loadedDetails && loadedDetails.key === deferredKey ? loadedDetails.media : undefined;
+  const hydratedScope = `${deferredKey}:hydrated`;
+  const replyUrls = new Set(replyMediaUrls);
+  const stepMedia =
+    view.effectiveExpanded && !runningToolsOnly && renderHydratedMedia
+      ? groupMediaBySteps(
+          renderedSteps,
+          [
+            { media: media ?? [], scope: mediaScope },
+            { media: hydratedMedia ?? [], scope: hydratedScope },
+          ],
+          replyUrls,
+        )
+      : new Map<string, StepMediaGroup>();
+  const inlineUrls = [...stepMedia.values()].flatMap((group) => group.media.map((item) => item.url));
+  const inlineUrlsKey = inlineUrls.join('\0');
+  const ownUrls = new Set((media ?? []).map((item) => item.url));
+  const hydratedStrip = withoutInlineStepMedia(hydratedMedia ?? [], inlineUrls).filter(
+    (item) => !replyUrls.has(item.url) && !(item.toolUseId && ownUrls.has(item.url)),
+  );
+  useLayoutEffect(() => {
+    if (!inlineUrlsKey || !onInlineMediaChange) return;
+    onInlineMediaChange(inlineUrlsKey.split('\0'));
+    return () => onInlineMediaChange([]);
+  }, [inlineUrlsKey, onInlineMediaChange]);
   const showDetailsStatus = view.effectiveExpanded && (loadingDetails || detailsError);
   const bodyMounted = renderedSteps.length > 0 || showDetailsStatus;
 
@@ -1648,6 +1686,7 @@ export function ActivityGroup({
           <div className="nara-activity-list" ref={listRef}>
             {renderedSteps.map((step) => {
               const detailLoad = resolveStepDetailLoadState(step);
+              const ownMedia = stepMedia.get(step.id);
               return (
                 <ActivityStepRow
                   key={step.id}
@@ -1659,6 +1698,7 @@ export function ActivityGroup({
                   fileLinks={fileLinks}
                   detailLoadState={detailLoad?.state}
                   onRetryDetails={detailLoad?.onRetry}
+                  media={ownMedia && renderHydratedMedia?.(ownMedia.media, ownMedia.scope)}
                 />
               );
             })}
@@ -1682,11 +1722,8 @@ export function ActivityGroup({
             )}
           </div>
           {view.effectiveExpanded &&
-            deferredKey &&
-            loadedDetails &&
-            loadedDetails.key === deferredKey &&
-            loadedDetails.media.length > 0 &&
-            renderHydratedMedia?.(loadedDetails.media, `${deferredKey}:hydrated`)}
+            hydratedStrip.length > 0 &&
+            renderHydratedMedia?.(hydratedStrip, hydratedScope)}
         </div>
       )}
     </div>

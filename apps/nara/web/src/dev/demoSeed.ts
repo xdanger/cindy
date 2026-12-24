@@ -34,6 +34,7 @@ import {
 } from './demoSystemCards';
 import { DEMO_PR_THREADS, buildDemoPrMessages } from './demoPrStates';
 import { buildDemoAgentsRecord } from './demoAgents';
+import { buildDemoCommandImagesRecord } from './demoCommandImages';
 import { DEMO_WORK_FOLD_SESSION_ID, buildDemoWorkFoldMessages } from './demoWorkFold';
 
 export type DemoScenario = 'default' | 'empty' | 'offline' | 'login' | 'legacy';
@@ -979,6 +980,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
   }
 
   addRecord(buildDemoAgentsRecord(now, !allOffline));
+  addRecord(buildDemoCommandImagesRecord(now, !allOffline));
 
   addRecord({
     thread: {
