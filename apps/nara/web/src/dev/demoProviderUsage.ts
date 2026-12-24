@@ -392,6 +392,10 @@ function demoInvoke(now: number): UsageInvoke {
           sources: [
             { id: 'cindy', kind: 'balance', name: 'Balance', value: '$86.20', fill: 0.43, level: 'normal', resetsAtMs: null },
           ],
+          providerBalances: [
+            { providerId: 'deepseek', name: 'DeepSeek', currency: 'CNY', totalBalance: '1268.40', fetchedAtMs: now - 2 * MIN },
+            { providerId: 'deepseek', name: 'DeepSeek', currency: 'USD', totalBalance: '8.20', fetchedAtMs: now - 2 * MIN },
+          ],
           usage: {
             scope: 'all',
             days,

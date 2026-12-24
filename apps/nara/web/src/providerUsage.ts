@@ -20,6 +20,7 @@ import {
   type PluginQuotaWindow,
 } from '@cindy/maker-shared/plugin-engine-quota';
 import { isAntigravityEngine, normalizeAntigravityProviderName } from '@cindy/maker-shared/branding';
+import type { MobileUsageWidgetProviderBalance } from '@cindy/maker-shared/device-link-contract';
 import type { BalanceAccountUsage } from '@cindy/maker-shared/mixed-balance';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import {
@@ -1149,9 +1150,37 @@ export interface UsageOverview {
   /** Whether the days cover every computer on the account or only the answering one. */
   scope: 'local' | 'all';
   balance: UsageBalance | null;
+  providerBalances?: MobileUsageWidgetProviderBalance[];
   days: UsageHistoryDay[];
   /** Models with the most tokens in the period, largest first; the remainder is not listed. */
   models: UsageModelTotal[];
+}
+
+const MAX_PROVIDER_BALANCES = 16;
+const MAX_PROVIDER_LABEL_CHARS = 200;
+const MAX_DATE_MS = 8.64e15;
+const CURRENCY_CODE_RE = /^[A-Z]{3}$/;
+const BALANCE_AMOUNT_RE = /^-?\d{1,12}(?:\.\d{1,18})?$/;
+
+export function parseProviderBalances(raw: unknown): MobileUsageWidgetProviderBalance[] {
+  const balances = new Map<string, MobileUsageWidgetProviderBalance>();
+  for (const row of Array.isArray(raw) ? raw : []) {
+    if (balances.size >= MAX_PROVIDER_BALANCES) break;
+    if (!isRecord(row)) continue;
+    const providerId = text(row.providerId);
+    const name = text(row.name);
+    const currency = text(row.currency)?.toUpperCase();
+    const totalBalance = text(row.totalBalance);
+    const fetchedAtMs = finite(row.fetchedAtMs);
+    if (!providerId || providerId.length > MAX_PROVIDER_LABEL_CHARS) continue;
+    if (!name || name.length > MAX_PROVIDER_LABEL_CHARS) continue;
+    if (!currency || !CURRENCY_CODE_RE.test(currency)) continue;
+    if (!totalBalance || !BALANCE_AMOUNT_RE.test(totalBalance)) continue;
+    if (fetchedAtMs === null || fetchedAtMs <= 0 || fetchedAtMs > MAX_DATE_MS) continue;
+    const key = JSON.stringify([providerId, currency]);
+    if (!balances.has(key)) balances.set(key, { providerId, name, currency, totalBalance, fetchedAtMs });
+  }
+  return [...balances.values()];
 }
 
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -1240,11 +1269,14 @@ export function parseUsageOverview(raw: unknown): UsageOverview | null {
     break;
   }
 
+  const providerBalances = parseProviderBalances(snapshot.providerBalances);
+
   return {
     generatedAtMs: finite(snapshot.generatedAtMs) ?? 0,
     moneySymbol: typeof snapshot.moneySymbol === 'string' ? snapshot.moneySymbol : '',
     scope: usage.scope === 'local' ? 'local' : 'all',
     balance,
+    ...(providerBalances.length > 0 ? { providerBalances } : {}),
     days,
     models,
   };
