@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { withToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -16,6 +16,7 @@ import {
   reconcileStreamingOnAssistantMessage,
   reconcileStreamingWithMessages,
 } from './streamingReconcile';
+import { commandStepImages } from './transcript/media';
 import {
   applyTurnCostPatchToMessages,
   buildActivityHeaderLabel,
@@ -2545,6 +2546,56 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
         urls(buildTranscriptItems(rows, { text: reply, thinking: '', tools: [], timeline: [] }, true)),
       ).toEqual([undefined, [chart], [chart]]);
       expect(urls(buildTranscriptItems(rows))).toEqual([undefined, undefined, undefined]);
+
+      const nextTurnRows: RawMessage[] = [
+        { id: 'u0', role: 'user', content: 'Earlier' },
+        work('w0'),
+        { id: 'a0', role: 'assistant', content: 'Done.' },
+        { id: 'u1', role: 'user', content: 'Explain again' },
+      ];
+      const persisted = buildTranscriptItems(nextTurnRows, null, true);
+      const streamed = buildTranscriptItems(
+        nextTurnRows,
+        { text: reply, thinking: '', tools: [], timeline: [] },
+        true,
+      );
+      expect(streamed.slice(0, persisted.length)).toEqual(persisted);
+      for (let i = 0; i < persisted.length; i += 1) {
+        expect(streamed[i]).toBe(persisted[i]);
+      }
+      expect(urls(streamed)).toEqual([undefined]);
+    });
+
+    it('reads commandStepImages directly from the parsed envelope without JSON serialization', () => {
+      const circular: Record<string, unknown> = {
+        text: 'saved',
+        cindy_process_media: [
+          { kind: 'image', url: chart },
+          { kind: 'image', url: chart },
+          { kind: 'video', url: `cindy-media://blobs/${'9'.repeat(64)}.mp4` },
+          { kind: 'image', url: 'https://example.com/chart.png' },
+        ],
+      };
+      circular.self = circular;
+      const stringifySpy = vi.spyOn(JSON, 'stringify');
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        expect(commandStepImages(circular, 'cmd-1')).toEqual([
+          { kind: 'image', url: chart, toolUseId: 'cmd-1' },
+        ]);
+        expect(stringifySpy).not.toHaveBeenCalled();
+        expect(parseSpy).not.toHaveBeenCalled();
+      } finally {
+        stringifySpy.mockRestore();
+        parseSpy.mockRestore();
+      }
+      const items = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Plot' },
+        { id: 'tu1', role: 'tool_use', toolUseId: 'cmd-1', content: { toolName: 'bash', input: { command: 'python plot.py' } } },
+        { id: 'tr1', role: 'tool_result', toolUseId: 'cmd-1', content: circular },
+      ]);
+      const activity = items.find((item) => item.kind === 'activity');
+      expect(activity?.media).toEqual([{ kind: 'image', url: chart, toolUseId: 'cmd-1' }]);
     });
   });
 

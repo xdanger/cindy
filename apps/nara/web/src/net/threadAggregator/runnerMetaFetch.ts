@@ -11,7 +11,6 @@ import {
   supplementRemoteBotsWithLegacy,
 } from '../buddies';
 import {
-  isDeviceMissingChannelError,
   isExplicitUnsupportedChannelError,
   isUnsupportedChannelError,
 } from '../channelErrors';
@@ -166,11 +165,7 @@ const MISSING_TEAMMATES_COLLECTION_RE =
   /remote resource collection\s+['"]?teammates['"]?\s+does not exist/i;
 
 function isTeammatesCollectionFallbackError(error: unknown): boolean {
-  if (
-    isDeviceMissingChannelError(error) ||
-    isUnsupportedChannelError(error) ||
-    isExplicitUnsupportedChannelError(error)
-  ) {
+  if (isExplicitUnsupportedChannelError(error)) {
     return true;
   }
   const message = error instanceof Error ? error.message : String(error ?? '');
@@ -261,10 +256,7 @@ export async function fetchRunnerBots(
           transientError: false,
         };
       } catch (legacyErr) {
-        const unsupported =
-          isDeviceMissingChannelError(legacyErr) ||
-          isUnsupportedChannelError(legacyErr) ||
-          isExplicitUnsupportedChannelError(legacyErr);
+        const unsupported = isExplicitUnsupportedChannelError(legacyErr);
         return {
           ok: true,
           complete,

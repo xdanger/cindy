@@ -1172,7 +1172,7 @@ function mayContainManagedMediaUrl(text: string): boolean {
   );
 }
 
-function recordReplyMediaForDetails(items: readonly TranscriptItem[]): void {
+function recordReplyMediaForDetails(items: readonly TranscriptItem[]): boolean {
   let deferred: Extract<TranscriptItem, { kind: 'activity' }>[] = [];
   for (const item of items) {
     if (
@@ -1199,6 +1199,7 @@ function recordReplyMediaForDetails(items: readonly TranscriptItem[]): void {
       }
     }
   }
+  return deferred.length > 0;
 }
 
 function deduplicateRenderedAssistantMedia(items: TranscriptItem[]): void {
@@ -1318,6 +1319,7 @@ interface PersistedTranscriptCache {
   openGroup: boolean;
   trailingActivityHasMedia: boolean;
   trailingTurnEndCard: boolean;
+  trailingTurnHasDeferredWork: boolean;
   items: readonly TranscriptItem[];
 }
 
@@ -1352,7 +1354,13 @@ function buildItemsFromFlat(
   flat: readonly FlatEvent[],
   inTurn: boolean,
   knownPluginNames?: PluginNames,
-): { items: TranscriptItem[]; openGroup: boolean; trailingActivityHasMedia: boolean; trailingTurnEndCard: boolean } {
+): {
+  items: TranscriptItem[];
+  openGroup: boolean;
+  trailingActivityHasMedia: boolean;
+  trailingTurnEndCard: boolean;
+  trailingTurnHasDeferredWork: boolean;
+} {
   const pluginNames = collectPluginNames(flat, knownPluginNames);
   const pluginNamesByWork = applyPluginNames(flat, pluginNames, knownPluginNames);
 
@@ -1416,7 +1424,7 @@ function buildItemsFromFlat(
     }
   }
   deduplicateRenderedAssistantMedia(state.items);
-  recordReplyMediaForDetails(state.items);
+  const trailingTurnHasDeferredWork = recordReplyMediaForDetails(state.items);
   const lastItem = state.items[state.items.length - 1];
   let trailingActivityHasMedia = false;
   for (let j = state.items.length - 1; j >= 0; j -= 1) {
@@ -1432,7 +1440,13 @@ function buildItemsFromFlat(
     }
   }
   const trailingTurnEndCard = lastItem?.kind === 'ghost_card' && lastItem.placement === 'turn-end';
-  return { items: state.items, openGroup, trailingActivityHasMedia, trailingTurnEndCard };
+  return {
+    items: state.items,
+    openGroup,
+    trailingActivityHasMedia,
+    trailingTurnEndCard,
+    trailingTurnHasDeferredWork,
+  };
 }
 
 function getPersistedTranscript(
@@ -1473,6 +1487,7 @@ function getPersistedTranscript(
     openGroup: built.openGroup,
     trailingActivityHasMedia: built.trailingActivityHasMedia,
     trailingTurnEndCard: built.trailingTurnEndCard,
+    trailingTurnHasDeferredWork: built.trailingTurnHasDeferredWork,
     items: built.items,
   };
   persistedTranscriptCache.set(messages, entry);
@@ -1561,8 +1576,7 @@ export function buildTranscriptItems(
     ) {
       if (!tail.item) return persisted.items.slice();
       const liveReplyMayRepeatDetails =
-        mayContainManagedMediaUrl(tail.item.text) &&
-        persisted.items.some((item) => item.kind === 'activity' && item.deferredWork);
+        persisted.trailingTurnHasDeferredWork && mayContainManagedMediaUrl(tail.item.text);
       if (!persisted.trailingActivityHasMedia && !liveReplyMayRepeatDetails) return [...persisted.items, tail.item];
     }
   }

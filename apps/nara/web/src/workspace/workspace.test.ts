@@ -497,497 +497,526 @@ describe('tool steps', () => {
     }
   });
 
-  it('preserves explicit persisted ACP kind over stale live metadata and syncs rawInput on live patch adoption', () => {
-    const input = { file_path: 'test.ts', old_string: 'a', new_string: 'b' };
-    const staleTool = { name: 'Update file', toolUseId: 't-acp', acpKind: 'execute', input: {} };
-    const preserved = buildTranscriptItems(
-      [
-        { id: 'u1', role: 'user', content: 'Update' },
-        {
-          id: 'tu1',
-          role: 'tool_use',
-          toolUseId: 't-acp',
-          content: { toolName: staleTool.name, acpKind: 'edit', input },
-        },
-      ],
-      {
-        text: '',
-        thinking: '',
-        tools: [staleTool],
-        timeline: [{ kind: 'tool_use', key: 'live-stale', tool: staleTool, updatedLive: false }],
-      },
-    );
-    const preservedAct = preserved.find((item) => item.kind === 'activity');
-    expect(preservedAct?.kind === 'activity').toBe(true);
-    if (preservedAct?.kind === 'activity') {
-      const step = preservedAct.steps[0]!;
-      expect(step.category).toBe('edit');
-      expect(step.filePath).toBe('test.ts');
-      expect(resolveToolStepView(step)?.kind).toBe('edits');
-    }
-
+  describe('persisted and live ACP tool reconciliation', () => {
     const livePatchInput = {
       command: "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: a.ts\n@@\n-a\n+b\n*** End Patch\nPATCH",
     };
-    const adoptedFail = buildTranscriptItems(
-      [
-        { id: 'u1', role: 'user', content: 'Patch' },
-        { id: 'tu1', role: 'tool_use', toolUseId: 't-adopt', content: { toolName: 'apply_patch', input: {} } },
-        { id: 'tr1', role: 'tool_result', toolUseId: 't-adopt', content: 'Invalid context\nCommand exited with code 2' },
-      ],
-      {
-        text: '',
-        thinking: '',
-        tools: [{ name: 'apply_patch', toolUseId: 't-adopt', input: livePatchInput }],
-        timeline: [
+
+    it('preserves explicit persisted ACP edit kind over stale live execute metadata', () => {
+      const input = { file_path: 'test.ts', old_string: 'a', new_string: 'b' };
+      const staleTool = { name: 'Update file', toolUseId: 't-acp', acpKind: 'execute', input: {} };
+      const preserved = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Update' },
           {
-            kind: 'tool_use',
-            key: 'live-adopt',
-            updatedLive: true,
-            tool: { name: 'apply_patch', toolUseId: 't-adopt', input: livePatchInput },
+            id: 'tu1',
+            role: 'tool_use',
+            toolUseId: 't-acp',
+            content: { toolName: staleTool.name, acpKind: 'edit', input },
           },
         ],
-      },
-    );
-    const adoptedAct = adoptedFail.find((item) => item.kind === 'activity');
-    expect(adoptedAct?.kind === 'activity').toBe(true);
-    if (adoptedAct?.kind === 'activity') {
-      expect(adoptedAct.steps[0]?.category).toBe('edit');
-      expect(adoptedAct.steps[0]?.isError).toBe(true);
-    }
-
-    const emptyEditWithStaleExec = buildTranscriptItems(
-      [
-        { id: 'u1', role: 'user', content: 'Patch' },
         {
-          id: 'tu1',
-          role: 'tool_use',
-          toolUseId: 't-empty-edit',
-          content: { toolName: 'Patch files', acpKind: 'edit', input: {} },
+          text: '',
+          thinking: '',
+          tools: [staleTool],
+          timeline: [{ kind: 'tool_use', key: 'live-stale', tool: staleTool, updatedLive: false }],
         },
-      ],
-      {
-        text: '',
-        thinking: '',
-        tools: [{ name: 'Patch files', toolUseId: 't-empty-edit', acpKind: 'execute', input: livePatchInput }],
-        timeline: [
+      );
+      const preservedAct = preserved.find((item) => item.kind === 'activity');
+      expect(preservedAct?.kind === 'activity').toBe(true);
+      if (preservedAct?.kind === 'activity') {
+        const step = preservedAct.steps[0]!;
+        expect(step.category).toBe('edit');
+        expect(step.filePath).toBe('test.ts');
+        expect(resolveToolStepView(step)?.kind).toBe('edits');
+      }
+    });
+
+    it('adopts live apply_patch input and preserves tool_result error state', () => {
+      const adoptedFail = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Patch' },
+          { id: 'tu1', role: 'tool_use', toolUseId: 't-adopt', content: { toolName: 'apply_patch', input: {} } },
+          { id: 'tr1', role: 'tool_result', toolUseId: 't-adopt', content: 'Invalid context\nCommand exited with code 2' },
+        ],
+        {
+          text: '',
+          thinking: '',
+          tools: [{ name: 'apply_patch', toolUseId: 't-adopt', input: livePatchInput }],
+          timeline: [
+            {
+              kind: 'tool_use',
+              key: 'live-adopt',
+              updatedLive: true,
+              tool: { name: 'apply_patch', toolUseId: 't-adopt', input: livePatchInput },
+            },
+          ],
+        },
+      );
+      const adoptedAct = adoptedFail.find((item) => item.kind === 'activity');
+      expect(adoptedAct?.kind === 'activity').toBe(true);
+      if (adoptedAct?.kind === 'activity') {
+        expect(adoptedAct.steps[0]?.category).toBe('edit');
+        expect(adoptedAct.steps[0]?.isError).toBe(true);
+      }
+    });
+
+    it('keeps persisted ACP edit kind when adopting live apply_patch input with stale execute kind', () => {
+      const emptyEditWithStaleExec = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Patch' },
           {
-            kind: 'tool_use',
-            key: 'live-empty-edit',
-            updatedLive: false,
-            tool: { name: 'Patch files', toolUseId: 't-empty-edit', acpKind: 'execute', input: livePatchInput },
+            id: 'tu1',
+            role: 'tool_use',
+            toolUseId: 't-empty-edit',
+            content: { toolName: 'Patch files', acpKind: 'edit', input: {} },
           },
         ],
-      },
-    );
-    const emptyEditAct = emptyEditWithStaleExec.find((item) => item.kind === 'activity');
-    expect(emptyEditAct?.kind === 'activity').toBe(true);
-    if (emptyEditAct?.kind === 'activity') {
-      const step = emptyEditAct.steps[0]!;
-      expect(step.category).toBe('edit');
-      expect(step.filePath).toBe('a.ts');
-      expect(resolveToolStepView(step)?.kind).toBe('edits');
-    }
-
-    const pluginAdopted = buildTranscriptItems(
-      [
-        { id: 'u1', role: 'user', content: 'Plugin' },
         {
-          id: 'tu1',
-          role: 'tool_use',
-          toolUseId: 't-plugin',
-          content: { toolName: 'tool', input: {} },
+          text: '',
+          thinking: '',
+          tools: [{ name: 'Patch files', toolUseId: 't-empty-edit', acpKind: 'execute', input: livePatchInput }],
+          timeline: [
+            {
+              kind: 'tool_use',
+              key: 'live-empty-edit',
+              updatedLive: false,
+              tool: { name: 'Patch files', toolUseId: 't-empty-edit', acpKind: 'execute', input: livePatchInput },
+            },
+          ],
         },
-      ],
-      {
-        text: '',
-        thinking: '',
-        tools: [
+      );
+      const emptyEditAct = emptyEditWithStaleExec.find((item) => item.kind === 'activity');
+      expect(emptyEditAct?.kind === 'activity').toBe(true);
+      if (emptyEditAct?.kind === 'activity') {
+        const step = emptyEditAct.steps[0]!;
+        expect(step.category).toBe('edit');
+        expect(step.filePath).toBe('a.ts');
+        expect(resolveToolStepView(step)?.kind).toBe('edits');
+      }
+    });
+
+    it('adopts live MCP plugin tool identity over placeholder persisted tool name', () => {
+      const pluginAdopted = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Plugin' },
           {
-            name: 'mcp:cindy:ghost_call',
+            id: 'tu1',
+            role: 'tool_use',
             toolUseId: 't-plugin',
-            acpKind: 'execute',
-            input: { ghost_id: 'cindy-art', tool: 'generate', args: { prompt: 'cat' } },
+            content: { toolName: 'tool', input: {} },
           },
         ],
-        timeline: [
-          {
-            kind: 'tool_use',
-            key: 'live-plugin',
-            updatedLive: true,
-            tool: {
+        {
+          text: '',
+          thinking: '',
+          tools: [
+            {
               name: 'mcp:cindy:ghost_call',
               toolUseId: 't-plugin',
               acpKind: 'execute',
               input: { ghost_id: 'cindy-art', tool: 'generate', args: { prompt: 'cat' } },
             },
+          ],
+          timeline: [
+            {
+              kind: 'tool_use',
+              key: 'live-plugin',
+              updatedLive: true,
+              tool: {
+                name: 'mcp:cindy:ghost_call',
+                toolUseId: 't-plugin',
+                acpKind: 'execute',
+                input: { ghost_id: 'cindy-art', tool: 'generate', args: { prompt: 'cat' } },
+              },
+            },
+          ],
+        },
+      );
+      const pluginAct = pluginAdopted.find((item) => item.kind === 'activity');
+      expect(pluginAct?.kind === 'activity').toBe(true);
+      if (pluginAct?.kind === 'activity') {
+        const step = pluginAct.steps[0]!;
+        expect(step.category).toBe('other');
+        expect(step.target).toContain('generate');
+      }
+    });
+
+    it('adopts an updated long command title on a live execute tool', () => {
+      const updatedTitleCmd = `git status --short && echo "${'z'.repeat(85)}"`;
+      const updatedCommandTitle = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Run' },
+          {
+            id: 'tu1',
+            role: 'tool_use',
+            toolUseId: 't-title-cmd',
+            content: { toolName: 'execute', acpKind: 'execute', input: {} },
           },
         ],
-      },
-    );
-    const pluginAct = pluginAdopted.find((item) => item.kind === 'activity');
-    expect(pluginAct?.kind === 'activity').toBe(true);
-    if (pluginAct?.kind === 'activity') {
-      const step = pluginAct.steps[0]!;
-      expect(step.category).toBe('other');
-      expect(step.target).toContain('generate');
-    }
-
-    const updatedTitleCmd = `git status --short && echo "${'z'.repeat(85)}"`;
-    const updatedCommandTitle = buildTranscriptItems(
-      [
-        { id: 'u1', role: 'user', content: 'Run' },
         {
-          id: 'tu1',
-          role: 'tool_use',
-          toolUseId: 't-title-cmd',
-          content: { toolName: 'execute', acpKind: 'execute', input: {} },
+          text: '',
+          thinking: '',
+          tools: [{ name: updatedTitleCmd, toolUseId: 't-title-cmd', acpKind: 'execute', input: {} }],
+          timeline: [
+            {
+              kind: 'tool_use',
+              key: 'live-title-cmd',
+              updatedLive: true,
+              tool: { name: updatedTitleCmd, toolUseId: 't-title-cmd', acpKind: 'execute', input: {} },
+            },
+          ],
         },
-      ],
-      {
-        text: '',
-        thinking: '',
-        tools: [{ name: updatedTitleCmd, toolUseId: 't-title-cmd', acpKind: 'execute', input: {} }],
-        timeline: [
-          {
-            kind: 'tool_use',
-            key: 'live-title-cmd',
-            updatedLive: true,
-            tool: { name: updatedTitleCmd, toolUseId: 't-title-cmd', acpKind: 'execute', input: {} },
-          },
-        ],
-      },
-    );
-    const updatedTitleAct = updatedCommandTitle.find((item) => item.kind === 'activity');
-    expect(updatedTitleAct?.kind === 'activity').toBe(true);
-    if (updatedTitleAct?.kind === 'activity') {
-      const step = updatedTitleAct.steps[0]!;
-      expect(step.category).toBe('command');
-      expect(resolveToolStepView(step)).toEqual({ kind: 'command', command: updatedTitleCmd, cwd: null });
-    }
+      );
+      const updatedTitleAct = updatedCommandTitle.find((item) => item.kind === 'activity');
+      expect(updatedTitleAct?.kind === 'activity').toBe(true);
+      if (updatedTitleAct?.kind === 'activity') {
+        const step = updatedTitleAct.steps[0]!;
+        expect(step.category).toBe('command');
+        expect(resolveToolStepView(step)).toEqual({ kind: 'command', command: updatedTitleCmd, cwd: null });
+      }
+    });
 
-    const unnamedLiveEdit = buildTranscriptItems(
-      [
-        { id: 'u1', role: 'user', content: 'Edit' },
-        {
-          id: 'tu1',
-          role: 'tool_use',
-          toolUseId: 't-unnamed-edit',
-          content: {
-            toolName: 'Edit',
-            input: { file_path: 'old.ts', old_string: 'a', new_string: 'b' },
-          },
-        },
-      ],
-      {
-        text: '',
-        thinking: '',
-        tools: [
+    it('keeps persisted Edit tool name when live update carries a placeholder tool name', () => {
+      const unnamedLiveEdit = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Edit' },
           {
-            name: 'tool',
+            id: 'tu1',
+            role: 'tool_use',
             toolUseId: 't-unnamed-edit',
-            input: { file_path: 'new.ts', old_string: 'c', new_string: 'd' },
+            content: {
+              toolName: 'Edit',
+              input: { file_path: 'old.ts', old_string: 'a', new_string: 'b' },
+            },
           },
         ],
-        timeline: [
-          {
-            kind: 'tool_use',
-            key: 'live-unnamed-edit',
-            updatedLive: true,
-            tool: {
+        {
+          text: '',
+          thinking: '',
+          tools: [
+            {
               name: 'tool',
               toolUseId: 't-unnamed-edit',
               input: { file_path: 'new.ts', old_string: 'c', new_string: 'd' },
             },
-          },
-        ],
-      },
-    );
-    const unnamedEditAct = unnamedLiveEdit.find((item) => item.kind === 'activity');
-    expect(unnamedEditAct?.kind === 'activity').toBe(true);
-    if (unnamedEditAct?.kind === 'activity') {
-      const step = unnamedEditAct.steps[0]!;
-      expect(step.category).toBe('edit');
-      expect(step.filePath).toBe('new.ts');
-      const view = resolveToolStepView(step);
-      expect(view?.kind).toBe('edits');
-      if (view?.kind === 'edits') {
-        expect(view.files[0]?.path).toBe('new.ts');
+          ],
+          timeline: [
+            {
+              kind: 'tool_use',
+              key: 'live-unnamed-edit',
+              updatedLive: true,
+              tool: {
+                name: 'tool',
+                toolUseId: 't-unnamed-edit',
+                input: { file_path: 'new.ts', old_string: 'c', new_string: 'd' },
+              },
+            },
+          ],
+        },
+      );
+      const unnamedEditAct = unnamedLiveEdit.find((item) => item.kind === 'activity');
+      expect(unnamedEditAct?.kind === 'activity').toBe(true);
+      if (unnamedEditAct?.kind === 'activity') {
+        const step = unnamedEditAct.steps[0]!;
+        expect(step.category).toBe('edit');
+        expect(step.filePath).toBe('new.ts');
+        const view = resolveToolStepView(step);
+        expect(view?.kind).toBe('edits');
+        if (view?.kind === 'edits') {
+          expect(view.files[0]?.path).toBe('new.ts');
+        }
       }
-    }
+    });
 
-    const unnamedLivePatch = buildTranscriptItems(
-      [
-        { id: 'u1', role: 'user', content: 'Patch' },
-        {
-          id: 'tu1',
-          role: 'tool_use',
-          toolUseId: 't-unnamed-patch',
-          content: { toolName: 'apply_patch', input: {} },
-        },
-      ],
-      {
-        text: '',
-        thinking: '',
-        tools: [{ name: 'tool', toolUseId: 't-unnamed-patch', input: livePatchInput }],
-        timeline: [
+    it('adopts structured live apply_patch input when live update uses a placeholder tool name', () => {
+      const unnamedLivePatch = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Patch' },
           {
-            kind: 'tool_use',
-            key: 'live-unnamed-patch',
-            updatedLive: true,
-            tool: { name: 'tool', toolUseId: 't-unnamed-patch', input: livePatchInput },
+            id: 'tu1',
+            role: 'tool_use',
+            toolUseId: 't-unnamed-patch',
+            content: { toolName: 'apply_patch', input: {} },
           },
         ],
-      },
-    );
-    const unnamedPatchAct = unnamedLivePatch.find((item) => item.kind === 'activity');
-    expect(unnamedPatchAct?.kind === 'activity').toBe(true);
-    if (unnamedPatchAct?.kind === 'activity') {
-      const step = unnamedPatchAct.steps[0]!;
-      expect(step.category).toBe('edit');
-      expect(step.filePath).toBe('a.ts');
-      expect(resolveToolStepView(step)?.kind).toBe('edits');
-    }
-
-    const unnamedRawPatch = buildTranscriptItems(
-      [
-        { id: 'u1', role: 'user', content: 'Patch' },
         {
-          id: 'tu1',
-          role: 'tool_use',
-          toolUseId: 't-unnamed-raw-patch',
-          content: { toolName: 'apply_patch', input: {} },
+          text: '',
+          thinking: '',
+          tools: [{ name: 'tool', toolUseId: 't-unnamed-patch', input: livePatchInput }],
+          timeline: [
+            {
+              kind: 'tool_use',
+              key: 'live-unnamed-patch',
+              updatedLive: true,
+              tool: { name: 'tool', toolUseId: 't-unnamed-patch', input: livePatchInput },
+            },
+          ],
         },
-      ],
-      {
-        text: '',
-        thinking: '',
-        tools: [{ name: 'tool', toolUseId: 't-unnamed-raw-patch', input: livePatchInput.command }],
-        timeline: [
+      );
+      const unnamedPatchAct = unnamedLivePatch.find((item) => item.kind === 'activity');
+      expect(unnamedPatchAct?.kind === 'activity').toBe(true);
+      if (unnamedPatchAct?.kind === 'activity') {
+        const step = unnamedPatchAct.steps[0]!;
+        expect(step.category).toBe('edit');
+        expect(step.filePath).toBe('a.ts');
+        expect(resolveToolStepView(step)?.kind).toBe('edits');
+      }
+    });
+
+    it('adopts raw string live apply_patch input when live update uses a placeholder tool name', () => {
+      const unnamedRawPatch = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Patch' },
           {
-            kind: 'tool_use',
-            key: 'live-unnamed-raw-patch',
-            updatedLive: true,
-            tool: { name: 'tool', toolUseId: 't-unnamed-raw-patch', input: livePatchInput.command },
+            id: 'tu1',
+            role: 'tool_use',
+            toolUseId: 't-unnamed-raw-patch',
+            content: { toolName: 'apply_patch', input: {} },
           },
         ],
-      },
-    );
-    const unnamedRawPatchAct = unnamedRawPatch.find((item) => item.kind === 'activity');
-    expect(unnamedRawPatchAct?.kind === 'activity').toBe(true);
-    if (unnamedRawPatchAct?.kind === 'activity') {
-      const step = unnamedRawPatchAct.steps[0]!;
-      expect(step.category).toBe('edit');
-      expect(step.filePath).toBe('a.ts');
-      expect(resolveToolStepView(step)?.kind).toBe('edits');
-    }
-
-    const savedPatchWithStaleExec = buildTranscriptItems(
-      [
-        { id: 'u1', role: 'user', content: 'Patch' },
         {
-          id: 'tu1',
-          role: 'tool_use',
-          toolUseId: 't-saved-patch',
-          content: { toolName: 'apply_patch', input: livePatchInput },
+          text: '',
+          thinking: '',
+          tools: [{ name: 'tool', toolUseId: 't-unnamed-raw-patch', input: livePatchInput.command }],
+          timeline: [
+            {
+              kind: 'tool_use',
+              key: 'live-unnamed-raw-patch',
+              updatedLive: true,
+              tool: { name: 'tool', toolUseId: 't-unnamed-raw-patch', input: livePatchInput.command },
+            },
+          ],
         },
-      ],
-      {
-        text: '',
-        thinking: '',
-        tools: [{ name: 'apply_patch', toolUseId: 't-saved-patch', acpKind: 'execute', input: {} }],
-        timeline: [
+      );
+      const unnamedRawPatchAct = unnamedRawPatch.find((item) => item.kind === 'activity');
+      expect(unnamedRawPatchAct?.kind === 'activity').toBe(true);
+      if (unnamedRawPatchAct?.kind === 'activity') {
+        const step = unnamedRawPatchAct.steps[0]!;
+        expect(step.category).toBe('edit');
+        expect(step.filePath).toBe('a.ts');
+        expect(resolveToolStepView(step)?.kind).toBe('edits');
+      }
+    });
+
+    it('preserves saved apply_patch input over stale live execute metadata with empty input', () => {
+      const savedPatchWithStaleExec = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Patch' },
           {
-            kind: 'tool_use',
-            key: 'live-saved-patch',
-            updatedLive: false,
-            tool: { name: 'apply_patch', toolUseId: 't-saved-patch', acpKind: 'execute', input: {} },
+            id: 'tu1',
+            role: 'tool_use',
+            toolUseId: 't-saved-patch',
+            content: { toolName: 'apply_patch', input: livePatchInput },
           },
         ],
-      },
-    );
-    const savedPatchAct = savedPatchWithStaleExec.find((item) => item.kind === 'activity');
-    expect(savedPatchAct?.kind === 'activity').toBe(true);
-    if (savedPatchAct?.kind === 'activity') {
-      const step = savedPatchAct.steps[0]!;
-      expect(step.category).toBe('edit');
-      expect(step.filePath).toBe('a.ts');
-      expect(resolveToolStepView(step)?.kind).toBe('edits');
-    }
-
-    const emptyPatchWithExecLive = buildTranscriptItems(
-      [
-        { id: 'u1', role: 'user', content: 'Patch' },
         {
-          id: 'tu1',
-          role: 'tool_use',
-          toolUseId: 't-empty-patch',
-          content: { toolName: 'apply_patch', input: {} },
+          text: '',
+          thinking: '',
+          tools: [{ name: 'apply_patch', toolUseId: 't-saved-patch', acpKind: 'execute', input: {} }],
+          timeline: [
+            {
+              kind: 'tool_use',
+              key: 'live-saved-patch',
+              updatedLive: false,
+              tool: { name: 'apply_patch', toolUseId: 't-saved-patch', acpKind: 'execute', input: {} },
+            },
+          ],
         },
-      ],
-      {
-        text: '',
-        thinking: '',
-        tools: [{ name: 'apply_patch', toolUseId: 't-empty-patch', acpKind: 'execute', input: livePatchInput }],
-        timeline: [
+      );
+      const savedPatchAct = savedPatchWithStaleExec.find((item) => item.kind === 'activity');
+      expect(savedPatchAct?.kind === 'activity').toBe(true);
+      if (savedPatchAct?.kind === 'activity') {
+        const step = savedPatchAct.steps[0]!;
+        expect(step.category).toBe('edit');
+        expect(step.filePath).toBe('a.ts');
+        expect(resolveToolStepView(step)?.kind).toBe('edits');
+      }
+    });
+
+    it('adopts live apply_patch input tagged as execute when persisted apply_patch has empty input', () => {
+      const emptyPatchWithExecLive = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Patch' },
           {
-            kind: 'tool_use',
-            key: 'live-empty-patch',
-            updatedLive: false,
-            tool: { name: 'apply_patch', toolUseId: 't-empty-patch', acpKind: 'execute', input: livePatchInput },
+            id: 'tu1',
+            role: 'tool_use',
+            toolUseId: 't-empty-patch',
+            content: { toolName: 'apply_patch', input: {} },
           },
         ],
-      },
-    );
-    const emptyPatchAct = emptyPatchWithExecLive.find((item) => item.kind === 'activity');
-    expect(emptyPatchAct?.kind === 'activity').toBe(true);
-    if (emptyPatchAct?.kind === 'activity') {
-      const step = emptyPatchAct.steps[0]!;
-      expect(step.category).toBe('edit');
-      expect(step.filePath).toBe('a.ts');
-      expect(resolveToolStepView(step)?.kind).toBe('edits');
-    }
-
-    const savedOtherWithStaleExec = buildTranscriptItems(
-      [
-        { id: 'u1', role: 'user', content: 'Draw' },
         {
-          id: 'tu1',
-          role: 'tool_use',
-          toolUseId: 't-gen-img',
-          content: { toolName: 'generate_image', acpKind: 'other', input: { prompt: 'poster' } },
+          text: '',
+          thinking: '',
+          tools: [{ name: 'apply_patch', toolUseId: 't-empty-patch', acpKind: 'execute', input: livePatchInput }],
+          timeline: [
+            {
+              kind: 'tool_use',
+              key: 'live-empty-patch',
+              updatedLive: false,
+              tool: { name: 'apply_patch', toolUseId: 't-empty-patch', acpKind: 'execute', input: livePatchInput },
+            },
+          ],
         },
-      ],
-      {
-        text: '',
-        thinking: '',
-        tools: [{ name: 'execute', toolUseId: 't-gen-img', acpKind: 'execute', input: {} }],
-        timeline: [
+      );
+      const emptyPatchAct = emptyPatchWithExecLive.find((item) => item.kind === 'activity');
+      expect(emptyPatchAct?.kind === 'activity').toBe(true);
+      if (emptyPatchAct?.kind === 'activity') {
+        const step = emptyPatchAct.steps[0]!;
+        expect(step.category).toBe('edit');
+        expect(step.filePath).toBe('a.ts');
+        expect(resolveToolStepView(step)?.kind).toBe('edits');
+      }
+    });
+
+    it('preserves persisted ACP other kind and verb over stale live execute metadata', () => {
+      const savedOtherWithStaleExec = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Draw' },
           {
-            kind: 'tool_use',
-            key: 'live-gen-img',
-            updatedLive: false,
-            tool: { name: 'execute', toolUseId: 't-gen-img', acpKind: 'execute', input: {} },
+            id: 'tu1',
+            role: 'tool_use',
+            toolUseId: 't-gen-img',
+            content: { toolName: 'generate_image', acpKind: 'other', input: { prompt: 'poster' } },
           },
         ],
-      },
-    );
-    const savedOtherAct = savedOtherWithStaleExec.find((item) => item.kind === 'activity');
-    expect(savedOtherAct?.kind === 'activity').toBe(true);
-    if (savedOtherAct?.kind === 'activity') {
-      const step = savedOtherAct.steps[0]!;
-      expect(step.category).toBe('other');
-      expect(step.verb).toBe('generate_image');
-    }
-
-    const sameCategoryAcpEdit = buildTranscriptItems(
-      [
-        { id: 'u1', role: 'user', content: 'Edit' },
         {
-          id: 'tu1',
-          role: 'tool_use',
-          toolUseId: 't-same-cat-acp',
-          content: { toolName: 'Edit', input: {} },
+          text: '',
+          thinking: '',
+          tools: [{ name: 'execute', toolUseId: 't-gen-img', acpKind: 'execute', input: {} }],
+          timeline: [
+            {
+              kind: 'tool_use',
+              key: 'live-gen-img',
+              updatedLive: false,
+              tool: { name: 'execute', toolUseId: 't-gen-img', acpKind: 'execute', input: {} },
+            },
+          ],
         },
-      ],
-      {
-        text: '',
-        thinking: '',
-        tools: [
+      );
+      const savedOtherAct = savedOtherWithStaleExec.find((item) => item.kind === 'activity');
+      expect(savedOtherAct?.kind === 'activity').toBe(true);
+      if (savedOtherAct?.kind === 'activity') {
+        const step = savedOtherAct.steps[0]!;
+        expect(step.category).toBe('other');
+        expect(step.verb).toBe('generate_image');
+      }
+    });
+
+    it('adopts live ACP edit input for a same-category persisted Edit with empty input', () => {
+      const sameCategoryAcpEdit = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Edit' },
           {
-            name: 'Update a.ts',
+            id: 'tu1',
+            role: 'tool_use',
             toolUseId: 't-same-cat-acp',
-            acpKind: 'edit',
-            input: { file_path: 'a.ts', old_string: 'x', new_string: 'y' },
+            content: { toolName: 'Edit', input: {} },
           },
         ],
-        timeline: [
-          {
-            kind: 'tool_use',
-            key: 'live-same-cat-acp',
-            updatedLive: true,
-            tool: {
+        {
+          text: '',
+          thinking: '',
+          tools: [
+            {
               name: 'Update a.ts',
               toolUseId: 't-same-cat-acp',
               acpKind: 'edit',
               input: { file_path: 'a.ts', old_string: 'x', new_string: 'y' },
             },
-          },
-        ],
-      },
-    );
-    const sameCatAct = sameCategoryAcpEdit.find((item) => item.kind === 'activity');
-    expect(sameCatAct?.kind === 'activity').toBe(true);
-    if (sameCatAct?.kind === 'activity') {
-      const step = sameCatAct.steps[0]!;
-      expect(step.category).toBe('edit');
-      expect(step.filePath).toBe('a.ts');
-      expect(resolveToolStepView(step)?.kind).toBe('edits');
-    }
-
-    const promotedPlaceholder = buildTranscriptItems(
-      [
-        { id: 'u1', role: 'user', content: 'Status' },
-        {
-          id: 'tu1',
-          role: 'tool_use',
-          toolUseId: 't-placeholder-cmd',
-          content: { toolName: 'tool', input: {} },
+          ],
+          timeline: [
+            {
+              kind: 'tool_use',
+              key: 'live-same-cat-acp',
+              updatedLive: true,
+              tool: {
+                name: 'Update a.ts',
+                toolUseId: 't-same-cat-acp',
+                acpKind: 'edit',
+                input: { file_path: 'a.ts', old_string: 'x', new_string: 'y' },
+              },
+            },
+          ],
         },
-      ],
-      {
-        text: '',
-        thinking: '',
-        tools: [{ name: 'git status', toolUseId: 't-placeholder-cmd', acpKind: 'execute', input: {} }],
-        timeline: [
-          {
-            kind: 'tool_use',
-            key: 'live-placeholder-cmd',
-            updatedLive: false,
-            tool: { name: 'git status', toolUseId: 't-placeholder-cmd', acpKind: 'execute', input: {} },
-          },
-        ],
-      },
-    );
-    const promotedAct = promotedPlaceholder.find((item) => item.kind === 'activity');
-    expect(promotedAct?.kind === 'activity').toBe(true);
-    if (promotedAct?.kind === 'activity') {
-      const step = promotedAct.steps[0]!;
-      expect(step.category).toBe('command');
-      expect(step.target).toBe('git status');
-    }
+      );
+      const sameCatAct = sameCategoryAcpEdit.find((item) => item.kind === 'activity');
+      expect(sameCatAct?.kind === 'activity').toBe(true);
+      if (sameCatAct?.kind === 'activity') {
+        const step = sameCatAct.steps[0]!;
+        expect(step.category).toBe('edit');
+        expect(step.filePath).toBe('a.ts');
+        expect(resolveToolStepView(step)?.kind).toBe('edits');
+      }
+    });
 
-    const updatedShortTitle = buildTranscriptItems(
-      [
-        { id: 'u1', role: 'user', content: 'Status' },
-        {
-          id: 'tu1',
-          role: 'tool_use',
-          toolUseId: 't-short-exec',
-          content: { toolName: 'execute', input: {} },
-        },
-      ],
-      {
-        text: '',
-        thinking: '',
-        tools: [{ name: 'git status', toolUseId: 't-short-exec', acpKind: 'execute', input: {} }],
-        timeline: [
+    it('promotes a placeholder persisted tool to a command when live execute metadata names it', () => {
+      const promotedPlaceholder = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Status' },
           {
-            kind: 'tool_use',
-            key: 'live-short-exec',
-            updatedLive: true,
-            tool: { name: 'git status', toolUseId: 't-short-exec', acpKind: 'execute', input: {} },
+            id: 'tu1',
+            role: 'tool_use',
+            toolUseId: 't-placeholder-cmd',
+            content: { toolName: 'tool', input: {} },
           },
         ],
-      },
-    );
-    const shortTitleAct = updatedShortTitle.find((item) => item.kind === 'activity');
-    expect(shortTitleAct?.kind === 'activity').toBe(true);
-    if (shortTitleAct?.kind === 'activity') {
-      const step = shortTitleAct.steps[0]!;
-      expect(step.category).toBe('command');
-      expect(step.target).toBe('git status');
-    }
+        {
+          text: '',
+          thinking: '',
+          tools: [{ name: 'git status', toolUseId: 't-placeholder-cmd', acpKind: 'execute', input: {} }],
+          timeline: [
+            {
+              kind: 'tool_use',
+              key: 'live-placeholder-cmd',
+              updatedLive: false,
+              tool: { name: 'git status', toolUseId: 't-placeholder-cmd', acpKind: 'execute', input: {} },
+            },
+          ],
+        },
+      );
+      const promotedAct = promotedPlaceholder.find((item) => item.kind === 'activity');
+      expect(promotedAct?.kind === 'activity').toBe(true);
+      if (promotedAct?.kind === 'activity') {
+        const step = promotedAct.steps[0]!;
+        expect(step.category).toBe('command');
+        expect(step.target).toBe('git status');
+      }
+    });
+
+    it('updates a short command title when live execute tool refines from execute', () => {
+      const updatedShortTitle = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Status' },
+          {
+            id: 'tu1',
+            role: 'tool_use',
+            toolUseId: 't-short-exec',
+            content: { toolName: 'execute', input: {} },
+          },
+        ],
+        {
+          text: '',
+          thinking: '',
+          tools: [{ name: 'git status', toolUseId: 't-short-exec', acpKind: 'execute', input: {} }],
+          timeline: [
+            {
+              kind: 'tool_use',
+              key: 'live-short-exec',
+              updatedLive: true,
+              tool: { name: 'git status', toolUseId: 't-short-exec', acpKind: 'execute', input: {} },
+            },
+          ],
+        },
+      );
+      const shortTitleAct = updatedShortTitle.find((item) => item.kind === 'activity');
+      expect(shortTitleAct?.kind === 'activity').toBe(true);
+      if (shortTitleAct?.kind === 'activity') {
+        const step = shortTitleAct.steps[0]!;
+        expect(step.category).toBe('command');
+        expect(step.target).toBe('git status');
+      }
+    });
   });
 
   it('leaves unreadable or non-matching input to the plain view', () => {

@@ -1181,113 +1181,126 @@ const NUM_RE = /^\d+$/;
 
 type CadenceSource = Pick<UnifiedSchedule, 'manual' | 'recurring' | 'intervalMs' | 'cronExpr' | 'hasWebhook'>;
 
-function cadenceDependsOnZone(schedule: CadenceSource): boolean {
-  if (schedule.manual || schedule.recurring === false) return false;
-  if (schedule.intervalMs != null && schedule.intervalMs > 0) return false;
-  const expr = schedule.cronExpr.trim();
-  if (!expr) return false;
-  const parts = expr.split(/\s+/);
-  if (parts.length !== 5) return true;
-  const [mm, hh, ...days] = parts as [string, string, string, string, string];
-  if (days.some((part) => part !== '*')) return true;
-  const readsAsInterval =
-    hh === '*' ? /^(?:0|\*(?:\/\d+)?)$/.test(mm) : mm === '0' && /^\*\/\d+$/.test(hh);
-  return !readsAsInterval;
-}
-
 export function formatScheduleCadence(
   schedule: CadenceSource & { timezone?: string | null },
   t: TranslateFn,
   locale: SupportedLocale,
 ): string {
-  const cadence = formatCadence(schedule, t, locale);
-  const names = cadenceDependsOnZone(schedule) ? foreignZoneNames(schedule.timezone, locale) : null;
-  return names ? t('automations.cadence.inZone', { cadence, zone: names.zone }) : cadence;
+  const { text, dependsOnZone } = formatCadence(schedule, t, locale);
+  const names = dependsOnZone ? foreignZoneNames(schedule.timezone, locale) : null;
+  return names ? t('automations.cadence.inZone', { cadence: text, zone: names.zone }) : text;
 }
 
 function formatCadence(
   schedule: CadenceSource,
   t: TranslateFn,
   locale: SupportedLocale,
-): string {
+): { text: string; dependsOnZone: boolean } {
   if (schedule.manual) {
-    return schedule.hasWebhook
-      ? t('automations.cadence.webhook')
-      : t('automations.cadence.manual');
+    return {
+      text: schedule.hasWebhook
+        ? t('automations.cadence.webhook')
+        : t('automations.cadence.manual'),
+      dependsOnZone: false,
+    };
   }
   if (schedule.recurring === false) {
-    return t('automations.cadence.once');
+    return { text: t('automations.cadence.once'), dependsOnZone: false };
   }
   if (schedule.intervalMs != null && schedule.intervalMs > 0) {
     const minutes = Math.round(schedule.intervalMs / 60_000);
     if (minutes < 60) {
-      return minutes <= 1
-        ? t('automations.cadence.everyMinute')
-        : t('automations.cadence.everyMinutes', { n: minutes });
+      return {
+        text:
+          minutes <= 1
+            ? t('automations.cadence.everyMinute')
+            : t('automations.cadence.everyMinutes', { n: minutes }),
+        dependsOnZone: false,
+      };
     }
     if (minutes % 1440 === 0) {
       const days = minutes / 1440;
-      return days === 1
-        ? t('automations.cadence.everyDay')
-        : t('automations.cadence.everyDays', { n: days });
+      return {
+        text:
+          days === 1
+            ? t('automations.cadence.everyDay')
+            : t('automations.cadence.everyDays', { n: days }),
+        dependsOnZone: false,
+      };
     }
     if (minutes % 60 === 0) {
       const hours = minutes / 60;
-      return hours === 1
-        ? t('automations.cadence.hourly')
-        : t('automations.cadence.everyHours', { n: hours });
+      return {
+        text:
+          hours === 1
+            ? t('automations.cadence.hourly')
+            : t('automations.cadence.everyHours', { n: hours }),
+        dependsOnZone: false,
+      };
     }
-    return t('automations.cadence.everyMinutes', { n: minutes });
+    return { text: t('automations.cadence.everyMinutes', { n: minutes }), dependsOnZone: false };
   }
 
   const expr = schedule.cronExpr.trim();
-  if (!expr) return t('automations.cadence.manual');
+  if (!expr) return { text: t('automations.cadence.manual'), dependsOnZone: false };
   const parts = expr.split(/\s+/);
-  if (parts.length !== 5) return expr;
+  if (parts.length !== 5) return { text: expr, dependsOnZone: true };
   const [mm, hh, dom, mon, dow] = parts as [string, string, string, string, string];
 
-  if (expr === '* * * * *') return t('automations.cadence.everyMinute');
-  if (expr === '0 * * * *') return t('automations.cadence.hourly');
-
-  const everyMin = /^\*\/(\d+)$/.exec(mm);
-  if (everyMin && hh === '*' && dom === '*' && mon === '*' && dow === '*') {
-    const n = Number(everyMin[1]);
-    return n <= 1
-      ? t('automations.cadence.everyMinute')
-      : t('automations.cadence.everyMinutes', { n });
-  }
-
-  const everyHour = /^\*\/(\d+)$/.exec(hh);
-  if (everyHour && mm === '0' && dom === '*' && mon === '*' && dow === '*') {
-    const n = Number(everyHour[1]);
-    return n <= 1
-      ? t('automations.cadence.hourly')
-      : t('automations.cadence.everyHours', { n });
+  if (dom === '*' && mon === '*' && dow === '*') {
+    if (hh === '*' && mm === '*') {
+      return { text: t('automations.cadence.everyMinute'), dependsOnZone: false };
+    }
+    if (hh === '*' && mm === '0') {
+      return { text: t('automations.cadence.hourly'), dependsOnZone: false };
+    }
+    const everyMin = /^\*\/(\d+)$/.exec(mm);
+    if (everyMin && hh === '*') {
+      const n = Number(everyMin[1]);
+      return {
+        text:
+          n <= 1
+            ? t('automations.cadence.everyMinute')
+            : t('automations.cadence.everyMinutes', { n }),
+        dependsOnZone: false,
+      };
+    }
+    const everyHour = /^\*\/(\d+)$/.exec(hh);
+    if (everyHour && mm === '0') {
+      const n = Number(everyHour[1]);
+      return {
+        text:
+          n <= 1
+            ? t('automations.cadence.hourly')
+            : t('automations.cadence.everyHours', { n }),
+        dependsOnZone: false,
+      };
+    }
   }
 
   if (NUM_RE.test(mm) && NUM_RE.test(hh)) {
     const time = `${pad2(Number(hh))}:${pad2(Number(mm))}`;
     if (dom === '*' && mon === '*') {
-      if (dow === '*') return t('automations.cadence.dailyAt', { time });
+      if (dow === '*') return { text: t('automations.cadence.dailyAt', { time }), dependsOnZone: true };
       const weekdays = readWeekdays(dow);
       if (weekdays) {
         const set = weekdays.join('');
-        if (set === '0123456') return t('automations.cadence.dailyAt', { time });
-        if (set === '12345') return t('automations.cadence.weekdaysAt', { time });
-        if (set === '06') return t('automations.cadence.weekendsAt', { time });
+        if (set === '0123456') return { text: t('automations.cadence.dailyAt', { time }), dependsOnZone: true };
+        if (set === '12345') return { text: t('automations.cadence.weekdaysAt', { time }), dependsOnZone: true };
+        if (set === '06') return { text: t('automations.cadence.weekendsAt', { time }), dependsOnZone: true };
         const fromMonday = [...weekdays.filter((day) => day > 0), ...weekdays.filter((day) => day === 0)];
         const day = new Intl.ListFormat(modernLocaleOf(locale), { type: 'conjunction', style: 'narrow' }).format(
           fromMonday.map((weekday) => t(WEEKDAY_KEYS[weekday]!)),
         );
-        return t('automations.cadence.weeklyAt', { day, time });
+        return { text: t('automations.cadence.weeklyAt', { day, time }), dependsOnZone: true };
       }
     }
     if (NUM_RE.test(dom) && mon === '*' && dow === '*') {
-      return t('automations.cadence.monthlyAt', { day: Number(dom), time });
+      return { text: t('automations.cadence.monthlyAt', { day: Number(dom), time }), dependsOnZone: true };
     }
   }
 
-  return expr;
+  return { text: expr, dependsOnZone: true };
 }
 
 export function formatRelativeScheduleTime(

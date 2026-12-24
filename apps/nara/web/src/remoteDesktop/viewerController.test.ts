@@ -699,6 +699,33 @@ describe('NaraDesktopViewer', () => {
       viewer.dispose();
     });
 
+    it.each(['DESKTOP_VIDEO_UNAVAILABLE', 'LINK_NOT_OPEN', 'DEVICE_OFFLINE'] as const)(
+      'connects afresh after transient %s when automaticReconnect is false',
+      async (transientCode) => {
+        let dropOnce = false;
+        const { viewer, ops, present, last } = mountSafe({
+          caps: { ...SAFE_CAPS, automaticReconnect: false },
+          heartbeat: () => {
+            if (dropOnce) {
+              dropOnce = false;
+              throw deviceError(transientCode);
+            }
+            return { controlling: true };
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        present('lease-1');
+        dropOnce = true;
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(ops('start')).toHaveLength(2);
+        expect(ops('start')[1]).not.toHaveProperty('resume');
+        expect(last().error).toBeNull();
+        present('lease-2');
+        expect(last()).toMatchObject({ controlling: true, error: null, ready: true });
+        viewer.dispose();
+      },
+    );
+
     it('ends the lease plainly when the computer takes control back', async () => {
       let viewOnly = false;
       const { viewer, ops, present, last } = mountSafe({

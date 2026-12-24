@@ -213,6 +213,49 @@ describe('useTurnChangeSets', () => {
     expect(container.textContent).toBe('cs-recovered');
   });
 
+  it('retries after transport or access refusals carrying CHANNEL_NOT_ALLOWED, but stops on genuine unsupported channels', async () => {
+    vi.useFakeTimers();
+    mocks.gitReviewRemoteOp
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Untrusted transport mode'), { code: 'CHANNEL_NOT_ALLOWED' }),
+      )
+      .mockResolvedValueOnce({ ok: true, result: [makeSummary('cs-after-refusal', 300)] });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    activeContainer = container;
+    activeRoot = createRoot(container);
+    act(() => activeRoot!.render(<Harness />));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toBe('');
+
+    await act(async () => {
+      vi.advanceTimersByTime(2_100);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toBe('cs-after-refusal');
+
+    act(() => activeRoot!.unmount());
+    activeRoot = createRoot(container);
+    mocks.gitReviewRemoteOp.mockReset();
+    mocks.gitReviewRemoteOp.mockRejectedValue(new Error("No handler registered for 'git-review:remote-op'"));
+    act(() => activeRoot!.render(<Harness />));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.gitReviewRemoteOp).toHaveBeenCalledTimes(1);
+  });
+
   it('discards stale in-flight turn-get responses invalidated by a newer push', async () => {
     let resolveStale!: (value: unknown) => void;
     mocks.gitReviewRemoteOp

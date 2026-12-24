@@ -1,7 +1,4 @@
-import {
-  isDeviceMissingChannelError,
-  isExplicitUnsupportedChannelError,
-} from './net/channelErrors';
+import { isExplicitUnsupportedChannelError } from './net/channelErrors';
 import type {
   ClaudeSessionRoute,
   ModelContextLimitResult,
@@ -187,7 +184,7 @@ function extractThreadIdFromRouteKey(key: string): string {
 }
 
 function isUnsupportedRouteError(error: unknown): boolean {
-  return isDeviceMissingChannelError(error) || isExplicitUnsupportedChannelError(error);
+  return isExplicitUnsupportedChannelError(error);
 }
 
 export function buildModelContextLimitCacheKey(params: {

@@ -19,12 +19,7 @@ import { api } from '../api';
 import type { RunnerDevice, RunScheduleNowResult, ScheduleRunEntry, UnifiedSchedule } from '../types';
 import { formatAutomationDisplayName, useI18n } from '../i18n';
 import { useMinuteClock } from '../useMinuteClock';
-import {
-  extractErrorCode,
-  isDeviceMissingChannelError,
-  isExplicitUnsupportedChannelError,
-  isUnsupportedChannelError,
-} from '../net/channelErrors';
+import { extractErrorCode, isExplicitUnsupportedChannelError } from '../net/channelErrors';
 import {
   formatAbsoluteScheduleTime,
   formatRelativeScheduleTime,
@@ -100,8 +95,6 @@ function scheduleMarkReadRetry(
 function isPermanentScheduleReadError(error: unknown): boolean {
   if (
     isDeterministicRemoteRefusalError(error) ||
-    isUnsupportedChannelError(error) ||
-    isDeviceMissingChannelError(error) ||
     isExplicitUnsupportedChannelError(error) ||
     isAccessRevokedRemoteError(error)
   ) {

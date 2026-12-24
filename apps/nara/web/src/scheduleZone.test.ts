@@ -82,4 +82,36 @@ describe('automation time zones', () => {
     browserIn('Europe/Berlin');
     expect(foreignZoneNames('Africa/Algiers', 'de')).toEqual({ zone: 'Africa/Algiers', browser: 'Europe/Berlin' });
   });
+
+  it('caches formatters and fixed-offset scans while refreshing localized names across intraday DST transitions', () => {
+    const beforeDst = Date.UTC(2026, 2, 29, 0, 0);
+    const afterDst = Date.UTC(2026, 2, 29, 2, 0);
+    expect(foreignZoneNames('Etc/GMT-7', 'en', beforeDst)).toEqual({ zone: 'GMT+7', browser: 'PT' });
+    const dtfSpy = vi.spyOn(Intl, 'DateTimeFormat');
+    const formatSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
+    try {
+      expect(foreignZoneNames('Etc/GMT-7', 'en', beforeDst + 60_000)).toEqual({ zone: 'GMT+7', browser: 'PT' });
+      expect(dtfSpy).not.toHaveBeenCalled();
+      expect(formatSpy.mock.calls.length).toBeLessThanOrEqual(2);
+    } finally {
+      formatSpy.mockRestore();
+      dtfSpy.mockRestore();
+    }
+    browserIn('Europe/Berlin');
+    expect(foreignZoneNames('Africa/Algiers', 'de', beforeDst)).toEqual({
+      zone: 'Africa/Algiers',
+      browser: 'Europe/Berlin',
+    });
+    expect(foreignZoneNames('Africa/Algiers', 'de', afterDst)).toEqual({
+      zone: 'MEZ (Algier)',
+      browser: 'MEZ',
+    });
+  });
+
+  it('formats multi-space interval crons without attaching a zone', () => {
+    expect(cadence({ cronExpr: '0  * * * *' })).toBe('Hourly');
+    expect(cadence({ cronExpr: '*  * * * *' })).toBe('Every minute');
+    expect(cadence({ cronExpr: '0  */2 * * *' })).toBe('Every 2h');
+    expect(cadence({ cronExpr: '0  9 * * *' })).toBe('Daily 09:00 (China Time)');
+  });
 });

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { registerAccountCacheReset } from '../../accountCacheReset';
 import {
   listedModelCatalog,
   resolveSelectedModel,
@@ -140,24 +141,54 @@ export function isDifferentModelRoute(
   return isDifferentEngineRoute(fromRoute, toRoute, localDeviceId);
 }
 
+const MAX_FAILED_ROUTE_EPISODES = 128;
+const failedRouteByEpisode = new Map<string, ThreadModelRoute>();
+
+export function clearFailedRouteEpisodes(): void {
+  failedRouteByEpisode.clear();
+}
+
+registerAccountCacheReset(clearFailedRouteEpisodes);
+
 export function useTurnPolicyFailedRoute(
   episodeKey: string | null,
   committedRoute: ThreadModelRoute,
+  persistAcrossRemount = true,
 ): ThreadModelRoute {
-  const episodeRef = useRef<{ key: string; route: ThreadModelRoute } | null>(null);
+  const localEpisodeRef = useRef<{ key: string; route: ThreadModelRoute } | null>(null);
   const failedRoute =
-    episodeKey !== null && episodeRef.current?.key === episodeKey
-      ? episodeRef.current.route
-      : committedRoute;
+    episodeKey === null
+      ? committedRoute
+      : persistAcrossRemount
+        ? (failedRouteByEpisode.get(episodeKey) ?? committedRoute)
+        : localEpisodeRef.current?.key === episodeKey
+          ? localEpisodeRef.current.route
+          : committedRoute;
   useEffect(() => {
     if (episodeKey === null) {
-      episodeRef.current = null;
+      localEpisodeRef.current = null;
       return;
     }
-    if (episodeRef.current?.key !== episodeKey) {
-      episodeRef.current = { key: episodeKey, route: committedRoute };
+    if (!persistAcrossRemount) {
+      if (localEpisodeRef.current?.key !== episodeKey) {
+        localEpisodeRef.current = { key: episodeKey, route: committedRoute };
+      }
+      return;
     }
-  }, [episodeKey, committedRoute]);
+    const existing = failedRouteByEpisode.get(episodeKey);
+    if (existing !== undefined) {
+      failedRouteByEpisode.delete(episodeKey);
+      failedRouteByEpisode.set(episodeKey, existing);
+      return;
+    }
+    if (failedRouteByEpisode.size >= MAX_FAILED_ROUTE_EPISODES) {
+      const oldestKey = failedRouteByEpisode.keys().next().value;
+      if (oldestKey !== undefined) {
+        failedRouteByEpisode.delete(oldestKey);
+      }
+    }
+    failedRouteByEpisode.set(episodeKey, committedRoute);
+  }, [episodeKey, committedRoute, persistAcrossRemount]);
   return failedRoute;
 }
 

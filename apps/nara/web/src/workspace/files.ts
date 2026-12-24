@@ -1,5 +1,5 @@
 import { api } from '../api';
-import { isDeviceMissingChannelError, isExplicitUnsupportedChannelError } from '../net/channelErrors';
+import { isExplicitUnsupportedChannelError } from '../net/channelErrors';
 import { asRecord } from '../record';
 
 export interface FileEntry {
@@ -55,7 +55,7 @@ async function readOp(
   try {
     raw = await api.fileBrowserRemoteOp(deviceId, { op, workdir, ...extra });
   } catch (error) {
-    const unsupported = isDeviceMissingChannelError(error) || isExplicitUnsupportedChannelError(error);
+    const unsupported = isExplicitUnsupportedChannelError(error);
     throw new FileBrowserError(error instanceof Error ? error.message : String(error), unsupported);
   }
   const rec = asRecord(raw);
