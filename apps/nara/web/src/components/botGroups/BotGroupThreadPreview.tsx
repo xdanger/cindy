@@ -16,23 +16,37 @@ export function groupAuthor(
   author: { authorBotId: string | null; authorName: string },
 ) {
   const id = author.authorBotId;
-  const member = members.find((m) =>
-    id ? m.botId === id || m.actorId === id : m.name === author.authorName,
-  );
-  return { member, name: author.authorName.trim() || member?.displayName || member?.name || '' };
+  const trimmedName = author.authorName.trim();
+  const member = id
+    ? members.find((m) => m.botId === id || m.actorId === id)
+    : trimmedName
+      ? members.find((m) => m.name === author.authorName)
+      : undefined;
+  return { member, name: trimmedName || member?.displayName || member?.name || '' };
 }
 
 const HOST_PREVIEW_CHARS = 280;
+const CINDY_UI_FENCE_RE = /(?:`{3,}|~{3,})\s*cindy-ui/i;
+
+const INLINE_CODE_SPAN_RE = /(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/gs;
+const INLINE_MARKDOWN_RE = /(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)|\*\*(.+?)\*\*/gs;
 
 function plainReplyText(reply: BotGroupThreadPreviewReply): string {
   let plain = reply.text.trim();
   if (reply.authorKind === 'bot') {
-    const lines = plain
-      .replace(/\s*(`{3,}|~{3,})\s*(cindy-ui)\s*(?=\{)/gi, '\n$1$2\n')
-      .replace(/\}(?:\s+(?=\{")|\s*(?=`{3,}|~{3,}))/g, '}\n')
-      .replace(/^(`{3,}|~{3,}) *(?!cindy-ui)(?=[^\s`~])/gim, '$1\n');
-    plain = assistantPlainText(lines)
-      .replace(/(\*\*|`+)(.+?)\1/gs, '$2')
+    if (CINDY_UI_FENCE_RE.test(plain)) {
+      const lines = plain
+        .replace(/\s*(`{3,}|~{3,})\s*(cindy-ui)\s*(?=\{)/gi, '\n$1$2\n')
+        .replace(/\}(?:\s+(?=\{")|\s*(?=`{3,}|~{3,}))/g, '}\n')
+        .replace(/^(`{3,}|~{3,}) *(?!cindy-ui)(?=[^\s`~])/gim, '$1\n');
+      plain = assistantPlainText(lines);
+    }
+    plain = plain
+      .replace(
+        INLINE_MARKDOWN_RE,
+        (_match, _ticks: string | undefined, code: string | undefined, bold: string | undefined) =>
+          code ?? (bold ? bold.replace(INLINE_CODE_SPAN_RE, '$2') : ''),
+      )
       .replace(/[^\S\n]+/g, ' ')
       .replace(/\n{2,}/g, '\n')
       .trim();

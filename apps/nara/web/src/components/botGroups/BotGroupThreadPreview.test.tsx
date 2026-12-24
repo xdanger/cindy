@@ -122,3 +122,41 @@ it.each([
   render(reply({ text }));
   expect(body().textContent).toBe(shown);
 });
+
+it('keeps plain bot replies intact without running cindy-ui fence reconstruction', () => {
+  render(
+    reply({
+      id: 'bot-json',
+      authorKind: 'bot',
+      text: 'JSON {"a":1} {"b":2} and **bold** about cindy-ui',
+    }),
+  );
+  expect(body().textContent).toBe('JSON {"a":1} {"b":2} and bold about cindy-ui');
+
+  render(
+    reply({
+      id: 'bot-unclosed-fence',
+      authorKind: 'bot',
+      text: '```ts\nconst x = 1;',
+    }),
+  );
+  expect(body().textContent).toBe('```ts\nconst x = 1;');
+
+  render(
+    reply({
+      id: 'bot-brace-fence',
+      authorKind: 'bot',
+      text: 'Result {} ```unclosed',
+    }),
+  );
+  expect(body().textContent).toBe('Result {} ```unclosed');
+
+  render(
+    reply({
+      id: 'bot-code-operators',
+      authorKind: 'bot',
+      text: 'Use `2 ** 3` and `4 ** 5` and **bold**',
+    }),
+  );
+  expect(body().textContent).toBe('Use 2 ** 3 and 4 ** 5 and bold');
+});
