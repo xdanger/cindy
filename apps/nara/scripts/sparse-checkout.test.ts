@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -146,6 +147,50 @@ function sparseEntryCoversFile(entry: string, anchoredFilePath: string): boolean
   return new RegExp(`^${escaped}$`).test(anchoredFilePath);
 }
 
+function collectWorkerRuntimeFiles(dir: string): string[] {
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...collectWorkerRuntimeFiles(fullPath));
+      continue;
+    }
+    if (!entry.isFile() || !entry.name.endsWith('.ts')) continue;
+    if (entry.name.endsWith('.test.ts') || entry.name === 'draftSyncTestHarness.ts') continue;
+    files.push(fullPath);
+  }
+  return files.sort();
+}
+
+function collectNonRelativeSpecifiers(filePath: string, source: string): string[] {
+  const sourceFile = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
+  const specifiers: string[] = [];
+  const record = (specifier: string) => {
+    if (!specifier.startsWith('./') && !specifier.startsWith('../')) {
+      specifiers.push(specifier);
+    }
+  };
+  const visit = (node: ts.Node) => {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
+      record(node.moduleSpecifier.text);
+    } else if (ts.isCallExpression(node) && node.arguments.length > 0) {
+      const firstArg = node.arguments[0]!;
+      const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+      const isRequire = ts.isIdentifier(node.expression) && node.expression.text === 'require';
+      if ((isDynamicImport || isRequire) && ts.isStringLiteral(firstArg)) {
+        record(firstArg.text);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return specifiers;
+}
+
 describe('Nara CI sparse-checkout closure', () => {
   it('stays synchronized across nara workflows and covers every transitive workspace package', () => {
     const allBlocks = workflowPaths.flatMap((workflowPath) =>
@@ -171,6 +216,22 @@ describe('Nara CI sparse-checkout closure', () => {
         baseline.some((entry) => sparseEntryCoversFile(entry, manifestPath)),
         `missing local file dependency manifest ${manifestPath}`,
       ).toBe(true);
+    }
+  });
+
+  it('keeps worker runtime free of external imports while nara-deploy skips dependency installation', () => {
+    const deployWorkflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/nara-deploy.yml'), 'utf8');
+    if (!/install-deps:\s*['"]?false['"]?/.test(deployWorkflow)) return;
+    const workerDir = path.join(repoRoot, 'apps/nara/worker');
+    const files = collectWorkerRuntimeFiles(workerDir);
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const rel = path.relative(repoRoot, file);
+      const source = fs.readFileSync(file, 'utf8');
+      expect(
+        collectNonRelativeSpecifiers(file, source),
+        `${rel} imports external packages; set install-deps: 'true' on nara-deploy deploy job`,
+      ).toEqual([]);
     }
   });
 });
