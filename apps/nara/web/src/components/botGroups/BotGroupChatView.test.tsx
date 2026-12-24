@@ -21,6 +21,7 @@ import {
   createDemoBotGroups,
 } from '../../dev/demoBotGroups';
 import { I18nProvider } from '../../i18n';
+import { loadLocaleCatalog } from '../../i18n/core';
 import {
   botGroupResourceRef,
   buildUnifiedBotGroups,
@@ -1320,6 +1321,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
   });
 
   it('renders legacy prefixed runtime failure notices as error banners and localizes fallback buddy label and attachment size', async () => {
+    await loadLocaleCatalog('de');
     localStorage.setItem('nara_locale', 'de');
     const demo = createDemoBotGroups('default', () => undefined);
     const baseRes = demo.handleGet('runner-studio', {
