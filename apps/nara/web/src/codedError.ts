@@ -78,6 +78,26 @@ const AGENT_ERROR_CODE_KEYS: ReadonlyMap<string, MessageKey> = new Map([
   ['PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED', 'thread.error.pluginEngineRemoteToolsUnsupported'],
   ['SUBSCRIPTION_ACCOUNTS_FULL', 'thread.error.subscriptionAccountsFull'],
   ['MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN', 'thread.error.modelWindowTargetContextUnknown'],
+  ['DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'thread.error.attachmentTransferFailed'],
+]);
+
+const ATTACHMENT_TRANSFER_REASON_RE = /^Attachment transfer failed \(([a-z0-9_]+)\)$/;
+const ATTACHMENT_TRANSFER_REASON_KEYS: ReadonlyMap<string, MessageKey> = new Map([
+  ['download_timeout', 'thread.error.attachmentDownloadTimeout'],
+  ['download_http_403', 'thread.error.attachmentDownloadHttp403'],
+  ['download_http_503', 'thread.error.attachmentDownloadHttp503'],
+  ['integrity_mismatch', 'thread.error.attachmentIntegrityMismatch'],
+  ['peer_denied', 'thread.error.attachmentPeerDenied'],
+  ['peer_unavailable', 'thread.error.attachmentPeerUnavailable'],
+  ['local_storage_failed', 'thread.error.attachmentLocalStorageFailed'],
+  ['source_unavailable', 'thread.error.attachmentSourceUnavailable'],
+]);
+
+const REJECTED_BEFORE_DISPATCH_RE = /^provider-rejected-before-dispatch: \[([A-Z_]+)\] /;
+const REJECTED_BEFORE_DISPATCH_KEYS: ReadonlyMap<string, MessageKey> = new Map([
+  ['ACP_IMAGE_PROMPT_TOO_LARGE', 'thread.error.acpImagePromptTooLarge'],
+  ['SHARED_TURN_BUSY', 'thread.error.sharedTurnBusy'],
+  ['SHARED_TURN_STOPPED', 'thread.error.sharedTurnStopped'],
 ]);
 
 const ERROR_REASON_KEYS: ReadonlyMap<string, MessageKey> = new Map([
@@ -268,6 +288,11 @@ export function localizeCodedError(
     if (isWorkdirMissingProjectionError(unwrapped)) {
       return t('thread.error.workdirMissing');
     }
+    const rejectedCode = REJECTED_BEFORE_DISPATCH_RE.exec(unwrapped)?.[1];
+    const rejectedKey = rejectedCode ? REJECTED_BEFORE_DISPATCH_KEYS.get(rejectedCode) : undefined;
+    if (rejectedKey) {
+      return t(rejectedKey);
+    }
     if (unwrapped.includes(PI_IMAGE_INPUT_UNSUPPORTED_MARKER)) {
       return t('thread.error.piImageInputUnsupported');
     }
@@ -314,7 +339,17 @@ export function localizeCodedError(
     if (subscription) {
       return subscription;
     }
-    const parsed = parseAgentErrorCode(trimmed);
+    const parsed = parseAgentErrorCode(unwrapped);
+    const transferReason =
+      parsed?.code === 'DEVICE_LINK_MEDIA_TRANSFER_FAILED'
+        ? ATTACHMENT_TRANSFER_REASON_RE.exec(parsed.fallback.trim())?.[1]
+        : undefined;
+    const transferKey = transferReason
+      ? ATTACHMENT_TRANSFER_REASON_KEYS.get(transferReason)
+      : undefined;
+    if (transferKey) {
+      return t(transferKey);
+    }
     const codeKey = parsed ? AGENT_ERROR_CODE_KEYS.get(parsed.code) : undefined;
     if (codeKey) {
       return t(codeKey);

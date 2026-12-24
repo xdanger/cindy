@@ -255,6 +255,40 @@ describe('localizeCodedError', () => {
     expect(localizeCodedError(error, tEn)).toBe(en['thread.error.codexAuthRequired']);
   });
 
+  it('explains why an attachment or image kept the message unsent in every language', async () => {
+    await loadAllLocaleCatalogs();
+    const transfer = (reason: string) =>
+      `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (${reason})`;
+    const rejected = (code: string) =>
+      `provider-rejected-before-dispatch: [${code}] Your message was not sent.`;
+    const cases: Array<[string, MessageKey]> = [
+      [transfer('download_timeout'), 'thread.error.attachmentDownloadTimeout'],
+      [transfer('download_http_403'), 'thread.error.attachmentDownloadHttp403'],
+      [transfer('download_http_503'), 'thread.error.attachmentDownloadHttp503'],
+      [transfer('integrity_mismatch'), 'thread.error.attachmentIntegrityMismatch'],
+      [transfer('peer_denied'), 'thread.error.attachmentPeerDenied'],
+      [transfer('peer_unavailable'), 'thread.error.attachmentPeerUnavailable'],
+      [transfer('local_storage_failed'), 'thread.error.attachmentLocalStorageFailed'],
+      [transfer('source_unavailable'), 'thread.error.attachmentSourceUnavailable'],
+      [transfer('something_new'), 'thread.error.attachmentTransferFailed'],
+      ['[DEVICE_LINK_MEDIA_TRANSFER_FAILED] x', 'thread.error.attachmentTransferFailed'],
+      [rejected('ACP_IMAGE_PROMPT_TOO_LARGE'), 'thread.error.acpImagePromptTooLarge'],
+      [rejected('SHARED_TURN_BUSY'), 'thread.error.sharedTurnBusy'],
+      [rejected('SHARED_TURN_STOPPED'), 'thread.error.sharedTurnStopped'],
+    ];
+    for (const locale of SUPPORTED_LOCALES) {
+      const tLoc = (key: MessageKey) => translate(locale, key);
+      for (const [error, key] of cases) {
+        for (const raw of [error, `[IPC_ERROR] ${error}`]) {
+          expect(localizeCodedError(raw, tLoc, { locale })).toBe(translate(locale, key));
+        }
+      }
+    }
+    expect(localizeCodedError(rejected('PI_RETRY_CONTEXT_UNAVAILABLE'), tEn)).toBe(
+      rejected('PI_RETRY_CONTEXT_UNAVAILABLE'),
+    );
+  });
+
   it('says a missing working folder kept the message unsent and names only the row the Host failed', async () => {
     await loadAllLocaleCatalogs();
     const error = 'WORKDIR_MISSING: working directory is missing for session s-1';
