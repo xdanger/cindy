@@ -40,6 +40,7 @@ export interface TranscriptToolMedia {
   url: string;
   name?: string;
   ghostCardId?: string;
+  toolUseId?: string;
 }
 
 export interface TranscriptTurnUsage {
@@ -168,6 +169,7 @@ export type TranscriptItem =
       key: string;
       steps: ActivityStep[];
       media?: TranscriptToolMedia[];
+      replyMediaUrls?: readonly string[];
       running: boolean;
       hasRunningTools?: boolean;
       startedAtMs?: number;

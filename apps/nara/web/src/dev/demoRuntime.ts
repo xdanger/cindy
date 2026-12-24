@@ -164,6 +164,7 @@ import {
   demoPrStatuses,
   isDemoPrSession,
 } from './demoPrStates';
+import { demoCommandImage } from './demoCommandImages';
 import { createDemoAgents, DEMO_AGENTS_THREAD_ID, DEMO_WORKFLOW_TASK_ID } from './demoAgents';
 import {
   DEMO_WORK_FOLD_SESSION_ID,
@@ -3351,6 +3352,11 @@ function createDemoController(
         const blob = new Blob([DEMO_CLARA_AVATAR_SVG], { type: 'image/svg+xml' });
         const objectUrl = URL.createObjectURL(blob);
         return { url: objectUrl, mimeType: blob.type, size: blob.size, revoke: () => URL.revokeObjectURL(objectUrl) };
+      }
+      const commandImage = demoCommandImage(url);
+      if (commandImage) {
+        const objectUrl = URL.createObjectURL(commandImage);
+        return { url: objectUrl, mimeType: commandImage.type, size: commandImage.size, revoke: () => URL.revokeObjectURL(objectUrl) };
       }
       const mailBanner = demoMailBannerPng(url);
       if (mailBanner !== null) {

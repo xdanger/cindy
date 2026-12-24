@@ -68,6 +68,10 @@
   padding-left: 1.45em;
 }
 
+.nara-md-editor ol[data-marker-digits] {
+  padding-left: max(calc(1em + 0.6em * var(--marker-digits)), calc(2ch + 1ch * var(--marker-digits)));
+}
+
 .nara-md-editor ul {
   list-style-type: disc;
 }

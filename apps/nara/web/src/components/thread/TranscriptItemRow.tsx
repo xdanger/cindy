@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowRightLeft, ArrowUpRight, Check, ChevronRight, CircleSlash, Clock, RefreshCw, X } from 'lucide-react';
 import { sameMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
@@ -25,6 +25,7 @@ import { ViewerAccountContext } from '../../viewerAccount';
 import type { StartedTask } from '../../startedTaskReceipt';
 import { startedTasksEqual } from '../../startedTasks';
 import { makeThreadKey } from '../../threadKey';
+import { InlineStepMediaContext, withoutInlineStepMedia } from '../../stepMedia';
 import { sameToolStepInput } from '../../toolStepInput';
 import {
   sameGhostDirective,
@@ -411,13 +412,14 @@ function areTranscriptItemRowPropsEqual(
         return false;
       }
     }
+    if (a.replyMediaUrls?.join('\0') !== b.replyMediaUrls?.join('\0')) return false;
     const mediaA = a.media ?? [];
     const mediaB = b.media ?? [];
     if (mediaA.length !== mediaB.length) return false;
     for (let i = 0; i < mediaA.length; i += 1) {
       const ma = mediaA[i]!;
       const mb = mediaB[i]!;
-      if (ma.kind !== mb.kind || ma.url !== mb.url || ma.name !== mb.name || ma.ghostCardId !== mb.ghostCardId) {
+      if (ma.kind !== mb.kind || ma.url !== mb.url || ma.name !== mb.name || ma.ghostCardId !== mb.ghostCardId || ma.toolUseId !== mb.toolUseId) {
         return false;
       }
     }
@@ -733,6 +735,16 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
     () => item.kind === 'activity' && item.running,
   );
   const ghostCardRecords = useGhostCardDisplayRecords(activityGhostCardIds);
+  const [inlineMediaUrls, setInlineMediaUrls] = useState<readonly string[]>([]);
+  const reportInlineToFold = useContext(InlineStepMediaContext);
+  const itemKey = item.key;
+  const reportInlineMedia = useCallback(
+    (urls: readonly string[]) => {
+      if (inFold && reportInlineToFold) reportInlineToFold(itemKey, urls);
+      else setInlineMediaUrls(urls);
+    },
+    [inFold, itemKey, reportInlineToFold],
+  );
   const onReplyResized = useContext(MarkdownResizedContext);
   const onReplyResizedRef = useRef(onReplyResized);
   onReplyResizedRef.current = onReplyResized;
@@ -941,6 +953,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
       item.media && activityGhostCardIds.length > 0
         ? filterGhostCardToolMedia(item.media, ghostCardRecords)
         : item.media;
+    const stripMedia = visibleMedia && withoutInlineStepMedia(visibleMedia, inlineMediaUrls);
     const hasVisibleActivity =
       visibleSteps.length > 0 || Boolean(item.deferredWork) || Boolean(visibleMedia && visibleMedia.length > 0);
     if (!hasVisibleActivity && activityGhostCardIds.length === 0) {
@@ -994,6 +1007,10 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
             onLoadWorkDetails={onLoadWorkDetails}
             detailsInvalidationRev={workDetailsInvalidationRev}
             onWorkExpandedChange={!inFold ? setActivityWorkExpanded : undefined}
+            media={visibleMedia}
+            mediaScope={item.key}
+            replyMediaUrls={item.replyMediaUrls}
+            onInlineMediaChange={reportInlineMedia}
             renderHydratedMedia={(hydratedMedia, cacheScope) => (
               <ToolMediaStrip
                 media={hydratedMedia}
@@ -1010,9 +1027,9 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
             reveal={reveal}
           />
         )}
-        {!inFold && visibleMedia && visibleMedia.length > 0 && (
+        {!inFold && stripMedia && stripMedia.length > 0 && (
           <ToolMediaStrip
-            media={visibleMedia}
+            media={stripMedia}
             mediaContext={mediaContext}
             visible={visible}
             cacheScope={item.key}

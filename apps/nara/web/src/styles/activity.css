@@ -294,6 +294,11 @@
   text-align: left;
 }
 
+.nara-activity-item > .nara-tool-media {
+  margin: 4px 0 8px;
+  padding-left: var(--activity-indent);
+}
+
 .nara-activity-node {
   position: absolute;
   left: calc(var(--activity-rail-x) - 2.5px);
