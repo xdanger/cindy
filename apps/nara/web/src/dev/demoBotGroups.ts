@@ -33,6 +33,7 @@ import { failDemoSendOnce } from './demoSendFailure';
 
 export const DEMO_HOUSEHOLD_GROUP_ID = '11111111-1111-4111-8111-111111111111';
 export const DEMO_SQUAD_GROUP_ID = '22222222-2222-4222-8222-222222222222';
+export const DEMO_TRIP_GROUP_ID = '33333333-3333-4333-8333-333333333333';
 export const DEMO_HOUSEHOLD_MSG_1_ID = '11111111-1111-4111-8111-000000000001';
 export const DEMO_HOUSEHOLD_MSG_2_ID = '11111111-1111-4111-8111-000000000002';
 export const DEMO_HOUSEHOLD_MSG_3_ID = '11111111-1111-4111-8111-000000000003';
@@ -50,6 +51,117 @@ function groupRef(groupId: string): RemoteResourceRef {
     collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
     kind: BOT_GROUP_REMOTE_RESOURCE_KIND,
     id: groupId,
+  };
+}
+
+function buildTripGroup(now: number, members: BotGroupMemberView[]): BotGroupDetail {
+  const lines: [author: 'maya' | 'clara' | 'cindy' | 'self', text: string][] = [
+    ['maya', 'Shall we lock the Kyoto dates? I can take Thursday and Friday off.'],
+    ['self', 'Thursday to Sunday works for me.'],
+    ['clara', 'Noted: **Thursday to Sunday**, three nights, two adults.'],
+    ['maya', 'Somewhere quiet, please. Last time the street was loud until two.'],
+    ['self', 'Agreed. Walking distance to a train station would be nice too.'],
+    ['cindy', 'I will compare a few inns near quieter stations and report back here.'],
+    ['self', 'Thanks! I am on my phone for the rest of the day.'],
+    ['cindy', 'First pass: three inns have rooms for all three nights, all under the budget.'],
+    [
+      'cindy',
+      [
+        '```cindy-ui',
+        JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'inns', kind: 'row' }),
+        JSON.stringify({ seq: 2, op: 'create', id: 'inn-a', kind: 'stat', parent: 'inns', props: { label: 'Riverside', value: 4, suffix: ' min walk' } }),
+        JSON.stringify({ seq: 3, op: 'create', id: 'inn-b', kind: 'stat', parent: 'inns', props: { label: 'Garden', value: 7, suffix: ' min walk' } }),
+        JSON.stringify({ seq: 4, op: 'create', id: 'inn-c', kind: 'stat', parent: 'inns', props: { label: 'Hillside', value: 12, suffix: ' min walk' } }),
+        '```',
+      ].join('\n'),
+    ],
+    ['maya', 'The garden one looks lovely. Does it include breakfast?'],
+    ['clara', 'It does: a set breakfast from 07:00 to 09:30, and they can pack it for early trains.'],
+    ['clara', 'Here is the picture from their booking page.'],
+    ['maya', 'Oh, that is the one. Can we get the room facing the garden?'],
+    [
+      'cindy',
+      [
+        'Two garden-facing rooms are left. What changes compared with the standard room:',
+        '',
+        '- Slightly larger, with a low table by the window',
+        '- Check-in from 14:00 instead of 15:00',
+        '- Free cancellation until three days before',
+      ].join('\n'),
+    ],
+    ['maya', 'Perfect. I would take it before the weekend rush.'],
+    ['clara', 'Trains: the 09:12 arrives at 11:27, the 10:06 arrives at 12:21. Both have seats together.'],
+    ['maya', '09:12 for me, then we have the whole afternoon.'],
+    ['cindy', 'I can hold the room until 20:00 tonight. @Alex Chen, a yes from you is all that is missing.'],
+  ];
+  const authors = {
+    maya: { authorKind: 'user', isSelf: false, authorBotId: 'human-lin', authorName: 'Maya Lin' },
+    self: { authorKind: 'user', isSelf: true, authorBotId: 'human-self', authorName: 'Alex Chen' },
+    clara: { authorKind: 'bot', authorBotId: 'bot-clara', authorName: 'Clara' },
+    cindy: { authorKind: 'bot', authorBotId: 'bot-cindy', authorName: 'Cindy' },
+  } as const;
+  const createdAt = (index: number) => now - (lines.length - index + 50) * 60_000;
+  const messages = lines.map(([author, content], index): BotGroupMessageView => ({
+    id: `trip-msg-${index + 1}`,
+    sequence: index + 1,
+    serverSequence: String(101 + index),
+    kind: 'message',
+    ...authors[author],
+    content,
+    mentions: { all: false, botIds: [] },
+    noticeCode: null,
+    planId: null,
+    files: [],
+    attachments:
+      content === 'Here is the picture from their booking page.'
+        ? [
+            {
+              id: 'trip-att-1',
+              name: 'garden-inn.png',
+              category: 'image',
+              mimeType: 'image/png',
+              size: 48_120,
+              url: DEMO_MAIL_BANNER_URL,
+              path: null,
+            },
+          ]
+        : [],
+    createdAt: createdAt(index),
+  }));
+  const last = messages.at(-1)!;
+  return {
+    id: DEMO_TRIP_GROUP_ID,
+    name: 'Kyoto trip',
+    serverBacked: true,
+    readSequence: '106',
+    serverUnread: { count: 11, mentioned: false },
+    notificationMode: 'all',
+    replyMode: 'mentioned',
+    speakingMode: 'auto',
+    members,
+    organizerBotId: 'bot-cindy',
+    projectDir: null,
+    lastMessage: {
+      authorKind: 'bot',
+      authorName: last.authorName,
+      preview: last.content,
+      createdAt: last.createdAt,
+    },
+    lastReplyAt: last.createdAt,
+    speakingBotIds: [],
+    planningBotId: null,
+    openPlan: null,
+    createdAt: now - 5 * 86_400_000,
+    updatedAt: last.createdAt,
+    messages,
+    hasMoreBefore: false,
+    round: { status: 'idle', speakers: [], canContinue: false, canStop: false },
+    plans: [],
+    supportsMentionAudiences: true,
+    supportsOwnedStop: true,
+    supportsScopedStop: true,
+    supportsNotificationSettings: true,
+    revision: 1,
   };
 }
 
@@ -573,9 +685,12 @@ function buildInitialGroups(now: number): Map<string, DemoGroupState> {
     supportsOwnedStop: true,
   };
 
+  const trip = buildTripGroup(now, householdMembers);
+
   return new Map<string, DemoGroupState>([
     [household.id, { detail: household, devices: ['runner-studio', 'runner-linux'], localReadAt: 0, revision: 1 }],
     [squad.id, { detail: squad, devices: ['runner-studio'], localReadAt: now - 40 * 60_000, revision: 1 }],
+    [trip.id, { detail: trip, devices: ['runner-studio'], localReadAt: 0, revision: 1 }],
   ]);
 }
 
