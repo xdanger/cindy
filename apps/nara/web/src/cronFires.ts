@@ -103,6 +103,13 @@ function wallTime(at: number, formatter: Intl.DateTimeFormat): WallTime {
 const asUtc = (wall: WallTime) =>
   Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute);
 
+export function zoneOffsetAt(timezone: string, at: number): number | null {
+  const formatter = formatterFor(timezone);
+  if (!formatter) return null;
+  const minute = Math.floor(at / 60_000) * 60_000;
+  return asUtc(wallTime(minute, formatter)) - minute;
+}
+
 function instantOf(wall: WallTime, formatter: Intl.DateTimeFormat): number | null {
   const target = asUtc(wall);
   const offsetAt = (at: number) => asUtc(wallTime(at, formatter)) - at;

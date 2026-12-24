@@ -1804,6 +1804,7 @@ const zhCN: MessageCatalog = {
   'automations.cadence.weekendsAt': '周末 {time}',
   'automations.cadence.weeklyAt': '每{day} {time}',
   'automations.cadence.monthlyAt': '每月 {day} 日 {time}',
+  'automations.cadence.inZone': '{cadence}（{zone}）',
   'automations.weekday.sun': '周日',
   'automations.weekday.mon': '周一',
   'automations.weekday.tue': '周二',

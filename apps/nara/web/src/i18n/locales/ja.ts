@@ -1805,6 +1805,7 @@ const ja: MessageCatalog = {
   'automations.cadence.weekendsAt': '週末 {time}',
   'automations.cadence.weeklyAt': '毎週{day} {time}',
   'automations.cadence.monthlyAt': '毎月 {day} 日 {time}',
+  'automations.cadence.inZone': '{cadence}（{zone}）',
   'automations.weekday.sun': '日',
   'automations.weekday.mon': '月',
   'automations.weekday.tue': '火',

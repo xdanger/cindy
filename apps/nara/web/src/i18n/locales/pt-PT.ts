@@ -1805,6 +1805,7 @@ const ptPT: MessageCatalog = {
   'automations.cadence.weekendsAt': 'Fins de semana {time}',
   'automations.cadence.weeklyAt': '{day} {time}',
   'automations.cadence.monthlyAt': 'Dia {day}, {time}',
+  'automations.cadence.inZone': '{cadence} ({zone})',
   'automations.weekday.sun': 'Dom',
   'automations.weekday.mon': 'Seg',
   'automations.weekday.tue': 'Ter',

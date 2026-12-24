@@ -1805,6 +1805,7 @@ export const en = {
   'automations.cadence.weekendsAt': 'Weekends {time}',
   'automations.cadence.weeklyAt': '{day} {time}',
   'automations.cadence.monthlyAt': 'Day {day}, {time}',
+  'automations.cadence.inZone': '{cadence} ({zone})',
   'automations.weekday.sun': 'Sun',
   'automations.weekday.mon': 'Mon',
   'automations.weekday.tue': 'Tue',

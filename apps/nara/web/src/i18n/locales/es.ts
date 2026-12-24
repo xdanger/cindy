@@ -1805,6 +1805,7 @@ const es: MessageCatalog = {
   'automations.cadence.weekendsAt': 'Fines de semana {time}',
   'automations.cadence.weeklyAt': '{day} {time}',
   'automations.cadence.monthlyAt': 'Día {day}, {time}',
+  'automations.cadence.inZone': '{cadence} ({zone})',
   'automations.weekday.sun': 'Dom',
   'automations.weekday.mon': 'Lun',
   'automations.weekday.tue': 'Mar',

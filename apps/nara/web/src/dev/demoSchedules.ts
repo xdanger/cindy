@@ -3,6 +3,7 @@ import type { ScheduleRunEntry, UnifiedSchedule } from '../types';
 import { nextFires } from '../cronFires';
 import { browserTimezone } from '../scheduleEditing';
 import { sortUnifiedSchedules } from '../schedules';
+import { zonesShareClock } from '../scheduleZone';
 
 export function buildDemoSchedules(
   scenario: DemoScenario,
@@ -194,6 +195,26 @@ export function buildDemoSchedules(
     }),
   );
   runsByScheduleId.set(sch4Id, sch4Runs);
+
+  const awayZone = zonesShareClock('Asia/Shanghai', browserTimezone(), now) ? 'America/Los_Angeles' : 'Asia/Shanghai';
+  const sch5Id = 'runner-studio::sch-standup-digest';
+  const sch5Runs: ScheduleRunEntry[] = [
+    {
+      id: 'run-standup-1',
+      scheduleId: 'sch-standup-digest',
+      executorId: 'runner-studio',
+      sessionId: null,
+      threadId: null,
+      firedAt: now - DAY,
+      finishedAt: now - DAY + 70_000,
+      status: 'success',
+      errorMsg: null,
+      resultText: 'Summarized 9 merged pull requests and 2 open questions.',
+      triggerSource: null,
+      readAt: now - DAY + 5 * 60 * 1000,
+    },
+  ];
+  runsByScheduleId.set(sch5Id, sch5Runs);
 
   const schedules: UnifiedSchedule[] = [
     {
@@ -400,6 +421,56 @@ export function buildDemoSchedules(
         sessionId,
         threadId,
         readAt,
+      })),
+    },
+    {
+      id: sch5Id,
+      scheduleId: 'sch-standup-digest',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      name: 'Standup digest',
+      prompt: 'Summarize yesterday’s merged work and open questions for the partner team’s standup.',
+      status: 'active',
+      source: 'user',
+      projectConfigId: null,
+      cronExpr: '0 9 * * *',
+      timezone: awayZone,
+      recurring: true,
+      manual: false,
+      intervalMs: null,
+      targetSessionId: null,
+      targetThreadId: null,
+      persistentSession: false,
+      workingDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      executionMode: 'agent',
+      silentWhenIdle: false,
+      hasWebhook: false,
+      hasPreRunHook: false,
+      nextFireAt: nextFires({ cronExpr: '0 9 * * *', timezone: awayZone, intervalMs: null, manual: false }, now, 1)[0] ?? null,
+      lastFiredAt: now - DAY,
+      lastFinishedAt: now - DAY + 70_000,
+      expireAt: null,
+      createdAt: now - 20 * DAY,
+      updatedAt: now - 2 * DAY,
+      running: false,
+      unreadCount: 0,
+      unreadFailedCount: 0,
+      latestRunStatus: 'success',
+      latestRunAt: now - DAY,
+      latestRunSessionId: null,
+      latestRunThreadId: null,
+      recentRuns: sch5Runs.map((r) => ({
+        id: r.id,
+        status: r.status,
+        firedAt: r.firedAt,
+        finishedAt: r.finishedAt,
+        sessionId: r.sessionId,
+        threadId: r.threadId,
+        readAt: r.readAt,
       })),
     },
   ];
