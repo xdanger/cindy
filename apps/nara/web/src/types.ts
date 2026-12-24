@@ -189,6 +189,7 @@ export interface ThreadCreatedBySession {
   deviceId?: string;
   botId?: string;
   groupId?: string;
+  groupName?: string;
 }
 
 export interface OrcaEnableTeamOptions {

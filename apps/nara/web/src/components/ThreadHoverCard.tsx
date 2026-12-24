@@ -7,11 +7,12 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Clock, Cpu, Folder, FolderClosed, Monitor } from 'lucide-react';
+import { Clock, Cpu, Folder, FolderClosed, Monitor, Users } from 'lucide-react';
 import type { BuddyProfile, UnifiedThread } from '../types';
 import { getEffortLabelKey } from '../effortLabel';
 import { useI18n, type MessageKey } from '../i18n';
 import { useExecutorPresence } from '../executorPresence';
+import { originGroupName } from '../net/threadAggregator/normalize';
 import { getThreadRecencyTimestamp } from '../threadFilters';
 import { useKnownThreadPrs } from '../usePrMarks';
 import { BuddyAvatar } from './BuddyAvatar';
@@ -258,6 +259,7 @@ export function ThreadHoverCard({
   }, [canShow, describedEl, thread.id]);
 
   const timestamp = getThreadRecencyTimestamp(thread);
+  const groupName = originGroupName(thread);
   const workerModelSummary = formatWorkerModelSummary(thread, offline, t);
 
   if (!canShow) return null;
@@ -281,6 +283,15 @@ export function ThreadHoverCard({
             <dd className="nara-thread-hover-buddy">
               <BuddyAvatar buddy={creatorBuddy} size={14} />
               <span>{creatorBuddy.name}</span>
+            </dd>
+          </>
+        )}
+        {groupName && (
+          <>
+            <dt>{t('threads.originGroupLabel')}</dt>
+            <dd>
+              <Users size={12} aria-hidden="true" />
+              <span>{groupName}</span>
             </dd>
           </>
         )}

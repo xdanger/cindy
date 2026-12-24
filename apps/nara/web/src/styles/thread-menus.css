@@ -20,6 +20,27 @@
   min-width: 0;
 }
 
+.nara-thread-origin-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  color: var(--nara-fg-muted);
+  font-size: 11px;
+}
+
+.nara-thread-origin-group > svg {
+  flex-shrink: 0;
+}
+
+.nara-thread-origin-group > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .nara-thread-tag-dots {
   display: inline-flex;
   align-items: center;

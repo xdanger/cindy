@@ -2099,6 +2099,52 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
     messages: buildDemoFailedAttemptsMessages(now),
   });
 
+  for (const [index, groupName] of ['household', 'Nara Release Squad'].entries()) {
+    const sessionId = `sess-group-summary-${index + 1}`;
+    addRecord({
+      thread: {
+        id: `runner-studio::${sessionId}`,
+        sessionId,
+        executorId: 'runner-studio',
+        executorName: 'MacBook Pro · Studio',
+        executorOnline: !allOffline,
+        title: 'Weekly summary',
+        preview: index === 0 ? 'Groceries and repairs are done.' : 'Two release blockers left.',
+        workingDir: '/workspace/cindy',
+        projectDir: '/workspace/cindy',
+        projectName: 'cindy',
+        createdBySession: {
+          sessionId: `sess-group-dash-${index + 1}`,
+          botId: 'bot-dash',
+          groupName,
+        },
+        agentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: false,
+        status: 'active',
+        pinned: false,
+        running: false,
+        needsYou: false,
+        waitingOn: 'none',
+        pendingInteractionCount: 0,
+        createdAt: now - 50 * 60 * 1000,
+        updatedAt: now - (40 + index) * 60 * 1000,
+      },
+      inTurn: false,
+      pendingInteractions: [],
+      messages: [
+        {
+          id: `m-group-summary-${index + 1}`,
+          role: 'user',
+          content: 'Summarize this week for the group.',
+          createdAt: now - 50 * 60 * 1000,
+        },
+      ],
+    });
+  }
+
   addRecord({
     thread: {
       id: `runner-studio::${DEMO_AUTO_RESUME_SESSION_ID}`,
