@@ -4,6 +4,7 @@ import {
   type BotGroupRemoteChatData,
 } from '@cindy/maker-shared/botGroupChat';
 import { api } from './api';
+import { classifySyncErrorCode, diagnosticsReporter } from './diagnosticsReporter';
 import { useI18n } from './i18n';
 import {
   botGroupReadStore,
@@ -209,9 +210,26 @@ export function useBotGroups({
           deviceRequestSeqRef.current.set(deviceId, seq);
           return seq;
         });
-        const retryLater = (deviceId: string) => {
+        const retryLater = (deviceId: string, error: unknown) => {
           const attempts = retryByDeviceRef.current.get(deviceId)?.attempts ?? 0;
-          if (attempts >= MAX_AUTOMATIC_RETRIES) return;
+          if (attempts >= MAX_AUTOMATIC_RETRIES) {
+            const rawCode = (error as { code?: unknown } | null)?.code;
+            diagnosticsReporter.record({
+              level: 'warn',
+              category: 'sync-error',
+              code: 'BOT_GROUP_LIST_RETRY_EXHAUSTED',
+              message: 'Group list retries exhausted',
+              runnerId: deviceId,
+              meta: {
+                attempts,
+                errorCode: classifySyncErrorCode(
+                  error instanceof Error ? error.message : String(error ?? ''),
+                  typeof rawCode === 'string' ? rawCode : undefined,
+                ),
+              },
+            });
+            return;
+          }
           const timer = setTimeout(() => {
             if (!readDocumentVisible() || !canReadGroups(runnersRef.current, deviceId)) {
               clearRetry(deviceId);
@@ -233,7 +251,7 @@ export function useBotGroups({
                 deviceRequestSeqRef.current.get(deviceId) === requestSeqs[index] &&
                 !isBotGroupUnsupportedError(error)
               ) {
-                retryLater(deviceId);
+                retryLater(deviceId, error);
               }
               throw error;
             }

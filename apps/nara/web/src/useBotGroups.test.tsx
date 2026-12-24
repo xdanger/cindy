@@ -8,6 +8,7 @@ import {
 } from '@cindy/maker-shared/botGroupChat';
 import type { RemoteCollectionListResponse } from '@cindy/device-link';
 import { api } from './api';
+import { diagnosticsReporter } from './diagnosticsReporter';
 import { I18nProvider } from './i18n';
 import type { RunnerDevice } from './types';
 import { useBotGroups, type UseBotGroupsResult } from './useBotGroups';
@@ -151,6 +152,29 @@ it('gives up after two retries until a change starts over', async () => {
   expect(calls()).toBe(4);
   await advance(600_000);
   expect(calls()).toBe(6);
+});
+
+it('logs each exhausted budget once per device without private details', async () => {
+  const record = vi.spyOn(diagnosticsReporter, 'record').mockImplementation(() => undefined);
+  list.mockImplementation((id) =>
+    id === 'b' ? Promise.resolve(listed(id)) : Promise.reject(new Error('timeout reading "Secret plans" group-42')),
+  );
+  await render([runner('a'), runner('b')]);
+  await advance(14_999);
+  expect(record).not.toHaveBeenCalled();
+  await advance(600_000);
+  expect(record).toHaveBeenCalledTimes(1);
+  expect(record).toHaveBeenCalledWith({
+    level: 'warn',
+    category: 'sync-error',
+    code: 'BOT_GROUP_LIST_RETRY_EXHAUSTED',
+    message: 'Group list retries exhausted',
+    runnerId: 'a',
+    meta: { attempts: 2, errorCode: 'SYNC_TIMEOUT' },
+  });
+  await changed();
+  await advance(600_000);
+  expect(record).toHaveBeenCalledTimes(2);
 });
 
 it('does not retry a device without group support', async () => {
