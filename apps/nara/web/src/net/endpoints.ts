@@ -1254,6 +1254,7 @@ export const HOST_ENDPOINTS = {
           ? (obj.compaction as Record<string, unknown>)
           : null;
       const compactionPct =
+        compObj?.isCustomized !== false &&
         typeof compObj?.pct === 'number' && Number.isFinite(compObj.pct) && compObj.pct > 0
           ? compObj.pct
           : null;
