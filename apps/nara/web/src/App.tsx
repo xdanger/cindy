@@ -126,6 +126,7 @@ import type {
   UnifiedSchedule,
   UnifiedThread,
 } from './types';
+import { projectPluginPageThread, projectPluginPageThreads } from './pluginPageActivity';
 import { formatPluginAuthScopeKey, syncPluginCleanupContext } from './plugins/pluginCleanupScope';
 import { createUnsentRetryTracker } from './unsentRetryTracker';
 import { useProjectOrders } from './useProjectOrders';
@@ -259,9 +260,10 @@ export function App() {
   limitPerRunnerRef.current = limitPerRunner;
   const [loadingStatusSwitch, setLoadingStatusSwitch] = useState(false);
 
-  const [threads, setThreads] = useState<UnifiedThread[]>([]);
-  const threadsRef = useRef<UnifiedThread[]>(threads);
-  threadsRef.current = threads;
+  const [baseThreads, setThreads] = useState<UnifiedThread[]>([]);
+  const threads = useMemo(() => projectPluginPageThreads(baseThreads), [baseThreads]);
+  const threadsRef = useRef<UnifiedThread[]>(baseThreads);
+  threadsRef.current = baseThreads;
   const [schedules, setSchedules] = useState<UnifiedSchedule[]>([]);
   const [schedulesLoading, setSchedulesLoading] = useState(false);
   const [schedulesSyncedOnce, setSchedulesSyncedOnce] = useState(false);
@@ -314,9 +316,13 @@ export function App() {
   tabLeadershipRef.current = tabLeadership;
 
   const activeThreadRef = useRef<UnifiedThread | null>(null);
-  const [deepLinkThread, setDeepLinkThread] = useState<UnifiedThread | null>(null);
-  const deepLinkThreadRef = useRef<UnifiedThread | null>(deepLinkThread);
-  deepLinkThreadRef.current = deepLinkThread;
+  const [baseDeepLinkThread, setDeepLinkThread] = useState<UnifiedThread | null>(null);
+  const deepLinkThreadRef = useRef<UnifiedThread | null>(baseDeepLinkThread);
+  deepLinkThreadRef.current = baseDeepLinkThread;
+  const deepLinkThread = useMemo(
+    () => (baseDeepLinkThread ? projectPluginPageThread(baseDeepLinkThread) : null),
+    [baseDeepLinkThread],
+  );
   const [deepLinkUnavailableId, setDeepLinkUnavailableId] = useState<string | null>(null);
   const deepLinkInFlightRef = useRef<Set<string>>(new Set());
   const deepLinkCacheCheckedRef = useRef<Set<string>>(new Set());
@@ -460,6 +466,7 @@ export function App() {
     navigate: routing.navigate,
     getViewedThreadId: notifications.getViewedThreadId,
     setThreadActiveAttention: notifications.setThreadActiveAttention,
+    setPluginPageAttentionPhase: notifications.setPluginPageAttentionPhase,
     tRef,
     readReceiptGateRef: notifications.readReceiptGateRef,
     pendingCreationsRef: pendingState.pendingCreationsRef,
@@ -1673,7 +1680,8 @@ export function App() {
         statusMode,
         lookupLiveThread: actions.lookupKnownThread,
         threadById,
-        getCachedThreads: (status) => api.getCachedThreads(status)?.threads ?? [],
+        getCachedThreads: (status) =>
+          projectPluginPageThreads(api.getCachedThreads(status)?.threads ?? []),
         threads,
         activeOrcaRoster:
           orca.activeIsOrcaLead && activeThread

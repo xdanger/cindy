@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { ChevronRight, CircleAlert, Clock, CloudOff, Coins, LogOut, Monitor, Sparkles, Wallet } from 'lucide-react';
+import type { MobileUsageWidgetProviderBalance } from '@cindy/maker-shared/device-link-contract';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { formatLocalizedList, formatLocalizedNumber, useI18n, type SupportedLocale } from '../i18n';
 import { modernLocaleOf } from '../i18n/locales';
@@ -30,6 +31,7 @@ import type { AuthState, RunnerDevice } from '../types';
 import { ModelBrandIcon } from './ModelPicker';
 import { formatCountdown } from './usageCountdown';
 import {
+  formatCurrencyAmount,
   formatMoney,
   formatUsageDateTime as formatDateTime,
   formatUsagePercent as formatPercent,
@@ -501,6 +503,41 @@ function BalanceRow({ balance, nowMs }: { balance: UsageBalance; nowMs: number }
   );
 }
 
+function ProviderBalanceRow({
+  balance,
+  deviceName,
+  nowMs,
+}: {
+  balance: MobileUsageWidgetProviderBalance;
+  deviceName: string | null;
+  nowMs: number;
+}) {
+  const { t, locale } = useI18n();
+  const sub = [t('usage.balance'), deviceName].filter(Boolean).join(' · ');
+  const AgeIcon = nowMs - balance.fetchedAtMs > OVERVIEW_STALE_MS ? CloudOff : Clock;
+  return (
+    <div className="nara-usage-line nara-usage-balance nara-usage-provider-balance">
+      <span className="nara-usage-icon" aria-hidden="true">
+        <Wallet size={14} />
+      </span>
+      <span className="nara-usage-name" title={`${balance.name} · ${sub}`}>
+        <span className="nara-usage-name-main">{balance.name}</span>
+        <span className="nara-usage-name-sub">{sub}</span>
+      </span>
+      <span className="nara-usage-value">
+        {formatCurrencyAmount(balance.totalBalance, balance.currency, locale)}
+      </span>
+      <span
+        className="nara-usage-reset"
+        title={t('usage.updatedAt', { time: formatDateTime(balance.fetchedAtMs, locale) })}
+      >
+        <AgeIcon size={10} aria-hidden="true" />
+        {formatAgo(balance.fetchedAtMs, nowMs, locale)}
+      </span>
+    </div>
+  );
+}
+
 function VerdictLine({ verdict, nowMs }: { verdict: UsageVerdict; nowMs: number }) {
   const { t, locale } = useI18n();
   const restore = (name: string, resetsAtMs: number) =>
@@ -765,7 +802,7 @@ export function UsageSettings({
   const balanceName = t('usage.balance');
   // A summary kept from a runner that has gone quiet still lists its balance, but concludes nothing.
   const balanceFresh = usage.overview !== null && nowMs - usage.overview.generatedAtMs <= OVERVIEW_STALE_MS;
-  const verdict = useMemo(
+  const quotaVerdict = useMemo(
     () => buildUsageVerdict(usage.accounts, balanceFresh ? balance : null, balanceName, nowMs),
     [usage.accounts, balance, balanceFresh, balanceName, nowMs],
   );
@@ -777,7 +814,15 @@ export function UsageSettings({
       return next;
     });
   }, []);
-  const hasRows = rows.length > 0;
+  const providerBalances = usage.overview?.providerBalances ?? [];
+  const hasRows = rows.length > 0 || providerBalances.length > 0;
+  const verdict: UsageVerdict | null =
+    quotaVerdict?.kind === 'none' &&
+    providerBalances.some(
+      (item) => Number(item.totalBalance) > 0 && nowMs - item.fetchedAtMs <= OVERVIEW_STALE_MS,
+    )
+      ? { ...quotaVerdict, kind: 'subscriptionsUsed' }
+      : quotaVerdict;
   const hasHistory = (usage.overview?.days.length ?? 0) > 0;
 
   return (
@@ -806,6 +851,14 @@ export function UsageSettings({
                 />
               ),
             )}
+            {providerBalances.map((item) => (
+              <ProviderBalanceRow
+                key={JSON.stringify([item.providerId, item.currency])}
+                balance={item}
+                deviceName={usage.overviewSourceName}
+                nowMs={nowMs}
+              />
+            ))}
           </div>
         )}
         {!hasRows && usage.loading && <SkeletonRows />}

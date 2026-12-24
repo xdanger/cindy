@@ -1970,6 +1970,73 @@ describe('Thread list keyboard navigation', () => {
     }
   });
 
+  it('tells same-named Buddy tasks apart by the group they came from', () => {
+    vi.useFakeTimers();
+    try {
+      const dash: BuddyProfile = {
+        id: 'mac-1::bot-dash',
+        botId: 'bot-dash',
+        executorId: 'mac-1',
+        executorName: 'siena',
+        executorOnline: true,
+        name: 'Dash',
+        description: null,
+        avatar: null,
+        avatarColor: 'blue',
+        status: 'active',
+        canonicalSessionId: 's-dash-main',
+        canonicalThreadId: 'mac-1::s-dash-main',
+        sessionIds: ['s-dash-main'],
+        lastActivityAt: 10_000,
+        running: false,
+        needsYou: false,
+      };
+      const task = (id: string, updatedAt: number, origin: Record<string, string>) =>
+        makeThread({
+          id,
+          title: 'Weekly summary',
+          updatedAt,
+          createdBySession: { sessionId: `s-${id}`, ...origin },
+        });
+      const threads = [
+        task('t-home', 5_000, { botId: 'bot-dash', groupName: 'Household' }),
+        task('t-squad', 4_000, { botId: 'bot-dash', groupName: 'Release Squad' }),
+        task('t-person', 3_000, { groupId: 'g-1', groupName: 'Visitors' }),
+      ];
+      const filters = { ...DEFAULT_THREAD_FILTERS, groupByProject: false };
+      const inlineGroups = () =>
+        [...container.querySelectorAll('.nara-thread-origin-group')].map((el) => el.textContent);
+
+      renderThreadSidebar({ threads, buddies: [dash], filters });
+      expect(inlineGroups()).toEqual([]);
+      const wraps = [...container.querySelectorAll<HTMLElement>('.nara-thread-row-wrap')];
+      const hoverText = (wrap: HTMLElement) => {
+        act(() => {
+          wrap.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+        });
+        act(() => {
+          vi.advanceTimersByTime(450);
+        });
+        const text = document.body.querySelector('.nara-thread-hover-card')!.textContent;
+        act(() => {
+          wrap.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }));
+        });
+        return text;
+      };
+      expect(hoverText(wraps[0]!)).toContain('GroupHousehold');
+      expect(hoverText(wraps[1]!)).toContain('GroupRelease Squad');
+      expect(hoverText(wraps[2]!)).not.toContain('Visitors');
+
+      renderThreadSidebar({ threads, buddies: [dash], scopedBuddy: dash, isMobile: true, filters });
+      expect(inlineGroups()).toEqual(['Household', 'Release Squad']);
+      const rows = [...container.querySelectorAll<HTMLAnchorElement>('a.nara-thread-row')];
+      expect(rows[0]!.title).toContain('Created by Dash · Household');
+      expect(rows[2]!.title).not.toContain('Visitors');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('preserves creator Buddy avatar during inline rename, on scheduled tasks, and omits it on Orca workers', () => {
     const cindy: BuddyProfile = {
       id: 'buddy:cindy',

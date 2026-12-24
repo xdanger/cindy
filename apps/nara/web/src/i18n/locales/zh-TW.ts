@@ -226,6 +226,7 @@ const zhTW: MessageCatalog = {
   'threads.offlineTooltip': '{title}（裝置 {device} 已離線）',
   'threads.createdByLabel': '建立者',
   'threads.createdByBuddy': '由 {name} 建立',
+  'threads.originGroupLabel': '群組',
   'threads.showOlder': '顯示更早',
   'threads.recentlyArchived': '最近歸檔',
   'threads.backToActive': '返回活躍任務',

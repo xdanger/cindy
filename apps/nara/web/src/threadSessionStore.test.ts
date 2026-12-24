@@ -657,6 +657,32 @@ describe('ThreadSessionStore', () => {
     expect(merged.taskMove).toBeNull();
   });
 
+  it('takes a plugin page phase from fresh reads only, unless a newer patch arrived', () => {
+    const revisions = new SessionModelFieldRevisions();
+    const base = makeThread({ source: 'plugin-page' });
+    const row = { pluginPageActivityPhase: 'needs-interaction' };
+    const readRev = revisions.getPatchRev(base.id);
+
+    expect(revisions.preparePatch(base.id, row)!(base).pluginPageActivityPhase).toBeUndefined();
+    const fresh = { readStartedAtRev: readRev, freshRead: true } as const;
+    expect(revisions.preparePatch(base.id, row, fresh)!(base).pluginPageActivityPhase).toBe(
+      'needs-interaction',
+    );
+
+    expect(
+      revisions.preparePatch(base.id, row, { ...fresh, sessionKnown: false })!(base)
+        .pluginPageActivityPhase,
+    ).toBeUndefined();
+
+    const idle = revisions.preparePatch(
+      base.id,
+      { pluginPageActivityPhase: 'idle' },
+      { authoritative: true },
+    )!(base);
+    expect(revisions.preparePatch(base.id, row, fresh)!(idle).pluginPageActivityPhase).toBe('idle');
+    expect(revisions.preparePatch(base.id, row, fresh)!(base).pluginPageActivityPhase).toBe('idle');
+  });
+
   it('observes read-receipt attention and completion tokens consistently', () => {
     const gate = new ReadReceiptGate();
     gate.next({

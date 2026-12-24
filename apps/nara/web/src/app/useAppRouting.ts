@@ -681,6 +681,7 @@ export function useRouteThreadReconciliation({
             return;
           }
           deepLinkFailedKeyRef.current.delete(targetId);
+          deepLinkThreadRef.current = synth;
           setDeepLinkThread(synth);
           reconcileUrlTabForResolvedThread(targetId, cur.tabId, cur.line);
           void openThread(synth, navKind, {

@@ -1,4 +1,5 @@
 import { KeyedSerialQueue } from './asyncPrimitives';
+import { hasRunningTurn } from './pluginPageActivity';
 import { makeThreadKey } from './threadKey';
 import type { UnifiedThread } from './types';
 
@@ -103,9 +104,9 @@ const pendingTaskMoves = new Map<string, () => void>();
 const moveQueue = new KeyedSerialQueue<string>();
 
 export function isThreadTurnRunning(
-  thread: Pick<UnifiedThread, 'running' | 'pendingInteractionCount' | 'orcaLeadOwn'>,
+  thread: Pick<UnifiedThread, 'running' | 'source' | 'pendingInteractionCount' | 'orcaLeadOwn'>,
 ): boolean {
-  const ownRunning = thread.orcaLeadOwn ? thread.orcaLeadOwn.running : thread.running;
+  const ownRunning = thread.orcaLeadOwn ? thread.orcaLeadOwn.running : hasRunningTurn(thread);
   return ownRunning || thread.pendingInteractionCount > 0;
 }
 

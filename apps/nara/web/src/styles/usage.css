@@ -174,6 +174,14 @@ button.nara-usage-line:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+.nara-usage-provider-balance {
+  grid-template-columns: 22px minmax(0, 210px) minmax(0, 1fr) minmax(62px, auto) minmax(78px, auto) 14px;
+}
+
+.nara-usage-provider-balance .nara-usage-name {
+  grid-column: 2 / 4;
+}
+
 /* Under a folded provider row: the accounts that are fine recede, the low ones stand out. */
 .nara-usage-account.member .nara-usage-name-main {
   flex-shrink: 1;
@@ -794,6 +802,14 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   }
 
   .nara-usage-name {
+    grid-column: 2 / 5;
+  }
+
+  .nara-usage-provider-balance {
+    grid-template-columns: 18px minmax(0, 1fr) auto minmax(62px, auto) 12px;
+  }
+
+  .nara-usage-provider-balance .nara-usage-name {
     grid-column: 2 / 5;
   }
 

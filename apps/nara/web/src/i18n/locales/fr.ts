@@ -226,6 +226,7 @@ const fr: MessageCatalog = {
   'threads.offlineTooltip': '{title} ({device} est hors ligne)',
   'threads.createdByLabel': 'Créée par',
   'threads.createdByBuddy': 'Créée par {name}',
+  'threads.originGroupLabel': 'Groupe',
   'threads.showOlder': 'Afficher les plus anciennes',
   'threads.recentlyArchived': 'Archivées récemment',
   'threads.backToActive': 'Retour aux actives',

@@ -487,6 +487,37 @@ describe('parseUsageOverview', () => {
     expect(parseUsageOverview(raw)).toBeNull();
   });
 
+  it('keeps official provider balances per currency and drops malformed rows', () => {
+    const row = { providerId: 'ds', name: 'DeepSeek', currency: 'CNY', totalBalance: '8.20', fetchedAtMs: NOW };
+    const withBalances = (providerBalances: unknown) =>
+      parseUsageOverview({ ok: true, snapshot: { ...snapshot.snapshot, providerBalances } })!;
+
+    expect(
+      withBalances([
+        row,
+        { ...row, totalBalance: '99' },
+        { ...row, currency: 'USD', totalBalance: '-0.35', secret: 'x' },
+        { ...row, currency: 'EUR', totalBalance: 5 },
+        { ...row, currency: 'EUR', totalBalance: '1e5' },
+        { ...row, currency: 'EUR', totalBalance: '1'.repeat(13) },
+        { ...row, currency: 'EUR', totalBalance: 'NaN' },
+        { ...row, currency: 'credits' },
+        { ...row, currency: '¥' },
+        { ...row, currency: 'EUR', fetchedAtMs: 0 },
+        { ...row, currency: 'EUR', fetchedAtMs: 1e300 },
+        { ...row, currency: 'EUR', name: ' ' },
+        { ...row, currency: 'EUR', providerId: 'x'.repeat(201) },
+        null,
+      ]).providerBalances,
+    ).toEqual([row, { ...row, currency: 'USD', totalBalance: '-0.35' }]);
+    expect(
+      withBalances(Array.from({ length: 40 }, (_, i) => ({ ...row, providerId: `p${i}` }))).providerBalances,
+    ).toHaveLength(16);
+    for (const value of [undefined, null, {}, [], 'x']) {
+      expect(withBalances(value)).not.toHaveProperty('providerBalances');
+    }
+  });
+
   it('distinguishes genuine zero ACP quotes from missing prices and legacy snapshots without acpMissingPrice', () => {
     const overview = parseUsageOverview({
       ok: true,

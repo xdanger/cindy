@@ -87,6 +87,7 @@ import {
   type ThreadsSnapshotStatus,
 } from '../net/localCache';
 import { USAGE_OVERVIEW_CHANNEL } from '../net/providerUsageRead';
+import { parsePluginPageActivityPhase } from '../pluginPageActivity';
 import { readRemotePush } from '../net/remoteEvents';
 import type {
   BrowserControllerEvent,
@@ -909,6 +910,11 @@ function createDemoController(
       if (push?.kind === 'input-projection') {
         const rec = records.get(push.threadId);
         if (rec) rec.inputProjection = push.rawPayload;
+      }
+      if (push?.kind === 'session-patched' && push.threadId) {
+        const phase = parsePluginPageActivityPhase(push.patch?.pluginPageActivityPhase);
+        const rec = records.get(push.threadId);
+        if (rec && phase) rec.thread = { ...rec.thread, pluginPageActivityPhase: phase };
       }
     }
     const prev = currentOutgoing;

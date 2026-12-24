@@ -49,6 +49,7 @@ import {
   sameStructuredValue,
   type StreamingState,
 } from './streamingReconcile';
+import { parsePluginPageActivityPhase, type PluginPageActivityPhase } from './pluginPageActivity';
 import { parseThreadTaskMove } from './taskMoveRecord';
 import { applyTurnCostPatchToMessages } from './transcriptModel';
 import type {
@@ -160,6 +161,7 @@ const SESSION_MODEL_FIELDS = [
   'remoteHostId',
   'source',
   'taskMove',
+  'pluginPageActivityPhase',
 ] as const;
 
 export type SessionModelField = (typeof SESSION_MODEL_FIELDS)[number];
@@ -182,6 +184,7 @@ function readTrimmedStringOrNull(value: unknown): string | null {
 export class SessionModelFieldRevisions {
   private readonly patchRevs = new Map<string, number>();
   private readonly fieldRevs = new Map<string, Map<string, number>>();
+  private readonly pluginPagePhases = new Map<string, PluginPageActivityPhase>();
 
   getPatchRev(threadId: string): number {
     return this.patchRevs.get(threadId) ?? 0;
@@ -198,6 +201,7 @@ export class SessionModelFieldRevisions {
       authoritative?: boolean;
       readStartedAtRev?: number;
       freshRead?: true;
+      sessionKnown?: boolean;
       sideChatCreatedAt?: number;
     },
   ): ((thread: UnifiedThread) => UnifiedThread) | null {
@@ -219,6 +223,11 @@ export class SessionModelFieldRevisions {
       for (const field of presentFields) {
         perField.set(field, nextRev);
       }
+    }
+
+    const patchedPluginPagePhase = parsePluginPageActivityPhase(patch.pluginPageActivityPhase);
+    if (opts?.authoritative && patchedPluginPagePhase) {
+      this.pluginPagePhases.set(targetThreadId, patchedPluginPagePhase);
     }
 
     const canApplyField = (field: SessionModelField): boolean => {
@@ -251,6 +260,17 @@ export class SessionModelFieldRevisions {
         const val = parseThreadTaskMove(patch.taskMove);
         if (JSON.stringify(next.taskMove ?? null) !== JSON.stringify(val)) {
           next.taskMove = val;
+          changed = true;
+        }
+      }
+      if (opts?.authoritative || (opts?.freshRead && opts.sessionKnown !== false)) {
+        const val = canApplyField('pluginPageActivityPhase')
+          ? patchedPluginPagePhase
+          : 'pluginPageActivityPhase' in patch
+            ? this.pluginPagePhases.get(targetThreadId)
+            : undefined;
+        if (val && next.pluginPageActivityPhase !== val) {
+          next.pluginPageActivityPhase = val;
           changed = true;
         }
       }

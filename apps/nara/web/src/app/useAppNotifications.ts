@@ -46,6 +46,7 @@ import {
 } from '../shellHost';
 import { THREAD_CHAT_TAB_ID, type ThreadTabsMap } from '../threadTabs';
 import { countsTowardAppBadge } from '../orcaWorkerActivity';
+import { pluginPageAttentionPhase, type PluginPageAttentionPhase } from '../pluginPageActivity';
 import { hasBlockingPendingInteraction } from '../threadMarkRead';
 import type { ThreadSessionStore } from '../threadSessionStore';
 import type { BuddyProfile, InteractionRequest, UnifiedThread } from '../types';
@@ -100,6 +101,8 @@ export function useAppNotifications({
   notificationCapabilityRef.current = notificationCapability;
   const notificationTrackerRef = useRef<ThreadNotificationTracker>(new ThreadNotificationTracker());
   const activeAttentionThreadIdsRef = useRef<Set<string>>(new Set());
+  const baseAttentionThreadIdsRef = useRef<Set<string>>(new Set());
+  const pluginPagePhasesRef = useRef<Map<string, PluginPageAttentionPhase>>(new Map());
   const questionAttentionThreadIdsRef = useRef<Set<string>>(new Set());
   const [activeAttentionCount, setActiveAttentionCount] = useState(0);
   const readReceiptGateRef = useRef(new ReadReceiptGate());
@@ -136,7 +139,10 @@ export function useAppNotifications({
     (items: readonly UnifiedThread[], buddyList?: readonly BuddyProfile[]) => {
       const next = new Set<string>();
       const nextQuestions = new Set<string>();
+      const nextPhases = new Map<string, PluginPageAttentionPhase>();
       for (const item of items) {
+        const phase = item.isBuddyThread ? undefined : pluginPageAttentionPhase(item);
+        if (phase) nextPhases.set(item.id, phase);
         if (!item.isBuddyThread && countsTowardAppBadge(item, orcaRosterWorkerThreadIdsRef.current)) {
           next.add(item.id);
           if (hasBlockingPendingInteraction(item)) {
@@ -149,16 +155,61 @@ export function useAppNotifications({
           next.add(buddy.canonicalThreadId ?? `buddy:${buddy.id}`);
         }
       }
-      activeAttentionThreadIdsRef.current = next;
+      baseAttentionThreadIdsRef.current = next;
+      pluginPagePhasesRef.current = nextPhases;
+      const effective = new Set(next);
+      for (const [threadId, phase] of nextPhases) {
+        if (phase === 'running') effective.delete(threadId);
+        else effective.add(threadId);
+      }
+      activeAttentionThreadIdsRef.current = effective;
       questionAttentionThreadIdsRef.current = nextQuestions;
-      setActiveAttentionCount(next.size);
+      setActiveAttentionCount(effective.size);
     },
     [buddiesRef, orcaRosterWorkerThreadIdsRef],
   );
 
+  const refreshActiveAttention = useCallback((threadKey: string) => {
+    const phase = pluginPagePhasesRef.current.get(threadKey);
+    const wanted =
+      phase === undefined
+        ? baseAttentionThreadIdsRef.current.has(threadKey)
+        : phase === 'needs-interaction';
+    const set = activeAttentionThreadIdsRef.current;
+    if (set.has(threadKey) === wanted) return;
+    if (wanted) set.add(threadKey);
+    else set.delete(threadKey);
+    setActiveAttentionCount(set.size);
+  }, []);
+
+  const setPluginPageAttentionPhase = useCallback(
+    (threadKey: string, phase: PluginPageAttentionPhase | undefined) => {
+      if (phase) pluginPagePhasesRef.current.set(threadKey, phase);
+      else pluginPagePhasesRef.current.delete(threadKey);
+      refreshActiveAttention(threadKey);
+    },
+    [refreshActiveAttention],
+  );
+
+  const forgetRunningPluginPages = useCallback(
+    (isOffline: (threadKey: string) => boolean) => {
+      for (const [threadKey, phase] of [...pluginPagePhasesRef.current]) {
+        if (phase === 'running' && isOffline(threadKey)) {
+          setPluginPageAttentionPhase(threadKey, undefined);
+        }
+      }
+    },
+    [setPluginPageAttentionPhase],
+  );
+
   const setThreadActiveAttention = useCallback(
-    (threadKey: string, needsAttention: boolean, options?: { openQuestion?: boolean }) => {
-      const set = activeAttentionThreadIdsRef.current;
+    (
+      threadKey: string,
+      needsAttention: boolean,
+      options?: { openQuestion?: boolean; removed?: boolean },
+    ) => {
+      if (options?.removed) pluginPagePhasesRef.current.delete(threadKey);
+      const set = baseAttentionThreadIdsRef.current;
       const questions = questionAttentionThreadIdsRef.current;
       const had = set.has(threadKey);
       if (needsAttention) {
@@ -167,23 +218,20 @@ export function useAppNotifications({
         } else if (options?.openQuestion === false || !had) {
           questions.delete(threadKey);
         }
-        if (!had) {
-          set.add(threadKey);
-          setActiveAttentionCount(set.size);
-        }
+        set.add(threadKey);
       } else {
         questions.delete(threadKey);
-        if (had) {
-          set.delete(threadKey);
-          setActiveAttentionCount(set.size);
-        }
+        set.delete(threadKey);
       }
+      refreshActiveAttention(threadKey);
     },
-    [],
+    [refreshActiveAttention],
   );
 
   const clearActiveAttention = useCallback(() => {
     activeAttentionThreadIdsRef.current.clear();
+    baseAttentionThreadIdsRef.current.clear();
+    pluginPagePhasesRef.current.clear();
     questionAttentionThreadIdsRef.current.clear();
     setActiveAttentionCount(0);
   }, []);
@@ -377,6 +425,8 @@ export function useAppNotifications({
     getViewedThreadId,
     syncActiveAttentionSnapshot,
     setThreadActiveAttention,
+    setPluginPageAttentionPhase,
+    forgetRunningPluginPages,
     handleOpenNotificationRef,
     handleToggleNotifications,
     handleTestNotification,

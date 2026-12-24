@@ -226,6 +226,7 @@ const zhHansLzh: MessageCatalog = {
   'threads.offlineTooltip': '{title}（{device} 已离线）',
   'threads.createdByLabel': '立者',
   'threads.createdByBuddy': '{name} 所立',
+  'threads.originGroupLabel': '群谈',
   'threads.showOlder': '览更早',
   'threads.recentlyArchived': '近时封存',
   'threads.backToActive': '归活跃差事',

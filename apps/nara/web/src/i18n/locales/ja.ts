@@ -226,6 +226,7 @@ const ja: MessageCatalog = {
   'threads.offlineTooltip': '{title}（{device} はオフライン）',
   'threads.createdByLabel': '作成者',
   'threads.createdByBuddy': '{name} が作成',
+  'threads.originGroupLabel': 'グループ',
   'threads.showOlder': 'さらに表示',
   'threads.recentlyArchived': '最近のアーカイブ',
   'threads.backToActive': 'アクティブに戻る',

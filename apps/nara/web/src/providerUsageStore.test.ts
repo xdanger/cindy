@@ -468,13 +468,14 @@ describe('ProviderUsageStore', () => {
     store.subscribe(() => undefined);
     await settle();
     // A runner that counts only itself is named, so its totals are not read as the account's.
-    expect(store.getSnapshot()).toMatchObject({ overview: { generatedAtMs: 1 }, overviewDeviceName: 'mac' });
+    expect(store.getSnapshot()).toMatchObject({ overview: { generatedAtMs: 1 }, overviewDeviceName: 'mac', overviewSourceName: 'mac' });
 
     store.setRunners([runner('pc')]);
     expect(store.getSnapshot().overview).toBeNull();
+    expect(store.getSnapshot().overviewSourceName).toBeNull();
     await vi.advanceTimersByTimeAsync(0);
     expect(overviewAsked).toEqual(['mac', 'pc']);
-    expect(store.getSnapshot()).toMatchObject({ overview: { generatedAtMs: 2 }, overviewDeviceName: null });
+    expect(store.getSnapshot()).toMatchObject({ overview: { generatedAtMs: 2 }, overviewDeviceName: null, overviewSourceName: 'pc' });
   });
 
   it('does not ask further runners for the summary once the page has closed', async () => {

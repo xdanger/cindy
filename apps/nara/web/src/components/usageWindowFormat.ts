@@ -63,6 +63,17 @@ export function formatMoney(value: number, symbol: string, locale: SupportedLoca
   })}`;
 }
 
+export function formatCurrencyAmount(amount: string, currency: string, locale: SupportedLocale): string {
+  const options = { style: 'currency', currency } as const;
+  const fraction = amount.split('.')[1]?.replace(/0+$/, '').length ?? 0;
+  const intlLocale = modernLocaleOf(locale);
+  const digits = new Intl.NumberFormat(intlLocale, options).resolvedOptions().maximumFractionDigits ?? 2;
+  return new Intl.NumberFormat(intlLocale, {
+    ...options,
+    maximumFractionDigits: Math.max(digits, fraction),
+  }).format(Number(amount) === 0 ? 0 : (amount as `${number}`));
+}
+
 export function formatUsageDateTime(ms: number, locale: SupportedLocale): string {
   try {
     return new Intl.DateTimeFormat(modernLocaleOf(locale), {
