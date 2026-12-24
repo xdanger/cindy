@@ -744,6 +744,7 @@ describe('useRouteThreadReconciliation deep-link hydration', () => {
       'threads',
       expect.objectContaining({ syncUrl: false }),
     );
+    expect(harness.shared.deepLinkThreadRef.current).toBe(harness.openThread.mock.calls[0]![0]);
   });
 
   it('opens a legacy host deep link when session lookup is unconfirmed and messages are returned', async () => {
