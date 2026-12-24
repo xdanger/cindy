@@ -793,23 +793,65 @@
   min-width: 0;
 }
 
+.nara-bg-thread-reply.is-expandable,
+button.nara-bg-thread-toggle {
+  cursor: pointer;
+}
+
+.nara-bg-thread-toggle {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 40%;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.nara-bg-thread-toggle:focus-visible {
+  outline: 2px solid var(--nara-blue);
+  outline-offset: 2px;
+}
+
+.nara-bg-thread-toggle > svg {
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+
+.nara-bg-thread-toggle[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+}
+
+.nara-bg-thread-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .nara-bg-thread-author,
 .nara-bg-thread-text,
-.nara-bg-thread-attachment > span {
+.nara-bg-thread-attachment > span,
+.nara-bg-thread-reply time {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .nara-bg-thread-author {
-  flex-shrink: 0;
-  max-width: 40%;
+  min-width: 0;
   font-weight: 600;
   color: var(--nara-fg);
 }
 
 .nara-bg-thread-text {
-  flex: 1;
   min-width: 0;
 }
 
@@ -817,8 +859,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  max-width: 100%;
-  vertical-align: bottom;
+  min-width: 0;
 }
 
 .nara-bg-thread-attachment > svg {
@@ -827,9 +868,49 @@
 
 .nara-bg-thread-reply time {
   max-width: 30%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.nara-bg-thread-reply.is-expanded {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.is-expanded > .nara-bg-thread-toggle {
+  flex-shrink: 1;
+  max-width: 100%;
+}
+
+.is-expanded > .nara-bg-thread-body {
+  order: 1;
+  flex: 1 0 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  cursor: auto;
+}
+
+.nara-bg-thread-reply.is-expanded > time {
+  max-width: 100%;
+  margin-left: auto;
+}
+
+.is-expanded .nara-bg-thread-author,
+.is-expanded .nara-bg-thread-text,
+.is-expanded .nara-bg-thread-attachment > span {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+  .nara-bg-thread-reply.is-expandable {
+    padding-block: 4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-bg-thread-toggle > svg {
+    transition: none;
+  }
 }
 
 .nara-bg-thread-reply time,

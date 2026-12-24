@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertCircle, ArrowDown } from 'lucide-react';
 import {
   canPostNewBotGroupTopic,
@@ -173,15 +173,17 @@ export function BotGroupChatView({
   );
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const columnRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<BotGroupComposerHandle | null>(null);
   const groupIdRef = useRef(groupId);
   groupIdRef.current = groupId;
   const isNearBottomRef = useRef(true);
   const hasScrolledInitialRef = useRef<string | null>(null);
   const lastTailKeyRef = useRef<string>('');
+  const tailScrollRef = useRef(false);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setHighlightedId(null);
     setLightboxTarget(null);
     setFilePreviewTarget(null);
@@ -224,20 +226,6 @@ export function BotGroupChatView({
     [group],
   );
 
-  const threadLayoutKey = useMemo(
-    () =>
-      visibleMessages
-        .flatMap(({ id, replyCount, threadPreview, threadShare }) =>
-          replyCount || threadShare
-            ? [
-                `${id}:${threadPreview?.replies.length ?? 0}:${threadShare?.status}:${threadShare?.content.length}:${threadShare?.attachments.length}`,
-              ]
-            : [],
-        )
-        .join(),
-    [visibleMessages],
-  );
-
   const latestTailKey = useMemo(() => {
     const lastMsg = visibleMessages.at(-1);
     const lastPending = pendingSends.at(-1);
@@ -245,7 +233,7 @@ export function BotGroupChatView({
     return `${lastMsg?.id ?? ''}:${lastMsg?.sequence ?? ''}:${lastPending?.clientId ?? ''}:${failedKey}`;
   }, [visibleMessages, pendingSends, failedSends]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!group) return;
     if (hasScrolledInitialRef.current !== group.id) {
       hasScrolledInitialRef.current = group.id;
@@ -256,18 +244,13 @@ export function BotGroupChatView({
     if (latestTailKey !== lastTailKeyRef.current) {
       lastTailKeyRef.current = latestTailKey;
       if (isNearBottomRef.current || pendingSends.length > 0) {
+        tailScrollRef.current = true;
         requestAnimationFrame(() => scrollToBottom(false));
       } else {
         setShowJumpLatest(true);
       }
     }
   }, [group, latestTailKey, pendingSends.length, scrollToBottom]);
-
-  useEffect(() => {
-    if (threadLayoutKey && isNearBottomRef.current) {
-      requestAnimationFrame(() => scrollToBottom(true));
-    }
-  }, [threadLayoutKey, scrollToBottom]);
 
   useEffect(() => {
     if (!group || !allowMarkRead || !documentVisible || !hostOnline) return undefined;
@@ -291,6 +274,25 @@ export function BotGroupChatView({
       void markRead(group);
     }
   }, [group, allowMarkRead, documentVisible, hostOnline, markRead]);
+  const handleScrollRef = useRef(handleScroll);
+  handleScrollRef.current = handleScroll;
+
+  useEffect(() => {
+    const column = columnRef.current;
+    if (!column || typeof ResizeObserver === 'undefined') return undefined;
+    let height = 0;
+    const observer = new ResizeObserver(() => {
+      const next = column.getBoundingClientRect().height;
+      const grew = next > height;
+      height = next;
+      const smooth = tailScrollRef.current;
+      tailScrollRef.current = false;
+      if (grew && isNearBottomRef.current) scrollToBottom(!smooth);
+      else handleScrollRef.current();
+    });
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, [scrollToBottom]);
 
   const selfMember = useMemo(
     () => group?.members.find((m) => m.isSelf === true) ?? null,
@@ -582,11 +584,8 @@ export function BotGroupChatView({
           ref={scrollRef}
           className="nara-thread-scroll nara-bg-scroll"
           onScroll={handleScroll}
-          onLoadCapture={() => {
-            if (isNearBottomRef.current) scrollToBottom(true);
-          }}
         >
-          <div className="nara-thread-column nara-bg-column">
+          <div ref={columnRef} className="nara-thread-column nara-bg-column">
             {group?.hasMoreBefore && (
               <div className="nara-bg-older-note">{t('botGroup.timeline.olderOnDesktop')}</div>
             )}

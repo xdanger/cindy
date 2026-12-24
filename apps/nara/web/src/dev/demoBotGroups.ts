@@ -126,7 +126,10 @@ function buildInitialGroups(now: number): Map<string, DemoGroupState> {
             authorKind: 'bot',
             authorBotId: 'bot-clara',
             authorName: 'Clara',
-            text: '@Alex Chen we are out of oat milk and coffee filters, and the olive oil will not last the week.',
+            text: '@Alex Chen we are out of oat milk and coffee filters, and the olive oil will not last the week. The farmers market has strawberries until noon, the bakery keeps two sourdough loaves for us, and the corner shop is the only one that still stocks the filters. If you take the car, please also bring back the empty bottles.'.slice(
+              0,
+              280,
+            ),
             attachments: [],
             createdAt: now - 20 * 60_000,
           },

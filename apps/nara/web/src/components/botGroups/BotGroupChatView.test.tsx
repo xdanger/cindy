@@ -846,7 +846,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
     const rows = () =>
       [...(preview()?.querySelectorAll('.nara-bg-thread-reply') ?? [])].map((row) => [
         row.querySelector('.nara-bg-thread-author')?.textContent,
-        row.querySelector('.nara-bg-thread-text')?.textContent,
+        row.querySelector('.nara-bg-thread-body')?.textContent?.replace(/\s+/g, ' '),
       ]);
     expect(preview()!.querySelector('.nara-bg-thread-head')!.textContent).toBe(
       '4 replies@you2 new replies',
@@ -855,7 +855,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
       ['Clara', expect.stringContaining('oat milk')],
       ['Maya Lin', 'fridge-shelf.jpg+1'],
     ]);
-    expect(preview()!.querySelector('button, a, [role="button"]')).toBeNull();
+    expect(preview()!.querySelectorAll('button')).toHaveLength(1);
     expect(preview()!.closest('[data-selection-quote-author]')).toBeNull();
     expect(preview()!.querySelector('[data-selection-quote-author]')).toBeNull();
 
@@ -919,12 +919,6 @@ describe('BuddyStrip and BotGroupChatView', () => {
     expect(button('Own action')!.disabled).toBe(false);
     expect(button('Shared action')!.disabled).toBe(true);
 
-    vi.mocked(Element.prototype.scrollTo).mockClear();
-    act(() => void container.querySelector('.nara-bg-column')!.dispatchEvent(new Event('load')));
-    expect(Element.prototype.scrollTo).toHaveBeenCalledWith(
-      expect.objectContaining({ behavior: 'auto' }),
-    );
-
     messages = [
       { ...first!, replyCount: 0 },
       { ...share!, threadShare: { ...share!.threadShare!, status: 'unavailable', content: '' } },
@@ -935,6 +929,77 @@ describe('BuddyStrip and BotGroupChatView', () => {
     expect(container.querySelector('[data-bot-group-msg-id="hg-msg-share"]')!.textContent).toContain(
       'Original reply unavailable',
     );
+    demo.dispose();
+  });
+
+  it('keeps the bottom in view when content grows only for a reader who is there', async () => {
+    const observers = new Map<Element, () => void>();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private readonly callback: () => void) {}
+        observe(el: Element) {
+          observers.set(el, this.callback);
+        }
+        disconnect() {}
+      },
+    );
+    onTestFinished(() => vi.unstubAllGlobals());
+    const demo = createDemoBotGroups('default', () => undefined);
+    vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
+    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async (deviceId, req) =>
+      demo.handleGet(deviceId, req),
+    );
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (deviceId, req) =>
+      demo.handleInvoke(deviceId, req),
+    );
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BotGroupChatView
+            authenticated
+            accountScope="test-scope-resize"
+            groupId={DEMO_HOUSEHOLD_GROUP_ID}
+            unifiedGroup={null}
+            buddies={[]}
+            runners={[makeRunner()]}
+            sendMode="enter"
+            isMobile={false}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushUi(6);
+    const scroller = container.querySelector<HTMLElement>('.nara-bg-scroll')!;
+    const column = container.querySelector<HTMLElement>('.nara-bg-column')!;
+    let height = 1_000;
+    vi.spyOn(column, 'getBoundingClientRect').mockImplementation(() => ({ height }) as DOMRect);
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => height });
+    Object.defineProperty(scroller, 'clientHeight', { value: 400 });
+    const scrollTo = vi.mocked(Element.prototype.scrollTo);
+    const resizeTo = (next: number) => {
+      scrollTo.mockClear();
+      height = next;
+      act(() => observers.get(column)!());
+    };
+    const jump = () => container.querySelector('.nara-bg-jump-pill');
+
+    resizeTo(1_000);
+    resizeTo(1_100);
+    expect(scrollTo).toHaveBeenCalledWith({ top: 1_100, behavior: 'auto' });
+
+    scroller.scrollTop = 700;
+    resizeTo(1_050);
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(jump()).toBeNull();
+
+    scroller.scrollTop = 100;
+    act(() => void scroller.dispatchEvent(new Event('scroll')));
+    resizeTo(1_300);
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(jump()).not.toBeNull();
     demo.dispose();
   });
 
