@@ -649,6 +649,7 @@ export class NaraDesktopViewer {
     const owned = this.session.lease !== null;
     const held = this.session.lease;
     if (keep && held) this.keptLease = { lease: held.lease, displayId: held.display.id };
+    if (code === 'DESKTOP_INPUT_OVERFLOW' && !keep) this.resuming = false;
     this.cancel(true, keep, keep && !owned && this.canLockOnExit());
     this.publish({ status: 'reconnecting', error: blocked });
     this.retryAt = Date.now() + this.retryDelay;
