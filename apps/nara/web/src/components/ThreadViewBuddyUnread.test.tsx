@@ -1,0 +1,461 @@
+// @vitest-environment jsdom
+import { act, type ComponentProps } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buddyReadReports } from '../buddyReadReports';
+import { I18nProvider } from '../i18n';
+import { BuddyLookupContext } from '../messageLinks';
+import { formatNaraUrl } from '../router';
+import { EMPTY_STREAMING } from '../streamingReconcile';
+import type { BuddyProfile, RawMessage, UnifiedThread } from '../types';
+import { FIRST_UNREAD_CONTEXT_PX, FIRST_UNREAD_DEADLINE_MS } from './thread/useBuddyConversationRead';
+import { ThreadView } from './ThreadView';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const ROW = 200;
+const VIEW = 600;
+const HOST_T0 = 1_000_000_000_000;
+
+function makeThread(sessionId: string, isBuddyThread = true): UnifiedThread {
+  return {
+    id: `dev-1::${sessionId}`,
+    sessionId,
+    executorId: 'dev-1',
+    executorName: 'siena',
+    executorOnline: true,
+    title: 'Clara',
+    preview: null,
+    workingDir: null,
+    projectDir: null,
+    projectName: null,
+    agentKind: 'claude-code',
+    model: 'claude-opus-5-5',
+    status: 'active',
+    pinned: false,
+    running: false,
+    needsYou: false,
+    waitingOn: 'none',
+    pendingInteractionCount: 0,
+    createdAt: 1,
+    updatedAt: 2,
+    isBuddyThread,
+  };
+}
+
+const CLARA = makeThread('clara');
+const DASH = makeThread('dash');
+
+function replies(from: number, to: number): RawMessage[] {
+  return Array.from({ length: to - from + 1 }, (_, i) => [
+    {
+      id: `u${from + i}`,
+      clientId: `u${from + i}`,
+      role: 'user',
+      content: `Ask ${from + i}`,
+      createdAt: HOST_T0 + (from + i) * 1000 - 500,
+    },
+    {
+      id: `r${from + i}`,
+      clientId: `r${from + i}`,
+      role: 'assistant',
+      content: `Reply ${from + i}`,
+      createdAt: HOST_T0 + (from + i) * 1000,
+    },
+  ]).flat();
+}
+
+const readThrough = (reply: number) => HOST_T0 + reply * 1000;
+
+function buddyFor(thread: UnifiedThread, lastReadAt?: number): BuddyProfile {
+  return {
+    id: `dev-1::${thread.sessionId}`,
+    botId: thread.sessionId,
+    executorId: 'dev-1',
+    executorName: 'siena',
+    executorOnline: true,
+    name: 'Clara',
+    description: null,
+    avatar: null,
+    avatarColor: null,
+    status: 'active',
+    canonicalSessionId: thread.sessionId,
+    canonicalThreadId: thread.id,
+    sessionIds: [thread.sessionId],
+    lastActivityAt: 0,
+    running: false,
+    needsYou: false,
+    ...(lastReadAt !== undefined
+      ? {
+          readMarks: [
+            { executorId: 'dev-1', botId: thread.sessionId, threadId: thread.id, lastReadAt },
+          ],
+        }
+      : {}),
+  };
+}
+
+type Props = Partial<ComponentProps<typeof ThreadView>> & { readAt?: number };
+
+let rowHeight = ROW;
+let root: Root;
+let container: HTMLDivElement;
+let report: ReturnType<typeof vi.spyOn>;
+
+const scroller = () => container.querySelector<HTMLDivElement>('.nara-thread-scroll')!;
+const rowsOf = (el: Element) => [...el.querySelectorAll<HTMLElement>('[data-transcript-key]')];
+const topOf = (clientId: string) => {
+  const node = rowsOf(scroller()).find((row) => row.dataset.messageClientId === clientId);
+  return node ? node.getBoundingClientRect().top : null;
+};
+const fromBottom = () => scroller().scrollHeight - scroller().scrollTop - VIEW;
+
+async function render({ readAt, ...props }: Props) {
+  const thread = props.activeThread ?? CLARA;
+  await act(async () => {
+    root.render(
+      <I18nProvider initialLocale="en">
+        <BuddyLookupContext.Provider value={[buddyFor(thread, readAt)]}>
+          <ThreadView
+            activeThread={thread}
+            featureTabs={[]}
+            activeTabId="chat"
+            messages={[]}
+            streaming={EMPTY_STREAMING}
+            pendingInteractions={[]}
+            inTurn={false}
+            loadingMessages={false}
+            historyFresh
+            canLoadOlderRemote
+            shortcuts={{ sendMessage: 'Enter', closeTab: 'Mod+W' }}
+            onSelectTab={() => undefined}
+            onCloseTab={() => undefined}
+            onSend={async () => undefined}
+            onAbort={async () => undefined}
+            {...props}
+          />
+        </BuddyLookupContext.Provider>
+      </I18nProvider>,
+    );
+  });
+}
+
+beforeEach(() => {
+  rowHeight = ROW;
+  vi.useFakeTimers();
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains('nara-thread-scroll') ? VIEW : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains('nara-thread-scroll') ? rowsOf(this).length * rowHeight : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const el = this.closest<HTMLElement>('.nara-thread-scroll');
+    if (!el) return new DOMRect(0, 0, 0, 0);
+    if (el === this) return new DOMRect(0, 0, 800, VIEW);
+    const index = rowsOf(el).indexOf(this);
+    return index < 0
+      ? new DOMRect(0, 0, 0, 0)
+      : new DOMRect(0, index * rowHeight - el.scrollTop, 800, rowHeight);
+  });
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  report = vi.spyOn(buddyReadReports, 'report').mockImplementation(() => undefined);
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  window.history.replaceState(null, '', '/');
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+describe('opening a buddy chat', () => {
+  it('lands on the first unread reply with context above and does not count it as read', async () => {
+    await render({ messages: replies(1, 12), readAt: readThrough(6) });
+    expect(topOf('r7')).toBe(FIRST_UNREAD_CONTEXT_PX);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('lands on the latest message when everything is read, or no read position is known', async () => {
+    await render({ messages: replies(1, 12), readAt: readThrough(12) });
+    expect(fromBottom()).toBe(0);
+    await render({ activeThread: DASH, messages: replies(1, 12) });
+    expect(fromBottom()).toBe(0);
+    await render({ messages: replies(1, 12), readAt: 0 });
+    expect(fromBottom()).toBe(0);
+  });
+
+  it('leaves ordinary tasks at the latest message', async () => {
+    await render({
+      activeThread: makeThread('task', false),
+      messages: replies(1, 12),
+      readAt: readThrough(6),
+    });
+    expect(fromBottom()).toBe(0);
+  });
+
+  it('reports the newest reply once the user is at the end of a finished chat', async () => {
+    await render({ messages: replies(1, 12), readAt: readThrough(6), inTurn: true });
+    scroller().scrollTop = scroller().scrollHeight - VIEW;
+    await act(async () => {
+      scroller().dispatchEvent(new Event('scroll', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(report).not.toHaveBeenCalled();
+    await render({ messages: replies(1, 12), readAt: readThrough(6) });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(report).toHaveBeenLastCalledWith(
+      expect.objectContaining({ botId: 'clara' }),
+      readThrough(12),
+    );
+  });
+
+  it('does not report from a hidden, unfocused or covered chat', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    await render({ messages: replies(1, 2), readAt: readThrough(1) });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    visibility.mockReturnValue('visible');
+    await render({ messages: replies(1, 2), readAt: readThrough(1), covered: true });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(report).not.toHaveBeenCalled();
+    await render({ messages: replies(1, 2), readAt: readThrough(1) });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(report).toHaveBeenCalledTimes(1);
+  });
+
+  it('repositions when fresh history replaces a stale cached page', async () => {
+    await render({ messages: replies(1, 6), readAt: readThrough(6), historyFresh: false });
+    expect(fromBottom()).toBe(0);
+    await render({ messages: replies(1, 12), readAt: readThrough(6), historyFresh: true });
+    expect(topOf('r7')).toBe(FIRST_UNREAD_CONTEXT_PX);
+  });
+
+  it('keeps the position while a reply streams in and when later replies arrive', async () => {
+    await render({ messages: replies(1, 12), readAt: readThrough(6), inTurn: true });
+    await render({
+      messages: replies(1, 12),
+      readAt: readThrough(6),
+      inTurn: true,
+      streaming: { ...EMPTY_STREAMING, text: 'Working on it' },
+    });
+    expect(topOf('r7')).toBe(FIRST_UNREAD_CONTEXT_PX);
+    await render({ messages: replies(1, 13), readAt: readThrough(6) });
+    expect(topOf('r7')).toBe(FIRST_UNREAD_CONTEXT_PX);
+  });
+
+  it('holds the first unread reply when it fitted at the end of the cached page', async () => {
+    await render({ messages: replies(1, 7), readAt: readThrough(6), historyFresh: false });
+    expect(fromBottom()).toBe(0);
+    await render({ messages: replies(1, 12), readAt: readThrough(6), historyFresh: true });
+    expect(topOf('r7')).toBe(FIRST_UNREAD_CONTEXT_PX);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('skips private replies when looking for the first unread one', async () => {
+    const messages = replies(1, 12).map((message) =>
+      message.id === 'r7' ? { ...message, agentMeta: { botPrivateReply: true } } : message,
+    );
+    await render({ messages, readAt: readThrough(6) });
+    expect(topOf('r8')).toBe(FIRST_UNREAD_CONTEXT_PX);
+  });
+
+  it('does not report a private reply or tool activity after the last read reply', async () => {
+    const messages: RawMessage[] = [
+      ...replies(1, 2),
+      {
+        id: 'private',
+        clientId: 'private',
+        role: 'assistant',
+        content: 'Note',
+        createdAt: readThrough(3),
+        agentMeta: { botPrivateReply: true },
+      },
+    ];
+    await render({ messages, readAt: readThrough(2) });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('does not report a last reply that is still below the fold', async () => {
+    rowHeight = 40;
+    await render({ messages: replies(1, 14), readAt: readThrough(6) });
+    expect(topOf('r7')).toBe(FIRST_UNREAD_CONTEXT_PX);
+    expect(fromBottom()).toBeGreaterThan(0);
+    expect(fromBottom()).toBeLessThan(120);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('measures again when fresh history adds rows above the target', async () => {
+    await render({ messages: replies(5, 14), readAt: readThrough(6), historyFresh: false });
+    await render({ messages: replies(1, 14), readAt: readThrough(6), historyFresh: true });
+    expect(topOf('r7')).toBe(FIRST_UNREAD_CONTEXT_PX);
+  });
+
+  it('follows a newer read position that arrives while history is loading', async () => {
+    await render({ messages: replies(1, 12), readAt: readThrough(1), historyFresh: false });
+    await render({ messages: replies(1, 12), readAt: readThrough(6), historyFresh: false });
+    expect(topOf('r7')).toBe(FIRST_UNREAD_CONTEXT_PX);
+    await render({ messages: replies(1, 12), readAt: readThrough(12), historyFresh: true });
+    expect(fromBottom()).toBe(0);
+  });
+
+  it('finds an unread reply made of text blocks without a client id', async () => {
+    const messages = replies(1, 12).map((message): RawMessage =>
+      message.id === 'r7'
+        ? { ...message, clientId: undefined, content: [{ type: 'text', text: 'Reply 7' }] }
+        : message,
+    );
+    await render({ messages, readAt: readThrough(6) });
+    const target = rowsOf(scroller()).find((row) => row.dataset.transcriptKey?.startsWith('r7'));
+    expect(target?.getBoundingClientRect().top).toBe(FIRST_UNREAD_CONTEXT_PX);
+  });
+
+  it('waits for the chat tab before spending the opening window', async () => {
+    const files = [{ id: 'files', kind: 'files' as const, title: 'Files' }];
+    const props = { messages: replies(1, 12), readAt: readThrough(6), featureTabs: files };
+    await render({ ...props, activeTabId: 'files' });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }));
+    });
+    await act(() => vi.advanceTimersByTimeAsync(FIRST_UNREAD_DEADLINE_MS + 1_000));
+    await render(props);
+    expect(topOf('r7')).toBe(FIRST_UNREAD_CONTEXT_PX);
+  });
+
+  it('restarts the dwell when the page is hidden in between', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const show = (state: DocumentVisibilityState) => {
+      visibility.mockReturnValue(state);
+      act(() => void document.dispatchEvent(new Event('visibilitychange')));
+    };
+    await render({ messages: replies(1, 2), readAt: readThrough(1) });
+    show('hidden');
+    await act(() => vi.advanceTimersByTimeAsync(180));
+    show('visible');
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(report).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(report).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report while a message link is still loading its target', async () => {
+    const url = formatNaraUrl({ kind: 'buddy', buddyId: 'dev-1::clara', threadId: CLARA.id }, '');
+    window.history.replaceState(null, '', `${url}#msg=older`);
+    await render({
+      messages: replies(1, 2),
+      readAt: readThrough(1),
+      hasMoreOlder: true,
+      onLoadMessageAroundClientId: () => new Promise(() => undefined),
+    });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('lets a scroll made before the target loads win', async () => {
+    await render({ messages: replies(1, 6), readAt: readThrough(6), historyFresh: false });
+    act(() => {
+      scroller().dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true }));
+    });
+    await render({ messages: replies(1, 12), readAt: readThrough(6), historyFresh: true });
+    expect(topOf('r7')).not.toBe(FIRST_UNREAD_CONTEXT_PX);
+  });
+
+  it('stays put when the read position arrives after the opening window', async () => {
+    await render({ messages: replies(1, 12) });
+    await act(() => vi.advanceTimersByTimeAsync(FIRST_UNREAD_DEADLINE_MS));
+    await render({ messages: replies(1, 12), readAt: readThrough(6) });
+    expect(fromBottom()).toBe(0);
+  });
+
+  it('leaves a message link in charge of the position', async () => {
+    const url = formatNaraUrl({ kind: 'buddy', buddyId: 'dev-1::clara', threadId: CLARA.id }, '');
+    window.history.replaceState(null, '', `${url}#msg=r9`);
+    const reveal = vi.fn();
+    HTMLElement.prototype.scrollIntoView = reveal;
+    await render({ messages: replies(1, 12), readAt: readThrough(6) });
+    expect(reveal).toHaveBeenCalled();
+    expect(topOf('r7')).not.toBe(FIRST_UNREAD_CONTEXT_PX);
+  });
+
+  it('measures a new visit from where the last one was read, not from a stale roster', async () => {
+    report.mockRestore();
+    buddyReadReports.sync([], new Set());
+    await render({ messages: replies(1, 2), readAt: readThrough(1) });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    await render({ activeThread: DASH, messages: replies(1, 12), readAt: readThrough(12) });
+    await render({ messages: replies(1, 12), readAt: readThrough(1) });
+    expect(topOf('r3')).toBe(FIRST_UNREAD_CONTEXT_PX);
+    buddyReadReports.setScope('reset');
+  });
+
+  async function openPaged(readAt: number) {
+    const pages = { oldest: 36 };
+    const pending: Array<() => void> = [];
+    const onLoadOlder = vi.fn(
+      (opts?: { beforeApply?: () => void }) =>
+        new Promise<{ loadedCount: number; hasMoreOlder: boolean }>((resolve) => {
+          pending.push(() => {
+            opts?.beforeApply?.();
+            pages.oldest -= 5;
+            resolve({ loadedCount: 10, hasMoreOlder: pages.oldest > 1 });
+          });
+        }),
+    );
+    const show = () =>
+      render({
+        messages: replies(pages.oldest, 40),
+        readAt,
+        hasMoreOlder: pages.oldest > 1,
+        onLoadOlder,
+      });
+    await show();
+    const deliver = async () => {
+      const next = pending.shift();
+      if (!next) return false;
+      pending.length = 0;
+      next();
+      await show();
+      return true;
+    };
+    return { pages, deliver };
+  }
+
+  it('loads older pages until the read boundary is found', async () => {
+    const history = await openPaged(readThrough(28));
+    expect(topOf('r36')).not.toBeNull();
+    await history.deliver();
+    await history.deliver();
+    expect(history.pages.oldest).toBe(26);
+    expect(topOf('r29')).toBe(FIRST_UNREAD_CONTEXT_PX);
+  });
+
+  it('settles on the oldest loaded unread reply after four pages', async () => {
+    const history = await openPaged(readThrough(1));
+    for (let page = 0; page < 4; page += 1) await history.deliver();
+    expect(history.pages.oldest).toBe(16);
+    const target = topOf('r16');
+    expect(target).toBeLessThanOrEqual(ROW);
+    await history.deliver();
+    expect(topOf('r16')).toBe(target);
+  });
+
+  it('gives up without moving again when an older page cannot be loaded', async () => {
+    const onLoadOlder = vi.fn(async () => ({ loadedCount: 0, hasMoreOlder: true, failed: true }));
+    await render({
+      messages: replies(20, 40),
+      readAt: readThrough(5),
+      hasMoreOlder: true,
+      onLoadOlder,
+    });
+    const top = scroller().scrollTop;
+    await render({ messages: replies(20, 41), readAt: readThrough(5), hasMoreOlder: true, onLoadOlder });
+    expect(scroller().scrollTop).toBe(top);
+  });
+});

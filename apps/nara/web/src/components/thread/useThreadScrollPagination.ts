@@ -123,6 +123,7 @@ export function useThreadScrollPagination({
   loadingMessagesRef.current = loadingMessages;
   const messagesLengthRef = useRef(messages.length);
   messagesLengthRef.current = messages.length;
+  const bottomRequestsRef = useRef(0);
   const lastFollowTrimCheckedMessagesRef = useRef<RawMessage[] | null>(null);
   const onLoadOlderRef = useRef(onLoadOlder);
   onLoadOlderRef.current = onLoadOlder;
@@ -289,6 +290,7 @@ export function useThreadScrollPagination({
 
   const scrollToBottom = useCallback(
     (behavior: ScrollBehavior = 'auto') => {
+      bottomRequestsRef.current += 1;
       const el = scrollRef.current;
       if (!el) return;
       nearBottomRef.current = true;
@@ -306,6 +308,23 @@ export function useThreadScrollPagination({
       }
     },
     [maybeTrimToRecentWindow, setScrollTopProgrammatically],
+  );
+
+  const holdReadingPosition = useCallback(
+    (
+      el: HTMLDivElement,
+      top: number,
+      anchor: { key: string; offsetFromContainerTop: number } | null,
+    ) => {
+      const scrollable = el.scrollHeight - el.clientHeight;
+      const atEnd = scrollable - top <= 2;
+      nearBottomRef.current = atEnd;
+      readAnchorRef.current = atEnd ? null : anchor;
+      hasScrolledThreadRef.current = activeThreadIdRef.current;
+      setScrollTopProgrammatically(el, top);
+      setShowScrollToBottom(!atEnd && scrollable > 120);
+    },
+    [activeThreadIdRef, setScrollTopProgrammatically],
   );
 
   const maybeTriggerLoadOlder = useCallback(
@@ -840,12 +859,14 @@ export function useThreadScrollPagination({
     locatingHashTargetRef,
     hasScrolledThreadRef,
     anchoredMessagesRef,
+    bottomRequestsRef,
     showScrollToBottom,
     autoBackfillPaused,
     clearOlderRetryTimer,
     clearProgrammaticScrollRaf,
     setScrollTopProgrammatically,
     scrollToBottom,
+    holdReadingPosition,
     captureScrollAnchor,
     triggerManualLoadOlder,
     handleTranscriptWheel,

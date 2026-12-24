@@ -2330,14 +2330,39 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
         id: 'm-cl-1',
         role: 'user',
         content: '帮我核对一下本月的账单清单。',
-        createdAt: now - 9 * HOUR,
+        createdAt: now - 11 * HOUR,
       },
       {
         id: 'm-cl-2',
         role: 'assistant',
-        content: '账单清单草稿已准备好，待确认金额与发送时间。',
-        createdAt: now - 9 * HOUR + 10_000,
+        content: '账单清单草稿已准备好，待确认金额与发送时间。\n\n- 云服务 3 笔\n- 外包 2 笔\n- 设计工具 4 笔\n\n我会在每张账单到齐后更新这里。',
+        createdAt: now - 11 * HOUR + 10_000,
       },
+      {
+        id: 'm-cl-3',
+        role: 'user',
+        content: '好，到齐了告诉我，有差异单独说。',
+        createdAt: now - 10 * HOUR - 60_000,
+      },
+      ...[
+        '云服务账单已到齐，三笔合计与预算一致。\n\n1. 计算资源：无差异\n2. 对象存储：比上月少 4%\n3. 流量：无差异\n\n下一步等外包账单。',
+        '外包账单收到两笔，其中一笔的工时比合同多 3 小时。\n\n- 合同：40 小时\n- 账单：43 小时\n\n已经整理好差异说明，等你看过再发给对方。',
+        '设计工具的四笔订阅都核对完了。\n\n有一个席位连续 60 天没有使用，可以在下次续费前取消，每月能省一个席位的费用。',
+        '本月清单已经完整：9 笔里 8 笔无差异，1 笔等你确认外包工时。\n\n确认后我就把付款时间排到 25 日。',
+      ].flatMap((content, i): RawMessage[] => [
+        {
+          id: `m-cl-r${i + 1}-ask`,
+          role: 'user',
+          content: ['云服务的先看。', '接着看外包。', '订阅也过一遍。', '给我一个总结。'][i]!,
+          createdAt: now - (9.5 - i * 0.15) * HOUR,
+        },
+        {
+          id: `m-cl-r${i + 1}`,
+          role: 'assistant',
+          content,
+          createdAt: now - (9.5 - i * 0.15) * HOUR + 60_000,
+        },
+      ]),
     ],
   });
 
@@ -2368,12 +2393,29 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
       needsYou: false,
       waitingOn: 'none',
       pendingInteractionCount: 0,
-      createdAt: now - 4 * DAY,
+      createdAt: now - 6 * DAY,
       updatedAt: now - 2 * HOUR,
     },
     inTurn: false,
     pendingInteractions: [],
     messages: [
+      ...Array.from({ length: 120 }, (_, i): RawMessage[] => {
+        const at = now - (124 - i) * HOUR;
+        return [
+          {
+            id: `m-da-h${i}-ask`,
+            role: 'user',
+            content: `Hourly canary check #${i + 1}?`,
+            createdAt: at,
+          },
+          {
+            id: `m-da-h${i}`,
+            role: 'assistant',
+            content: `Check #${i + 1}: all suites green, bundle size steady.`,
+            createdAt: at + 30_000,
+          },
+        ];
+      }).flat(),
       {
         id: 'm-da-1',
         role: 'user',
