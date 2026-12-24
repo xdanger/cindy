@@ -467,6 +467,86 @@ describe('ThreadView error localization and model-switch recovery', () => {
     expect(marks()).toEqual([null]);
   });
 
+  it('offers Choose another model for a Pi catalog miss at the queue head', () => {
+    const onRetryInputError = vi.fn(async () => undefined);
+    const projection: ThreadInputProjection = {
+      pendingQueue: [{ clientId: 'cid-1', text: 'original prompt' }],
+      queuePaused: false,
+      turnInProgress: false,
+      error: "LAZY_CREATE_FAILED: Model 'moonshot/kimi-k3' is unavailable in the current Pi catalog.",
+      errorRetryText: 'original prompt',
+      recoveryKind: 'queue-head',
+      recoveryClientId: 'cid-1',
+      tailRecovery: { id: 'tail-1', action: 'retry', targetClientId: 'cid-1' },
+    };
+    const onSwitchModel = vi.fn(async () => ({
+      deferred: false,
+      kind: 'set-model' as const,
+      intent: null,
+    }));
+    renderView({
+      thread: makeThread({ agentKind: 'pi', providerId: 'moonshot' }),
+      inputProjection: projection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    expect(container.querySelector('.nara-input-error-text')?.textContent).toBe(
+      'kimi-k3 is unavailable in Pi.',
+    );
+    const pills = findErrorPills();
+    expect(pills.map((pill) => pill.textContent)).toEqual([en['thread.chooseAnotherModel']]);
+    expect(findRetryButton()).not.toBeNull();
+    act(() => {
+      pills[0]!.click();
+    });
+    expect(container.querySelector('.nara-model-popover')).not.toBeNull();
+    expect(onRetryInputError).not.toHaveBeenCalled();
+
+    renderView({
+      thread: makeThread({ agentKind: 'pi', providerId: 'moonshot' }),
+      inputProjection: { ...projection, tailRecovery: null },
+      onSwitchModel,
+      onRetryInputError,
+    });
+    expect(findErrorPills()).toHaveLength(0);
+
+    const piThread = makeThread({ agentKind: 'pi', providerId: 'moonshot' });
+    const show = (
+      thread: UnifiedThread,
+      modelSwitchIntent: ThreadModelSwitchIntent | null = null,
+      tailId = 'tail-1',
+    ) => {
+      renderView({
+        thread,
+        inputProjection: {
+          ...projection,
+          tailRecovery: { id: tailId, action: 'retry', targetClientId: 'cid-1' },
+        },
+        modelSwitchIntent,
+        onSwitchModel,
+        onRetryInputError,
+      });
+      return findErrorPills().length;
+    };
+    const intent: ThreadModelSwitchIntent = {
+      targetAgentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+      agentDeviceId: null,
+      effort: 'high',
+      fastMode: false,
+    };
+    expect(show(piThread)).toBe(1);
+    expect(show(piThread, intent)).toBe(0);
+    expect(findRetryButton()).not.toBeNull();
+    expect(show(piThread, { ...intent, preparation: 'failed' })).toBe(1);
+    const switched = makeThread({ agentKind: 'pi', providerId: 'moonshot', model: 'kimi-k2' });
+    expect(show(switched)).toBe(0);
+    expect(show({ ...switched, executorOnline: false })).toBe(0);
+    expect(show(switched)).toBe(0);
+    expect(show(switched, null, 'tail-2')).toBe(1);
+  });
+
   it('renders localized MODEL_SELECTION_UNAVAILABLE reserve-floor error in the live error bar', () => {
     renderView({
       inputProjection: {

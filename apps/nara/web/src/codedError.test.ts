@@ -8,6 +8,7 @@ import {
 } from '@cindy/maker-shared/error-redaction';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  canSwitchFromUnavailablePiModel,
   isAcpModelNotOfferedError,
   isCompanionModelRefusal,
   isMaintenanceRetryError,
@@ -283,6 +284,72 @@ describe('localizeCodedError', () => {
     expect(blocked({ pendingQueue: [{ clientId: 'cid-1', text: 'a', held: true }] })).toBeNull();
     expect(blocked({ pendingQueue: [] })).toBeNull();
   });
+
+  it('separates your own sharing limit from the limits the sharer set', async () => {
+    await loadAllLocaleCatalogs();
+    const cases: Array<[string, MessageKey]> = [
+      ['REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED', 'thread.error.ownerTokenLimitPaused'],
+      ['REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED', 'thread.error.memberTokenLimitPaused'],
+      ['REMOTE_AGENT_MEMBER_BUDGET_PAUSED', 'thread.error.memberBudgetPaused'],
+    ];
+    for (const locale of SUPPORTED_LOCALES) {
+      const tLoc = (key: MessageKey) => translate(locale, key);
+      for (const [code, key] of cases) {
+        for (const prefix of ['', 'LAZY_CREATE_FAILED: ', '[IPC_ERROR] REHYDRATE_FAILED: ', '403 proxy: ']) {
+          expect(localizeCodedError(`${prefix}[${code}] limit reached`, tLoc, { locale })).toBe(tLoc(key));
+        }
+      }
+      expect(new Set(cases.map(([, key]) => tLoc(key))).size).toBe(cases.length);
+    }
+    expect(localizeCodedError('REMOTE_AGENT_MEMBER_BUDGET_PAUSED', tEn)).toBe('REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
+  });
+
+  it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])(
+    'offers another model for a %s Pi catalog miss only on the row the Host will retry',
+    (code) => {
+      const error = `${code}: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.`;
+      const text = tEn('thread.error.piModelUnavailable', { model: 'gpt-6.3-astra' });
+      expect(localizeCodedError(error, tEn)).toBe(text);
+      expect(localizeCodedError(`${error} Choose a different model for this task.`, tEn)).toBe(text);
+      expect(localizeCodedError(error.replace('chatgpt/gpt-6.3-astra', 'cohere/north-mini-code:free'), tEn)).toBe(
+        'north-mini-code:free is unavailable in Pi.',
+      );
+      expect(localizeCodedError(`Upstream said: ${error}`, tEn)).toBe(`Upstream said: ${error}`);
+      expect(localizeCodedError(`${error} Extra.`, tEn)).toBe(`${error} Extra.`);
+
+      const row = { clientId: 'a', text: 'a' };
+      const offers = (overrides: Record<string, unknown> = {}) =>
+        canSwitchFromUnavailablePiModel(
+          normalizeInputProjection({
+            pendingQueue: [row],
+            error,
+            errorRetryText: 'original',
+            recovery: { kind: 'queue-head', clientId: 'a' },
+            tailRecovery: { id: 't', action: 'retry', targetClientId: 'a' },
+            ...overrides,
+          }),
+        );
+      const heldFirst = [{ clientId: 'h', text: 'h', held: true }, row];
+      expect(offers()).toBe(true);
+      expect(offers({ pendingQueue: heldFirst, queueHoldPerMessage: true })).toBe(true);
+      for (const overrides of [
+        { pendingQueue: heldFirst },
+        { error: `Upstream said: ${error}` },
+        { errorRetryText: null },
+        { recovery: null },
+        { recovery: { kind: 'active-turn', item: { clientId: 'a' } } },
+        { tailRecovery: null },
+        { tailRecovery: { id: 't', action: 'dismiss' } },
+        { tailRecovery: { id: 't', action: 'retry', targetClientId: 'other' } },
+        { pendingQueue: [] },
+        { pendingQueue: [{ ...row, held: true }] },
+        { pendingQueue: [{ clientId: 'newer', text: 'n' }, row] },
+      ]) {
+        expect(offers(overrides)).toBe(false);
+      }
+      expect(canSwitchFromUnavailablePiModel(null)).toBe(false);
+    },
+  );
 
   it('localizes a Pi exit that left a tool result unknown', () => {
     expect(
