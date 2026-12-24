@@ -73,6 +73,8 @@ export interface SendBotGroupMessageParams {
 
 export interface UseBotGroupChatResult {
   group: BotGroupRemoteChatData | null;
+  verified: boolean;
+  hostReadAt: number | undefined;
   activeDeviceId: string | null;
   hostOnline: boolean;
   loading: boolean;
@@ -130,11 +132,17 @@ export function useBotGroupChat({
   const [group, setGroup] = useState<BotGroupRemoteChatData | null>(() =>
     authenticated && accountScope && groupId ? peekCachedBotGroupDetail(accountScope, groupId) : null,
   );
+  const [groupScope, setGroupScope] = useState(accountScope);
+  const [loaded, setLoaded] = useState<{ group: BotGroupRemoteChatData; readAt?: number } | null>(
+    null,
+  );
   const [loading, setLoading] = useState(false);
   const [errorKey, setErrorKey] = useState<BotGroupUserErrorKey | null>(null);
   const [actionErrorKey, setActionErrorKey] = useState<BotGroupUserErrorKey | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [{ pendingSends: sentSends, messageKeys }, setOutbox] = useState(EMPTY_GROUP_OUTBOX);
+  const ownGroup = groupScope === accountScope ? group : null;
+  const verified = ownGroup !== null && loaded?.group === ownGroup;
   const outboxScope = accountScope ?? '';
   const conversation = groupId ? groupConversationId(groupId) : '';
   const entries = useOutbox(outboxScope, conversation);
@@ -211,6 +219,8 @@ export function useBotGroupChat({
     }
     lastReadMarkerRef.current = '';
     setFailedHosts(new Set());
+    setLoaded(null);
+    setGroupScope(accountScope);
     setOutbox(EMPTY_GROUP_OUTBOX);
     setActionErrorKey(null);
     setErrorKey(null);
@@ -242,6 +252,7 @@ export function useBotGroupChat({
           throw new Error('NOT_FOUND');
         }
         setGroup(res.data);
+        setLoaded({ group: res.data, readAt: res.lastReadAt });
         setErrorKey(null);
         retryAttemptRef.current = 0;
         if (retryTimerRef.current !== null) {
@@ -305,7 +316,7 @@ export function useBotGroupChat({
 
   useEffect(() => {
     if (
-      group ||
+      verified ||
       loading ||
       !errorKey ||
       !authenticated ||
@@ -333,7 +344,7 @@ export function useBotGroupChat({
         retryTimerRef.current = null;
       }
     };
-  }, [group, loading, errorKey, authenticated, documentVisible, groupId, activeDeviceId, hostOnline, loadFromHost]);
+  }, [verified, loading, errorKey, authenticated, documentVisible, groupId, activeDeviceId, hostOnline, loadFromHost]);
 
   useEffect(() => {
     if (!authenticated || !groupId) return undefined;
@@ -637,7 +648,9 @@ export function useBotGroupChat({
   const clearActionError = useCallback(() => setActionErrorKey(null), []);
 
   return {
-    group,
+    group: ownGroup,
+    verified,
+    hostReadAt: verified ? loaded?.readAt : undefined,
     activeDeviceId,
     hostOnline,
     loading,

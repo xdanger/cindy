@@ -17,6 +17,7 @@ import { groupConversationId, listOutbox } from '../../outbox';
 import { reconcileGroupSends, type PendingBotGroupSend } from '../../groupOutbox';
 import {
   DEMO_HOUSEHOLD_GROUP_ID,
+  DEMO_HOUSEHOLD_MSG_4_ID,
   DEMO_SQUAD_GROUP_ID,
   createDemoBotGroups,
 } from '../../dev/demoBotGroups';
@@ -67,6 +68,20 @@ function makeBuddy(id: string, name: string, lastActivityAt: number): BuddyProfi
     running: false,
     needsYou: false,
   };
+}
+
+function markDemoGroupsRead(demo: ReturnType<typeof createDemoBotGroups>): void {
+  const client = { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE], locale: 'en' };
+  const read = (groupId: string, input: Record<string, unknown>) =>
+    demo.handleInvoke('runner-studio', {
+      client,
+      collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      resourceRef: botGroupResourceRef(groupId),
+      actionId: 'read',
+      input,
+    });
+  read(DEMO_HOUSEHOLD_GROUP_ID, { messageId: DEMO_HOUSEHOLD_MSG_4_ID });
+  read(DEMO_SQUAD_GROUP_ID, { at: Date.now() });
 }
 
 async function flushUi(ticks = 4): Promise<void> {
@@ -1041,6 +1056,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
     );
     onTestFinished(() => vi.unstubAllGlobals());
     const demo = createDemoBotGroups('default', () => undefined);
+    markDemoGroupsRead(demo);
     vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
     vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
     vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
@@ -1116,6 +1132,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
       vi.unstubAllGlobals();
     });
     const demo = createDemoBotGroups('default', () => undefined);
+    markDemoGroupsRead(demo);
     const listeners = new Set<Parameters<typeof api.subscribeEvents>[0]>();
     vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
     vi.spyOn(api, 'subscribeEvents').mockImplementation((listener) => {

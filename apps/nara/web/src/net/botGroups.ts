@@ -1270,7 +1270,11 @@ export async function getRemoteBotGroupOnDevice(
   deviceId: string,
   groupId: string,
   locale: string,
-): Promise<{ data: BotGroupRemoteChatData; executionTier: BotGroupExecutionTier } | null> {
+): Promise<{
+  data: BotGroupRemoteChatData;
+  executionTier: BotGroupExecutionTier;
+  lastReadAt?: number;
+} | null> {
   const req: RemoteResourceGetRequest = {
     client: buildBotGroupClientDescriptor(locale),
     ref: botGroupResourceRef(groupId),
@@ -1279,7 +1283,11 @@ export async function getRemoteBotGroupOnDevice(
   if (!resource) return null;
   const data = botGroupChatDataFromResource(resource);
   if (!data) return null;
-  return { data, executionTier: botGroupExecutionTierFromResource(resource) };
+  return {
+    data,
+    executionTier: botGroupExecutionTierFromResource(resource),
+    lastReadAt: finite(resource.display?.lastReadAt) ?? undefined,
+  };
 }
 
 export async function invokeRemoteBotGroupAction(
