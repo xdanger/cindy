@@ -249,3 +249,36 @@ it('schedules nothing for a read that fails after unmounting', async () => {
   await vi.advanceTimersByTimeAsync(600_000);
   expect(calls()).toBe(1);
 });
+
+it('cancels a pending coalesced refresh on sign-out and account switch', async () => {
+  list.mockImplementation(async (id) => listed(id));
+  await render([runner('a')], 'account-1');
+  expect(calls('a')).toBe(1);
+
+  act(() => {
+    for (const listener of listeners) {
+      listener({
+        type: 'remote-resources-changed',
+        data: { deviceId: 'a', collectionId: BOT_GROUP_REMOTE_COLLECTION_ID },
+      } as Parameters<Listener>[0]);
+    }
+  });
+  await render([runner('a')], null);
+  await advance(500);
+  expect(calls('a')).toBe(1);
+
+  await render([runner('a')], 'account-1');
+  expect(calls('a')).toBe(2);
+  act(() => {
+    for (const listener of listeners) {
+      listener({
+        type: 'remote-resources-changed',
+        data: { deviceId: 'a', collectionId: BOT_GROUP_REMOTE_COLLECTION_ID },
+      } as Parameters<Listener>[0]);
+    }
+  });
+  await render([runner('a')], 'account-2');
+  expect(calls('a')).toBe(3);
+  await advance(500);
+  expect(calls('a')).toBe(3);
+});

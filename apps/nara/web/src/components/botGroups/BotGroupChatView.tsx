@@ -192,6 +192,7 @@ export function BotGroupChatView({
     isNearBottomRef.current = true;
     hasScrolledInitialRef.current = null;
     lastTailKeyRef.current = '';
+    tailScrollRef.current = false;
   }, [groupId]);
 
   useEffect(() => {
@@ -292,7 +293,7 @@ export function BotGroupChatView({
     });
     observer.observe(column);
     return () => observer.disconnect();
-  }, [scrollToBottom]);
+  }, [groupId, scrollToBottom]);
 
   const selfMember = useMemo(
     () => group?.members.find((m) => m.isSelf === true) ?? null,

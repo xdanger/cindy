@@ -1003,6 +1003,177 @@ describe('BuddyStrip and BotGroupChatView', () => {
     demo.dispose();
   });
 
+  it('resets ResizeObserver height and pending smooth tail scroll when switching to a shorter group', async () => {
+    vi.useFakeTimers();
+    const observers = new Map<Element, () => void>();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private readonly callback: () => void) {}
+        observe(el: Element) {
+          observers.set(el, this.callback);
+        }
+        disconnect() {}
+      },
+    );
+    onTestFinished(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+    const demo = createDemoBotGroups('default', () => undefined);
+    const listeners = new Set<Parameters<typeof api.subscribeEvents>[0]>();
+    vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((listener) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    });
+    vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
+    let extraHouseholdMsg = false;
+    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async (deviceId, req) => {
+      const res = demo.handleGet(deviceId, req)!;
+      if (!extraHouseholdMsg || req.ref.id !== DEMO_HOUSEHOLD_GROUP_ID) return res;
+      const data = res.blocks[0]!.data as unknown as BotGroupRemoteChatData;
+      return {
+        ...res,
+        blocks: [
+          {
+            ...res.blocks[0]!,
+            data: {
+              ...data,
+              messages: [
+                ...data.messages,
+                {
+                  id: 'tail-new-msg',
+                  sequence: 9999,
+                  kind: 'message',
+                  authorKind: 'bot',
+                  authorBotId: 'bot-clara',
+                  authorName: 'Clara',
+                  content: 'Fresh message before switch',
+                  mentions: { all: false, botIds: [] },
+                  noticeCode: null,
+                  planId: null,
+                  files: [],
+                  attachments: [],
+                  createdAt: Date.now(),
+                },
+              ],
+            },
+          },
+        ],
+      } as unknown as typeof res;
+    });
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (deviceId, req) =>
+      demo.handleInvoke(deviceId, req),
+    );
+    const renderGroup = async (groupId: string) => {
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <BotGroupChatView
+              authenticated
+              accountScope="test-scope-switch-resize"
+              groupId={groupId}
+              unifiedGroup={null}
+              buddies={[]}
+              runners={[makeRunner()]}
+              sendMode="enter"
+              isMobile={false}
+            />
+          </I18nProvider>,
+        );
+        await vi.advanceTimersByTimeAsync(100);
+      });
+    };
+
+    await renderGroup(DEMO_HOUSEHOLD_GROUP_ID);
+    const scroller = container.querySelector<HTMLElement>('.nara-bg-scroll')!;
+    const column = container.querySelector<HTMLElement>('.nara-bg-column')!;
+    let height = 2_000;
+    vi.spyOn(column, 'getBoundingClientRect').mockImplementation(() => ({ height }) as DOMRect);
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => height });
+    Object.defineProperty(scroller, 'clientHeight', { value: 400 });
+    const scrollTo = vi.mocked(Element.prototype.scrollTo);
+
+    act(() => observers.get(column)!());
+    extraHouseholdMsg = true;
+    await act(async () => {
+      for (const listener of listeners) {
+        listener({
+          type: 'remote-resources-changed',
+          data: { deviceId: 'runner-studio', collectionId: BOT_GROUP_REMOTE_COLLECTION_ID },
+        } as Parameters<typeof listener>[0]);
+      }
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    scroller.scrollTop = 0;
+
+    height = 1_000;
+    await renderGroup(DEMO_SQUAD_GROUP_ID);
+    scrollTo.mockClear();
+    act(() => observers.get(column)!());
+    expect(scrollTo).toHaveBeenCalledWith({ top: 1_000, behavior: 'auto' });
+    expect(container.querySelector('.nara-bg-jump-pill')).toBeNull();
+    demo.dispose();
+  });
+
+  it('does not match a different member by name when authorBotId does not match', async () => {
+    const demo = createDemoBotGroups('default', () => undefined);
+    const baseRes = demo.handleGet('runner-studio', {
+      client: { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE], locale: 'en' },
+      ref: botGroupResourceRef(DEMO_HOUSEHOLD_GROUP_ID),
+    })!;
+    const data = baseRes.blocks[0]!.data as unknown as BotGroupRemoteChatData;
+    const claraMember = data.members.find((m) => m.name === 'Clara')!;
+    claraMember.displayName = 'Clara Current';
+    const message: BotGroupRemoteChatData['messages'][number] = {
+      id: 'departed-bot-msg',
+      sequence: 9100,
+      kind: 'message',
+      authorKind: 'bot',
+      authorBotId: 'bot-departed-clara',
+      authorName: 'Clara',
+      content: 'Message from departed bot',
+      mentions: { all: false, botIds: [] },
+      noticeCode: null,
+      planId: null,
+      files: [],
+      attachments: [],
+      createdAt: Date.now(),
+    };
+    vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
+    vi.spyOn(api, 'remoteResourceGet').mockResolvedValue({
+      ...baseRes,
+      blocks: [{ ...baseRes.blocks[0]!, data: { ...data, messages: [...data.messages, message] } }],
+    } as unknown as typeof baseRes);
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BotGroupChatView
+            authenticated
+            accountScope="test-scope-author-id"
+            groupId={DEMO_HOUSEHOLD_GROUP_ID}
+            unifiedGroup={null}
+            buddies={[]}
+            runners={[makeRunner()]}
+            sendMode="enter"
+            isMobile={false}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushUi(6);
+
+    const departedRow = container.querySelector('[data-bot-group-msg-id="departed-bot-msg"]')!;
+    const authorBtn = departedRow.querySelector<HTMLButtonElement>('.nara-bg-author-name')!;
+    expect(authorBtn.textContent).toBe('Clara');
+    expect(authorBtn.disabled).toBe(true);
+    demo.dispose();
+  });
+
   it('renders non-image group attachments as interactive controls when URL is available', async () => {
     const demo = createDemoBotGroups('default', () => undefined);
     const baseRes = demo.handleGet('runner-studio', {

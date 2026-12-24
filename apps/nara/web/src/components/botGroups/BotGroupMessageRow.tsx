@@ -675,12 +675,7 @@ export function BotGroupMessageRow({
     );
   }
 
-  const authorMember =
-    group.members.find(
-      (m) =>
-        (message.authorBotId && (m.botId === message.authorBotId || m.actorId === message.authorBotId)) ||
-        m.name === message.authorName,
-    ) ?? null;
+  const authorMember = groupAuthor(group.members, message).member ?? null;
   const displayName =
     authorMember?.displayName || authorMember?.name || message.authorName || t('botGroup.role.buddy');
   const plan: BotGroupPlanView | null =

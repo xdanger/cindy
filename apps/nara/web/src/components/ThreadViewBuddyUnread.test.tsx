@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { act, type ComponentProps } from 'react';
+import { act, useLayoutEffect, type ComponentProps, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { clearAccountCaches } from '../accountCacheReset';
 import { buddyReadReports } from '../buddyReadReports';
 import { I18nProvider } from '../i18n';
 import { BuddyLookupContext } from '../messageLinks';
@@ -99,7 +100,7 @@ function buddyFor(thread: UnifiedThread, lastReadAt?: number): BuddyProfile {
   };
 }
 
-type Props = Partial<ComponentProps<typeof ThreadView>> & { readAt?: number };
+type Props = Partial<ComponentProps<typeof ThreadView>> & { readAt?: number; extra?: ReactNode };
 
 let rowHeight = ROW;
 let root: Root;
@@ -114,33 +115,38 @@ const topOf = (clientId: string) => {
 };
 const fromBottom = () => scroller().scrollHeight - scroller().scrollTop - VIEW;
 
-async function render({ readAt, ...props }: Props) {
+function draw({ readAt, extra, ...props }: Props) {
   const thread = props.activeThread ?? CLARA;
+  root.render(
+    <I18nProvider initialLocale="en">
+      <BuddyLookupContext.Provider value={[buddyFor(thread, readAt)]}>
+        <ThreadView
+          activeThread={thread}
+          featureTabs={[]}
+          activeTabId="chat"
+          messages={[]}
+          streaming={EMPTY_STREAMING}
+          pendingInteractions={[]}
+          inTurn={false}
+          loadingMessages={false}
+          historyFresh
+          canLoadOlderRemote
+          shortcuts={{ sendMessage: 'Enter', closeTab: 'Mod+W' }}
+          onSelectTab={() => undefined}
+          onCloseTab={() => undefined}
+          onSend={async () => undefined}
+          onAbort={async () => undefined}
+          {...props}
+        />
+        {extra}
+      </BuddyLookupContext.Provider>
+    </I18nProvider>,
+  );
+}
+
+async function render(props: Props) {
   await act(async () => {
-    root.render(
-      <I18nProvider initialLocale="en">
-        <BuddyLookupContext.Provider value={[buddyFor(thread, readAt)]}>
-          <ThreadView
-            activeThread={thread}
-            featureTabs={[]}
-            activeTabId="chat"
-            messages={[]}
-            streaming={EMPTY_STREAMING}
-            pendingInteractions={[]}
-            inTurn={false}
-            loadingMessages={false}
-            historyFresh
-            canLoadOlderRemote
-            shortcuts={{ sendMessage: 'Enter', closeTab: 'Mod+W' }}
-            onSelectTab={() => undefined}
-            onCloseTab={() => undefined}
-            onSend={async () => undefined}
-            onAbort={async () => undefined}
-            {...props}
-          />
-        </BuddyLookupContext.Provider>
-      </I18nProvider>,
-    );
+    draw(props);
   });
 }
 
@@ -173,6 +179,7 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   window.history.replaceState(null, '', '/');
+  clearAccountCaches();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -261,12 +268,42 @@ describe('opening a buddy chat', () => {
     expect(report).not.toHaveBeenCalled();
   });
 
-  it('skips private replies when looking for the first unread one', async () => {
-    const messages = replies(1, 12).map((message) =>
-      message.id === 'r7' ? { ...message, agentMeta: { botPrivateReply: true } } : message,
-    );
+  it('positions before first paint on mount and on buddy thread switch', async () => {
+    const layoutTops: Array<number | null> = [];
+    function LayoutProbe({ clientId, tag }: { clientId: string; tag: string }) {
+      useLayoutEffect(() => {
+        layoutTops.push(topOf(clientId));
+      }, [clientId, tag]);
+      return null;
+    }
+
+    await render({
+      messages: replies(1, 12),
+      readAt: readThrough(6),
+      extra: <LayoutProbe clientId="r7" tag="mount" />,
+    });
+    expect(layoutTops[0]).toBe(FIRST_UNREAD_CONTEXT_PX);
+
+    await render({
+      activeThread: DASH,
+      messages: replies(1, 12),
+      readAt: readThrough(4),
+      extra: <LayoutProbe clientId="r5" tag="switch" />,
+    });
+    expect(layoutTops[layoutTops.length - 1]).toBe(FIRST_UNREAD_CONTEXT_PX);
+  });
+
+  it('skips private replies and subagent parentUuid replies when looking for the first unread one', async () => {
+    const messages = replies(1, 12).map((message) => {
+      if (message.id === 'r7') return { ...message, agentMeta: { botPrivateReply: true } };
+      if (message.id === 'r8') return { ...message, agentMeta: { parentUuid: 'toolu_01ABCDEF' } };
+      if (message.id === 'r9') {
+        return { ...message, agentMeta: { parentUuid: '4f1c9a7e-3b2d-4c8a-9e5f-1a2b3c4d5e6f' } };
+      }
+      return message;
+    });
     await render({ messages, readAt: readThrough(6) });
-    expect(topOf('r8')).toBe(FIRST_UNREAD_CONTEXT_PX);
+    expect(topOf('r9')).toBe(FIRST_UNREAD_CONTEXT_PX);
   });
 
   it.each(['tool_use', 'thinking', 'nara_history_work'])(
@@ -408,11 +445,65 @@ describe('opening a buddy chat', () => {
   it('leaves a message link in charge of the position', async () => {
     const url = formatNaraUrl({ kind: 'buddy', buddyId: 'dev-1::clara', threadId: CLARA.id }, '');
     window.history.replaceState(null, '', `${url}#msg=r9`);
+    const prevDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
     const reveal = vi.fn();
-    HTMLElement.prototype.scrollIntoView = reveal;
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      writable: true,
+      value: reveal,
+    });
+    onTestFinished(() => {
+      if (prevDesc) {
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', prevDesc);
+      } else {
+        delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      }
+    });
     await render({ messages: replies(1, 12), readAt: readThrough(6) });
     expect(reveal).toHaveBeenCalled();
     expect(topOf('r7')).not.toBe(FIRST_UNREAD_CONTEXT_PX);
+  });
+
+  it('still lands on the first unread reply when a #msg= hash targets another thread', async () => {
+    const otherUrl = formatNaraUrl({ kind: 'buddy', buddyId: 'dev-1::dash', threadId: DASH.id }, '');
+    window.history.replaceState(null, '', `${otherUrl}#msg=r9`);
+    await render({ messages: replies(1, 12), readAt: readThrough(6) });
+    expect(topOf('r7')).toBe(FIRST_UNREAD_CONTEXT_PX);
+  });
+
+  it('keeps deep-linked transcripts free of spurious auto-backfill while preserving upward older-history loading', async () => {
+    const url = formatNaraUrl({ kind: 'buddy', buddyId: 'dev-1::clara', threadId: CLARA.id }, '');
+    window.history.replaceState(null, '', `${url}#msg=r9`);
+    const prevDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    const reveal = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      writable: true,
+      value: reveal,
+    });
+    onTestFinished(() => {
+      if (prevDesc) {
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', prevDesc);
+      } else {
+        delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      }
+    });
+    const onLoadOlder = vi.fn(async () => ({ loadedCount: 2, hasMoreOlder: true }));
+    await render({
+      messages: replies(1, 12),
+      readAt: readThrough(6),
+      hasMoreOlder: true,
+      onLoadOlder,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(reveal).toHaveBeenCalled();
+    expect(onLoadOlder).not.toHaveBeenCalled();
+
+    scroller().scrollTop = 0;
+    await act(async () => {
+      scroller().dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true }));
+    });
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
   });
 
   it('measures a new visit from where the last one was read, not from a stale roster', async () => {
@@ -423,7 +514,6 @@ describe('opening a buddy chat', () => {
     await render({ activeThread: DASH, messages: replies(1, 12), readAt: readThrough(12) });
     await render({ messages: replies(1, 12), readAt: readThrough(1) });
     expect(topOf('r3')).toBe(FIRST_UNREAD_CONTEXT_PX);
-    buddyReadReports.setScope('reset');
   });
 
   async function openPaged(readAt: number) {
@@ -477,6 +567,28 @@ describe('opening a buddy chat', () => {
     expect(topOf('r16')).toBe(target);
   });
 
+  it('does not spend older-page budget when fresh history shifts messages[0] without paging', async () => {
+    const onLoadOlder = vi.fn(async () => ({ loadedCount: 2, hasMoreOlder: true }));
+    let oldest = 40;
+    const propsFor = (historyFresh: boolean): Props => ({
+      messages: replies(oldest, 45),
+      readAt: readThrough(1),
+      historyFresh,
+      hasMoreOlder: true,
+      onLoadOlder: async (opts) => {
+        const result = await onLoadOlder();
+        opts?.beforeApply?.();
+        oldest -= 5;
+        draw(propsFor(true));
+        return result;
+      },
+    });
+    await render(propsFor(false));
+    oldest = 38;
+    await render(propsFor(true));
+    expect(onLoadOlder).toHaveBeenCalledTimes(4);
+  });
+
   it('gives up without moving again when an older page cannot be loaded', async () => {
     const onLoadOlder = vi.fn(async () => ({ loadedCount: 0, hasMoreOlder: true, failed: true }));
     await render({
@@ -492,28 +604,34 @@ describe('opening a buddy chat', () => {
 
   describe('older pages next to the automatic backfill', () => {
     const frames = async (ms: number) => {
-      for (let spent = 0; spent < ms; spent += 100) {
-        await act(() => vi.advanceTimersByTimeAsync(100));
+      const end = Date.now() + ms;
+      const stop = setTimeout(() => undefined, ms);
+      try {
+        while (Date.now() < end) {
+          await act(() => vi.advanceTimersToNextTimerAsync());
+        }
+      } finally {
+        clearTimeout(stop);
       }
     };
 
     async function openTop(readAt: number | undefined, load: 'pages' | 'fails', isBuddyThread = true) {
       const activeThread = isBuddyThread ? CLARA : makeThread('task', false);
       const pages = { oldest: 200 };
-      const show = () =>
-        render({
-          activeThread,
-          messages: replies(pages.oldest, 201),
-          readAt,
-          hasMoreOlder: true,
-          onLoadOlder,
-        });
+      const topProps = (): Props => ({
+        activeThread,
+        messages: replies(pages.oldest, 201),
+        readAt,
+        hasMoreOlder: true,
+        onLoadOlder,
+      });
+      const show = () => render(topProps());
       const onLoadOlder = vi.fn(async (opts?: { beforeApply?: () => void }) => {
         await new Promise((resolve) => setTimeout(resolve, 20));
         if (load === 'fails') return { loadedCount: 0, hasMoreOlder: true, failed: true };
         opts?.beforeApply?.();
         pages.oldest -= 1;
-        queueMicrotask(() => void show());
+        draw(topProps());
         return { loadedCount: 2, hasMoreOlder: true };
       });
       await show();
@@ -555,18 +673,238 @@ describe('opening a buddy chat', () => {
     });
 
     it('hands back to the automatic backfill once the boundary is loaded', async () => {
+      rowHeight = 100;
       const { onLoadOlder } = await openTop(readThrough(200), 'pages');
       await frames(20_000);
-      expect(onLoadOlder).toHaveBeenCalledTimes(3);
+      expect(onLoadOlder).toHaveBeenCalledTimes(4);
     });
 
     it('leaves the automatic backfill of ordinary tasks and unmarked chats alone', async () => {
+      rowHeight = 100;
       const task = await openTop(readThrough(1), 'pages', false);
       await frames(20_000);
-      expect(task.onLoadOlder).toHaveBeenCalledTimes(3);
+      expect(task.onLoadOlder).toHaveBeenCalledTimes(4);
       const unmarked = await openTop(undefined, 'pages');
       await frames(20_000);
-      expect(unmarked.onLoadOlder).toHaveBeenCalledTimes(3);
+      expect(unmarked.onLoadOlder).toHaveBeenCalledTimes(4);
+    });
+
+    it('does not start a duplicate older load when takeover settles while a buddy page is in flight', async () => {
+      let resolvePage!: (value: { loadedCount: number; hasMoreOlder: boolean }) => void;
+      const onLoadOlder = vi.fn(
+        () =>
+          new Promise<{ loadedCount: number; hasMoreOlder: boolean }>((resolve) => {
+            resolvePage = resolve;
+          }),
+      );
+      await render({
+        messages: replies(200, 201),
+        readAt: readThrough(1),
+        hasMoreOlder: true,
+        onLoadOlder,
+      });
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        scroller().dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true }));
+      });
+      await frames(100);
+      expect(button()).not.toBeNull();
+      await act(async () => button()!.click());
+      await frames(100);
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolvePage({ loadedCount: 2, hasMoreOlder: true });
+      });
+      await render({
+        messages: replies(199, 201),
+        readAt: readThrough(1),
+        hasMoreOlder: true,
+        onLoadOlder,
+      });
+      await act(async () => button()!.click());
+      expect(onLoadOlder).toHaveBeenCalledTimes(2);
+    });
+
+    it('clears a paused buddy hold when hasMoreOlder turns false so later trimming is not stuck paused', async () => {
+      const { onLoadOlder } = await openTop(readThrough(1), 'pages');
+      await frames(20_000);
+      expect(onLoadOlder).toHaveBeenCalledTimes(4);
+      expect(button()).not.toBeNull();
+
+      await render({
+        messages: replies(196, 201),
+        readAt: readThrough(1),
+        hasMoreOlder: false,
+        onLoadOlder,
+      });
+      expect(button()).toBeNull();
+
+      await render({
+        messages: replies(199, 201),
+        readAt: readThrough(1),
+        hasMoreOlder: true,
+        onLoadOlder,
+      });
+      expect(button()).toBeNull();
+    });
+
+    it('resumes buddy unread paging without spending budget when a joined or active load is cancelled', async () => {
+      let resolveCancelled!: (value: {
+        loadedCount: number;
+        hasMoreOlder: boolean;
+        cancelled: boolean;
+      }) => void;
+      let oldest = 200;
+      const topProps = (readAt: number | undefined, historyFresh: boolean): Props => ({
+        messages: replies(oldest, 201),
+        readAt,
+        historyFresh,
+        hasMoreOlder: true,
+        onLoadOlder,
+      });
+      const onLoadOlder = vi.fn((opts?: { beforeApply?: () => void }) => {
+        if (onLoadOlder.mock.calls.length === 1) {
+          return new Promise<{ loadedCount: number; hasMoreOlder: boolean; cancelled: boolean }>(
+            (resolve) => {
+              resolveCancelled = resolve;
+            },
+          );
+        }
+        return new Promise<{ loadedCount: number; hasMoreOlder: boolean }>((resolve) => {
+          setTimeout(() => {
+            opts?.beforeApply?.();
+            oldest -= 1;
+            draw(topProps(readThrough(1), true));
+            resolve({ loadedCount: 2, hasMoreOlder: true });
+          }, 20);
+        });
+      });
+
+      await render(topProps(undefined, false));
+      await act(() => vi.advanceTimersByTimeAsync(50));
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+      await render(topProps(readThrough(1), true));
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+      oldest = 198;
+      await act(async () => {
+        draw(topProps(readThrough(1), true));
+        resolveCancelled({ loadedCount: 0, hasMoreOlder: true, cancelled: true });
+      });
+      await frames(20_000);
+      expect(onLoadOlder).toHaveBeenCalledTimes(5);
+    });
+
+    it('keeps the four-page cap across joined pages and background revalidation', async () => {
+      let oldest = 200;
+      let activeThread = CLARA;
+      const resolvers: Array<(value: { loadedCount: number; hasMoreOlder: boolean }) => void> = [];
+      const topProps = (readAt: number | undefined, historyFresh: boolean): Props => ({
+        activeThread,
+        messages: replies(oldest, 201),
+        readAt,
+        historyFresh,
+        hasMoreOlder: true,
+        onLoadOlder,
+      });
+      const onLoadOlder = vi.fn((opts?: { beforeApply?: () => void }) => {
+        if (onLoadOlder.mock.calls.length === 1) {
+          return new Promise<{ loadedCount: number; hasMoreOlder: boolean }>((resolve) => {
+            resolvers.push((value) => {
+              if (value.loadedCount > 0) {
+                opts?.beforeApply?.();
+                oldest -= 1;
+                draw(topProps(readThrough(1), true));
+              }
+              resolve(value);
+            });
+          });
+        }
+        return new Promise<{ loadedCount: number; hasMoreOlder: boolean }>((resolve) => {
+          setTimeout(() => {
+            opts?.beforeApply?.();
+            oldest -= 1;
+            draw(topProps(readThrough(1), true));
+            resolve({ loadedCount: 2, hasMoreOlder: true });
+          }, 20);
+        });
+      });
+
+      await render(topProps(undefined, false));
+      await act(() => vi.advanceTimersByTimeAsync(50));
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+      await render(topProps(readThrough(1), true));
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolvers[0]!({ loadedCount: 2, hasMoreOlder: true });
+      });
+      await frames(20_000);
+      expect(onLoadOlder).toHaveBeenCalledTimes(4);
+
+      activeThread = DASH;
+      oldest = 200;
+      onLoadOlder.mockClear();
+      resolvers.length = 0;
+      await render(topProps(readThrough(1), true));
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+      oldest = 199;
+      await render(topProps(readThrough(1), true));
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolvers[0]!({ loadedCount: 2, hasMoreOlder: true });
+      });
+      await frames(20_000);
+      expect(onLoadOlder).toHaveBeenCalledTimes(4);
+    });
+
+    it('keeps a revisited thread pagination lock when an older visit request settles late', async () => {
+      const resolvers: Array<(value: { loadedCount: number; hasMoreOlder: boolean }) => void> = [];
+      const onLoadOlder = vi.fn(
+        () =>
+          new Promise<{ loadedCount: number; hasMoreOlder: boolean }>((resolve) => {
+            resolvers.push(resolve);
+          }),
+      );
+      await render({
+        activeThread: CLARA,
+        messages: replies(200, 201),
+        readAt: readThrough(1),
+        hasMoreOlder: true,
+        onLoadOlder,
+      });
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+      await render({
+        activeThread: DASH,
+        messages: replies(1, 12),
+        readAt: readThrough(12),
+      });
+      await render({
+        activeThread: CLARA,
+        messages: replies(200, 201),
+        readAt: readThrough(1),
+        hasMoreOlder: true,
+        onLoadOlder,
+      });
+      expect(onLoadOlder).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        resolvers[0]!({ loadedCount: 0, hasMoreOlder: true });
+      });
+      act(() => {
+        scroller().dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true }));
+      });
+      await frames(100);
+      expect(button()).not.toBeNull();
+      await act(async () => button()!.click());
+      expect(onLoadOlder).toHaveBeenCalledTimes(2);
     });
   });
 

@@ -6,6 +6,7 @@ import {
 import { api } from './api';
 import { classifySyncErrorCode, diagnosticsReporter } from './diagnosticsReporter';
 import { useI18n } from './i18n';
+import { extractErrorCode } from './net/channelErrors';
 import {
   botGroupReadStore,
   botGroupsListStore,
@@ -25,9 +26,7 @@ import type { RunnerDevice } from './types';
 import { readDocumentVisible, useDocumentVisible } from './useDocumentVisible';
 
 const REFRESH_COALESCE_MS = 150;
-const RETRY_BASE_MS = 5_000;
-const RETRY_MAX_MS = 15_000;
-const MAX_AUTOMATIC_RETRIES = 2;
+const RETRY_DELAYS_MS: readonly number[] = [5_000, 10_000];
 
 interface ListRetry {
   attempts: number;
@@ -135,8 +134,17 @@ export function useBotGroups({
     for (const deviceId of [...retryByDeviceRef.current.keys()]) clearRetry(deviceId);
   }, [clearRetry]);
 
+  const clearScheduledRefresh = useCallback(() => {
+    if (refreshTimerRef.current !== null) {
+      clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = null;
+    }
+    pendingDevicesRef.current = null;
+  }, []);
+
   useEffect(() => {
     generationRef.current += 1;
+    clearScheduledRefresh();
     clearAllRetries();
     entriesByDeviceRef.current.clear();
     executionTierByHostGroupRef.current.clear();
@@ -164,7 +172,7 @@ export function useBotGroups({
       if (detail) seededDetails[group.id] = detail;
     }
     setDetailByGroupId(seededDetails);
-  }, [authenticated, accountScope, clearAllRetries]);
+  }, [authenticated, accountScope, clearAllRetries, clearScheduledRefresh]);
 
   useEffect(() => {
     if (!authenticated || !accountScope) return undefined;
@@ -212,8 +220,8 @@ export function useBotGroups({
         });
         const retryLater = (deviceId: string, error: unknown) => {
           const attempts = retryByDeviceRef.current.get(deviceId)?.attempts ?? 0;
-          if (attempts >= MAX_AUTOMATIC_RETRIES) {
-            const rawCode = (error as { code?: unknown } | null)?.code;
+          const delay = RETRY_DELAYS_MS[attempts];
+          if (delay === undefined) {
             diagnosticsReporter.record({
               level: 'warn',
               category: 'sync-error',
@@ -224,7 +232,7 @@ export function useBotGroups({
                 attempts,
                 errorCode: classifySyncErrorCode(
                   error instanceof Error ? error.message : String(error ?? ''),
-                  typeof rawCode === 'string' ? rawCode : undefined,
+                  extractErrorCode(error),
                 ),
               },
             });
@@ -237,7 +245,7 @@ export function useBotGroups({
             }
             retryByDeviceRef.current.set(deviceId, { attempts: attempts + 1, timer: null });
             void readGroups([deviceId], true);
-          }, Math.min(RETRY_BASE_MS * 2 ** attempts, RETRY_MAX_MS));
+          }, delay);
           retryByDeviceRef.current.set(deviceId, { attempts, timer });
         };
         const results = await Promise.allSettled(
@@ -352,14 +360,11 @@ export function useBotGroups({
 
   useEffect(() => {
     return () => {
-      if (refreshTimerRef.current !== null) {
-        clearTimeout(refreshTimerRef.current);
-        refreshTimerRef.current = null;
-      }
+      clearScheduledRefresh();
       generationRef.current += 1;
       clearAllRetries();
     };
-  }, [clearAllRetries]);
+  }, [clearAllRetries, clearScheduledRefresh]);
 
   useEffect(() => {
     if (!authenticated || !accountScope) return;

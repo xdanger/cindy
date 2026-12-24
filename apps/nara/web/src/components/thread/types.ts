@@ -72,6 +72,7 @@ export interface ThreadViewProps {
     hasMoreOlder: boolean;
     cacheExhaustedOffline?: boolean;
     failed?: boolean;
+    cancelled?: boolean;
   }>;
   onLoadWorkDetails?: (
     ref: HistoryWorkReference & { revision?: string },
