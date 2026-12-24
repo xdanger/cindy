@@ -1,9 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  extractErrorCode,
-  isDeviceMissingChannelError,
-  isExplicitUnsupportedChannelError,
-} from '../../net/channelErrors';
+import { extractErrorCode, isExplicitUnsupportedChannelError } from '../../net/channelErrors';
 
 export const REMOTE_MEDIA_RETRY_MAX = 3;
 export const REMOTE_MEDIA_RETRY_BASE_MS = 2_000;
@@ -57,7 +53,7 @@ export function isPermanentRemoteMediaError(error: unknown): boolean {
   if (code && PERMANENT_MEDIA_ERROR_CODES.has(code)) {
     return true;
   }
-  if (isDeviceMissingChannelError(error) || isExplicitUnsupportedChannelError(error)) {
+  if (isExplicitUnsupportedChannelError(error)) {
     return true;
   }
   const message =

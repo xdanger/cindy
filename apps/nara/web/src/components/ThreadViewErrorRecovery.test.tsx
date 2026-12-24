@@ -7,6 +7,7 @@ import {
   ACP_MODEL_NOT_OFFERED_MESSAGE,
   formatUnavailableModelGroup,
 } from '@cindy/maker-shared/error-redaction';
+import { clearAccountCaches } from '../accountCacheReset';
 import { api } from '../api';
 import { I18nProvider, LOCALE_STORAGE_KEY } from '../i18n';
 import { en } from '../i18n/en';
@@ -311,6 +312,7 @@ describe('ThreadView error localization and model-switch recovery', () => {
       root.unmount();
     });
     container.remove();
+    clearAccountCaches();
     vi.restoreAllMocks();
   });
 
@@ -554,6 +556,23 @@ describe('ThreadView error localization and model-switch recovery', () => {
     const unset = makeThread({ agentKind: 'pi', providerId: null, model: 'moonshot/kimi-k3' });
     expect(show(unset, null, 'tail-3')).toBe(1);
     expect(show(piThread, null, 'tail-3')).toBe(0);
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    expect(show(piThread, null, 'tail-3')).toBe(0);
+
+    const sameModelCodex = makeThread({
+      agentKind: 'codex',
+      providerId: 'moonshot',
+      model: 'moonshot/kimi-k3',
+    });
+    expect(show(sameModelCodex, null, 'tail-4')).toBe(0);
+    act(() => root.unmount());
+    clearAccountCaches();
+    root = createRoot(container);
+    expect(show(sameModelCodex, null, 'tail-4')).toBe(0);
+
+    expect(show(piThread, null, 'tail-3')).toBe(1);
   });
 
   it('renders localized MODEL_SELECTION_UNAVAILABLE reserve-floor error in the live error bar', () => {
@@ -617,6 +636,37 @@ describe('ThreadView error localization and model-switch recovery', () => {
     });
     expect(findErrorPills()).toHaveLength(0);
     expect(findRetryButton()).not.toBeNull();
+
+    const queuedPolicyProjection: ThreadInputProjection = {
+      ...projection,
+      recoveryClientId: 'cid-retry',
+    };
+    const secondEngineThread = makeThread({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:other:engine',
+      model: 'premium',
+    });
+    renderView({
+      thread: makeThread(),
+      inputProjection: queuedPolicyProjection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    expect(findErrorPills()).toHaveLength(1);
+    renderView({
+      thread: secondEngineThread,
+      inputProjection: { ...queuedPolicyProjection, error: null, errorReason: null },
+      onSwitchModel,
+      onRetryInputError,
+    });
+    renderView({
+      thread: secondEngineThread,
+      inputProjection: queuedPolicyProjection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    expect(findErrorPills()).toHaveLength(1);
+    expect(findRetryButton()).toBeNull();
   });
 
   it('offers Choose another model on a persisted tail turn-policy error row only when tail and idle', () => {

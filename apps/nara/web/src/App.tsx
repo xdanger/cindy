@@ -592,8 +592,7 @@ export function App() {
     syncTagCatalogAuthScope(authScopeKey);
     pendingState.restoreCreations(authScopeKey);
     notifications.notificationTrackerRef.current.clear();
-    notifications.activeAttentionThreadIdsRef.current.clear();
-    notifications.setActiveAttentionCount(0);
+    notifications.clearActiveAttention();
     if (prevScope !== authScopeKey) {
       clearAllInteractionDrafts();
       deepLinkThreadRef.current = null;
@@ -611,9 +610,8 @@ export function App() {
   }, [
     authScopeKey,
     userCacheScope,
-    notifications.activeAttentionThreadIdsRef,
+    notifications.clearActiveAttention,
     notifications.notificationTrackerRef,
-    notifications.setActiveAttentionCount,
     pendingState.restoreCreations,
     session.sideChatCreatedAtByThreadRef,
   ]);

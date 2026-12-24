@@ -12,10 +12,7 @@ import {
   BuddyLookupContext,
   sessionDeepLinkHref,
 } from './messageLinks';
-import {
-  isDeviceMissingChannelError,
-  isExplicitUnsupportedChannelError,
-} from './net/channelErrors';
+import { isExplicitUnsupportedChannelError } from './net/channelErrors';
 import { readRemotePush } from './net/remoteEvents';
 import { resolveInternalNaraLink } from './router';
 import {
@@ -64,7 +61,7 @@ export interface SessionResourceCardsState {
 }
 
 function isChannelNotAllowed(error: unknown): boolean {
-  return isDeviceMissingChannelError(error) || isExplicitUnsupportedChannelError(error);
+  return isExplicitUnsupportedChannelError(error);
 }
 
 export function useSessionResourceCards({

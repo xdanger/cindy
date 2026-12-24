@@ -3,6 +3,7 @@ import { act, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NaraRuntimeEvent } from '../net/runtimeContract';
+import * as pwa from '../pwa';
 import { LiveInteractionIds } from '../threadMarkRead';
 import type { UnifiedThread } from '../types';
 
@@ -10,6 +11,7 @@ const apiMocks = vi.hoisted(() => ({
   subscribeEvents: vi.fn<(listener: (event: NaraRuntimeEvent) => void) => () => void>(),
   listThreads: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   getCachedThreads: vi.fn<() => { threads: UnifiedThread[] } | null>(() => null),
+  getInFlightLocalThreadDelete: vi.fn<() => Promise<void> | null>(() => null),
 }));
 
 vi.mock('../api', () => ({ api: apiMocks }));
@@ -90,21 +92,65 @@ describe('app badge and Orca Workers', () => {
         setThreads: vi.fn(),
         buddiesRef: { current: [] },
         setBuddies: vi.fn(),
+        runnersRef: { current: [] },
+        setRunners: vi.fn(),
+        setSchedules: vi.fn(),
+        setFailedScheduleRunnerIds: vi.fn(),
+        setLogs: vi.fn(),
         setSyncDiag: vi.fn(),
         diagSeqRef: { current: 1 },
         orcaRosterWorkerThreadIdsRef: rosterRef,
+        authRef: { current: { authenticated: true, region: 'global', user: { id: 'u1', orgId: '' } } },
+        setAuth: vi.fn(),
         authScopeKeyRef: scopeRef,
+        authSessionGenRef: { current: 1 },
+        lastControllerIssueSigRef: { current: null },
+        deepLinkThreadRef: { current: null },
+        setDeepLinkThread: vi.fn(),
+        setDeepLinkUnavailableId: vi.fn(),
+        deepLinkInFlightRef: { current: new Set<string>() },
+        deepLinkFailedKeyRef: { current: new Map<string, string>() },
+        deepLinkCacheCheckedRef: { current: new Set<string>() },
+        onlineEpochRef: { current: 1 },
+        recentPresenceByDeviceRef: { current: new Map() },
+        setRunnersFreshTracked: vi.fn(),
+        setLiveOnlineDeviceIds: vi.fn(),
+        setPresenceCheck: vi.fn(),
+        setCommandPaletteOpen: vi.fn(),
+        setSearchOpen: vi.fn(),
+        setSearchQuery: vi.fn(),
+        setLoadingStatusSwitch: vi.fn(),
+        controllerStatusRef: { current: 'online' },
+        activeBuddyIdRef: { current: null },
         statusModeRef,
         limitPerRunnerRef: { current: 80 },
       } as never,
-      store: { getTargetThreadId: () => null, applyRemotePush: vi.fn() } as never,
+      store: {
+        getTargetThreadId: () => null,
+        applyRemotePush: vi.fn(() => false),
+        freshRevision: 0,
+      } as never,
       liveInteractionIds,
       unsentRetryTracker: {} as never,
       tRef: { current: (key) => key },
       threadTabsRef: { current: {} },
       setThreadTabsByThread: vi.fn(),
-      session: {} as never,
-      sync: { scheduleThreadsSync } as never,
+      session: {
+        pendingSubscribeThreadIdRef: { current: null },
+        subscribedThreadIdRef: { current: null },
+        threadOpenEpochRef: { current: 1 },
+        clearActiveThreadView: vi.fn(),
+        applySessionModelFieldsToThread: vi.fn(),
+      } as never,
+      sync: {
+        threadsSyncSeqRef: { current: 1 },
+        liveSyncedStatusesRef: { current: new Set() },
+        cleanSyncedStatusesRef: { current: new Set() },
+        schedulesLiveSyncedRef: { current: false },
+        resetScheduleSyncState: vi.fn(),
+        scheduleThreadsSync,
+        scheduleSchedulesSync: vi.fn(),
+      } as never,
       notifications,
       pending: {} as never,
       leaveDeletedThreadRef,
@@ -218,16 +264,139 @@ describe('app badge and Orca Workers', () => {
     expect(count()).toBe(1);
   });
 
-  it('forgets a dismissed question before a roster-only Worker fails and completes', () => {
+  it('forgets a dismissed question through interaction-dismissed before a roster-only Worker fails and completes', () => {
     vi.useFakeTimers();
     start([], ['dev-1::w']);
     push('w', QUESTION);
-    act(() => notifications.setThreadActiveAttention('dev-1::w', false));
+    expect(notifications.questionAttentionThreadIdsRef.current.has('dev-1::w')).toBe(true);
+    act(() =>
+      emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'maker:interaction-dismissed',
+          payload: { sessionId: 'w', requestId: 'req-1' },
+        },
+      }),
+    );
+    expect(count()).toBe(0);
+    expect(notifications.questionAttentionThreadIdsRef.current.has('dev-1::w')).toBe(false);
     push('w', { phase: 'error', attention: true, lastActivityAtMs: Date.now() });
     expect(count()).toBe(1);
     settle();
     push('w', COMPLETED);
     expect(count()).toBe(0);
+  });
+
+  it('clears open-question badge state on auth reset, delete, archive, error expiry, and runner removal', async () => {
+    start([], ['dev-1::w']);
+
+    push('w', QUESTION);
+    expect(notifications.questionAttentionThreadIdsRef.current.has('dev-1::w')).toBe(true);
+    act(() =>
+      emit({
+        type: 'auth',
+        data: { authenticated: false, region: 'global', user: null } as never,
+      }),
+    );
+    expect(count()).toBe(0);
+    expect(notifications.questionAttentionThreadIdsRef.current.size).toBe(0);
+
+    scopeRef.current = 'scope';
+    push('w', QUESTION);
+    expect(notifications.questionAttentionThreadIdsRef.current.has('dev-1::w')).toBe(true);
+    act(() =>
+      emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:patched',
+          payload: { sessionId: 'w', patch: { status: 'deleted' } },
+        },
+      }),
+    );
+    expect(count()).toBe(0);
+    expect(notifications.questionAttentionThreadIdsRef.current.has('dev-1::w')).toBe(false);
+
+    push('w', QUESTION);
+    expect(notifications.questionAttentionThreadIdsRef.current.has('dev-1::w')).toBe(true);
+    act(() =>
+      emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:patched',
+          payload: { sessionId: 'w', patch: { status: 'archived' } },
+        },
+      }),
+    );
+    expect(count()).toBe(0);
+    expect(notifications.questionAttentionThreadIdsRef.current.has('dev-1::w')).toBe(false);
+
+    push('w', QUESTION);
+    expect(notifications.questionAttentionThreadIdsRef.current.has('dev-1::w')).toBe(true);
+    act(() => emit({ type: 'thread-error-attention-expired', data: { threadIds: ['dev-1::w'] } }));
+    expect(count()).toBe(0);
+    expect(notifications.questionAttentionThreadIdsRef.current.has('dev-1::w')).toBe(false);
+
+    let resolveLookup!: (value: unknown) => void;
+    apiMocks.listThreads.mockReset().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveLookup = resolve;
+        }),
+    );
+    statusModeRef.current = 'archived';
+    push('w', QUESTION);
+    push('x', COMPLETED);
+    expect(notifications.questionAttentionThreadIdsRef.current.has('dev-1::w')).toBe(true);
+    act(() => emit({ type: 'runner-removed', data: { deviceId: 'dev-1' } }));
+    expect(count()).toBe(0);
+    expect(notifications.questionAttentionThreadIdsRef.current.size).toBe(0);
+    await act(async () => {
+      resolveLookup({ threads: [], errors: [{ executorId: 'dev-1' }] });
+    });
+    expect(count()).toBe(0);
+  });
+
+  it('suppresses both app badge and OS notifications for a cached active Orca Worker while viewing archived tasks', () => {
+    const showSpy = vi.spyOn(pwa, 'showNaraNotification').mockResolvedValue(undefined);
+    const hiddenSpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    const origNotification = globalThis.Notification;
+    Object.defineProperty(globalThis, 'Notification', {
+      value: { permission: 'granted' },
+      configurable: true,
+    });
+    try {
+      start([]);
+      notifications.notificationsEnabledRef.current = true;
+      statusModeRef.current = 'archived';
+      apiMocks.getCachedThreads.mockReturnValue({
+        threads: [
+          makeThread('w-active', { orcaRole: 'worker', orcaLeadSessionId: 'lead' }),
+          makeThread('plain-active'),
+        ],
+      });
+      apiMocks.getCachedThreads.mockClear();
+      push('w-active', { phase: 'running', attention: false });
+      expect(apiMocks.getCachedThreads).not.toHaveBeenCalled();
+      push('w-active', COMPLETED);
+      expect(count()).toBe(0);
+      expect(showSpy).not.toHaveBeenCalled();
+
+      push('plain-active', { phase: 'running', attention: false });
+      push('plain-active', COMPLETED);
+      expect(count()).toBe(1);
+      expect(showSpy).toHaveBeenCalledTimes(1);
+      expect(showSpy.mock.calls[0]?.[0]).toMatchObject({ threadId: 'dev-1::plain-active' });
+    } finally {
+      Object.defineProperty(globalThis, 'Notification', {
+        value: origNotification,
+        configurable: true,
+      });
+      hiddenSpy.mockRestore();
+      showSpy.mockRestore();
+    }
   });
 
   describe('while archived tasks are shown', () => {

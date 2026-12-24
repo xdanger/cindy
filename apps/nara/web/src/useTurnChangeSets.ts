@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { api } from './api';
+import { isExplicitUnsupportedChannelError } from './net/channelErrors';
 import {
   parseTurnChangeSetDetail,
   parseTurnChangeSetSummary,
@@ -27,12 +28,6 @@ const EMPTY_DETAILS: Readonly<Record<string, TurnChangeSetDetail>> = {};
 const EMPTY_LOADING: Readonly<Record<string, boolean>> = {};
 const EMPTY_ERRORS: Readonly<Record<string, boolean>> = {};
 const LIST_RETRY_BACKOFF_MS = [2_000, 4_000, 8_000, 16_000, 30_000] as const;
-
-function isUnsupportedChannelError(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code;
-  if (code === 'CHANNEL_NOT_ALLOWED' || code === 'UNSUPPORTED_CAPABILITY') return true;
-  return /CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|not registered|No handler/i.test(String(error));
-}
 
 function sameChangeSetSummaryVersion(
   a: TurnChangeSetSummary,
@@ -240,7 +235,7 @@ export function useTurnChangeSets({
         });
       } catch (error) {
         if (cancelled || scopeRef.current !== scopeKey) return;
-        if (isUnsupportedChannelError(error)) {
+        if (isExplicitUnsupportedChannelError(error)) {
           listUnsupported = true;
         }
         setState((prev) =>

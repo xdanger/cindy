@@ -7,7 +7,21 @@ const DAY_MS = 24 * HOUR_MS;
 const DAYS_AHEAD = 366;
 const OFFSET_NAME = /^(?:GMT|UTC)(?:[+\-\u2212]|$)/;
 
+const MAX_ZONE_CACHE_ENTRIES = 512;
 const sharedClocks = new Map<string, boolean>();
+const singleOffsetZones = new Map<string, boolean>();
+const zoneNameFormatters = new Map<string, { format: Intl.DateTimeFormat; isUtc: boolean }>();
+
+function setBoundedCache<V>(cache: Map<string, V>, key: string, value: V): void {
+  if (cache.size >= MAX_ZONE_CACHE_ENTRIES) {
+    cache.clear();
+  }
+  cache.set(key, value);
+}
+
+function dayBucketOf(now: number): number {
+  return Math.floor(now / DAY_MS);
+}
 
 function everyDayAhead(now: number, holds: (at: number) => boolean): boolean {
   for (let day = 0; day <= DAYS_AHEAD; day += 1) {
@@ -17,8 +31,14 @@ function everyDayAhead(now: number, holds: (at: number) => boolean): boolean {
 }
 
 function keepsOneOffset(zone: string, now: number): boolean {
-  const offset = zoneOffsetAt(zone, now);
-  return everyDayAhead(now, (at) => zoneOffsetAt(zone, at) === offset);
+  const key = `${dayBucketOf(now)}\0${zone}`;
+  let constant = singleOffsetZones.get(key);
+  if (constant === undefined) {
+    const offset = zoneOffsetAt(zone, now);
+    constant = everyDayAhead(now, (at) => zoneOffsetAt(zone, at) === offset);
+    setBoundedCache(singleOffsetZones, key, constant);
+  }
+  return constant;
 }
 
 export function zonesShareClock(first: string, second: string, now = Date.now()): boolean {
@@ -44,15 +64,29 @@ export function zoneIdLabel(zone: string): string {
   return zone.replaceAll('_', ' ');
 }
 
-function localizedZoneName(zone: string, locale: SupportedLocale, now: number): string {
-  if (!isTimezone(zone)) return zoneIdLabel(zone);
-  try {
+function zoneNameFormatterFor(
+  zone: string,
+  locale: SupportedLocale,
+): { format: Intl.DateTimeFormat; isUtc: boolean } {
+  const key = `${locale}\0${zone}`;
+  let entry = zoneNameFormatters.get(key);
+  if (!entry) {
     const format = new Intl.DateTimeFormat(modernLocaleOf(locale), {
       timeZone: zone,
       timeZoneName: 'shortGeneric',
     });
     const resolved = format.resolvedOptions().timeZone;
-    if (resolved === 'UTC' || resolved === 'Etc/UTC') return 'UTC';
+    entry = { format, isUtc: resolved === 'UTC' || resolved === 'Etc/UTC' };
+    setBoundedCache(zoneNameFormatters, key, entry);
+  }
+  return entry;
+}
+
+function localizedZoneName(zone: string, locale: SupportedLocale, now: number): string {
+  if (!isTimezone(zone)) return zoneIdLabel(zone);
+  try {
+    const { format, isUtc } = zoneNameFormatterFor(zone, locale);
+    if (isUtc) return 'UTC';
     const name = format.formatToParts(now).find((part) => part.type === 'timeZoneName')?.value.trim();
     if (!name) return zoneIdLabel(zone);
     if (OFFSET_NAME.test(name) && !keepsOneOffset(zone, now)) return zoneIdLabel(zone);

@@ -476,29 +476,41 @@ export function ThreadComposerDock({
   const isInputTurnPolicyUnsupported = isTurnPermissionPolicyUnsupportedReason(
     inputProjection?.errorReason,
   );
+  const liveTurnPolicyPersistentId =
+    inputProjection?.errorInstanceId ??
+    inputProjection?.errorPersistId ??
+    inputProjection?.tailRecovery?.id ??
+    '';
   const liveTurnPolicyEpisodeKey = isInputTurnPolicyUnsupported
-    ? `${activeThread.id}\u0000live:${inputProjection?.recoveryClientId ?? ''}\u0000${inputProjection?.errorReason ?? ''}\u0000${inputProjection?.error ?? ''}`
+    ? `${activeThread.id}\u0000live:${liveTurnPolicyPersistentId || (inputProjection?.recoveryClientId ?? '')}\u0000${inputProjection?.errorReason ?? ''}\u0000${inputProjection?.error ?? ''}`
     : null;
   const liveTurnPolicyFailedRoute = useTurnPolicyFailedRoute(
     liveTurnPolicyEpisodeKey,
     committedModelRoute,
+    liveTurnPolicyPersistentId !== '',
   );
   const liveTurnPolicyRecovered =
     liveTurnPolicyEpisodeKey !== null &&
     modelSwitchIntent?.preparation !== 'failed' &&
     isDifferentEngineRoute(liveTurnPolicyFailedRoute, effectiveModelRoute, activeThread.executorId);
+  const livePiModelTailRecoveryId = inputProjection?.tailRecovery?.id?.trim() ?? '';
   const livePiModelEpisodeKey = canSwitchFromUnavailablePiModel(inputProjection)
-    ? `${activeThread.id}\u0000${inputProjection?.tailRecovery?.id ?? ''}\u0000${inputProjection?.error ?? ''}`
+    ? `${activeThread.id}\u0000pi:${livePiModelTailRecoveryId}\u0000${inputProjection?.error ?? ''}`
     : null;
   const livePiModelFailedRoute = useTurnPolicyFailedRoute(
     livePiModelEpisodeKey,
     committedModelRoute,
+    livePiModelTailRecoveryId !== '',
   );
   const canLeaveUnavailablePiModel =
     livePiModelEpisodeKey !== null &&
     (modelSwitchIntent?.preparation === 'failed' ||
       !isDifferentModelRoute(
-        { ...livePiModelFailedRoute, model: readUnavailablePiModel(inputProjection?.error) },
+        {
+          ...livePiModelFailedRoute,
+          agentKind: 'pi',
+          model: readUnavailablePiModel(inputProjection?.error),
+        },
         effectiveModelRoute,
         activeThread.executorId,
       ));

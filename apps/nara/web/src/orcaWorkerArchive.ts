@@ -1,6 +1,9 @@
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import type { MessageKey } from './i18n/en';
-import { isDeviceMissingChannelError } from './net/channelErrors';
+import {
+  isDeviceMissingChannelError,
+  isTransportOrAccessRefusalError,
+} from './net/channelErrors';
 import { makeThreadKey } from './threadKey';
 import type { UnifiedThread } from './types';
 
@@ -16,7 +19,6 @@ export const ORCA_WORKER_ARCHIVE_REFUSAL_KEYS: Readonly<Record<OrcaWorkerArchive
 const WRAPPER_CODES = new Set(['IPC_ERROR', 'INTERNAL', 'UNKNOWN']);
 const BUSY_CODES = new Set(['WORKER_STATE_CHANGED', 'SESSION_RUNNING', 'REMOTE_AGENT_BUSY']);
 const UNSUPPORTED_CODES = new Set([
-  'CHANNEL_NOT_ALLOWED',
   'REMOTE_AGENT_PEER_TOO_OLD',
   'REMOTE_AGENT_INVALID',
 ]);
@@ -40,9 +42,11 @@ function readErrorCodes(err: unknown): string[] {
 
 export function readOrcaWorkerArchiveRefusal(err: unknown): OrcaWorkerArchiveRefusal {
   if (isDeviceMissingChannelError(err)) return 'unsupported';
+  const transportOrAccessRefusal = isTransportOrAccessRefusalError(err);
   for (const code of readErrorCodes(err)) {
     if (BUSY_CODES.has(code)) return 'busy';
     if (UNSUPPORTED_CODES.has(code)) return 'unsupported';
+    if (code === 'CHANNEL_NOT_ALLOWED' && !transportOrAccessRefusal) return 'unsupported';
     if (UNCONFIRMED_CODES.has(code) || code.startsWith('REMOTE_AGENT_')) return 'unconfirmed';
   }
   return 'failed';

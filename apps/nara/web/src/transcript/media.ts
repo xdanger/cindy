@@ -5,7 +5,7 @@ import {
   parseToolResultPayload,
 } from '@cindy/maker-shared/payload-summary';
 import { splitRichAnswer } from '@cindy/maker-shared/rich-answer';
-import { generatedImageStepImages, readToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
+import { generatedImageStepImages } from '@cindy/maker-shared/tool-process-media';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 import { asRecord } from '../record';
@@ -83,10 +83,18 @@ export function isCommandTool(rawToolName: string | undefined, mcpToolName?: str
 export function commandStepImages(rawResult: unknown, toolUseId?: string): TranscriptToolMedia[] {
   const envelope = asRecord(rawResult);
   if (!envelope || !Array.isArray(envelope.cindy_process_media)) return [];
-  const urls = readToolProcessMedia(trySerializeRecord(envelope) ?? undefined)
-    .filter((item) => item.kind === 'image' && STORED_IMAGE_URL_RE.test(item.url))
-    .map((item) => item.url);
-  return [...new Set(urls)].map((url) => ({ kind: 'image', url, ...(toolUseId ? { toolUseId } : {}) }));
+  const seen = new Set<string>();
+  const out: TranscriptToolMedia[] = [];
+  for (const value of envelope.cindy_process_media) {
+    const item = asRecord(value);
+    if (item?.kind !== 'image' || typeof item.url !== 'string' || !STORED_IMAGE_URL_RE.test(item.url)) {
+      continue;
+    }
+    if (seen.has(item.url)) continue;
+    seen.add(item.url);
+    out.push({ kind: 'image', url: item.url, ...(toolUseId ? { toolUseId } : {}) });
+  }
+  return out;
 }
 
 function isLikelyCodeOrCommandOutput(text: string): boolean {

@@ -11,7 +11,7 @@ const AGENT_NOT_REGISTERED_RE =
 const UNSUPPORTED_CHANNEL_RE =
   /CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|not allowed|unknown channel/i;
 const EXPLICIT_UNSUPPORTED_CHANNEL_RE =
-  /\b(CHANNEL_NOT_ALLOWED|UNSUPPORTED|UNSUPPORTED_CAPABILITY|UNKNOWN_CHANNEL|INVALID_CHANNEL|INVALID_PARAMS|NOT_SUPPORTED|METHOD_NOT_FOUND|PERMISSION_DENIED|FORBIDDEN)\b|unknown channel|not allowed|not supported|unsupported|channel is not registered/i;
+  /\b((?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED|UNSUPPORTED|UNSUPPORTED_CAPABILITY|UNKNOWN_CHANNEL|INVALID_CHANNEL|INVALID_PARAMS|NOT_SUPPORTED|METHOD_NOT_FOUND|PERMISSION_DENIED|FORBIDDEN)\b|No handler|unknown channel|not allowed|not supported|unsupported|channel is not registered/i;
 
 function readErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -55,6 +55,12 @@ export function extractErrorCode(error: unknown): string | undefined {
   if (typeof code !== 'string') return undefined;
   const trimmed = code.trim();
   return trimmed ? trimmed : undefined;
+}
+
+export function isTransportOrAccessRefusalError(error: unknown): boolean {
+  const message = stripTransportWrappers(readErrorMessage(error));
+  const code = extractErrorCode(error);
+  return isTransportOrAccessRefusal(error, code, message);
 }
 
 export function isDeviceMissingChannelError(error: unknown): boolean {

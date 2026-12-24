@@ -46,6 +46,7 @@ import {
 } from '../shellHost';
 import { THREAD_CHAT_TAB_ID, type ThreadTabsMap } from '../threadTabs';
 import { countsTowardAppBadge } from '../orcaWorkerActivity';
+import { hasBlockingPendingInteraction } from '../threadMarkRead';
 import type { ThreadSessionStore } from '../threadSessionStore';
 import type { BuddyProfile, InteractionRequest, UnifiedThread } from '../types';
 import type { AppSharedState } from './types';
@@ -99,6 +100,7 @@ export function useAppNotifications({
   notificationCapabilityRef.current = notificationCapability;
   const notificationTrackerRef = useRef<ThreadNotificationTracker>(new ThreadNotificationTracker());
   const activeAttentionThreadIdsRef = useRef<Set<string>>(new Set());
+  const questionAttentionThreadIdsRef = useRef<Set<string>>(new Set());
   const [activeAttentionCount, setActiveAttentionCount] = useState(0);
   const readReceiptGateRef = useRef(new ReadReceiptGate());
   const workerReadReceiptGateRef = useRef(new ReadReceiptGate());
@@ -133,9 +135,13 @@ export function useAppNotifications({
   const syncActiveAttentionSnapshot = useCallback(
     (items: readonly UnifiedThread[], buddyList?: readonly BuddyProfile[]) => {
       const next = new Set<string>();
+      const nextQuestions = new Set<string>();
       for (const item of items) {
         if (!item.isBuddyThread && countsTowardAppBadge(item, orcaRosterWorkerThreadIdsRef.current)) {
           next.add(item.id);
+          if (hasBlockingPendingInteraction(item)) {
+            nextQuestions.add(item.id);
+          }
         }
       }
       for (const buddy of buddyList ?? buddiesRef.current) {
@@ -144,21 +150,42 @@ export function useAppNotifications({
         }
       }
       activeAttentionThreadIdsRef.current = next;
+      questionAttentionThreadIdsRef.current = nextQuestions;
       setActiveAttentionCount(next.size);
     },
     [buddiesRef, orcaRosterWorkerThreadIdsRef],
   );
 
-  const setThreadActiveAttention = useCallback((threadKey: string, needsAttention: boolean) => {
-    const set = activeAttentionThreadIdsRef.current;
-    const had = set.has(threadKey);
-    if (needsAttention && !had) {
-      set.add(threadKey);
-      setActiveAttentionCount(set.size);
-    } else if (!needsAttention && had) {
-      set.delete(threadKey);
-      setActiveAttentionCount(set.size);
-    }
+  const setThreadActiveAttention = useCallback(
+    (threadKey: string, needsAttention: boolean, options?: { openQuestion?: boolean }) => {
+      const set = activeAttentionThreadIdsRef.current;
+      const questions = questionAttentionThreadIdsRef.current;
+      const had = set.has(threadKey);
+      if (needsAttention) {
+        if (options?.openQuestion === true) {
+          questions.add(threadKey);
+        } else if (options?.openQuestion === false || !had) {
+          questions.delete(threadKey);
+        }
+        if (!had) {
+          set.add(threadKey);
+          setActiveAttentionCount(set.size);
+        }
+      } else {
+        questions.delete(threadKey);
+        if (had) {
+          set.delete(threadKey);
+          setActiveAttentionCount(set.size);
+        }
+      }
+    },
+    [],
+  );
+
+  const clearActiveAttention = useCallback(() => {
+    activeAttentionThreadIdsRef.current.clear();
+    questionAttentionThreadIdsRef.current.clear();
+    setActiveAttentionCount(0);
   }, []);
 
   const handleOpenNotification = useCallback(
@@ -338,8 +365,10 @@ export function useAppNotifications({
     notificationCapabilityRef,
     notificationTrackerRef,
     activeAttentionThreadIdsRef,
+    questionAttentionThreadIdsRef,
     activeAttentionCount,
     setActiveAttentionCount,
+    clearActiveAttention,
     readReceiptGateRef,
     workerReadReceiptGateRef,
     readReceiptTick,

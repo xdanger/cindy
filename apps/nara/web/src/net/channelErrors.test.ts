@@ -72,6 +72,10 @@ describe('channel error classifiers', () => {
     expect(isUnsupportedChannelError(new Error('not allowed by policy'))).toBe(true);
     expect(isUnsupportedChannelError(Object.assign(new Error('no op'), { code: 'UNSUPPORTED_CAPABILITY' }))).toBe(true);
     expect(isExplicitUnsupportedChannelError(new Error('Channel is not registered'))).toBe(true);
+    expect(isExplicitUnsupportedChannelError(new Error("No handler registered for 'foo:bar'"))).toBe(true);
+    expect(isExplicitUnsupportedChannelError(new Error('wrapped [DEVICE_LINK_CHANNEL_NOT_ALLOWED] foo'))).toBe(true);
+    expect(isUnsupportedChannelError(Object.assign(new Error('forbidden'), { code: 'PERMISSION_DENIED' }))).toBe(false);
+    expect(isExplicitUnsupportedChannelError(Object.assign(new Error('forbidden'), { code: 'PERMISSION_DENIED' }))).toBe(true);
   });
 
   it('matches unregistered agents across quotes, error codes, and non-Error payloads without matching channels', () => {

@@ -542,6 +542,7 @@ export class NaraDesktopViewer {
         !this.resuming && this.resumeDisplayTarget
           ? this.resumeDisplayTarget
           : this.state.displayId || undefined;
+      let connectCaps: typeof this.state.caps = null;
       const { caps, lease } = await this.session.connect({
         displayId: connectDisplayId,
         resume: this.resuming,
@@ -549,9 +550,12 @@ export class NaraDesktopViewer {
         control: true,
         ...(this.options.handoff ? { handoff: this.options.handoff } : {}),
         isCurrent: () => this.epoch === epoch && !this.disposed,
-        onCapabilities: (caps) => this.publish({ caps }),
+        onCapabilities: (caps) => {
+          connectCaps = caps;
+          this.publish({ caps });
+        },
         onStart: () => {
-          this.resuming = true;
+          this.resuming = connectCaps?.automaticReconnect === true;
         },
       });
       if (epoch !== this.epoch) return;
