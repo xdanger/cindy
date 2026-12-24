@@ -217,15 +217,6 @@ function isUnknownHistoricalCompletedActivity(
   return true;
 }
 
-function findUnlistedThread(
-  shared: UseRuntimeEventsParams['shared'],
-  threadKey: string,
-): UnifiedThread | undefined {
-  const deepLinkThread = shared.deepLinkThreadRef?.current;
-  if (deepLinkThread?.id === threadKey) return deepLinkThread;
-  return api.getCachedThreads('active')?.threads.find((thread) => thread.id === threadKey);
-}
-
 function buildPushCallbacks(latest: UseRuntimeEventsParams): ThreadSessionRemotePushCallbacks {
   const { session, store } = latest;
   return {
@@ -501,6 +492,13 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
       const capturedScope = curShared.authScopeKeyRef.current;
       const currentSessionGen = curShared.authSessionGenRef?.current ?? 0;
       let readReceiptChanged = false;
+      let cachedActiveThreads: readonly UnifiedThread[] | null = null;
+      const findUnlistedThread = (threadKey: string): UnifiedThread | undefined => {
+        const deepLinkThread = curShared.deepLinkThreadRef?.current;
+        if (deepLinkThread?.id === threadKey) return deepLinkThread;
+        cachedActiveThreads ??= api.getCachedThreads('active')?.threads ?? [];
+        return cachedActiveThreads.find((thread) => thread.id === threadKey);
+      };
 
       for (const entry of batch) {
         if (entry.authScope !== capturedScope || entry.sessionGen !== currentSessionGen) {
@@ -619,7 +617,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           classified !== 'error' &&
           !hasKnownPendingInteraction;
         const badgeThread =
-          currentThread ?? (reportsUnread ? findUnlistedThread(curShared, threadKey) : undefined);
+          currentThread ?? (reportsUnread ? findUnlistedThread(threadKey) : undefined);
         const unreadOnly = reportsUnread && !(badgeThread && hasBlockingPendingInteraction(badgeThread));
         const orcaWorker = isOrcaWorkerActivityThread(
           threadKey,
@@ -635,7 +633,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         if (awaitsRow) latest.sync.scheduleThreadsSync('activity-unlisted', false, [item.deviceId]);
         if (listNeedsAttention && !(unreadOnly && orcaWorker) && !awaitsRow) {
           curNotifications.setThreadActiveAttention(threadKey, true);
-        } else if (listNeedsAttention || effectiveAttention === false || clearsPhase) {
+        } else if (unreadOnly ? badgeThread : effectiveAttention === false || clearsPhase) {
           curNotifications.setThreadActiveAttention(threadKey, false);
         }
         const update: SessionActivityThreadUpdate = {

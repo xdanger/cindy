@@ -220,6 +220,15 @@ describe('app badge and Orca Workers', () => {
     expect(scheduleThreadsSync).not.toHaveBeenCalled();
   });
 
+  it('keeps an open question of a Worker known only from the roster', () => {
+    start([], ['dev-1::w']);
+    push('w', QUESTION);
+    push('w', COMPLETED);
+    expect(count()).toBe(1);
+    push('w', { phase: 'running', attention: false });
+    expect(count()).toBe(0);
+  });
+
   it('still counts a question from a task the list has not brought yet', () => {
     start([]);
     push('new', QUESTION);
