@@ -932,6 +932,79 @@ describe('BuddyStrip and BotGroupChatView', () => {
     demo.dispose();
   });
 
+  it('sends a chosen option to the buddy that offered it unless the option names another', async () => {
+    const demo = createDemoBotGroups('default', () => undefined);
+    vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
+    const invoke = vi
+      .spyOn(api, 'remoteResourceInvoke')
+      .mockImplementation(async (deviceId, req) => demo.handleInvoke(deviceId, req));
+    const resource = demo.handleGet('runner-studio', {
+      client: { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE], locale: 'en' },
+      ref: botGroupResourceRef(DEMO_HOUSEHOLD_GROUP_ID),
+    })!;
+    const data = resource.blocks[0]!.data as unknown as BotGroupRemoteChatData;
+    const bots = data.members.filter((member) => member.botId && !member.assistant);
+    const [author, other] = [bots[0]!, bots[1]!];
+    const base = data.messages[0]!;
+    const option = (id: string, send: string, from: Partial<typeof base>) => ({
+      ...base,
+      id,
+      replyCount: 0,
+      threadPreview: undefined,
+      ...from,
+      content: [
+        '```cindy-ui',
+        JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'b', kind: 'button', props: { label: id, send } }),
+        '```',
+      ].join('\n'),
+    });
+    const fromAuthor = { authorKind: 'bot', authorBotId: author.botId } as const;
+    const messages = [
+      option('plain', 'Option B', fromAuthor),
+      option('named', `@${other.name} please check`, fromAuthor),
+      option('gone', 'Option C', { authorKind: 'bot', authorBotId: 'bot-gone' }),
+    ];
+    vi.spyOn(api, 'remoteResourceGet').mockResolvedValue({
+      ...resource,
+      blocks: [{ ...resource.blocks[0]!, data: { ...data, messages } }],
+    } as unknown as typeof resource);
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BotGroupChatView
+            authenticated
+            accountScope="test-scope-options"
+            groupId={DEMO_HOUSEHOLD_GROUP_ID}
+            unifiedGroup={null}
+            buddies={[]}
+            runners={[makeRunner()]}
+            sendMode="enter"
+            isMobile={false}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushUi(6);
+
+    const mentionsAfter = async (label: string) => {
+      invoke.mockClear();
+      act(() => {
+        [...container.querySelectorAll<HTMLButtonElement>('button')]
+          .find((el) => el.textContent?.includes(label))!
+          .click();
+      });
+      await flushUi(6);
+      const request = invoke.mock.calls.map(([, req]) => req).find((req) => req.actionId === 'send');
+      return (request?.input as { mentions?: unknown } | undefined)?.mentions;
+    };
+    expect(await mentionsAfter('plain')).toEqual({ all: false, botIds: [author.botId] });
+    expect(await mentionsAfter('named')).toEqual({ all: false, botIds: [other.botId] });
+    expect(await mentionsAfter('gone')).toEqual({ all: false, botIds: [] });
+    demo.dispose();
+  });
+
   it('keeps the bottom in view when content grows only for a reader who is there', async () => {
     const observers = new Map<Element, () => void>();
     vi.stubGlobal(

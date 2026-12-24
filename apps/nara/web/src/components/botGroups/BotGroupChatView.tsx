@@ -12,6 +12,7 @@ import {
   resolveBotGroupMentions,
 } from '@cindy/maker-shared/botGroupMentions';
 import {
+  botGroupRichAnswerMentions,
   canMentionAllInBotGroup,
   chatGroupMentionRoster,
 } from '@cindy/maker-shared/botGroupPresentation';
@@ -81,6 +82,30 @@ function compareSeq(a: string | undefined, b: string | undefined): number {
   } catch {
     return a.localeCompare(b);
   }
+}
+
+type RichAnswerAuthor = Pick<BotGroupMessageView, 'authorKind' | 'authorBotId'>;
+
+function AuthorAnswerHost({
+  stateScope,
+  authorKind,
+  authorBotId,
+  onSend,
+  children,
+}: RichAnswerAuthor & {
+  stateScope: string;
+  onSend: ((text: string, source: RichAnswerAuthor) => Promise<boolean>) | null;
+  children: ReactNode;
+}) {
+  const host = useMemo<RichAnswerHost>(
+    () => ({
+      stateScope,
+      send: onSend && ((text) => onSend(text, { authorKind, authorBotId })),
+      callPlugin: null,
+    }),
+    [stateScope, authorKind, authorBotId, onSend],
+  );
+  return <RichAnswerHostProvider value={host}>{children}</RichAnswerHostProvider>;
 }
 
 export function BotGroupChatView({
@@ -348,7 +373,7 @@ export function BotGroupChatView({
   );
 
   const handleRichAnswerSend = useCallback(
-    async (text: string): Promise<boolean> => {
+    async (text: string, source: RichAnswerAuthor): Promise<boolean> => {
       if (!canExecute || !group) return false;
       const allowAll = canMentionAllInBotGroup(group);
       const allowAllBots =
@@ -362,19 +387,19 @@ export function BotGroupChatView({
           ? [...BOT_GROUP_BOT_BROADCAST_LABELS, t('botGroup.composer.allBuddies')]
           : [],
       });
+      if (!mentions.allBots && mentions.botIds.length === 0) {
+        mentions.botIds = botGroupRichAnswerMentions({
+          direct: group.conversationKind === 'direct',
+          ...source,
+          members: group.members,
+        }).botIds;
+      }
       return sendMessage({ text, mentions });
     },
     [canExecute, group, mentionRoster, sendMessage, t],
   );
 
-  const answerHost = useMemo<RichAnswerHost>(
-    () => ({
-      stateScope: `${accountScope ?? 'anon'}:bot-group:${groupId}`,
-      send: canExecute ? (text) => handleRichAnswerSend(text) : null,
-      callPlugin: null,
-    }),
-    [accountScope, groupId, canExecute, handleRichAnswerSend],
-  );
+  const answerScope = `${accountScope ?? 'anon'}:bot-group:${groupId}`;
 
   const handleJumpToMessage = useCallback((messageId: string) => {
     const container = scrollRef.current;
@@ -608,52 +633,57 @@ export function BotGroupChatView({
               <div className="nara-bg-empty-state">{t('botGroup.preview.empty')}</div>
             )}
 
-            {group && (
-              <RichAnswerHostProvider value={answerHost}>
-                {timelineBlocks.map((block) => {
-                  if (block.kind === 'date') {
-                    return (
-                      <div key={block.key} className="nara-bg-divider">
-                        <span className="nara-bg-divider-line" />
-                        <span className="nara-bg-divider-label">{block.label}</span>
-                        <span className="nara-bg-divider-line" />
-                      </div>
-                    );
-                  }
-                  if (block.kind === 'unread') {
-                    return (
-                      <div key={block.key} className="nara-bg-unread-divider">
-                        <span className="nara-bg-unread-divider-line" />
-                        <span className="nara-bg-unread-divider-label">
-                          {t('botGroup.timeline.newMessages')}
-                        </span>
-                        <span className="nara-bg-unread-divider-line" />
-                      </div>
-                    );
-                  }
-                  if (block.kind === 'joined') {
-                    const shown = block.names.slice(0, 3).join(', ');
-                    const extra = block.names.length - 3;
-                    const label =
-                      extra > 0
-                        ? t('botGroup.timeline.joinedMore', { names: shown, count: extra })
-                        : t('botGroup.timeline.joined', { names: shown });
-                    return (
-                      <div key={block.key} className="nara-bg-divider">
-                        <span className="nara-bg-divider-line" />
-                        <span className="nara-bg-divider-label">{label}</span>
-                        <span className="nara-bg-divider-line" />
-                      </div>
-                    );
-                  }
-                  const failed = failedSends.find((send) => send.message === block.message);
-                  const pending = pendingSends.find((send) => send.message === block.message);
-                  const outboxEntry = failed?.entry ?? pending?.entry;
+            {group &&
+              timelineBlocks.map((block) => {
+                if (block.kind === 'date') {
                   return (
+                    <div key={block.key} className="nara-bg-divider">
+                      <span className="nara-bg-divider-line" />
+                      <span className="nara-bg-divider-label">{block.label}</span>
+                      <span className="nara-bg-divider-line" />
+                    </div>
+                  );
+                }
+                if (block.kind === 'unread') {
+                  return (
+                    <div key={block.key} className="nara-bg-unread-divider">
+                      <span className="nara-bg-unread-divider-line" />
+                      <span className="nara-bg-unread-divider-label">
+                        {t('botGroup.timeline.newMessages')}
+                      </span>
+                      <span className="nara-bg-unread-divider-line" />
+                    </div>
+                  );
+                }
+                if (block.kind === 'joined') {
+                  const shown = block.names.slice(0, 3).join(', ');
+                  const extra = block.names.length - 3;
+                  const label =
+                    extra > 0
+                      ? t('botGroup.timeline.joinedMore', { names: shown, count: extra })
+                      : t('botGroup.timeline.joined', { names: shown });
+                  return (
+                    <div key={block.key} className="nara-bg-divider">
+                      <span className="nara-bg-divider-line" />
+                      <span className="nara-bg-divider-label">{label}</span>
+                      <span className="nara-bg-divider-line" />
+                    </div>
+                  );
+                }
+                const failed = failedSends.find((send) => send.message === block.message);
+                const pending = pendingSends.find((send) => send.message === block.message);
+                const outboxEntry = failed?.entry ?? pending?.entry;
+                return (
+                  <AuthorAnswerHost
+                    key={block.key}
+                    stateScope={answerScope}
+                    authorKind={block.message.authorKind}
+                    authorBotId={block.message.authorBotId}
+                    onSend={canExecute ? handleRichAnswerSend : null}
+                  >
                     <BotGroupMessageRow
                       failed={Boolean(failed)}
                       marker={outboxEntry && renderMarker(outboxEntry, pending?.inFlight)}
-                      key={block.key}
                       group={group}
                       message={block.message}
                       pending={pending}
@@ -684,10 +714,9 @@ export function BotGroupChatView({
                       onOpenLightbox={setLightboxTarget}
                       onOpenFile={setFilePreviewTarget}
                     />
-                  );
-                })}
-              </RichAnswerHostProvider>
-            )}
+                  </AuthorAnswerHost>
+                );
+              })}
 
             {group && waitingPlan && (
               <BotGroupPlanFollowUpRow
