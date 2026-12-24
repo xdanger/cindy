@@ -66,6 +66,7 @@ import {
 import { settledStoredCreations } from '../pendingCreationStore';
 import { isThreadOnDevice, parseThreadKey } from '../threadKey';
 import {
+  hasBlockingPendingInteraction,
   nextActivityCompletionToken,
   nextUnreadAttention,
   type LiveInteractionIds,
@@ -214,6 +215,15 @@ function isUnknownHistoricalCompletedActivity(
     return false;
   }
   return true;
+}
+
+function findUnlistedThread(
+  shared: UseRuntimeEventsParams['shared'],
+  threadKey: string,
+): UnifiedThread | undefined {
+  const deepLinkThread = shared.deepLinkThreadRef?.current;
+  if (deepLinkThread?.id === threadKey) return deepLinkThread;
+  return api.getCachedThreads('active')?.threads.find((thread) => thread.id === threadKey);
 }
 
 function buildPushCallbacks(latest: UseRuntimeEventsParams): ThreadSessionRemotePushCallbacks {
@@ -602,9 +612,30 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           classified === 'running' || classified === 'completed' || classified === 'error';
         const clearsWaitingOn =
           clearsPhase || (effectiveAttention === false && !hasKnownPendingInteraction);
-        if (listNeedsAttention) {
+        const reportsUnread =
+          listNeedsAttention &&
+          !running &&
+          !needsInteraction &&
+          classified !== 'error' &&
+          !hasKnownPendingInteraction;
+        const badgeThread =
+          currentThread ?? (reportsUnread ? findUnlistedThread(curShared, threadKey) : undefined);
+        const unreadOnly = reportsUnread && !(badgeThread && hasBlockingPendingInteraction(badgeThread));
+        const orcaWorker = isOrcaWorkerActivityThread(
+          threadKey,
+          badgeThread,
+          curShared.orcaRosterWorkerThreadIdsRef.current,
+        );
+        const awaitsRow =
+          unreadOnly &&
+          !orcaWorker &&
+          !badgeThread &&
+          !isKnownBuddy &&
+          curShared.statusModeRef.current === 'active';
+        if (awaitsRow) latest.sync.scheduleThreadsSync('activity-unlisted', false, [item.deviceId]);
+        if (listNeedsAttention && !(unreadOnly && orcaWorker) && !awaitsRow) {
           curNotifications.setThreadActiveAttention(threadKey, true);
-        } else if (effectiveAttention === false || clearsPhase) {
+        } else if (listNeedsAttention || effectiveAttention === false || clearsPhase) {
           curNotifications.setThreadActiveAttention(threadKey, false);
         }
         const update: SessionActivityThreadUpdate = {

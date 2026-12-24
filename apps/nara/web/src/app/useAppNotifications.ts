@@ -45,6 +45,7 @@ import {
   restoreUiHandover,
 } from '../shellHost';
 import { THREAD_CHAT_TAB_ID, type ThreadTabsMap } from '../threadTabs';
+import { countsTowardAppBadge } from '../orcaWorkerActivity';
 import type { ThreadSessionStore } from '../threadSessionStore';
 import type { BuddyProfile, InteractionRequest, UnifiedThread } from '../types';
 import type { AppSharedState } from './types';
@@ -60,6 +61,7 @@ export interface UseAppNotificationsParams {
   threadsRef: MutableRefObject<UnifiedThread[]>;
   buddiesRef: MutableRefObject<BuddyProfile[]>;
   orcaWorkerViewRef: MutableRefObject<{ leadThreadId: string; workerThreadId: string | null } | null>;
+  orcaRosterWorkerThreadIdsRef: MutableRefObject<ReadonlySet<string>>;
   tRef: MutableRefObject<(key: MessageKey, params?: Record<string, string | number>) => string>;
   setAccountOpen: Dispatch<SetStateAction<boolean>>;
   setMobileDrawerOpen: Dispatch<SetStateAction<boolean>>;
@@ -75,6 +77,7 @@ export function useAppNotifications({
   threadsRef,
   buddiesRef,
   orcaWorkerViewRef,
+  orcaRosterWorkerThreadIdsRef,
   tRef,
   setAccountOpen,
   setMobileDrawerOpen,
@@ -131,7 +134,7 @@ export function useAppNotifications({
     (items: readonly UnifiedThread[], buddyList?: readonly BuddyProfile[]) => {
       const next = new Set<string>();
       for (const item of items) {
-        if (!item.isBuddyThread && item.needsYou) {
+        if (!item.isBuddyThread && countsTowardAppBadge(item, orcaRosterWorkerThreadIdsRef.current)) {
           next.add(item.id);
         }
       }
@@ -143,7 +146,7 @@ export function useAppNotifications({
       activeAttentionThreadIdsRef.current = next;
       setActiveAttentionCount(next.size);
     },
-    [buddiesRef],
+    [buddiesRef, orcaRosterWorkerThreadIdsRef],
   );
 
   const setThreadActiveAttention = useCallback((threadKey: string, needsAttention: boolean) => {

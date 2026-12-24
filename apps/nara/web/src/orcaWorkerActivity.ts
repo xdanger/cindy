@@ -12,6 +12,18 @@ export function isOrcaWorkerActivityThread(
   return thread.orcaRemoteLead != null && thread.orcaRemoteLead.releasedAt == null;
 }
 
+export function countsTowardAppBadge(
+  thread: Pick<
+    UnifiedThread,
+    'id' | 'needsYou' | 'unreadAttention' | 'hasError' | 'orcaRole' | 'orcaLeadSessionId' | 'orcaRemoteLead'
+  >,
+  rosterWorkerThreadIds: ReadonlySet<string>,
+): boolean {
+  if (!thread.needsYou) return false;
+  if (thread.unreadAttention !== true || thread.hasError) return true;
+  return !isOrcaWorkerActivityThread(thread.id, thread, rosterWorkerThreadIds);
+}
+
 export function isSidebarOnlyActivity(params: {
   orcaWorker: boolean;
   knownThread: boolean;
