@@ -1,5 +1,6 @@
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import { reconcileLegacySessionErrorDeadline } from '@cindy/maker-shared/session-activity';
+import { parsePluginPageActivityPhase } from '../../pluginPageActivity';
 import { parseThreadTaskMove } from '../../taskMoveRecord';
 import { isThreadOnDevice, parseOrcaRemoteLead } from '../../threadKey';
 import { nextActivityCompletionToken, nextUnreadAttention } from '../../threadMarkRead';
@@ -743,6 +744,10 @@ function extractPushedLiveFields(
   if ('autoContinuePending' in patch) {
     pushedFields.autoContinuePending = patch.autoContinuePending === true;
   }
+  const pluginPagePhase = parsePluginPageActivityPhase(patch.pluginPageActivityPhase);
+  if (pluginPagePhase) {
+    pushedFields.pluginPageActivityPhase = pluginPagePhase;
+  }
   return pushedFields;
 }
 
@@ -937,6 +942,12 @@ function applySessionFieldPatchToThread(
       ctx.liveTouchedThreads.add(key);
       changed = true;
     }
+  }
+  const pluginPagePhase = parsePluginPageActivityPhase(patch.pluginPageActivityPhase);
+  if (pluginPagePhase && thread.pluginPageActivityPhase !== pluginPagePhase) {
+    thread.pluginPageActivityPhase = pluginPagePhase;
+    ctx.liveTouchedThreads.add(key);
+    changed = true;
   }
   return changed;
 }

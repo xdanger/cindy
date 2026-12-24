@@ -86,6 +86,7 @@ import {
 import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListNavigation';
 import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
 import { loadCollapsedOrcaLeads, saveCollapsedOrcaLeads } from '../orca';
+import { isPluginPageThread } from '../pluginPageActivity';
 import { formatOrcaWorkerName } from '../orcaWorkerName';
 import { useSidebarScrollAnchor } from '../sidebarScrollAnchor';
 import { useExecutorPresence } from '../executorPresence';
@@ -1083,7 +1084,10 @@ export function ThreadSidebar({
             ? 'archive'
             : null
         : null;
-    const archiveBlocked = archiveAction === 'archive' && (thread.running || Boolean(task?.isRunning));
+    const archiveBlocked =
+      archiveAction === 'archive' &&
+      !isPluginPageThread(thread) &&
+      (thread.running || Boolean(task?.isRunning));
     const archiveLabel = archiveBlocked
       ? t('threadMenu.archiveRunningBlocked')
       : t(archiveAction === 'unarchive' ? 'threadMenu.unarchive' : 'threadMenu.archive');

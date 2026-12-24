@@ -40,6 +40,7 @@ import {
   OrcaWorkerArchiveKeptError,
   setThreadArchiveStatus,
 } from '../orcaWorkerArchive';
+import { hasRunningTurn, pluginPageBaseThread } from '../pluginPageActivity';
 import { shouldAutoOpenMobileDrawer } from '../responsive';
 import { routesEqual, scrollToDomFragment, type InternalNaraLink } from '../router';
 import {
@@ -1835,7 +1836,11 @@ export function useThreadActions({
             if (restored && shared.statusModeRef.current === 'active') {
               shared.setThreads((prev) => {
                 if (prev.some((item) => item.id === id)) return prev;
-                const next = [...prev, { ...thread, status: 'active' as const, archivedAt: null }];
+                const next = [...prev, {
+                  ...pluginPageBaseThread(thread),
+                  status: 'active' as const,
+                  archivedAt: null,
+                }];
                 shared.threadsRef.current = next;
                 return next;
               });
@@ -1922,7 +1927,7 @@ export function useThreadActions({
         return;
       }
       if (
-        thread.running ||
+        hasRunningTurn(thread) ||
         thread.autoContinuePending === true ||
         thread.orcaWorkers?.some((w) => w.running)
       ) {

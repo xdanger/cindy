@@ -5,6 +5,7 @@ import {
   type SessionErrorAttentionDeadline,
   type SessionInterruptionState,
 } from '@cindy/maker-shared/session-activity';
+import { parsePluginPageActivityPhase } from '../../pluginPageActivity';
 import { sideChatCreatedAtOf } from '../../sideChatHistory';
 import { parseThreadTaskMove } from '../../taskMoveRecord';
 import { getThreadRecencyTimestamp } from '../../threadFilters';
@@ -401,6 +402,17 @@ function buildUnifiedThread(
       : undefined;
   const source = asTrimmedStringOrNull(row.source);
   const pluginSession = parsePluginSessionSource(row.pluginSession);
+  const patchedPluginPagePhase = patchedFields?.pluginPageActivityPhase;
+  const rowPluginPagePhase = parsePluginPageActivityPhase(row.pluginPageActivityPhase);
+  const latestPluginPagePhase =
+    patchedPluginPagePhase ??
+    (params.presenceInvalidated && rowPluginPagePhase === 'running'
+      ? undefined
+      : rowPluginPagePhase);
+  const pluginPageActivityPhase =
+    latestPluginPagePhase === 'running' && !params.executorOnline
+      ? undefined
+      : latestPluginPagePhase;
   const prevTurnTimes = ctx.threadTurnTimes.get(key);
   const turnTimes: Pick<SessionInterruptionState, 'activeTurnStartedAt' | 'lastTurnEndedAt'> = {
     activeTurnStartedAt:
@@ -680,6 +692,7 @@ function buildUnifiedThread(
     remoteHostId,
     source,
     ...(pluginSession ? { pluginSession } : {}),
+    ...(pluginPageActivityPhase ? { pluginPageActivityPhase } : {}),
     workspaceKind,
     orcaRole,
     orcaLeadSessionId:

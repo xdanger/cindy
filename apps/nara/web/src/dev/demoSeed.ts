@@ -2052,6 +2052,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
       model: null,
       source: 'plugin-page',
       pluginSession: { instanceId: 'demo-release-radar', name: 'Release Radar' },
+      pluginPageActivityPhase: 'running',
       status: 'active',
       pinned: false,
       running: false,

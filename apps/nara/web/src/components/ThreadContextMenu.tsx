@@ -30,6 +30,7 @@ import type { TaskTag } from '@cindy/maker-shared';
 import { taskSnoozeOptions } from '@cindy/maker-shared/task-snooze-options';
 import type { SharedTaskHostState } from '@cindy/device-link';
 import { useI18n } from '../i18n';
+import { hasRunningTurn } from '../pluginPageActivity';
 import { resolveThreadMenuCapabilities, type Point } from '../threadContextMenuModel';
 import type { UnifiedThread, WorktreeRemovalPreflight } from '../types';
 import {
@@ -543,12 +544,12 @@ export function ThreadContextMenu({
                 label={t('threadMenu.archive')}
                 disabled={
                   caps.writesBlocked ||
-                  thread.running ||
+                  hasRunningTurn(thread) ||
                   (thread.executorOnline && thread.autoContinuePending === true) ||
                   Boolean(thread.orcaWorkers?.some((w) => w.running))
                 }
                 title={
-                  thread.running ||
+                  hasRunningTurn(thread) ||
                   (thread.executorOnline && thread.autoContinuePending === true) ||
                   Boolean(thread.orcaWorkers?.some((w) => w.running))
                     ? t('threadMenu.archiveRunningBlocked')

@@ -16,6 +16,7 @@ import { api } from '../api';
 import { useI18n } from '../i18n';
 import { formatTaskTitle } from '../taskOps/taskTitle';
 import { filterProjects, type ProjectSummary } from '../projects';
+import { hasRunningTurn } from '../pluginPageActivity';
 import { formatRelativeScheduleTime } from '../schedules';
 import { getThreadRecencyTimestamp } from '../threadFilters';
 import { useMinuteClock } from '../useMinuteClock';
@@ -244,7 +245,7 @@ function ProjectDetail({
           )}
         </button>
       )}
-      {onArchiveFinished && project.threads.some((thread) => !thread.running) && (
+      {onArchiveFinished && project.threads.some((thread) => !hasRunningTurn(thread)) && (
         <button
           type="button"
           className="nara-icon-btn"

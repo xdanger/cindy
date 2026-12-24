@@ -66,6 +66,7 @@ describe('app badge and Orca Workers', () => {
   let threadsRef: { current: UnifiedThread[] };
   let rosterRef: { current: ReadonlySet<string> };
   let scopeRef: { current: string };
+  let deepLinkRef: { current: UnifiedThread | null };
   let statusModeRef: { current: 'active' | 'archived' };
 
   function Harness() {
@@ -105,13 +106,14 @@ describe('app badge and Orca Workers', () => {
         authScopeKeyRef: scopeRef,
         authSessionGenRef: { current: 1 },
         lastControllerIssueSigRef: { current: null },
-        deepLinkThreadRef: { current: null },
+        deepLinkThreadRef: deepLinkRef,
         setDeepLinkThread: vi.fn(),
         setDeepLinkUnavailableId: vi.fn(),
         deepLinkInFlightRef: { current: new Set<string>() },
         deepLinkFailedKeyRef: { current: new Map<string, string>() },
         deepLinkCacheCheckedRef: { current: new Set<string>() },
         onlineEpochRef: { current: 1 },
+        presenceEpochRef: { current: 1 },
         recentPresenceByDeviceRef: { current: new Map() },
         setRunnersFreshTracked: vi.fn(),
         setLiveOnlineDeviceIds: vi.fn(),
@@ -189,6 +191,7 @@ describe('app badge and Orca Workers', () => {
     scheduleThreadsSync = vi.fn();
     statusModeRef = { current: 'active' };
     scopeRef = { current: 'scope' };
+    deepLinkRef = { current: null };
     host = document.createElement('div');
     document.body.append(host);
     root = createRoot(host);
@@ -218,6 +221,143 @@ describe('app badge and Orca Workers', () => {
     expectBadge(1);
     push('w', { phase: 'error', attention: true, lastActivityAtMs: Date.now() });
     expectBadge(2);
+  });
+
+  it('counts a waiting plugin page once and never notifies for its phases', () => {
+    vi.useFakeTimers();
+    const show = vi.spyOn(pwa, 'showNaraNotification').mockResolvedValue(undefined as never);
+    start([makeThread('page', { source: 'plugin-page' })]);
+    const patchPhase = (pluginPageActivityPhase: string) =>
+      act(() =>
+        emit({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:sessions:patched',
+            payload: { sessionId: 'page', patch: { pluginPageActivityPhase } },
+          },
+        }),
+      );
+    patchPhase('running');
+    expectBadge(0);
+    patchPhase('needs-interaction');
+    expectBadge(1);
+    patchPhase('needs-interaction');
+    expectBadge(1);
+    push('page', { phase: 'completed', attention: false });
+    expectBadge(1);
+    push('page', { ...COMPLETED, completionNotification: 'silent' });
+    expectBadge(1);
+    patchPhase('running');
+    expectBadge(0);
+    patchPhase('idle');
+    expectBadge(1);
+    settle();
+    push('page', { phase: 'completed', attention: false });
+    expectBadge(0);
+    expect(show).not.toHaveBeenCalled();
+    expect(threadsRef.current[0]).toMatchObject({ running: false, pluginPageActivityPhase: 'idle' });
+  });
+
+  it('keeps a waiting plugin page counted while the archived list is shown', () => {
+    statusModeRef.current = 'archived';
+    start([]);
+    const page = makeThread('page', {
+      source: 'plugin-page',
+      pluginPageActivityPhase: 'needs-interaction',
+    });
+    apiMocks.getCachedThreads.mockReturnValue({ threads: [page] });
+    act(() => notifications.syncActiveAttentionSnapshot([page]));
+    push('page', { phase: 'completed', attention: false });
+    expect(count()).toBe(1);
+  });
+
+  it('ignores phases patched onto an archived page', () => {
+    start([]);
+    apiMocks.getCachedThreads.mockReturnValue({
+      threads: [makeThread('page', { source: 'plugin-page', status: 'archived' })],
+    });
+    act(() =>
+      emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:patched',
+          payload: { sessionId: 'page', patch: { pluginPageActivityPhase: 'needs-interaction' } },
+        },
+      }),
+    );
+    expect(count()).toBe(0);
+  });
+
+  it('looks up a page that starts waiting outside the cached active list', async () => {
+    statusModeRef.current = 'archived';
+    start([]);
+    const waitingPatch = () =>
+      act(async () =>
+        emit({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:sessions:patched',
+            payload: { sessionId: 'page', patch: { pluginPageActivityPhase: 'needs-interaction' } },
+          },
+        }),
+      );
+    apiMocks.listThreads.mockResolvedValueOnce({
+      threads: [
+        makeThread('page', { source: 'plugin-page', pluginPageActivityPhase: 'needs-interaction' }),
+      ],
+      errors: [],
+    });
+    await waitingPatch();
+    expect(apiMocks.listThreads).toHaveBeenLastCalledWith('active', 80, null, false, ['dev-1']);
+    expect(count()).toBe(1);
+
+    apiMocks.listThreads.mockResolvedValueOnce({ threads: [], errors: [] });
+    await waitingPatch();
+    expect(count()).toBe(0);
+  });
+
+  it('keeps a waiting page counted when its old error expires in the archived list', () => {
+    statusModeRef.current = 'archived';
+    start([]);
+    act(() =>
+      notifications.syncActiveAttentionSnapshot([
+        makeThread('page', {
+          source: 'plugin-page',
+          pluginPageActivityPhase: 'needs-interaction',
+          needsYou: true,
+          hasError: true,
+          unreadAttention: true,
+        }),
+      ]),
+    );
+    act(() =>
+      emit({ type: 'thread-error-attention-expired', data: { threadIds: ['dev-1::page'] } }),
+    );
+    expect(count()).toBe(1);
+  });
+
+  it('forgets a running plugin page phase when its device goes offline', () => {
+    const running = { source: 'plugin-page', pluginPageActivityPhase: 'running' } as const;
+    start([makeThread('page', { ...running, needsYou: true, unreadAttention: true })]);
+    deepLinkRef.current = makeThread('linked', running);
+    expectBadge(0);
+    const presence = (online: boolean) =>
+      act(() =>
+        emit({
+          type: 'presence',
+          data: { deviceId: 'dev-1', online, remoteControlEnabled: true } as never,
+        }),
+      );
+    presence(false);
+    expectBadge(1);
+    expect(deepLinkRef.current.pluginPageActivityPhase).toBeUndefined();
+    expect(threadsRef.current[0]).toMatchObject({ executorOnline: false });
+    expect(threadsRef.current[0]!.pluginPageActivityPhase).toBeUndefined();
+    presence(true);
+    expect(threadsRef.current[0]!.pluginPageActivityPhase).toBeUndefined();
   });
 
   it('counts a released remote Worker as an ordinary task', () => {

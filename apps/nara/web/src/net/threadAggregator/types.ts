@@ -11,6 +11,7 @@ import type {
   ThreadsResponse,
   UnifiedThread,
 } from '../../types';
+import type { PluginPageActivityPhase } from '../../pluginPageActivity';
 import type { parseHostProjectAliases } from '../projectNaming';
 import type { CachedRunnerAliases } from '../localCache';
 
@@ -124,6 +125,7 @@ export interface LiveSessionFieldPatch {
   lastTurnEndedAt?: number | null;
   interruptedTurnStartedAt?: number | null;
   autoContinuePending?: boolean;
+  pluginPageActivityPhase?: PluginPageActivityPhase;
 }
 
 export interface LiveSessionPatch {

@@ -1,6 +1,7 @@
 import type { SessionDeleteTarget, TaskTag } from '@cindy/maker-shared';
 import type { AgentInputTailRecovery } from '@cindy/maker-shared/agent-input-projection';
 import type { PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
+import type { PluginPageActivityPhase } from './pluginPageActivity';
 import type { UsageCostMoney } from '@cindy/maker-shared/usage-cost-details';
 import type { AutoResumeCardInfo } from './autoResume';
 import type {
@@ -300,6 +301,7 @@ export interface UnifiedThread {
   remoteHostId?: string | null;
   source?: string | null;
   pluginSession?: PluginSessionSource;
+  pluginPageActivityPhase?: PluginPageActivityPhase;
   workspaceKind?: string | null;
   orcaRole?: string | null;
   orcaLeadSessionId?: string | null;

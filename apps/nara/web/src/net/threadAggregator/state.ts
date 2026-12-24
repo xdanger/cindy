@@ -2,6 +2,7 @@ import {
   resolveSessionErrorAttentionDeadline,
   type SessionErrorAttentionDeadline,
 } from '@cindy/maker-shared/session-activity';
+import { withoutRunningPluginPagePhase } from '../../pluginPageActivity';
 import type { BuddyProfile, RunnerDevice, RunnerSyncError, UnifiedThread } from '../../types';
 import { mergeBuddiesAcrossRunners } from '../buddies';
 import {
@@ -751,7 +752,8 @@ export function syncCachedEntitiesOnlineState(
     if (runner) {
       const nextOnline = runner.online && runner.remoteControlEnabled;
       if (!nextOnline) {
-        const { runningActivityAt: _runningActivityAt, ...rest } = thread;
+        const { runningActivityAt: _runningActivityAt, ...rest } =
+          withoutRunningPluginPagePhase(thread);
         ctx.cache.set(key, {
           ...rest,
           executorName: runner.name,
@@ -766,7 +768,8 @@ export function syncCachedEntitiesOnlineState(
         });
       }
     } else if (isAbsentOffline(thread.executorId)) {
-      const { runningActivityAt: _runningActivityAt, ...rest } = thread;
+      const { runningActivityAt: _runningActivityAt, ...rest } =
+        withoutRunningPluginPagePhase(thread);
       ctx.cache.set(key, {
         ...rest,
         executorOnline: false,
