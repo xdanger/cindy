@@ -16,7 +16,10 @@ function loadMentionSearch(): Promise<CreateSearch> {
       return loadedSearch;
     });
     searchLoading = started;
-    started.catch(() => {
+    started.catch((error: unknown) => {
+      console.warn('[nara-bot-group] mention search failed to load', {
+        error: error instanceof Error ? error.name : 'unknown',
+      });
       if (searchLoading === started) searchLoading = null;
     });
   }

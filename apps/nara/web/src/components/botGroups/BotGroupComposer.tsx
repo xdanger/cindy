@@ -304,9 +304,10 @@ export const BotGroupComposer = forwardRef<
 
   const mentionNames = useMemo(
     () =>
-      mentionRoster.flatMap((member) =>
-        member.displayName ? [member, { name: member.displayName }] : [member],
-      ),
+      mentionRoster.flatMap((member) => [
+        member,
+        ...[member.displayName, member.ownerName].flatMap((name) => (name ? [{ name }] : [])),
+      ]),
     [mentionRoster],
   );
   const mentionQuery = useMemo(() => {

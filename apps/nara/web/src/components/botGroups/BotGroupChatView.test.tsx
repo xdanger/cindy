@@ -1577,6 +1577,8 @@ describe('BuddyStrip and BotGroupChatView', () => {
       expect(rows()[0]!.textContent).toContain('Robert Wei');
       await type('@robert w');
       expect(names()).toEqual(['伟叔']);
+      await type('@alex chen');
+      expect(names()).toEqual(['Cindy (Alex Chen)']);
     });
 
     it('names authors, members and mention labels the way the list does', async () => {

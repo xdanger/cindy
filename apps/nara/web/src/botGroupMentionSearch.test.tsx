@@ -36,12 +36,15 @@ it('matches plain names while the search chunk is missing and retries on the nex
   };
   const ids = (query: string) => search(query).map((member) => member.botId);
 
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  onTestFinished(() => warn.mockRestore());
   await show(false);
   expect(load.attempts).toBe(0);
   await show(true);
   await vi.waitFor(() => expect(load.attempts).toBe(1));
   expect(ids('zo')).toEqual(['zoe']);
   expect(ids('zm')).toEqual([]);
+  expect(warn).toHaveBeenCalledTimes(1);
 
   await show(false);
   await show(true);
