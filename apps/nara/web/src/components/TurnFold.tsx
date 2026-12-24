@@ -38,6 +38,7 @@ import {
   type WorkFoldRow,
   type WorkPhase,
 } from '../turnFold';
+import { InlineStepMediaContext, withoutInlineStepMedia } from '../stepMedia';
 import { useElapsedMs } from '../useElapsedMs';
 
 /** Must cover the `.nara-fold-section` collapse transition in styles.css. */
@@ -579,6 +580,16 @@ export function TurnFold({
   // Steps read when a group is opened reach the strip through the memory it shares with them.
   const memoryVersion = useSyncExternalStore(subscribeWorkMemory, workMemoryVersion, workMemoryVersion);
   const media = useMemo(() => collectWorkMedia(children), [children]);
+  const [inlineMedia, setInlineMedia] = useState<ReadonlyMap<string, readonly string[]>>(() => new Map());
+  const reportInlineMedia = useCallback((groupKey: string, urls: readonly string[]) => {
+    setInlineMedia((current) => {
+      if (urls.length === 0 && !current.has(groupKey)) return current;
+      const next = new Map(current);
+      if (urls.length > 0) next.set(groupKey, urls);
+      else next.delete(groupKey);
+      return next;
+    });
+  }, []);
   const phases = useMemo(() => summarizeWorkPhases(children, scope), [children, scope, memoryVersion]);
   const clusters = useMemo(() => layoutWorkBeats(phases, MAX_BEATS), [phases]);
   const totals = useMemo(() => totalWork(phases), [phases]);
@@ -640,6 +651,8 @@ export function TurnFold({
                 child.item.steps.some((step) => step.running === true && step.category !== 'thinking')),
           )
       : [];
+
+  const openKeys = new Set((expanded ? children : children.slice(foldedCount)).map((child) => child.item.key));
 
   return (
     <div
@@ -710,20 +723,28 @@ export function TurnFold({
         </FoldSection>
       )}
 
-      {children.map((child, index) => {
-        const tail = index >= foldedCount;
-        return (
-          <FoldSection key={childKeyOf ? childKeyOf(child) : child.item.key} open={expanded || tail} tail={tail}>
-            {renderChild(
-              child,
-              tail && running && !expanded,
-              reveal && reveal.key === child.item.key ? reveal : undefined,
-            )}
-          </FoldSection>
-        );
-      })}
+      <InlineStepMediaContext.Provider value={reportInlineMedia}>
+        {children.map((child, index) => {
+          const tail = index >= foldedCount;
+          return (
+            <FoldSection key={childKeyOf ? childKeyOf(child) : child.item.key} open={expanded || tail} tail={tail}>
+              {renderChild(
+                child,
+                tail && running && !expanded,
+                reveal && reveal.key === child.item.key ? reveal : undefined,
+              )}
+            </FoldSection>
+          );
+        })}
+      </InlineStepMediaContext.Provider>
 
-      {media.map((group) => renderMedia(group.media, group.key))}
+      {media.map((group) => {
+        const rest = withoutInlineStepMedia(
+          group.media,
+          openKeys.has(group.key) ? inlineMedia.get(group.key) : undefined,
+        );
+        return rest.length > 0 ? renderMedia(rest, group.key) : null;
+      })}
     </div>
   );
 }
