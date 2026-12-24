@@ -2,7 +2,8 @@ import { isTimezone, zoneOffsetAt } from './cronFires';
 import { modernLocaleOf, type SupportedLocale } from './i18n/core';
 import { browserTimezone } from './scheduleEditing';
 
-const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
 const DAYS_AHEAD = 366;
 const OFFSET_NAME = /^(?:GMT|UTC)(?:[+\-\u2212]|$)/;
 
@@ -26,7 +27,14 @@ export function zonesShareClock(first: string, second: string, now = Date.now())
   const key = `${first}\0${second}`;
   let shared = sharedClocks.get(key);
   if (shared === undefined) {
-    shared = everyDayAhead(now, (at) => zoneOffsetAt(first, at) === zoneOffsetAt(second, at));
+    const agree = (at: number) => zoneOffsetAt(first, at) === zoneOffsetAt(second, at);
+    const changesBefore = (at: number) => zoneOffsetAt(first, at) !== zoneOffsetAt(first, at - DAY_MS);
+    shared = everyDayAhead(
+      now,
+      (at) =>
+        agree(at) &&
+        (!changesBefore(at) || Array.from({ length: 24 }, (_, hour) => at - hour * HOUR_MS).every(agree)),
+    );
     sharedClocks.set(key, shared);
   }
   return shared;

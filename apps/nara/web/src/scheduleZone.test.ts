@@ -52,6 +52,7 @@ describe('automation time zones', () => {
   it('tells apart zones that only agree for part of the year', () => {
     expect(zonesShareClock('America/Los_Angeles', 'America/Phoenix')).toBe(false);
     expect(zonesShareClock('Asia/Jerusalem', 'Europe/Athens', Date.UTC(2026, 11, 24))).toBe(false);
+    expect(zonesShareClock('America/Havana', 'America/New_York', Date.UTC(2026, 11, 24))).toBe(false);
     expect(zonesShareClock('US/Pacific', 'America/Los_Angeles')).toBe(true);
   });
 
