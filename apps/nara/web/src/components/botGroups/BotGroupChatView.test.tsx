@@ -966,6 +966,8 @@ describe('BuddyStrip and BotGroupChatView', () => {
     const messages = [
       option('plain', 'Option B', fromClara),
       option('named', `@${cindy.name} please check`, fromClara),
+      option('departed', '@Dash please check', fromClara),
+      option('address', 'Mail home@example.com about @types/node', fromClara),
       option('ambiguous', '@Sam please check', fromClara),
       option('everyone', '@all dinner is ready', fromClara),
       option('assistant', 'Option A', { authorKind: 'bot', authorBotId: cindy.botId }),
@@ -1012,6 +1014,8 @@ describe('BuddyStrip and BotGroupChatView', () => {
     };
     expect(await mentionsAfter('plain')).toEqual({ all: false, botIds: [clara.botId] });
     expect(await mentionsAfter('named')).toEqual({ all: false, botIds: [cindy.botId] });
+    expect(await mentionsAfter('departed')).toEqual({ all: false, botIds: [] });
+    expect(await mentionsAfter('address')).toEqual({ all: false, botIds: [clara.botId] });
     expect(await mentionsAfter('ambiguous')).toEqual({ all: false, botIds: [] });
     expect(await mentionsAfter('everyone')).toEqual({ all: true, botIds: [] });
     expect(await mentionsAfter('assistant')).toEqual({ all: false, botIds: [cindy.botId] });
