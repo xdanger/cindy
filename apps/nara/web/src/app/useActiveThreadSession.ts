@@ -117,6 +117,7 @@ export function useActiveThreadSession({
 
   const loadingOlderThreadRef = useRef<string | null>(null);
   const olderLoadSeqRef = useRef(0);
+  const cancelOlderLoadRef = useRef<(() => void) | null>(null);
   const olderSpinnerTimerRef = useRef<number | null>(null);
   const olderPagesLoadedRef = useRef(false);
   const captureScrollAnchorRef = useRef<(() => void) | null>(null);
@@ -165,6 +166,9 @@ export function useActiveThreadSession({
     clearOlderSpinnerTimer();
     olderLoadSeqRef.current += 1;
     loadingOlderThreadRef.current = null;
+    const cancel = cancelOlderLoadRef.current;
+    cancelOlderLoadRef.current = null;
+    cancel?.();
     store.patch({ loadingOlder: false });
   }, [clearOlderSpinnerTimer, store]);
 
@@ -174,6 +178,9 @@ export function useActiveThreadSession({
       olderPagesLoadedRef.current = false;
       olderLoadSeqRef.current += 1;
       loadingOlderThreadRef.current = null;
+      const cancel = cancelOlderLoadRef.current;
+      cancelOlderLoadRef.current = null;
+      cancel?.();
       store.clearedAt = nextClearedAt;
       store.patch({ hasMoreOlder: nextHasMore, loadingOlder: false });
     },
@@ -190,6 +197,9 @@ export function useActiveThreadSession({
         window.clearTimeout(olderSpinnerTimerRef.current);
         olderSpinnerTimerRef.current = null;
       }
+      const cancel = cancelOlderLoadRef.current;
+      cancelOlderLoadRef.current = null;
+      cancel?.();
     };
   }, []);
 
@@ -815,6 +825,7 @@ export function useActiveThreadSession({
       hasMoreOlder: boolean;
       cacheExhaustedOffline?: boolean;
       failed?: boolean;
+      cancelled?: boolean;
     }> => {
       const targetThreadId = store.getTargetThreadId();
       const currentSnap = store.getSnapshot();
@@ -858,17 +869,34 @@ export function useActiveThreadSession({
         }
       }, 120);
 
+      const cancelledToken = Symbol('older-load-cancelled');
+      let cancelLoad!: () => void;
+      const cancelledPromise = new Promise<typeof cancelledToken>((resolve) => {
+        cancelLoad = () => resolve(cancelledToken);
+      });
+      cancelOlderLoadRef.current = cancelLoad;
+      const request = api.loadOlderThreadMessages(targetThreadId, {
+        beforeId: cursor.beforeId,
+        beforeTs: cursor.beforeTs,
+        beforeRowid: cursor.beforeRowid,
+        limit: 80,
+        clearedAt: store.clearedAt,
+        cacheOnly: !canHitRemote,
+      });
+      void request.catch(() => undefined);
+
       try {
-        const res = await api.loadOlderThreadMessages(targetThreadId, {
-          beforeId: cursor.beforeId,
-          beforeTs: cursor.beforeTs,
-          beforeRowid: cursor.beforeRowid,
-          limit: 80,
-          clearedAt: store.clearedAt,
-          cacheOnly: !canHitRemote,
-        });
-        if (store.getTargetThreadId() !== targetThreadId || olderLoadSeqRef.current !== loadSeq) {
-          return { loadedCount: 0, hasMoreOlder: store.getSnapshot().hasMoreOlder };
+        const res = await Promise.race([request, cancelledPromise]);
+        if (
+          res === cancelledToken ||
+          store.getTargetThreadId() !== targetThreadId ||
+          olderLoadSeqRef.current !== loadSeq
+        ) {
+          return {
+            loadedCount: 0,
+            hasMoreOlder: store.getSnapshot().hasMoreOlder,
+            cancelled: true,
+          };
         }
         if (!canHitRemote && res.messages.length === 0 && res.hasMoreOlder) {
           return {
@@ -906,6 +934,9 @@ export function useActiveThreadSession({
           failed: true,
         };
       } finally {
+        if (cancelOlderLoadRef.current === cancelLoad) {
+          cancelOlderLoadRef.current = null;
+        }
         if (loadingOlderThreadRef.current === targetThreadId && olderLoadSeqRef.current === loadSeq) {
           clearOlderSpinnerTimer();
           loadingOlderThreadRef.current = null;

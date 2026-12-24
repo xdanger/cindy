@@ -30,6 +30,12 @@ const OLDER_RETRY_COOLDOWN_MS = 5_000;
 const TOUCH_PULL_OLDER_THRESHOLD_PX = 18;
 
 type BackfillHold = 'positioning' | 'paused';
+type OlderLoadResult = Awaited<ReturnType<NonNullable<ThreadViewProps['onLoadOlder']>>>;
+
+interface InFlightOlderLoad {
+  threadId: string;
+  promise: Promise<OlderLoadResult>;
+}
 
 interface PendingPrependAnchor {
   threadId: string;
@@ -98,7 +104,15 @@ export function useThreadScrollPagination({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const hasScrolledThreadRef = useRef<string | null>(null);
   const hasInitialMsgHash =
-    typeof window !== 'undefined' && window.location.hash.startsWith('#msg=');
+    typeof window !== 'undefined' &&
+    window.location.hash.startsWith('#msg=') &&
+    doesUrlTargetThread(
+      window.location.pathname,
+      window.location.search,
+      activeThread,
+      embedded,
+      urlAnchorContext,
+    );
   const nearBottomRef = useRef(!hasInitialMsgHash);
   const locatingHashTargetRef = useRef(hasInitialMsgHash);
   const lastScrollTopRef = useRef(0);
@@ -114,6 +128,7 @@ export function useThreadScrollPagination({
     fallbackOffsetFromContainerTop?: number;
   } | null>(null);
   const olderLoadInFlightRef = useRef(false);
+  const inFlightOlderLoadRef = useRef<InFlightOlderLoad | null>(null);
   const autoBackfillCountRef = useRef(0);
   const touchPullStartYRef = useRef<number | null>(null);
   const failedAutoRetryCountRef = useRef(0);
@@ -121,6 +136,12 @@ export function useThreadScrollPagination({
   const olderRetryAfterRef = useRef(0);
   const olderRetryTimerRef = useRef<number | null>(null);
   const ignoreProgrammaticScrollRef = useRef(false);
+  const activeThreadRef = useRef(activeThread);
+  activeThreadRef.current = activeThread;
+  const embeddedRef = useRef(embedded);
+  embeddedRef.current = embedded;
+  const urlAnchorContextRef = useRef(urlAnchorContext);
+  urlAnchorContextRef.current = urlAnchorContext;
   const hasMoreOlderRef = useRef(hasMoreOlder);
   hasMoreOlderRef.current = hasMoreOlder;
   const loadingMessagesRef = useRef(loadingMessages);
@@ -332,6 +353,42 @@ export function useThreadScrollPagination({
     [activeThreadIdRef, setScrollTopProgrammatically],
   );
 
+  const startTrackedOlderLoad = useCallback(
+    (
+      targetThreadId: string,
+    ): {
+      promise: Promise<OlderLoadResult>;
+      isCurrent: () => boolean;
+    } | null => {
+      const loader = onLoadOlderRef.current;
+      if (!loader) return null;
+      olderLoadInFlightRef.current = true;
+      let settledAsOwner = false;
+      const entry: InFlightOlderLoad = {
+        threadId: targetThreadId,
+        promise: null as unknown as Promise<OlderLoadResult>,
+      };
+      const tracked = loader({
+        beforeApply: () => {
+          captureScrollAnchor(targetThreadId, 'prepend');
+        },
+      }).finally(() => {
+        if (inFlightOlderLoadRef.current === entry) {
+          settledAsOwner = true;
+          inFlightOlderLoadRef.current = null;
+          olderLoadInFlightRef.current = false;
+        }
+      });
+      entry.promise = tracked;
+      inFlightOlderLoadRef.current = entry;
+      return {
+        promise: tracked,
+        isCurrent: () => settledAsOwner,
+      };
+    },
+    [captureScrollAnchor],
+  );
+
   const maybeTriggerLoadOlder = useCallback(
     (trigger: 'scroll' | 'auto') => {
       if (!isChatTabActiveRef.current) return;
@@ -340,8 +397,7 @@ export function useThreadScrollPagination({
       if (messagesLengthRef.current === 0) return;
       const hold = backfillHoldRef.current;
       if (hold === 'positioning' || (hold === 'paused' && trigger === 'auto')) return;
-      const loader = onLoadOlderRef.current;
-      if (!loader) return;
+      if (!onLoadOlderRef.current) return;
       if (Date.now() < olderRetryAfterRef.current) return;
 
       const el = scrollRef.current;
@@ -362,18 +418,21 @@ export function useThreadScrollPagination({
       backfillHoldRef.current = null;
       setBackfillHeld(false);
       setAutoBackfillPaused(false);
-      olderLoadInFlightRef.current = true;
       if (trigger === 'auto') {
         autoBackfillCountRef.current += 1;
       }
 
-      void loader({
-        beforeApply: () => {
-          captureScrollAnchor(targetThreadId, 'prepend');
-        },
-      })
-        .then((res) => {
-          if (activeThreadIdRef.current !== targetThreadId) return;
+      const started = startTrackedOlderLoad(targetThreadId);
+      if (!started) return;
+      void started.promise.then(
+        (res) => {
+          if (!started.isCurrent() || activeThreadIdRef.current !== targetThreadId) return;
+          if (res.cancelled) {
+            if (trigger === 'auto' && autoBackfillCountRef.current > 0) {
+              autoBackfillCountRef.current -= 1;
+            }
+            return;
+          }
           if (res.cacheExhaustedOffline) {
             offlineCacheExhaustedRef.current = true;
             setAutoBackfillPaused(true);
@@ -407,14 +466,33 @@ export function useThreadScrollPagination({
           } else if (!res.hasMoreOlder) {
             setAutoBackfillPaused(false);
           }
-        })
-        .finally(() => {
-          if (activeThreadIdRef.current === targetThreadId) {
-            olderLoadInFlightRef.current = false;
-          }
-        });
+        },
+        () => undefined,
+      );
     },
-    [activeThreadIdRef, captureScrollAnchor, clearOlderRetryTimer, isChatTabActiveRef, mountedRef],
+    [activeThreadIdRef, clearOlderRetryTimer, isChatTabActiveRef, mountedRef, startTrackedOlderLoad],
+  );
+
+  const loadOlderForHold = useCallback(
+    (
+      threadId: string,
+    ): {
+      joined: boolean;
+      promise: Promise<OlderLoadResult>;
+    } | null => {
+      if (activeThreadIdRef.current !== threadId) return null;
+      const existing = inFlightOlderLoadRef.current;
+      if (existing && existing.threadId === threadId) {
+        return { joined: true, promise: existing.promise };
+      }
+      if (!hasMoreOlderRef.current || loadingMessagesRef.current || olderLoadInFlightRef.current) {
+        return null;
+      }
+      clearOlderRetryTimer();
+      const started = startTrackedOlderLoad(threadId);
+      return started ? { joined: false, promise: started.promise } : null;
+    },
+    [activeThreadIdRef, clearOlderRetryTimer, startTrackedOlderLoad],
   );
 
   const setBackfillHold = useCallback(
@@ -626,7 +704,18 @@ export function useThreadScrollPagination({
 
   const resetForThreadSwitch = useCallback(
     (threadId: string) => {
+      const hasDeepLink =
+        typeof window !== 'undefined' &&
+        window.location.hash.startsWith('#msg=') &&
+        doesUrlTargetThread(
+          window.location.pathname,
+          window.location.search,
+          activeThreadRef.current,
+          embeddedRef.current,
+          urlAnchorContextRef.current,
+        );
       nearBottomRef.current = true;
+      locatingHashTargetRef.current = hasDeepLink;
       lastScrollTopRef.current = 0;
       upwardScrollTravelRef.current = 0;
       smoothScrollingToBottomRef.current = false;
@@ -635,6 +724,7 @@ export function useThreadScrollPagination({
       pendingPrependAnchorRef.current = null;
       readAnchorRef.current = null;
       olderLoadInFlightRef.current = false;
+      inFlightOlderLoadRef.current = null;
       autoBackfillCountRef.current = 0;
       backfillHoldRef.current = null;
       setBackfillHeld(false);
@@ -662,7 +752,7 @@ export function useThreadScrollPagination({
     ],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     resetForThreadSwitch(activeThread.id);
   }, [activeThread.id, resetForThreadSwitch]);
 
@@ -799,6 +889,10 @@ export function useThreadScrollPagination({
   useEffect(() => {
     if (!hasMoreOlder) {
       setAutoBackfillPaused(false);
+      if (backfillHoldRef.current === 'paused') {
+        backfillHoldRef.current = null;
+        setBackfillHeld(false);
+      }
     }
   }, [hasMoreOlder]);
 
@@ -892,6 +986,7 @@ export function useThreadScrollPagination({
     showScrollToBottom,
     autoBackfillPaused: autoBackfillPaused || backfillHeld,
     setBackfillHold,
+    loadOlderForHold,
     clearOlderRetryTimer,
     clearProgrammaticScrollRaf,
     setScrollTopProgrammatically,

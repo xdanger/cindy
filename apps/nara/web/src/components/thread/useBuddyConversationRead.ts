@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { buddyReadReports } from '../../buddyReadReports';
 import { BuddyLookupContext } from '../../messageLinks';
 import { HISTORY_WORK_ROLE } from '../../historyView';
@@ -32,13 +33,20 @@ interface BuddyVisit {
   targetKey: string | null;
   placedFresh: boolean;
   bottomRequests: number;
-  oldestKey?: string;
   olderPages: number;
   loadingOlder: boolean;
   olderExhausted: boolean;
 }
 
 type ReplyItem = Extract<TranscriptItem, { kind: 'assistant' }>;
+
+interface CountedMessageReply {
+  message: RawMessage;
+  at: number;
+}
+
+const EMPTY_COUNTED_MESSAGES: readonly CountedMessageReply[] = [];
+const EMPTY_COUNTED_REPLIES: readonly CountedReply[] = [];
 
 const WORK_ROLES = new Set(['tool_use', 'tool_result', 'thinking', HISTORY_WORK_ROLE]);
 
@@ -55,8 +63,8 @@ function isCompletedReply(meta: Record<string, unknown> | null): boolean {
   );
 }
 
-function countedReplies(messages: readonly RawMessage[]): Array<{ message: RawMessage; at: number }> {
-  const replies: Array<{ message: RawMessage; at: number }> = [];
+function countedReplies(messages: readonly RawMessage[]): CountedMessageReply[] {
+  const replies: CountedMessageReply[] = [];
   let workFollows = false;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
@@ -73,6 +81,7 @@ function countedReplies(messages: readonly RawMessage[]): Array<{ message: RawMe
         meta.samplingAttemptPending ||
         meta.parentToolUseId ||
         meta.parent_tool_use_id ||
+        (typeof meta.parentUuid === 'string' && isSubagentParentToolUseId(meta.parentUuid)) ||
         meta.assistantPhase === 'commentary')
     ) {
       continue;
@@ -84,9 +93,16 @@ function countedReplies(messages: readonly RawMessage[]): Array<{ message: RawMe
   return replies.reverse();
 }
 
-export function unreadMayPrecedeLoaded(messages: readonly RawMessage[], readAt: number): boolean {
-  const first = countedReplies(messages)[0];
+function firstCountedReplyExceeds(
+  replies: readonly CountedMessageReply[],
+  readAt: number,
+): boolean {
+  const first = replies[0];
   return !first || first.at > readAt;
+}
+
+export function unreadMayPrecedeLoaded(messages: readonly RawMessage[], readAt: number): boolean {
+  return firstCountedReplyExceeds(countedReplies(messages), readAt);
 }
 
 interface CountedReply {
@@ -95,12 +111,12 @@ interface CountedReply {
   foldKey?: string;
 }
 
-export function listCountedReplies(
+function mapCountedRepliesToRows(
   rows: readonly DisplayRow[],
-  messages: readonly RawMessage[],
+  counted: readonly CountedMessageReply[],
 ): CountedReply[] {
   const times = new Map<string, number>();
-  for (const { message, at } of countedReplies(messages)) {
+  for (const { message, at } of counted) {
     times.set(message.clientId || message.id!, at);
   }
   const replies: CountedReply[] = [];
@@ -119,6 +135,13 @@ export function listCountedReplies(
     }
   }
   return replies;
+}
+
+export function listCountedReplies(
+  rows: readonly DisplayRow[],
+  messages: readonly RawMessage[],
+): CountedReply[] {
+  return mapCountedRepliesToRows(rows, countedReplies(messages));
 }
 
 function transcriptNodes(el: HTMLElement): Map<string, HTMLElement> {
@@ -151,12 +174,31 @@ export function useBuddyConversationRead(view: {
   const buddies = useContext(BuddyLookupContext);
   const isBuddyChat = !view.embedded && activeThread.isBuddyThread === true;
   const mark = isBuddyChat ? findBuddyReadMark(buddies, threadId) : undefined;
-  const viewRef = useRef({ ...view, mark });
-  viewRef.current = { ...view, mark };
   const visitSeqRef = useRef(0);
   const visitRef = useRef<BuddyVisit | null>(null);
   const [settledVisit, setSettledVisit] = useState(0);
   const [olderTick, setOlderTick] = useState(0);
+  const visitSettled =
+    settledVisit > 0 &&
+    visitRef.current?.id === settledVisit &&
+    visitRef.current.threadId === threadId &&
+    visitRef.current.settled;
+  const needsCounted = isBuddyChat && (!visitSettled || (Boolean(mark) && !busy));
+  const counted = useMemo(
+    () => (needsCounted ? countedReplies(messages) : EMPTY_COUNTED_MESSAGES),
+    [messages, needsCounted],
+  );
+  const needsDisplayReplies =
+    needsCounted && Boolean(mark || (!visitSettled && visitRef.current?.readAt));
+  const displayReplies = useMemo(
+    () =>
+      needsDisplayReplies
+        ? mapCountedRepliesToRows(displayRows, counted)
+        : EMPTY_COUNTED_REPLIES,
+    [counted, displayRows, needsDisplayReplies],
+  );
+  const viewRef = useRef({ ...view, mark, counted, displayReplies });
+  viewRef.current = { ...view, mark, counted, displayReplies };
 
   const settle = useCallback((visit: BuddyVisit) => {
     if (visit.settled) return;
@@ -167,7 +209,7 @@ export function useBuddyConversationRead(view: {
         visit.threadId === now.activeThread.id &&
         now.hasMoreOlder &&
         now.messages.length > 0 &&
-        unreadMayPrecedeLoaded(now.messages, visit.readAt ?? 0);
+        firstCountedReplyExceeds(now.counted, visit.readAt ?? 0);
       now.scroll.setBackfillHold(unresolved ? 'paused' : null);
     }
     if (visitRef.current === visit) setSettledVisit(visit.id);
@@ -211,7 +253,7 @@ export function useBuddyConversationRead(view: {
       now.scroll.setBackfillHold('positioning');
     }
     const nodes = transcriptNodes(el);
-    const unread = listCountedReplies(now.displayRows, now.messages)
+    const unread = now.displayReplies
       .filter((reply) => reply.at > readAt)
       .map((reply) => ({ reply, key: nodes.has(reply.key) ? reply.key : reply.foldKey }))
       .find((entry) => entry.key !== undefined && nodes.has(entry.key));
@@ -235,9 +277,6 @@ export function useBuddyConversationRead(view: {
     visit.targetKey = targetKey;
     visit.placedFresh = now.historyFresh;
     if (!now.historyFresh) return;
-    const oldestKey = now.messages[0]?.id ?? now.messages[0]?.clientId ?? '';
-    if (visit.oldestKey !== undefined && visit.oldestKey !== oldestKey) visit.olderPages += 1;
-    visit.oldestKey = oldestKey;
     if (
       !now.hasMoreOlder ||
       !now.canLoadOlderRemote ||
@@ -245,21 +284,27 @@ export function useBuddyConversationRead(view: {
       visit.olderExhausted ||
       visit.olderPages >= FIRST_UNREAD_MAX_OLDER_PAGES ||
       now.messages.length === 0 ||
-      !unreadMayPrecedeLoaded(now.messages, readAt)
+      !firstCountedReplyExceeds(now.counted, readAt)
     ) {
       settle(visit);
       return;
     }
     if (visit.loadingOlder) return;
+    const request = now.scroll.loadOlderForHold(visit.threadId);
+    if (!request) return;
     visit.loadingOlder = true;
-    void now
-      .onLoadOlder({
-        beforeApply: () => now.scroll.captureScrollAnchor(visit.threadId, 'prepend'),
-      })
+    void request.promise
       .then(
         (page) => {
-          if (page.failed || page.cacheExhaustedOffline) visit.olderExhausted = true;
-          return page.loadedCount > 0 || !page.hasMoreOlder || visit.olderExhausted;
+          if (page.cancelled) return true;
+          if (page.failed || page.cacheExhaustedOffline) {
+            visit.olderExhausted = true;
+          } else if (page.loadedCount > 0) {
+            visit.olderPages += 1;
+          } else if (!page.hasMoreOlder) {
+            visit.olderExhausted = true;
+          }
+          return request.joined || page.loadedCount > 0 || !page.hasMoreOlder || visit.olderExhausted;
         },
         () => {
           visit.olderExhausted = true;
@@ -272,20 +317,7 @@ export function useBuddyConversationRead(view: {
       });
   }, [settle]);
 
-  useLayoutEffect(position, [
-    position,
-    threadId,
-    view.isChatTabActive,
-    mark?.lastReadAt,
-    messages,
-    displayRows,
-    view.historyFresh,
-    view.hasMoreOlder,
-    view.canLoadOlderRemote,
-    olderTick,
-  ]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isBuddyChat) return;
     visitSeqRef.current += 1;
     const visit: BuddyVisit = {
@@ -301,6 +333,31 @@ export function useBuddyConversationRead(view: {
       olderExhausted: false,
     };
     visitRef.current = visit;
+    return () => {
+      if (visit.seeking && !visit.settled && viewRef.current.activeThread.id === visit.threadId) {
+        viewRef.current.scroll.setBackfillHold(null);
+      }
+      if (visitRef.current === visit) visitRef.current = null;
+    };
+  }, [isBuddyChat, scroll.bottomRequestsRef, threadId]);
+
+  useLayoutEffect(position, [
+    position,
+    isBuddyChat,
+    threadId,
+    view.isChatTabActive,
+    mark?.lastReadAt,
+    messages,
+    displayRows,
+    view.historyFresh,
+    view.hasMoreOlder,
+    view.canLoadOlderRemote,
+    olderTick,
+  ]);
+
+  useEffect(() => {
+    const visit = visitRef.current;
+    if (!isBuddyChat || !visit || visit.settled) return;
     const takeOver = (event: Event) => {
       if (scrollRef.current?.contains(event.target as Node | null)) settle(visit);
     };
@@ -314,29 +371,22 @@ export function useBuddyConversationRead(view: {
     window.addEventListener('click', takeOver, true);
     window.addEventListener('wheel', takeOver, { capture: true, passive: true });
     window.addEventListener('keydown', takeOverByKey, true);
-    position();
     return () => {
       window.removeEventListener('pointerdown', takeOver, true);
       window.removeEventListener('click', takeOver, true);
       window.removeEventListener('wheel', takeOver, true);
       window.removeEventListener('keydown', takeOverByKey, true);
-      if (visit.seeking && !visit.settled) viewRef.current.scroll.setBackfillHold(null);
-      if (visitRef.current === visit) visitRef.current = null;
     };
-  }, [isBuddyChat, position, scroll.bottomRequestsRef, scrollRef, settle, threadId]);
+  }, [isBuddyChat, scrollRef, settle, settledVisit, threadId]);
 
   useEffect(() => {
     const visit = visitRef.current;
-    if (!isBuddyChat || !view.isChatTabActive || !visit) return;
+    if (!isBuddyChat || !view.isChatTabActive || !visit || visit.settled) return;
     const deadline = window.setTimeout(() => settle(visit), FIRST_UNREAD_DEADLINE_MS);
     return () => window.clearTimeout(deadline);
-  }, [isBuddyChat, settle, threadId, view.isChatTabActive]);
+  }, [isBuddyChat, settle, settledVisit, threadId, view.isChatTabActive]);
 
-  const replies = useMemo(
-    () => (mark && !busy ? listCountedReplies(displayRows, messages) : []),
-    [busy, displayRows, mark, messages],
-  );
-  const newestReply = replies[replies.length - 1];
+  const newestReply = mark && !busy ? displayReplies[displayReplies.length - 1] : undefined;
   useEffect(() => {
     const visit = visitRef.current;
     const el = scrollRef.current;
