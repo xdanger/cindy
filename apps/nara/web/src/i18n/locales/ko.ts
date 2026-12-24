@@ -511,7 +511,7 @@ const ko: MessageCatalog = {
   'thread.error.attachmentSourceUnavailable': '첨부 파일을 찾을 수 없어 메시지가 전송되지 않았습니다. 첨부 파일을 제거한 뒤 다시 추가하세요.',
   'thread.error.acpImagePromptTooLarge': '메시지를 보내지 못했습니다. 한 번에 보내는 이미지 수를 줄이거나 이미지 크기를 줄인 후 다시 보내세요.',
   'thread.error.sharedTurnBusy': '메시지를 보내지 못했습니다. Agent를 실행하는 컴퓨터가 아직 이전 메시지를 처리하고 있습니다. 잠시 후 다시 시도하세요.',
-  'thread.error.sharedTurnStopped': '메시지를 보내지 못했습니다. Agent를 실행하는 컴퓨터가 보내기 전에 중지했습니다.',
+  'thread.error.sharedTurnStopped': '메시지를 보내지 못했습니다. Agent를 실행하는 컴퓨터에서 보내기 전에 처리가 취소되었습니다.',
   'thread.error.ownerTokenLimitPaused': '이 제공자에 직접 설정한 30일 한도에 도달했습니다. 컴퓨터에서 한도를 높이세요.',
   'thread.error.memberTokenLimitPaused': '공유자가 설정한 30일 한도에 도달했습니다. 다른 제공자를 선택하세요.',
   'thread.error.memberBudgetPaused': '공유자가 설정한 이 모델의 한도에 도달했습니다. 다른 모델을 선택하세요.',

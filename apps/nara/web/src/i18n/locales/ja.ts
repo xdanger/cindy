@@ -511,7 +511,7 @@ const ja: MessageCatalog = {
   'thread.error.attachmentSourceUnavailable': '添付ファイルが見つかりません。メッセージは送信されていません。添付ファイルを削除して追加し直してください。',
   'thread.error.acpImagePromptTooLarge': 'メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。',
   'thread.error.sharedTurnBusy': 'メッセージは送信されませんでした。Agent を実行しているパソコンが前のメッセージをまだ処理しています。しばらくしてから再試行してください。',
-  'thread.error.sharedTurnStopped': 'メッセージは送信されませんでした。Agent を実行しているパソコンが送信前に停止しました。',
+  'thread.error.sharedTurnStopped': 'メッセージは送信されませんでした。Agent を実行しているパソコンで、送信前に処理が中止されました。',
   'thread.error.ownerTokenLimitPaused': 'このプロバイダーに自分で設定した 30 日間の上限に達しました。パソコンで引き上げてください。',
   'thread.error.memberTokenLimitPaused': '共有者が設定した 30 日間の上限に達しました。別のプロバイダーを選んでください。',
   'thread.error.memberBudgetPaused': '共有者が設定したこのモデルの上限に達しました。別のモデルを選んでください。',
