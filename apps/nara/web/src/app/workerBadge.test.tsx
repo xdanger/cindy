@@ -229,6 +229,20 @@ describe('app badge and Orca Workers', () => {
     expect(count()).toBe(0);
   });
 
+  it('drops the error of a Worker known only from the roster once it completes, but not its question', () => {
+    const error = { phase: 'error', attention: true, lastActivityAtMs: Date.now() };
+    start([], ['dev-1::w']);
+    push('w', error);
+    push('w', error);
+    expect(count()).toBe(1);
+    push('w', COMPLETED);
+    expect(count()).toBe(0);
+    push('w', QUESTION);
+    push('w', error);
+    push('w', COMPLETED);
+    expect(count()).toBe(1);
+  });
+
   it('still counts a question from a task the list has not brought yet', () => {
     start([]);
     push('new', QUESTION);

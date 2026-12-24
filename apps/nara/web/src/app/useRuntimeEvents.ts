@@ -460,6 +460,8 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
       lastTerminalActivityAt = Number.NEGATIVE_INFINITY;
     };
 
+    const errorOnlyBadges = new Set<string>();
+
     const applySessionActivityBatch = (
       batch: ReadonlyArray<{
         push: SessionActivityPush;
@@ -632,8 +634,18 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           curShared.statusModeRef.current === 'active';
         if (awaitsRow) latest.sync.scheduleThreadsSync('activity-unlisted', false, [item.deviceId]);
         if (listNeedsAttention && !(unreadOnly && orcaWorker) && !awaitsRow) {
+          if (needsInteraction || hasKnownPendingInteraction || classified !== 'error') {
+            errorOnlyBadges.delete(threadKey);
+          } else if (!curNotifications.activeAttentionThreadIdsRef.current.has(threadKey)) {
+            errorOnlyBadges.add(threadKey);
+          }
           curNotifications.setThreadActiveAttention(threadKey, true);
-        } else if (unreadOnly ? badgeThread : effectiveAttention === false || clearsPhase) {
+        } else if (
+          unreadOnly
+            ? badgeThread || errorOnlyBadges.has(threadKey)
+            : effectiveAttention === false || clearsPhase
+        ) {
+          errorOnlyBadges.delete(threadKey);
           curNotifications.setThreadActiveAttention(threadKey, false);
         }
         const update: SessionActivityThreadUpdate = {
