@@ -386,7 +386,7 @@ describe('opening a buddy chat', () => {
 
   it('measures a new visit from where the last one was read, not from a stale roster', async () => {
     report.mockRestore();
-    buddyReadReports.sync([], new Set());
+    buddyReadReports.sync(buddyFor(CLARA, readThrough(1)).readMarks!, new Set());
     await render({ messages: replies(1, 2), readAt: readThrough(1) });
     await act(() => vi.advanceTimersByTimeAsync(1_000));
     await render({ activeThread: DASH, messages: replies(1, 12), readAt: readThrough(12) });
@@ -457,6 +457,86 @@ describe('opening a buddy chat', () => {
     const top = scroller().scrollTop;
     await render({ messages: replies(20, 41), readAt: readThrough(5), hasMoreOlder: true, onLoadOlder });
     expect(scroller().scrollTop).toBe(top);
+  });
+
+  describe('older pages next to the automatic backfill', () => {
+    const frames = async (ms: number) => {
+      for (let spent = 0; spent < ms; spent += 100) {
+        await act(() => vi.advanceTimersByTimeAsync(100));
+      }
+    };
+
+    async function openTop(readAt: number | undefined, load: 'pages' | 'fails', isBuddyThread = true) {
+      const activeThread = isBuddyThread ? CLARA : makeThread('task', false);
+      const pages = { oldest: 200 };
+      const show = () =>
+        render({
+          activeThread,
+          messages: replies(pages.oldest, 201),
+          readAt,
+          hasMoreOlder: true,
+          onLoadOlder,
+        });
+      const onLoadOlder = vi.fn(async (opts?: { beforeApply?: () => void }) => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        if (load === 'fails') return { loadedCount: 0, hasMoreOlder: true, failed: true };
+        opts?.beforeApply?.();
+        pages.oldest -= 1;
+        queueMicrotask(() => void show());
+        return { loadedCount: 2, hasMoreOlder: true };
+      });
+      await show();
+      return { onLoadOlder, show };
+    }
+    const button = () => container.querySelector<HTMLButtonElement>('.nara-load-older-btn');
+
+    it('stops at four pages until the user asks for more', async () => {
+      const { onLoadOlder } = await openTop(readThrough(1), 'pages');
+      await frames(20_000);
+      expect(onLoadOlder).toHaveBeenCalledTimes(4);
+      expect(button()).not.toBeNull();
+      await act(async () => button()!.click());
+      await frames(1_000);
+      expect(onLoadOlder.mock.calls.length).toBeGreaterThan(4);
+    });
+
+    it('stops after a failed page, also across a reconnect', async () => {
+      const { onLoadOlder, show } = await openTop(readThrough(1), 'fails');
+      await frames(20_000);
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+      await render({
+        messages: replies(200, 201),
+        readAt: readThrough(1),
+        hasMoreOlder: true,
+        onLoadOlder,
+        canLoadOlderRemote: false,
+      });
+      await show();
+      await frames(20_000);
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+      expect(button()).not.toBeNull();
+      act(() => {
+        scroller().dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true }));
+        scroller().scrollTop -= 40;
+        scroller().dispatchEvent(new Event('scroll', { bubbles: true }));
+      });
+      expect(onLoadOlder).toHaveBeenCalledTimes(2);
+    });
+
+    it('hands back to the automatic backfill once the boundary is loaded', async () => {
+      const { onLoadOlder } = await openTop(readThrough(200), 'pages');
+      await frames(20_000);
+      expect(onLoadOlder).toHaveBeenCalledTimes(3);
+    });
+
+    it('leaves the automatic backfill of ordinary tasks and unmarked chats alone', async () => {
+      const task = await openTop(readThrough(1), 'pages', false);
+      await frames(20_000);
+      expect(task.onLoadOlder).toHaveBeenCalledTimes(3);
+      const unmarked = await openTop(undefined, 'pages');
+      await frames(20_000);
+      expect(unmarked.onLoadOlder).toHaveBeenCalledTimes(3);
+    });
   });
 
   describe('with exchanges folded into one line', () => {

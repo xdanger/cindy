@@ -25,6 +25,7 @@ interface BuddyVisit {
   id: number;
   threadId: string;
   settled: boolean;
+  seeking: boolean;
   readAt?: number;
   targetKey: string | null;
   placedFresh: boolean;
@@ -136,6 +137,15 @@ export function useBuddyConversationRead(view: {
   const settle = useCallback((visit: BuddyVisit) => {
     if (visit.settled) return;
     visit.settled = true;
+    if (visit.seeking) {
+      const now = viewRef.current;
+      const unresolved =
+        visit.threadId === now.activeThread.id &&
+        now.hasMoreOlder &&
+        now.messages.length > 0 &&
+        unreadMayPrecedeLoaded(now.messages, visit.readAt ?? 0);
+      now.scroll.setBackfillHold(unresolved ? 'paused' : null);
+    }
     if (visitRef.current === visit) setSettledVisit(visit.id);
   }, []);
 
@@ -171,6 +181,10 @@ export function useBuddyConversationRead(view: {
     if (readAt <= 0) {
       settle(visit);
       return;
+    }
+    if (!visit.seeking) {
+      visit.seeking = true;
+      now.scroll.setBackfillHold('positioning');
     }
     const nodes = transcriptNodes(el);
     const unread = listCountedReplies(now.displayRows, now.messages)
@@ -254,6 +268,7 @@ export function useBuddyConversationRead(view: {
       id: visitSeqRef.current,
       threadId,
       settled: false,
+      seeking: false,
       targetKey: null,
       placedFresh: false,
       bottomRequests: scroll.bottomRequestsRef.current,
@@ -281,6 +296,7 @@ export function useBuddyConversationRead(view: {
       window.removeEventListener('click', takeOver, true);
       window.removeEventListener('wheel', takeOver, true);
       window.removeEventListener('keydown', takeOverByKey, true);
+      if (visit.seeking && !visit.settled) viewRef.current.scroll.setBackfillHold(null);
       if (visitRef.current === visit) visitRef.current = null;
     };
   }, [isBuddyChat, position, scroll.bottomRequestsRef, scrollRef, settle, threadId]);

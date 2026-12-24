@@ -3,6 +3,7 @@ import {
   type RemoteActionInvokeRequest,
 } from '@cindy/device-link';
 import { api } from './api';
+import { classifySyncErrorCode, diagnosticsReporter } from './diagnosticsReporter';
 import { TEAMMATES_COLLECTION_ID } from './net/buddySettings';
 import {
   isExplicitUnsupportedChannelError,
@@ -24,6 +25,8 @@ interface ReadReport {
   refused: boolean;
   failures: number;
   notBefore: number;
+  lastSentAt: number;
+  connection: number;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -39,6 +42,7 @@ export class BuddyReadReports {
   private reports = new Map<string, ReadReport>();
   private known = new Set<string>();
   private online: ReadonlySet<string> = new Set();
+  private recordedOutages = new Set<string>();
 
   constructor(
     private readonly send: (deviceId: string, botId: string, at: number) => Promise<unknown>,
@@ -51,6 +55,7 @@ export class BuddyReadReports {
     this.reports = new Map();
     this.known = new Set();
     this.online = new Set();
+    this.recordedOutages = new Set();
   }
 
   sync(marks: readonly BuddyReadMark[], onlineDeviceIds: ReadonlySet<string>): void {
@@ -61,11 +66,15 @@ export class BuddyReadReports {
       const report = this.reports.get(keyOf(mark.executorId, mark.botId));
       if (report) report.acked = Math.max(report.acked, mark.lastReadAt);
     }
+    for (const deviceId of this.online) {
+      if (!wasOnline.has(deviceId)) this.recordedOutages.delete(deviceId);
+    }
     for (const report of this.reports.values()) {
       if (this.online.has(report.deviceId) && !wasOnline.has(report.deviceId)) {
         report.refused = false;
         report.failures = 0;
         report.notBefore = 0;
+        report.connection += 1;
       }
       this.flush(report);
     }
@@ -79,6 +88,7 @@ export class BuddyReadReports {
   report(mark: BuddyReadMark, at: number): void {
     if (!Number.isFinite(at) || at <= 0) return;
     const key = keyOf(mark.executorId, mark.botId);
+    if (!this.known.has(key)) return;
     let report = this.reports.get(key);
     if (!report) {
       if (mark.lastReadAt >= at) return;
@@ -91,6 +101,8 @@ export class BuddyReadReports {
         refused: false,
         failures: 0,
         notBefore: 0,
+        lastSentAt: Number.NEGATIVE_INFINITY,
+        connection: 0,
         timer: null,
       };
       this.reports.set(key, report);
@@ -121,7 +133,8 @@ export class BuddyReadReports {
     ) {
       return;
     }
-    const wait = report.notBefore - Date.now();
+    const wait =
+      Math.max(report.notBefore, report.lastSentAt + BUDDY_READ_MIN_INTERVAL_MS) - Date.now();
     if (wait > 0) {
       if (Number.isFinite(wait)) {
         report.timer = setTimeout(() => {
@@ -135,26 +148,61 @@ export class BuddyReadReports {
   }
 
   private async deliver(report: ReadReport, at: number): Promise<void> {
+    const { connection } = report;
     report.sending = true;
-    report.notBefore = Date.now() + BUDDY_READ_MIN_INTERVAL_MS;
+    report.lastSentAt = Date.now();
     let confirmed = 0;
+    let failure: unknown = null;
     try {
       const response = await this.send(report.deviceId, report.botId, at);
       confirmed = readConfirmedPosition(response) ?? at;
     } catch (error) {
-      report.refused =
-        isUnsupportedChannelError(error) || isExplicitUnsupportedChannelError(error);
+      failure = error ?? new Error();
     }
+    report.sending = false;
+    if (this.reports.get(keyOf(report.deviceId, report.botId)) !== report) return;
     report.acked = Math.max(report.acked, confirmed);
     if (report.acked >= at) {
       report.failures = 0;
-    } else if (report.seen === at) {
-      const delay = BUDDY_READ_RETRY_DELAYS_MS[report.failures];
-      report.failures += 1;
-      report.notBefore = delay === undefined ? Number.POSITIVE_INFINITY : Date.now() + delay;
+      report.notBefore = 0;
+      if (failure === null) this.recordedOutages.delete(report.deviceId);
+    } else if (report.connection === connection) {
+      report.refused =
+        failure !== null &&
+        (isUnsupportedChannelError(failure) || isExplicitUnsupportedChannelError(failure));
+      if (!report.refused && report.seen === at) this.backOff(report, failure);
     }
-    report.sending = false;
-    if (this.reports.get(keyOf(report.deviceId, report.botId)) === report) this.flush(report);
+    this.flush(report);
+  }
+
+  private backOff(report: ReadReport, failure: unknown): void {
+    const delay = BUDDY_READ_RETRY_DELAYS_MS[report.failures];
+    if (delay !== undefined) {
+      report.failures += 1;
+      report.notBefore = Date.now() + delay;
+      return;
+    }
+    report.notBefore = Number.POSITIVE_INFINITY;
+    if (this.recordedOutages.has(report.deviceId)) return;
+    this.recordedOutages.add(report.deviceId);
+    const code = (failure as { code?: unknown } | null)?.code;
+    diagnosticsReporter.record({
+      level: 'warn',
+      category: 'sync-error',
+      code: 'BUDDY_READ_RETRY_EXHAUSTED',
+      message: 'Buddy read retries exhausted',
+      runnerId: report.deviceId,
+      meta: {
+        attempts: report.failures,
+        errorCode:
+          failure === null
+            ? 'READ_NOT_CONFIRMED'
+            : classifySyncErrorCode(
+                failure instanceof Error ? failure.message : String(failure),
+                typeof code === 'string' ? code : undefined,
+              ),
+      },
+    });
   }
 }
 
