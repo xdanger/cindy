@@ -156,6 +156,7 @@ import {
   type ModelSwitchSucceededMeta,
 } from './thread/useThreadModelSwitchQueue';
 import type { SafetyRefusalModelRoute } from '../safetyRefusalModel';
+import { useBuddyConversationRead } from './thread/useBuddyConversationRead';
 import {
   useScrollFollowTail,
   useThreadScrollPagination,
@@ -267,6 +268,7 @@ export function ThreadView({
   sessionUsage = null,
   awaitingTurnStart = false,
   loadingMessages,
+  historyFresh = true,
   hasMoreOlder = false,
   loadingOlder = false,
   canLoadOlderRemote = false,
@@ -1553,6 +1555,21 @@ export function ThreadView({
   const activeFeatureLabel = activeFeatureTab ? featureTabLabel(activeFeatureTab, t) : null;
   const chatSurfaceVisible =
     isChatTabActive && !covered && !chatHidden && !lightboxImage && !filePreview;
+  useBuddyConversationRead({
+    activeThread,
+    embedded,
+    urlAnchorContext,
+    isChatTabActive,
+    chatVisible: chatSurfaceVisible && !panelCovered,
+    busy: inTurn || isStreaming || awaitingTurnStart,
+    messages,
+    displayRows,
+    historyFresh: historyFresh && !loadingMessages,
+    hasMoreOlder,
+    canLoadOlderRemote,
+    onLoadOlder,
+    scroll,
+  });
   const remoteDesktopRecoveryActive = !covered && !panelCovered && !lightboxImage && !filePreview;
   const activeRemoteDesktopScope =
     activeFeatureTab?.kind === 'remote-desktop'

@@ -38,6 +38,7 @@ interface DemoBotMemory extends BuddyMemoryDetail {}
 interface DemoBotRecord {
   id: string;
   lastReplyAt?: number;
+  lastReadAt?: number;
   home?: string;
   createdAt?: number;
   stage?: 'preparing' | 'failed' | 'ready';
@@ -64,6 +65,11 @@ const DEFAULT_MODEL_ROUTE: CompanionModelRoute = {
   providerId: 'anthropic',
   effort: 'medium',
   fastMode: false,
+};
+
+export const DEMO_BUDDY_READ_AGE_MS: Readonly<Record<string, number>> = {
+  'bot-clara': 10 * HOUR,
+  'bot-dash': 62 * HOUR,
 };
 
 const STRUCTURED_OPS = [
@@ -266,6 +272,9 @@ export function createDemoBuddySettings(
   }
   bots.forEach((bot, index) => {
     bot.lastReplyAt = now - (index + 1) * 60_000;
+    bot.lastReadAt = DEMO_BUDDY_READ_AGE_MS[bot.id]
+      ? now - DEMO_BUDDY_READ_AGE_MS[bot.id]!
+      : bot.lastReplyAt;
   });
   const supports = (id: string) =>
     id === 'runner-studio' || (id === 'runner-linux' && scenario === 'default');
@@ -706,6 +715,21 @@ export function createDemoBuddySettings(
       throw Object.assign(new Error('[NOT_FOUND] Buddy unavailable'), { code: 'NOT_FOUND' });
     }
 
+    if (request.actionId === 'read') {
+      const bot = findBot(request.resourceRef?.id ?? '');
+      if (scenario === 'legacy') {
+        throw Object.assign(new Error('Unknown buddy action'), { code: 'UNSUPPORTED_CAPABILITY' });
+      }
+      if (!bot) throw Object.assign(new Error('Buddy unavailable'), { code: 'NOT_FOUND' });
+      const at = Math.min(Number(request.input?.at) || 0, bot.lastReplyAt ?? 0);
+      if (at > (bot.lastReadAt ?? 0)) {
+        bot.lastReadAt = at;
+        onChanged(deviceId);
+      }
+      const response = { effects: [], lastReadAt: bot.lastReadAt ?? 0 };
+      return response;
+    }
+
     if (request.resourceRef?.id === 'create') {
       if (createGrants.get(request.actionId) !== deviceId)
         throw new Error('[PRECONDITION_FAILED] Refresh');
@@ -1122,6 +1146,7 @@ export function createDemoBuddySettings(
           title: bot.name,
           subtitle: bot.description,
           lastReplyAt: bot.lastReplyAt,
+          ...(scenario === 'legacy' ? {} : { lastReadAt: bot.lastReadAt ?? 0 }),
           timestamp: bot.createdAt ?? now - (index + 1) * HOUR,
           avatar: {
             kind: bot.avatar.startsWith('cindy://avatar/')

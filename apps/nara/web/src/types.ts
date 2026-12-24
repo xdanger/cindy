@@ -121,6 +121,13 @@ export interface RunnerDevice {
 
 export type ThreadWaitingOn = 'none' | 'user' | 'schedule';
 
+export interface BuddyReadMark {
+  executorId: string;
+  botId: string;
+  threadId: string;
+  lastReadAt: number;
+}
+
 export interface BuddyProfile {
   /** Stable key: `'buddy:cindy'` for the built-in cross-device Cindy, or `${executorId}::${botId}` */
   id: string;
@@ -147,6 +154,7 @@ export interface BuddyProfile {
   memberThreadIds?: string[];
   pinnedAt?: number | null;
   lastReplyAt?: number;
+  readMarks?: BuddyReadMark[];
   lastActivityAt: number;
   running: boolean;
   needsYou: boolean;

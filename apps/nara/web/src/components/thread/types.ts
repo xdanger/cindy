@@ -63,6 +63,7 @@ export interface ThreadViewProps {
   sessionUsage?: ThreadSessionUsageSnapshot | null;
   awaitingTurnStart?: boolean;
   loadingMessages: boolean;
+  historyFresh?: boolean;
   hasMoreOlder?: boolean;
   loadingOlder?: boolean;
   canLoadOlderRemote?: boolean;

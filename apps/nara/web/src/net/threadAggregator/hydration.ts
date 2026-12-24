@@ -38,8 +38,9 @@ function hydrateBuddyEntry(
 ): boolean {
   const bKey = makeBuddyKey(buddy.executorId, buddy.botId);
   if (ctx.buddyCache.has(bKey)) return false;
+  const { readMarks: _readMarks, ...persistedBuddy } = buddy;
   ctx.buddyCache.set(bKey, {
-    ...buddy,
+    ...persistedBuddy,
     id: bKey,
     executorName: runnerNames?.get(buddy.executorId) ?? buddy.executorName,
     executorOnline: false,

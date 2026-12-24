@@ -29,6 +29,8 @@ const MAX_FAILED_AUTO_RETRIES = 3;
 const OLDER_RETRY_COOLDOWN_MS = 5_000;
 const TOUCH_PULL_OLDER_THRESHOLD_PX = 18;
 
+type BackfillHold = 'positioning' | 'paused';
+
 interface PendingPrependAnchor {
   threadId: string;
   mode: 'prepend' | 'revalidate';
@@ -91,6 +93,8 @@ export function useThreadScrollPagination({
 }: UseThreadScrollPaginationParams) {
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [autoBackfillPaused, setAutoBackfillPaused] = useState(false);
+  const [backfillHeld, setBackfillHeld] = useState(false);
+  const backfillHoldRef = useRef<BackfillHold | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const hasScrolledThreadRef = useRef<string | null>(null);
   const hasInitialMsgHash =
@@ -123,6 +127,7 @@ export function useThreadScrollPagination({
   loadingMessagesRef.current = loadingMessages;
   const messagesLengthRef = useRef(messages.length);
   messagesLengthRef.current = messages.length;
+  const bottomRequestsRef = useRef(0);
   const lastFollowTrimCheckedMessagesRef = useRef<RawMessage[] | null>(null);
   const onLoadOlderRef = useRef(onLoadOlder);
   onLoadOlderRef.current = onLoadOlder;
@@ -289,6 +294,7 @@ export function useThreadScrollPagination({
 
   const scrollToBottom = useCallback(
     (behavior: ScrollBehavior = 'auto') => {
+      bottomRequestsRef.current += 1;
       const el = scrollRef.current;
       if (!el) return;
       nearBottomRef.current = true;
@@ -308,12 +314,32 @@ export function useThreadScrollPagination({
     [maybeTrimToRecentWindow, setScrollTopProgrammatically],
   );
 
+  const holdReadingPosition = useCallback(
+    (
+      el: HTMLDivElement,
+      top: number,
+      anchor: { key: string; offsetFromContainerTop: number } | null,
+      followAtEnd = true,
+    ) => {
+      const scrollable = el.scrollHeight - el.clientHeight;
+      const atEnd = scrollable - top <= 2;
+      nearBottomRef.current = atEnd && followAtEnd;
+      readAnchorRef.current = nearBottomRef.current ? null : anchor;
+      hasScrolledThreadRef.current = activeThreadIdRef.current;
+      setScrollTopProgrammatically(el, top);
+      setShowScrollToBottom(!atEnd && scrollable > 120);
+    },
+    [activeThreadIdRef, setScrollTopProgrammatically],
+  );
+
   const maybeTriggerLoadOlder = useCallback(
     (trigger: 'scroll' | 'auto') => {
       if (!isChatTabActiveRef.current) return;
       if (!hasMoreOlderRef.current || loadingMessagesRef.current) return;
       if (olderLoadInFlightRef.current || offlineCacheExhaustedRef.current) return;
       if (messagesLengthRef.current === 0) return;
+      const hold = backfillHoldRef.current;
+      if (hold === 'positioning' || (hold === 'paused' && trigger === 'auto')) return;
       const loader = onLoadOlderRef.current;
       if (!loader) return;
       if (Date.now() < olderRetryAfterRef.current) return;
@@ -333,6 +359,8 @@ export function useThreadScrollPagination({
 
       const targetThreadId = activeThreadIdRef.current;
       clearOlderRetryTimer();
+      backfillHoldRef.current = null;
+      setBackfillHeld(false);
       setAutoBackfillPaused(false);
       olderLoadInFlightRef.current = true;
       if (trigger === 'auto') {
@@ -387,6 +415,22 @@ export function useThreadScrollPagination({
         });
     },
     [activeThreadIdRef, captureScrollAnchor, clearOlderRetryTimer, isChatTabActiveRef, mountedRef],
+  );
+
+  const setBackfillHold = useCallback(
+    (hold: BackfillHold | null) => {
+      const previous = backfillHoldRef.current;
+      backfillHoldRef.current = hold;
+      setBackfillHeld(hold === 'paused');
+      if (previous === null || hold !== null) return;
+      const threadId = activeThreadIdRef.current;
+      window.requestAnimationFrame(() => {
+        if (mountedRef.current && activeThreadIdRef.current === threadId) {
+          maybeTriggerLoadOlder('auto');
+        }
+      });
+    },
+    [activeThreadIdRef, maybeTriggerLoadOlder, mountedRef],
   );
 
   const triggerManualLoadOlder = useCallback(() => {
@@ -557,7 +601,9 @@ export function useThreadScrollPagination({
     failedAutoRetryCountRef.current = 0;
     maybeTrimToRecentWindow(el, { nearBottom, scrolledUp });
     const scrolledDown = el.scrollTop > prevScrollTop + 1;
-    if (!scrolledDown) {
+    const scrolledByUser =
+      backfillHoldRef.current === null || el.scrollTop < prevScrollTop;
+    if (!scrolledDown && scrolledByUser) {
       maybeTriggerLoadOlder('scroll');
     }
   }, [maybeTriggerLoadOlder, maybeTrimToRecentWindow]);
@@ -590,6 +636,8 @@ export function useThreadScrollPagination({
       readAnchorRef.current = null;
       olderLoadInFlightRef.current = false;
       autoBackfillCountRef.current = 0;
+      backfillHoldRef.current = null;
+      setBackfillHeld(false);
       setAutoBackfillPaused(false);
       touchPullStartYRef.current = null;
       failedAutoRetryCountRef.current = 0;
@@ -840,12 +888,15 @@ export function useThreadScrollPagination({
     locatingHashTargetRef,
     hasScrolledThreadRef,
     anchoredMessagesRef,
+    bottomRequestsRef,
     showScrollToBottom,
-    autoBackfillPaused,
+    autoBackfillPaused: autoBackfillPaused || backfillHeld,
+    setBackfillHold,
     clearOlderRetryTimer,
     clearProgrammaticScrollRaf,
     setScrollTopProgrammatically,
     scrollToBottom,
+    holdReadingPosition,
     captureScrollAnchor,
     triggerManualLoadOlder,
     handleTranscriptWheel,

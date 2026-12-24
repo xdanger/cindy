@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { BuddyProfile, UnifiedThread } from '../types';
 import {
   BUILTIN_CINDY_BUDDY_ID,
+  findBuddyReadMark,
   listAttentionThreadsForBuddy,
   listThreadsForBuddy,
   mergeBuddiesAcrossRunners,
@@ -13,6 +14,7 @@ import {
   reconcileBuddyAttentionAfterTerminalThreadPatch,
   removeBuddyMemberFromList,
 } from './buddies';
+import { BrowserThreadAggregator } from './threads';
 
 function makeBuddy(overrides: Partial<BuddyProfile> & { id: string; botId: string; name: string }): BuddyProfile {
   return {
@@ -94,6 +96,51 @@ describe('buddies', () => {
       botId: 'bot-legacy',
       sessionIds: ['sess-legacy'],
     });
+  });
+
+  it('carries each device read position, keeps "never read" apart from "not reported", and drops it from restored rosters', () => {
+    const item = (id: string, display: Record<string, unknown>) => ({
+      ref: { collectionId: 'teammates', kind: 'bot', id },
+      display: { title: id, status: { label: 'Available' }, ...display },
+      links: [{ rel: 'conversation', target: { kind: 'session', sessionId: `s-${id}` } }],
+    });
+    const parsed = parseTeammatesCollection({
+      collectionId: 'teammates',
+      items: [item('read', { lastReadAt: 5000 }), item('never', { lastReadAt: 0 }), item('old-host', {})],
+    });
+    expect(parsed?.map((bot) => bot.lastReadAt)).toEqual([5000, 0, undefined]);
+
+    const cindyOn = (executorId: string, lastReadAt: number): BuddyProfile => ({
+      id: `${executorId}::cindy-default`,
+      botId: 'cindy-default',
+      executorId,
+      executorName: executorId,
+      executorOnline: true,
+      name: 'Cindy',
+      description: null,
+      avatar: null,
+      avatarColor: null,
+      status: 'active',
+      canonicalSessionId: 'main',
+      canonicalThreadId: `${executorId}::main`,
+      sessionIds: ['main'],
+      readMarks: [
+        { executorId, botId: 'cindy-default', threadId: `${executorId}::main`, lastReadAt },
+      ],
+      lastActivityAt: 1,
+      running: false,
+      needsYou: false,
+    });
+    const merged = mergeBuddiesAcrossRunners([cindyOn('mac-a', 100), cindyOn('mac-b', 200)]);
+    expect(merged).toHaveLength(1);
+    expect(findBuddyReadMark(merged, 'mac-a::main')?.lastReadAt).toBe(100);
+    expect(findBuddyReadMark(merged, 'mac-b::main')?.lastReadAt).toBe(200);
+    expect(findBuddyReadMark(merged, 'mac-c::main')).toBeUndefined();
+
+    const agg = new BrowserThreadAggregator({} as never);
+    agg.hydrateFromCache({ buddies: [cindyOn('mac-a', 100)] } as never);
+    expect(agg.getCachedBuddies('mac-a')).toHaveLength(1);
+    expect(findBuddyReadMark(agg.getCachedBuddies(), 'mac-a::main')).toBeUndefined();
   });
 
   it('parses maker:remote-resources:list teammates items with status, pinnedAt, preview, activityAt, and conversation links', () => {

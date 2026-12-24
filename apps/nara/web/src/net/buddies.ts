@@ -8,7 +8,7 @@ import {
 } from '@cindy/maker-shared/partner-workspace-tasks';
 import { compareThreadsByRecency, getThreadRecencyTimestamp } from '../threadFilters';
 import { makeThreadKey, parseThreadKey } from '../threadKey';
-import type { BuddyProfile, RunnerDevice, UnifiedThread } from '../types';
+import type { BuddyProfile, BuddyReadMark, RunnerDevice, UnifiedThread } from '../types';
 import { isTeammateTaskRole } from './threadAggregator/normalize';
 
 export const LAST_BUDDY_STORAGE_KEY = 'nara_last_buddy_id';
@@ -27,6 +27,7 @@ export interface ParsedRemoteBot {
   sessionIds: string[];
   pinnedAt?: number | null;
   lastReplyAt?: number;
+  lastReadAt?: number;
   activityAt?: number;
 }
 
@@ -178,6 +179,8 @@ export function parseTeammatesCollection(raw: unknown): ParsedRemoteBot[] | null
     const pinnedAt =
       readPositiveTimestamp(display.pinnedAt) ?? (display.pinned === true ? 1 : null);
     const activityAt = readPositiveTimestamp(display.timestamp) ?? 0;
+    const lastReadAt =
+      display.lastReadAt === 0 ? 0 : readPositiveTimestamp(display.lastReadAt);
 
     out.push({
       botId,
@@ -186,6 +189,7 @@ export function parseTeammatesCollection(raw: unknown): ParsedRemoteBot[] | null
       description: readLocalizedFallback(display.subtitle),
       preview: readLocalizedFallback(display.preview),
       lastReplyAt: readPositiveTimestamp(display.lastReplyAt) ?? undefined,
+      ...(lastReadAt !== null ? { lastReadAt } : {}),
       avatar: avatarObj ? readStr(avatarObj.value) : null,
       avatarColor: avatarObj ? readStr(avatarObj.color) : null,
       status,
@@ -233,6 +237,17 @@ export function isBuddyMainThread(
     threadId === buddy.canonicalThreadId ||
     (buddy.canonicalThreadIds?.includes(threadId) ?? false)
   );
+}
+
+export function findBuddyReadMark(
+  buddies: readonly BuddyProfile[],
+  threadId: string,
+): BuddyReadMark | undefined {
+  for (const buddy of buddies) {
+    const mark = buddy.readMarks?.find((entry) => entry.threadId === threadId);
+    if (mark) return mark;
+  }
+  return undefined;
 }
 
 export function comparePreferredBuddy(a: BuddyProfile, b: BuddyProfile): number {
@@ -464,6 +479,7 @@ export function mergeBuddiesAcrossRunners(buddies: readonly BuddyProfile[]): Bud
   const memberThreadIds = new Set<string>();
   const canonicalThreadIds = new Set<string>();
   const sessionIds = new Set<string>();
+  const readMarks = ordered.flatMap((item) => item.readMarks ?? []);
   let lastActivityAt = primary.lastActivityAt;
   let lastReplyAt = 0;
   let pinnedAt = readPinnedAt(primary);
@@ -508,6 +524,7 @@ export function mergeBuddiesAcrossRunners(buddies: readonly BuddyProfile[]): Bud
     ...(pinnedAt > 0 ? { pinnedAt } : {}),
     lastActivityAt,
     lastReplyAt: lastReplyAt || undefined,
+    ...(readMarks.length > 0 ? { readMarks } : {}),
     running,
     needsYou,
   };

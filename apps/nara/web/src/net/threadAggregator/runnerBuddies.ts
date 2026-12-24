@@ -132,6 +132,18 @@ export function reconcileRunnerBuddies(
       sessionIds: [...bot.sessionIds],
       ...(bot.pinnedAt ? { pinnedAt: bot.pinnedAt } : {}),
       lastReplyAt: bot.lastReplyAt,
+      ...(bot.lastReadAt !== undefined && canonicalThreadId
+        ? {
+            readMarks: [
+              {
+                executorId: runner.deviceId,
+                botId: bot.botId,
+                threadId: canonicalThreadId,
+                lastReadAt: bot.lastReadAt,
+              },
+            ],
+          }
+        : {}),
       lastActivityAt: bot.activityAt && bot.activityAt > 0 ? bot.activityAt : 0,
       running: false,
       needsYou: false,

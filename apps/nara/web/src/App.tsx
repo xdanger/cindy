@@ -154,6 +154,7 @@ import {
   useAppNotifications,
   usePrimaryReadReceiptsAndBadge,
 } from './app/useAppNotifications';
+import { useBuddyReadReports } from './app/useBuddyReadReports';
 import { useAppPreferences } from './app/useAppPreferences';
 import { useAppRouting, useRouteThreadReconciliation } from './app/useAppRouting';
 import { useBackLayer } from './app/useBackLayer';
@@ -167,6 +168,8 @@ import { useRuntimeEvents } from './app/useRuntimeEvents';
 import { useBulkTaskActions } from './app/useBulkTaskActions';
 import { useThreadActions } from './app/useThreadActions';
 import { useThreadsAndSchedulesSync } from './app/useThreadsAndSchedulesSync';
+
+const NO_ONLINE_RUNNERS: ReadonlySet<string> = new Set();
 
 function SubscribedThreadView({
   sessionStore,
@@ -1011,6 +1014,11 @@ export function App() {
     [runners],
   );
   const onlineRunnerCount = onlineRunnerIds.size;
+  useBuddyReadReports(
+    authScopeKey,
+    buddies,
+    controller?.status === 'online' ? onlineRunnerIds : NO_ONLINE_RUNNERS,
+  );
   const canCreateThread = selectableRunners(runners).length > 0;
   const onlineRunnerSignature = useMemo(
     () =>
@@ -2503,6 +2511,7 @@ export function App() {
                             }
                             awaitingTurnStart={snap.awaitingTurnStart}
                             loadingMessages={snap.loadingMessages}
+                            historyFresh={snap.freshHistoryThreadId === activeThread.id}
                             hasMoreOlder={snap.hasMoreOlder && !visibleHistory.reachedBoundary}
                             loadingOlder={snap.loadingOlder}
                             canLoadOlderRemote={
