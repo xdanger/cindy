@@ -945,8 +945,10 @@ describe('BuddyStrip and BotGroupChatView', () => {
       ref: botGroupResourceRef(DEMO_HOUSEHOLD_GROUP_ID),
     })!;
     const data = resource.blocks[0]!.data as unknown as BotGroupRemoteChatData;
-    const bots = data.members.filter((member) => member.botId && !member.assistant);
-    const [author, other] = [bots[0]!, bots[1]!];
+    const clara = data.members.find((member) => member.botId === 'bot-clara')!;
+    const cindy = data.members.find((member) => member.assistant)!;
+    const sam = (botId: string) => ({ ...clara, botId, name: 'Sam' });
+    const members = [...data.members, sam('bot-sam-1'), sam('bot-sam-2')];
     const base = data.messages[0]!;
     const option = (id: string, send: string, from: Partial<typeof base>) => ({
       ...base,
@@ -960,33 +962,42 @@ describe('BuddyStrip and BotGroupChatView', () => {
         '```',
       ].join('\n'),
     });
-    const fromAuthor = { authorKind: 'bot', authorBotId: author.botId } as const;
+    const fromClara = { authorKind: 'bot', authorBotId: clara.botId } as const;
     const messages = [
-      option('plain', 'Option B', fromAuthor),
-      option('named', `@${other.name} please check`, fromAuthor),
+      option('plain', 'Option B', fromClara),
+      option('named', `@${cindy.name} please check`, fromClara),
+      option('ambiguous', '@Sam please check', fromClara),
+      option('everyone', '@all dinner is ready', fromClara),
+      option('assistant', 'Option A', { authorKind: 'bot', authorBotId: cindy.botId }),
       option('gone', 'Option C', { authorKind: 'bot', authorBotId: 'bot-gone' }),
     ];
-    vi.spyOn(api, 'remoteResourceGet').mockResolvedValue({
-      ...resource,
-      blocks: [{ ...resource.blocks[0]!, data: { ...data, messages } }],
-    } as unknown as typeof resource);
-    act(() => {
-      root.render(
-        <I18nProvider>
-          <BotGroupChatView
-            authenticated
-            accountScope="test-scope-options"
-            groupId={DEMO_HOUSEHOLD_GROUP_ID}
-            unifiedGroup={null}
-            buddies={[]}
-            runners={[makeRunner()]}
-            sendMode="enter"
-            isMobile={false}
-          />
-        </I18nProvider>,
-      );
-    });
-    await flushUi(6);
+    const show = async (scope: string, assistantEnabled: boolean) => {
+      vi.spyOn(api, 'remoteResourceGet').mockResolvedValue({
+        ...resource,
+        blocks: [
+          { ...resource.blocks[0]!, data: { ...data, members, messages, supportsGroupAssistant: true, assistantEnabled } },
+        ],
+      } as unknown as typeof resource);
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <BotGroupChatView
+              key={scope}
+              authenticated
+              accountScope={scope}
+              groupId={DEMO_HOUSEHOLD_GROUP_ID}
+              unifiedGroup={null}
+              buddies={[]}
+              runners={[makeRunner()]}
+              sendMode="enter"
+              isMobile={false}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushUi(6);
+    };
+    await show('test-scope-options', true);
 
     const mentionsAfter = async (label: string) => {
       invoke.mockClear();
@@ -999,9 +1010,15 @@ describe('BuddyStrip and BotGroupChatView', () => {
       const request = invoke.mock.calls.map(([, req]) => req).find((req) => req.actionId === 'send');
       return (request?.input as { mentions?: unknown } | undefined)?.mentions;
     };
-    expect(await mentionsAfter('plain')).toEqual({ all: false, botIds: [author.botId] });
-    expect(await mentionsAfter('named')).toEqual({ all: false, botIds: [other.botId] });
+    expect(await mentionsAfter('plain')).toEqual({ all: false, botIds: [clara.botId] });
+    expect(await mentionsAfter('named')).toEqual({ all: false, botIds: [cindy.botId] });
+    expect(await mentionsAfter('ambiguous')).toEqual({ all: false, botIds: [] });
+    expect(await mentionsAfter('everyone')).toEqual({ all: true, botIds: [] });
+    expect(await mentionsAfter('assistant')).toEqual({ all: false, botIds: [cindy.botId] });
     expect(await mentionsAfter('gone')).toEqual({ all: false, botIds: [] });
+
+    await show('test-scope-options-off', false);
+    expect(await mentionsAfter('assistant')).toEqual({ all: false, botIds: [] });
     demo.dispose();
   });
 

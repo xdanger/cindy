@@ -7,6 +7,7 @@ import {
   type BotGroupRemoteChatData,
 } from '@cindy/maker-shared/botGroupChat';
 import {
+  ambiguousBotGroupMentionLabels,
   BOT_GROUP_BOT_BROADCAST_LABELS,
   BOT_GROUP_BROADCAST_MENTION_LABELS,
   resolveBotGroupMentions,
@@ -378,7 +379,7 @@ export function BotGroupChatView({
       const allowAll = canMentionAllInBotGroup(group);
       const allowAllBots =
         group.supportsMentionAudiences === true && group.allowMentionAllBots === true;
-      const mentions = resolveBotGroupMentions(text, {
+      const labels = {
         members: mentionRoster,
         allLabels: allowAll
           ? [...BOT_GROUP_BROADCAST_MENTION_LABELS, t('botGroup.composer.everyone')]
@@ -386,14 +387,20 @@ export function BotGroupChatView({
         allBotLabels: allowAllBots
           ? [...BOT_GROUP_BOT_BROADCAST_LABELS, t('botGroup.composer.allBuddies')]
           : [],
-      });
-      if (!mentions.allBots && mentions.botIds.length === 0) {
-        mentions.botIds = botGroupRichAnswerMentions({
-          direct: group.conversationKind === 'direct',
-          ...source,
-          members: group.members,
-        }).botIds;
-      }
+      };
+      const named = resolveBotGroupMentions(text, labels);
+      const namesSomeone =
+        named.all ||
+        named.allBots ||
+        named.botIds.length > 0 ||
+        ambiguousBotGroupMentionLabels(text, labels).length > 0;
+      const mentions = namesSomeone
+        ? named
+        : botGroupRichAnswerMentions({
+            direct: group.conversationKind === 'direct',
+            ...source,
+            members: mentionRoster,
+          });
       return sendMessage({ text, mentions });
     },
     [canExecute, group, mentionRoster, sendMessage, t],

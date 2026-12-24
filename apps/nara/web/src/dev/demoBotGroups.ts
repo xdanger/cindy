@@ -201,7 +201,7 @@ function buildInitialGroups(now: number): Map<string, DemoGroupState> {
         JSON.stringify({ seq: 2, op: 'create', id: 's1', kind: 'stat', parent: 'supply-row', props: { label: 'Pantry', value: 2, suffix: ' items' } }),
         JSON.stringify({ seq: 3, op: 'create', id: 's2', kind: 'stat', parent: 'supply-row', props: { label: 'Produce', value: 3, suffix: ' items' } }),
         JSON.stringify({ seq: 4, op: 'create', id: 's3', kind: 'stat', parent: 'supply-row', props: { label: 'Restock', value: 1, suffix: ' item' } }),
-        JSON.stringify({ seq: 5, op: 'create', id: 'add-btn', kind: 'button', props: { label: 'Add berries to list', action: { type: 'send', text: '@Cindy also add strawberries and blueberries to the list' } } }),
+        JSON.stringify({ seq: 5, op: 'create', id: 'add-btn', kind: 'button', props: { label: 'Add berries to list', send: 'Also add strawberries and blueberries to the list' } }),
         '```',
       ].join('\n'),
       mentions: { all: false, botIds: [] },
