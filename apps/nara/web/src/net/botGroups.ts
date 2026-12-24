@@ -17,6 +17,7 @@ import {
   BOT_GROUP_READ_ONLY_PRIMITIVE,
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
+  BOT_GROUP_THREAD_PREVIEW_REPLIES,
   botGroupPictureFromAvatar,
   isBotGroupCapabilityNoticeCode,
   isBotGroupRuntimeFailureCode,
@@ -41,6 +42,10 @@ import {
   type BotGroupRemoteChatData,
   type BotGroupRoundView,
   type BotGroupSpeaker,
+  type BotGroupThreadPreview,
+  type BotGroupThreadPreviewReply,
+  type BotGroupThreadShareView,
+  type BotGroupThreadUnread,
 } from '@cindy/maker-shared/botGroupChat';
 import { isPayloadDesktopLocalMediaUrl } from '@cindy/maker-shared/payload-summary';
 import { api } from '../api';
@@ -143,9 +148,16 @@ const FAILURE_DIAGNOSTIC_STAGES = new Set<BotGroupFailureDiagnosticStage>([
   'delivery',
   'unknown',
 ]);
+const THREAD_SHARE_STATUSES = new Set<BotGroupThreadShareView['status']>([
+  'available',
+  'loading',
+  'unavailable',
+]);
 const MAX_ID = 256;
 const MAX_NAME = 512;
 const MAX_TEXT = 200_000;
+const MAX_PREVIEW_TEXT = 4_096;
+const MAX_TIMESTAMP = 8_640_000_000_000_000;
 const MAX_FILES = 64;
 const MAX_PERSISTED_GROUPS = 200;
 const MAX_MEMORY_DETAIL_CACHE = 20;
@@ -312,6 +324,12 @@ function parseAttachment(value: unknown): BotGroupAttachment | null {
   };
 }
 
+function parseAttachments(value: unknown): BotGroupAttachment[] {
+  return Array.isArray(value)
+    ? value.slice(0, BOT_GROUP_ATTACHMENTS_MAX).flatMap((raw) => parseAttachment(raw) ?? [])
+    : [];
+}
+
 function parseMaskAttribution(value: unknown): BotGroupMessageView['maskAttribution'] {
   const record = recordOf(value);
   const self = recordOf(record?.self);
@@ -356,6 +374,103 @@ function parseLocalFailureDiagnostic(value: unknown): BotGroupLocalFailureDiagno
     summary,
     ...(sessionId ? { sessionId } : {}),
     recordedAt,
+  };
+}
+
+function timestampOf(value: unknown): number | null {
+  const parsed = finite(value);
+  return parsed !== null && Math.abs(parsed) <= MAX_TIMESTAMP ? parsed : null;
+}
+
+function countOf(value: unknown): number {
+  return Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : 0;
+}
+
+function parseThreadReply(value: unknown): BotGroupThreadPreviewReply | null {
+  const record = recordOf(value);
+  const replyId = idOf(record?.id);
+  const authorKind = enumOf(record?.authorKind, AUTHOR_KINDS);
+  const authorName = text(record?.authorName, MAX_NAME);
+  const replyText = text(record?.text, MAX_PREVIEW_TEXT);
+  const createdAt = timestampOf(record?.createdAt);
+  if (
+    !record ||
+    record.deleted === true ||
+    !replyId ||
+    !authorKind ||
+    authorName === null ||
+    replyText === null ||
+    createdAt === null
+  ) {
+    return null;
+  }
+  return {
+    id: replyId,
+    authorKind,
+    authorBotId: optionalId(record.authorBotId),
+    authorName,
+    ...(typeof record.isSelf === 'boolean' ? { isSelf: record.isSelf } : {}),
+    text: replyText,
+    attachments: Array.isArray(record.attachments)
+      ? record.attachments.slice(0, BOT_GROUP_ATTACHMENTS_MAX).flatMap((raw) => {
+          const attachment = recordOf(raw);
+          const name = text(attachment?.name, MAX_NAME);
+          return name
+            ? [{ name, category: enumOf(attachment?.category, ATTACHMENT_CATEGORIES) ?? 'file' }]
+            : [];
+        })
+      : [],
+    createdAt,
+  };
+}
+
+function parseThreadPreview(value: unknown, replyCount: number): BotGroupThreadPreview | null {
+  const replies = recordOf(value)?.replies;
+  if (!Array.isArray(replies)) return null;
+  const parsed = replies
+    .slice(-BOT_GROUP_THREAD_PREVIEW_REPLIES)
+    .flatMap((raw) => parseThreadReply(raw) ?? [])
+    .slice(-Math.min(BOT_GROUP_THREAD_PREVIEW_REPLIES, replyCount));
+  return parsed.length > 0 ? { replies: parsed } : null;
+}
+
+function parseThreadUnread(value: unknown): BotGroupThreadUnread | null {
+  const record = recordOf(value);
+  const count = countOf(record?.count);
+  return count > 0 ? { count, mentioned: record?.mentioned === true } : null;
+}
+
+function parseThreadShare(value: unknown): BotGroupThreadShareView | null {
+  const record = recordOf(value);
+  const messageId = idOf(record?.messageId);
+  const threadRootId = idOf(record?.threadRootId);
+  const status = enumOf(record?.status, THREAD_SHARE_STATUSES);
+  const authorKind = enumOf(record?.authorKind, AUTHOR_KINDS);
+  const authorName = text(record?.authorName, MAX_NAME);
+  const content = text(record?.content, MAX_TEXT);
+  if (
+    !record ||
+    !messageId ||
+    !threadRootId ||
+    !status ||
+    !authorKind ||
+    authorName === null ||
+    content === null
+  ) {
+    return null;
+  }
+  return {
+    messageId,
+    threadRootId,
+    status,
+    authorKind,
+    authorBotId: optionalId(record.authorBotId),
+    authorName,
+    sharedByAuthor: record.sharedByAuthor === true,
+    content,
+    attachments: parseAttachments(record.attachments),
+    createdAt: timestampOf(record.createdAt),
+    edited: record.edited === true,
   };
 }
 
@@ -422,6 +537,12 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     isBotGroupRuntimeFailureCode(record.runtimeFailureCode)
       ? parseLocalFailureDiagnostic(record.runtimeFailureDiagnostic)
       : undefined;
+  const threadRootId = optionalId(record.threadRootId);
+  const replyCount = threadRootId ? 0 : countOf(record.replyCount);
+  const threadPreview = replyCount > 0 ? parseThreadPreview(record.threadPreview, replyCount) : null;
+  const threadUnread = replyCount > 0 ? parseThreadUnread(record.threadUnread) : null;
+  const threadShare =
+    threadRootId || record.deleted === true ? null : parseThreadShare(record.threadShare);
   const title = typeof record.title === 'string' ? normalizeBotGroupTopicTitle(record.title) : null;
   return {
     id: messageId,
@@ -433,7 +554,11 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     authorKind,
     maskAttribution,
     ...(typeof record.isSelf === 'boolean' ? { isSelf: record.isSelf } : {}),
-    ...(optionalId(record.threadRootId) ? { threadRootId: optionalId(record.threadRootId) } : {}),
+    ...(threadRootId ? { threadRootId } : {}),
+    ...(replyCount > 0 ? { replyCount } : {}),
+    ...(threadPreview ? { threadPreview } : {}),
+    ...(threadUnread ? { threadUnread } : {}),
+    ...(threadShare ? { threadShare } : {}),
     authorBotId: optionalId(record.authorBotId),
     authorName: text(record.authorName, MAX_NAME) ?? '',
     ...(title ? { title } : {}),
@@ -472,12 +597,7 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     ...(task ? { task } : {}),
     ...(liveTask ? { liveTask, liveTasks } : {}),
     ...(process ? { process } : {}),
-    attachments: Array.isArray(record.attachments)
-      ? record.attachments.slice(0, BOT_GROUP_ATTACHMENTS_MAX).flatMap((raw) => {
-          const attachment = parseAttachment(raw);
-          return attachment ? [attachment] : [];
-        })
-      : [],
+    attachments: parseAttachments(record.attachments),
     createdAt,
   };
 }
