@@ -8,6 +8,7 @@ import type { UnifiedThread } from '../types';
 
 const apiMocks = vi.hoisted(() => ({
   subscribeEvents: vi.fn<(listener: (event: NaraRuntimeEvent) => void) => () => void>(),
+  listThreads: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   getCachedThreads: vi.fn<() => { threads: UnifiedThread[] } | null>(() => null),
 }));
 
@@ -62,6 +63,7 @@ describe('app badge and Orca Workers', () => {
   let scheduleThreadsSync: ReturnType<typeof vi.fn>;
   let threadsRef: { current: UnifiedThread[] };
   let rosterRef: { current: ReadonlySet<string> };
+  let scopeRef: { current: string };
   let statusModeRef: { current: 'active' | 'archived' };
 
   function Harness() {
@@ -91,8 +93,9 @@ describe('app badge and Orca Workers', () => {
         setSyncDiag: vi.fn(),
         diagSeqRef: { current: 1 },
         orcaRosterWorkerThreadIdsRef: rosterRef,
-        authScopeKeyRef: { current: 'scope' },
+        authScopeKeyRef: scopeRef,
         statusModeRef,
+        limitPerRunnerRef: { current: 80 },
       } as never,
       store: { getTargetThreadId: () => null, applyRemotePush: vi.fn() } as never,
       liveInteractionIds,
@@ -122,6 +125,7 @@ describe('app badge and Orca Workers', () => {
         data: { deviceId: 'dev-1', channel: 'local-db:sessions:activity', payload: { sessionId, ...payload } },
       }),
     );
+  const settle = () => vi.setSystemTime(Date.now() + 1_000);
   const count = () => notifications.activeAttentionCount;
   const expectBadge = (expected: number) => {
     expect(count()).toBe(expected);
@@ -138,12 +142,14 @@ describe('app badge and Orca Workers', () => {
     apiMocks.getCachedThreads.mockReturnValue(null);
     scheduleThreadsSync = vi.fn();
     statusModeRef = { current: 'active' };
+    scopeRef = { current: 'scope' };
     host = document.createElement('div');
     document.body.append(host);
     root = createRoot(host);
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     act(() => root.unmount());
     host.remove();
   });
@@ -212,12 +218,72 @@ describe('app badge and Orca Workers', () => {
     expect(count()).toBe(1);
   });
 
-  it('counts an unlisted completion while archived tasks are shown, where no sync would bring its row', () => {
-    start([]);
-    statusModeRef.current = 'archived';
-    push('new', COMPLETED);
+  it('forgets a dismissed question before a roster-only Worker fails and completes', () => {
+    vi.useFakeTimers();
+    start([], ['dev-1::w']);
+    push('w', QUESTION);
+    act(() => notifications.setThreadActiveAttention('dev-1::w', false));
+    push('w', { phase: 'error', attention: true, lastActivityAtMs: Date.now() });
     expect(count()).toBe(1);
-    expect(scheduleThreadsSync).not.toHaveBeenCalled();
+    settle();
+    push('w', COMPLETED);
+    expect(count()).toBe(0);
+  });
+
+  describe('while archived tasks are shown', () => {
+    const unread = { needsYou: true, unreadAttention: true };
+    let answer: (res: unknown) => Promise<void>;
+    const rows = (threads: UnifiedThread[], extra = {}) => ({ threads, errors: [], ...extra });
+
+    beforeEach(() => {
+      apiMocks.listThreads.mockReset().mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            answer = (res) =>
+              act(async () => {
+                resolve(res);
+              });
+          }),
+      );
+      start([]);
+      statusModeRef.current = 'archived';
+      push('x', COMPLETED);
+      expect(count()).toBe(0);
+    });
+
+    it.each([
+      ['a Worker', { ...unread, orcaRole: 'worker' as const }, 0],
+      ['an ordinary task', unread, 1],
+      ['a Worker with an open approval', { needsYou: true, orcaRole: 'worker' as const, pendingInteractionCount: 1 }, 1],
+      ['a task read meanwhile', {}, 0],
+    ])('reads the active row before counting %s, leaving the shown list alone', async (_name, row, expected) => {
+      expect(apiMocks.listThreads).toHaveBeenCalledWith('active', 80, null, false, ['dev-1']);
+      await answer(rows([makeThread('x', row)]));
+      expect(count()).toBe(expected);
+      expect(threadsRef.current).toEqual([]);
+      expect(scheduleThreadsSync).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['counts it when the device cannot answer', rows([], { errors: [{ executorId: 'dev-1' }] }), 1],
+      ['counts it when the read is cancelled', rows([], { cancelled: true }), 1],
+      ['leaves it out when the device has no such active task', rows([]), 0],
+    ])('%s', async (_name, res, expected) => {
+      await answer(res);
+      expect(count()).toBe(expected);
+    });
+
+    it('lets newer activity win over a late answer', async () => {
+      push('x', { phase: 'running', attention: false });
+      await answer(rows([makeThread('x', unread)]));
+      expect(count()).toBe(0);
+    });
+
+    it('drops the answer after the account changes', async () => {
+      scopeRef.current = 'other';
+      await answer(rows([makeThread('x', unread)]));
+      expect(count()).toBe(0);
+    });
   });
 
   it('keeps an open question of a Worker known only from the roster', () => {
@@ -230,15 +296,18 @@ describe('app badge and Orca Workers', () => {
   });
 
   it('drops the error of a Worker known only from the roster once it completes, but not its question', () => {
+    vi.useFakeTimers();
     const error = { phase: 'error', attention: true, lastActivityAtMs: Date.now() };
     start([], ['dev-1::w']);
     push('w', error);
     push('w', error);
     expect(count()).toBe(1);
+    settle();
     push('w', COMPLETED);
     expect(count()).toBe(0);
     push('w', QUESTION);
     push('w', error);
+    settle();
     push('w', COMPLETED);
     expect(count()).toBe(1);
   });

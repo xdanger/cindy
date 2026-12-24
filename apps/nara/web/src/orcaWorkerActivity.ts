@@ -24,6 +24,23 @@ export function countsTowardAppBadge(
   return !isOrcaWorkerActivityThread(thread.id, thread, rosterWorkerThreadIds);
 }
 
+export type ActivityBadgeDecision = 'count' | 'clear' | 'keep' | 'lookup';
+
+export function decideActivityBadge(activity: {
+  needsAttention: boolean;
+  clearsAttention: boolean;
+  unreadOnly: boolean;
+  orcaWorker: boolean;
+  knownThread: boolean;
+  knownBuddy: boolean;
+  openQuestion: boolean;
+}): ActivityBadgeDecision {
+  if (!activity.needsAttention) return activity.clearsAttention ? 'clear' : 'keep';
+  if (!activity.unreadOnly) return 'count';
+  if (activity.orcaWorker) return !activity.knownThread && activity.openQuestion ? 'keep' : 'clear';
+  return activity.knownThread || activity.knownBuddy ? 'count' : 'lookup';
+}
+
 export function isSidebarOnlyActivity(params: {
   orcaWorker: boolean;
   knownThread: boolean;

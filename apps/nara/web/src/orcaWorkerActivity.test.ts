@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { BrowserThreadAggregator, type ThreadControllerPort } from './net/threads';
 import { projectSidebarThreadsWithOrca } from './orca';
 import {
+  decideActivityBadge,
   isOrcaWorkerActivityThread,
   isSidebarOnlyActivity,
   notifiableActivityDescriptor,
@@ -169,5 +170,31 @@ describe('Orca Worker activity', () => {
         isSidebarOnlyActivity({ orcaWorker: false, knownThread: true, attention: true, fromOrcaWorkerActivityHost: true }),
       )?.kind,
     ).toBe('interaction');
+  });
+});
+
+describe('decideActivityBadge', () => {
+  const unread = {
+    needsAttention: true,
+    clearsAttention: true,
+    unreadOnly: true,
+    orcaWorker: false,
+    knownThread: false,
+    knownBuddy: false,
+    openQuestion: false,
+  };
+  it.each([
+    ['a question or an error', { unreadOnly: false, orcaWorker: true }, 'count'],
+    ['a known ordinary completion', { knownThread: true }, 'count'],
+    ['a buddy completion', { knownBuddy: true }, 'count'],
+    ['a completion nobody can place', {}, 'lookup'],
+    ['a known Worker completion', { orcaWorker: true, knownThread: true }, 'clear'],
+    ['a known Worker whose row no longer holds the question', { orcaWorker: true, knownThread: true, openQuestion: true }, 'clear'],
+    ['a roster-only Worker completion', { orcaWorker: true }, 'clear'],
+    ['a roster-only Worker with an open question', { orcaWorker: true, openQuestion: true }, 'keep'],
+    ['activity that clears attention', { needsAttention: false, unreadOnly: false }, 'clear'],
+    ['activity that says nothing about attention', { needsAttention: false, unreadOnly: false, clearsAttention: false }, 'keep'],
+  ] as const)('%s', (_name, patch, decision) => {
+    expect(decideActivityBadge({ ...unread, ...patch })).toBe(decision);
   });
 });
