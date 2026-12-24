@@ -757,6 +757,109 @@
   white-space: nowrap;
 }
 
+.nara-bg-thread {
+  align-self: stretch;
+  width: 100%;
+  max-width: 580px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--nara-subtle) 65%, transparent);
+  color: var(--nara-fg-secondary);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.nara-bg-self-stack:has(> .nara-bg-thread) {
+  width: 78%;
+}
+
+.nara-bg-thread-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-bg-thread-reply {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nara-bg-thread-author,
+.nara-bg-thread-text,
+.nara-bg-thread-attachment > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-bg-thread-author {
+  flex-shrink: 0;
+  max-width: 40%;
+  font-weight: 600;
+  color: var(--nara-fg);
+}
+
+.nara-bg-thread-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.nara-bg-thread-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  vertical-align: bottom;
+}
+
+.nara-bg-thread-attachment > svg {
+  flex-shrink: 0;
+}
+
+.nara-bg-thread-reply time {
+  max-width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-bg-thread-reply time,
+.nara-bg-thread-share-label time {
+  flex-shrink: 0;
+  font-size: 0.6875rem;
+  color: var(--nara-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-bg-thread-share {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nara-bg-thread-share-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.75rem;
+  color: var(--nara-fg-secondary);
+  user-select: none;
+}
+
+.nara-bg-thread-share-label > svg {
+  flex-shrink: 0;
+}
+
 .nara-bg-attachments {
   display: flex;
   flex-direction: column;
@@ -1386,6 +1489,10 @@
 
   .nara-bg-self-stack {
     max-width: 88%;
+  }
+
+  .nara-bg-self-stack:has(> .nara-bg-thread) {
+    width: 88%;
   }
 
   .nara-bg-msg.is-other {

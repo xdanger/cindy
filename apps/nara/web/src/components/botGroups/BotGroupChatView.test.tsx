@@ -8,6 +8,7 @@ import {
   BOT_GROUP_MEMBER_LINK_REL,
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
+  type BotGroupRemoteChatData,
 } from '@cindy/maker-shared/botGroupChat';
 import { api } from '../../api';
 import { formatBotGroupSelectionQuotes } from '@cindy/maker-shared/botGroupChat';
@@ -786,6 +787,155 @@ describe('BuddyStrip and BotGroupChatView', () => {
     const errState = container.querySelector('.nara-bg-error-state');
     expect(errState).not.toBeNull();
     expect(errState!.querySelector('button')).toBeNull();
+  });
+
+  it('shows thread replies and shared replies under the right author and follows refreshes', async () => {
+    const demo = createDemoBotGroups('default', () => undefined);
+    const listeners = new Set<Parameters<typeof api.subscribeEvents>[0]>();
+    vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((listener) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    });
+    vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (deviceId, req) =>
+      demo.handleInvoke(deviceId, req),
+    );
+    const resource = demo.handleGet('runner-studio', {
+      client: { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE], locale: 'en' },
+      ref: botGroupResourceRef(DEMO_HOUSEHOLD_GROUP_ID),
+    })!;
+    const data = resource.blocks[0]!.data as unknown as BotGroupRemoteChatData;
+    let messages = data.messages;
+    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async () => ({
+      ...resource,
+      blocks: [{ ...resource.blocks[0]!, data: { ...data, messages } }],
+    } as unknown as typeof resource));
+    const refresh = async () => {
+      act(() => {
+        for (const listener of listeners) {
+          listener({
+            type: 'remote-resources-changed',
+            data: { deviceId: 'runner-studio', collectionId: BOT_GROUP_REMOTE_COLLECTION_ID },
+          } as Parameters<typeof listener>[0]);
+        }
+      });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await flushUi(4);
+    };
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BotGroupChatView
+            authenticated
+            accountScope="test-scope-threads"
+            groupId={DEMO_HOUSEHOLD_GROUP_ID}
+            unifiedGroup={null}
+            buddies={[]}
+            runners={[makeRunner()]}
+            sendMode="enter"
+            isMobile={false}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushUi(6);
+
+    const rootId = messages[0]!.id;
+    const preview = () => container.querySelector(`[data-thread-preview="${rootId}"]`);
+    const rows = () =>
+      [...(preview()?.querySelectorAll('.nara-bg-thread-reply') ?? [])].map((row) => [
+        row.querySelector('.nara-bg-thread-author')?.textContent,
+        row.querySelector('.nara-bg-thread-text')?.textContent,
+      ]);
+    expect(preview()!.querySelector('.nara-bg-thread-head')!.textContent).toBe(
+      '4 replies@you2 new replies',
+    );
+    expect(rows()).toEqual([
+      ['Clara', expect.stringContaining('oat milk')],
+      ['Maya Lin', 'fridge-shelf.jpg+1'],
+    ]);
+    expect(preview()!.querySelector('button, a, [role="button"]')).toBeNull();
+    expect(preview()!.closest('[data-selection-quote-author]')).toBeNull();
+    expect(preview()!.querySelector('[data-selection-quote-author]')).toBeNull();
+
+    const shareRow = container.querySelector('[data-bot-group-msg-id="hg-msg-share"]')!;
+    const shared = shareRow.querySelector<HTMLElement>('[data-selection-quote-author]')!;
+    expect(shared.dataset.selectionQuoteAuthor).toBe('Clara');
+    expect(shared.querySelector('strong')?.textContent).toBe('17:00');
+    expect(shareRow.textContent).toContain('Shared a thread reply from Clara');
+    expect(shareRow.textContent).not.toContain('↪');
+    expect(shareRow.querySelector('[aria-label="Quote"]')).toBeNull();
+
+    const [first, share, ...rest] = data.messages;
+    const claraReply = first!.threadPreview!.replies[0]!;
+    messages = [
+      {
+        ...first!,
+        deleted: true,
+        content: '',
+        replyCount: 1,
+        threadUnread: { count: 0, mentioned: true },
+        threadPreview: {
+          replies: [
+            {
+              ...claraReply,
+              id: 'edited',
+              authorName: 'Clara (Alex)',
+              text: 'Buy **oats** ~~~cindy-ui {"version":1,"seq":1,"op":"create","id":"r","kind":"row"} {"seq":2,"op":"create","id":"s","kind":"stat","parent":"r","props":{"label":"Pantry","value":2}}~~~ today',
+            },
+          ],
+        },
+      },
+      { ...share!, threadShare: { ...share!.threadShare!, status: 'loading', authorName: '', content: '' } },
+      ...rest,
+    ];
+    await refresh();
+    expect(preview()!.querySelector('.nara-bg-thread-head')!.textContent).toBe('1 reply');
+    expect(rows()).toEqual([['Clara (Alex)', 'Buy oats Pantry: 2 today']]);
+    expect(preview()!.parentElement!.textContent).toContain('Message deleted');
+    const loadingRow = container.querySelector('[data-bot-group-msg-id="hg-msg-share"]')!;
+    expect(loadingRow.textContent).not.toContain('pharmacy');
+    expect(loadingRow.querySelector('[role="status"]')).not.toBeNull();
+    expect(loadingRow.querySelector('[data-selection-quote-author]')).toBeNull();
+
+    const button = (label: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>('button')].find((el) =>
+        el.textContent?.includes(label),
+      );
+    const sendButton = (label: string) =>
+      [
+        '```cindy-ui',
+        `{"version":1,"seq":1,"op":"create","id":"b","kind":"button","props":{"label":"${label}","send":"hi"}}`,
+        '```',
+      ].join('\n');
+    messages = [
+      first!,
+      { ...share!, threadShare: { ...share!.threadShare!, content: sendButton('Shared action') } },
+      { ...rest[0]!, content: sendButton('Own action') },
+      ...rest.slice(1),
+    ];
+    await refresh();
+    expect(button('Own action')!.disabled).toBe(false);
+    expect(button('Shared action')!.disabled).toBe(true);
+
+    vi.mocked(Element.prototype.scrollTo).mockClear();
+    act(() => void container.querySelector('.nara-bg-column')!.dispatchEvent(new Event('load')));
+    expect(Element.prototype.scrollTo).toHaveBeenCalledWith(
+      expect.objectContaining({ behavior: 'auto' }),
+    );
+
+    messages = [
+      { ...first!, replyCount: 0 },
+      { ...share!, threadShare: { ...share!.threadShare!, status: 'unavailable', content: '' } },
+      ...rest,
+    ];
+    await refresh();
+    expect(preview()).toBeNull();
+    expect(container.querySelector('[data-bot-group-msg-id="hg-msg-share"]')!.textContent).toContain(
+      'Original reply unavailable',
+    );
+    demo.dispose();
   });
 
   it('renders non-image group attachments as interactive controls when URL is available', async () => {

@@ -224,6 +224,20 @@ export function BotGroupChatView({
     [group],
   );
 
+  const threadLayoutKey = useMemo(
+    () =>
+      visibleMessages
+        .flatMap(({ id, replyCount, threadPreview, threadShare }) =>
+          replyCount || threadShare
+            ? [
+                `${id}:${threadPreview?.replies.length ?? 0}:${threadShare?.status}:${threadShare?.content.length}:${threadShare?.attachments.length}`,
+              ]
+            : [],
+        )
+        .join(),
+    [visibleMessages],
+  );
+
   const latestTailKey = useMemo(() => {
     const lastMsg = visibleMessages.at(-1);
     const lastPending = pendingSends.at(-1);
@@ -248,6 +262,12 @@ export function BotGroupChatView({
       }
     }
   }, [group, latestTailKey, pendingSends.length, scrollToBottom]);
+
+  useEffect(() => {
+    if (threadLayoutKey && isNearBottomRef.current) {
+      requestAnimationFrame(() => scrollToBottom(true));
+    }
+  }, [threadLayoutKey, scrollToBottom]);
 
   useEffect(() => {
     if (!group || !allowMarkRead || !documentVisible || !hostOnline) return undefined;
@@ -464,6 +484,8 @@ export function BotGroupChatView({
 
       const sameAuthor =
         prevMsg !== null &&
+        (msg.entryMode ?? group.chatMode) !== 'topic' &&
+        !prevMsg.replyCount &&
         prevMsg.kind === 'message' &&
         msg.kind === 'message' &&
         prevMsg.authorKind === msg.authorKind &&
@@ -560,6 +582,9 @@ export function BotGroupChatView({
           ref={scrollRef}
           className="nara-thread-scroll nara-bg-scroll"
           onScroll={handleScroll}
+          onLoadCapture={() => {
+            if (isNearBottomRef.current) scrollToBottom(true);
+          }}
         >
           <div className="nara-thread-column nara-bg-column">
             {group?.hasMoreBefore && (
