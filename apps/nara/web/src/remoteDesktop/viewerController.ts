@@ -164,7 +164,7 @@ const SETTINGS: RemoteDesktopVideoSettings = { fps: 30, quality: 'auto', audio: 
 const LEASE_ENDED = /DESKTOP_(LEASE_EXPIRED|STOPPED|IDLE_TIMEOUT)/;
 const LEASE_SESSION_CLOSED = /\bdesktop lease session closed\b/i;
 const RESUME_ENDED = /DESKTOP_(LEASE_EXPIRED|STOPPED|IDLE_TIMEOUT)|CHANNEL_NOT_ALLOWED/;
-const CONNECTION_LOST = /DESKTOP_(CONNECTION_TIMEOUT|INPUT_(BUSY|UNAVAILABLE|TIMEOUT))/;
+const CONNECTION_LOST = /DESKTOP_(CONNECTION_TIMEOUT|INPUT_(BUSY|UNAVAILABLE|TIMEOUT|OVERFLOW))/;
 const HIDDEN_VIDEO_PAUSE_MS = 1500;
 const WINDOW_HINT_MS = 5000;
 const KEPT_VIDEO_FRAME_TIMEOUT_MS = 1000;
@@ -649,6 +649,7 @@ export class NaraDesktopViewer {
     const owned = this.session.lease !== null;
     const held = this.session.lease;
     if (keep && held) this.keptLease = { lease: held.lease, displayId: held.display.id };
+    if (code === 'DESKTOP_INPUT_OVERFLOW' && !keep) this.resuming = false;
     this.cancel(true, keep, keep && !owned && this.canLockOnExit());
     this.publish({ status: 'reconnecting', error: blocked });
     this.retryAt = Date.now() + this.retryDelay;
@@ -1534,7 +1535,7 @@ export class NaraDesktopViewer {
         this.restoreKeyboardOnControl = false;
         break;
       case 'inputOverflow':
-        this.fail(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+        this.fail(new Error('DESKTOP_INPUT_OVERFLOW'));
         break;
       case 'clipboardIntent':
         if (message.action === 'paste') this.runtime.receive({ type: 'inputGate' });
