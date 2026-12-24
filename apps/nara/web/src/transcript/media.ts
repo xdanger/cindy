@@ -5,7 +5,7 @@ import {
   parseToolResultPayload,
 } from '@cindy/maker-shared/payload-summary';
 import { splitRichAnswer } from '@cindy/maker-shared/rich-answer';
-import { generatedImageStepImages } from '@cindy/maker-shared/tool-process-media';
+import { generatedImageStepImages, readToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 import { asRecord } from '../record';
@@ -70,6 +70,23 @@ export function isCodingOrShellTool(
     return false;
   }
   return ACP_CODING_TOOL_TITLE_RE.test(trimmedName);
+}
+
+const COMMAND_TOOL_NAME_RE =
+  /^(?:bash|powershell|exec|exec_command|shell|local_shell|run_command|commandexecution)$/i;
+const STORED_IMAGE_URL_RE = /^cindy-media:\/\/blobs\/[a-f0-9]{64}\.(?:png|jpe?g|gif|webp)$/;
+
+export function isCommandTool(rawToolName: string | undefined, mcpToolName?: string): boolean {
+  return !mcpToolName && COMMAND_TOOL_NAME_RE.test(rawToolName?.trim() ?? '');
+}
+
+export function commandStepImages(rawResult: unknown): TranscriptToolMedia[] {
+  const envelope = asRecord(rawResult);
+  if (!envelope || !Array.isArray(envelope.cindy_process_media)) return [];
+  const urls = readToolProcessMedia(trySerializeRecord(envelope) ?? undefined)
+    .filter((item) => item.kind === 'image' && STORED_IMAGE_URL_RE.test(item.url))
+    .map((item) => item.url);
+  return [...new Set(urls)].map((url) => ({ kind: 'image', url }));
 }
 
 function isLikelyCodeOrCommandOutput(text: string): boolean {

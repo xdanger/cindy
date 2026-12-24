@@ -34,9 +34,11 @@ import {
   type PersistedTurnIndex,
 } from './liveTimeline';
 import {
+  commandStepImages,
   extractAssistantRenderedMediaUrls,
   extractToolResultMedia,
   isCodingOrShellTool,
+  isCommandTool,
 } from './media';
 import { extractToolResultGhostCards, resolveGhostCardPluginMeta } from './ghostCards';
 import {
@@ -878,10 +880,13 @@ function handleToolResultEvent(
   const cardTargetEntry = mismatchedToolUseId ? undefined : targetEntry;
   const mediaToolName = cardTargetEntry?.mcpToolName ?? cardTargetEntry?.rawToolName;
   const hasCanonicalMcpTool = Boolean(cardTargetEntry?.mcpToolName);
+  const commandStep = isCommandTool(cardTargetEntry?.rawToolName, cardTargetEntry?.mcpToolName);
   const codingOrShell =
-    !hasCanonicalMcpTool && isCodingOrShellTool(cardTargetEntry?.step, cardTargetEntry?.rawToolName);
-  const rawMedia =
-    codingOrShell && mediaToolName !== GENERATE_IMAGE_TOOL_NAME
+    commandStep ||
+    (!hasCanonicalMcpTool && isCodingOrShellTool(cardTargetEntry?.step, cardTargetEntry?.rawToolName));
+  const rawMedia = commandStep
+    ? commandStepImages(ev.rawResult)
+    : codingOrShell && mediaToolName !== GENERATE_IMAGE_TOOL_NAME
       ? []
       : extractToolResultMedia(ev.rawResult, {
           allowLegacyTextFiles: !codingOrShell,
