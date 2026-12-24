@@ -1610,9 +1610,12 @@ describe('BuddyStrip and BotGroupChatView', () => {
       expect(scrolled.mock.contexts.at(-1)).toBe(active());
       expect(scrolled).toHaveBeenLastCalledWith({ block: 'nearest' });
 
-      await push({
-        messages: [{ ...message, id: 'fresh', authorBotId: 'guest-7', authorName: 'Guest 7', mentions: { all: false, botIds: [] }, content: 'hi', threadPreview: undefined, quote: undefined }],
+      const saidBy = (guest: number) => ({
+        messages: [{ ...message, id: `fresh-${guest}`, authorBotId: `guest-${guest}`, authorName: `Guest ${guest}`, mentions: { all: false, botIds: [] }, content: 'hi', threadPreview: undefined, quote: undefined }],
       });
+      scrolled.mockClear();
+      await push(saidBy(7));
+      expect(scrolled.mock.contexts.at(-1)).toBe(active());
       expect(names()[0]).toBe('Guest 7');
       expect(rows()[0]!.textContent).toContain('Recent');
       expect(activeName()).toBe('Guest 3');
@@ -1646,6 +1649,10 @@ describe('BuddyStrip and BotGroupChatView', () => {
       reopened.scrollTop = 120;
       await push({ name: 'household once more' });
       expect(reopened.scrollTop).toBe(120);
+      expect(activeName()).toBe('Guest 7');
+      await push(saidBy(9));
+      expect(names()[0]).toBe('Guest 9');
+      expect(activeName()).toBe('Guest 7');
     });
 
     it('loads avatars of a long list only once their rows come into view', async () => {

@@ -366,11 +366,16 @@ export const BotGroupComposer = forwardRef<
   }, [mentionAt]);
 
   useLayoutEffect(() => {
+    const option = mentionOptions[mentionIndex];
+    if (option && highlightedIndex < 0) highlightMention(option, false);
+  }, [highlightedIndex, mentionIndex, mentionOptions]);
+
+  useLayoutEffect(() => {
     const list = mentionListRef.current;
     if (!list || mentionHighlight?.byPointer) return;
     if (mentionIndex === 0) list.scrollTop = 0;
     else list.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
-  }, [mentionAt, mentionHighlight]);
+  }, [mentionAt, mentionHighlight, mentionIndex]);
 
   const slowmodeSeconds = useMemo(
     () =>
