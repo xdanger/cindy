@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
+  CornerDownRight,
   ExternalLink,
   FileText,
   ListTodo,
@@ -16,9 +17,10 @@ import {
   type BotGroupMessageView,
   type BotGroupPlanView,
   type BotGroupRemoteChatData,
+  type BotGroupThreadShareView,
 } from '@cindy/maker-shared/botGroupChat';
 import { splitBotGroupMentionSegments } from '@cindy/maker-shared/botGroupMentions';
-import { formatBotTimelineClock } from '@cindy/maker-shared/botTimeline';
+import { formatBotMessageGroupTime, formatBotTimelineClock } from '@cindy/maker-shared/botTimeline';
 import type { PendingBotGroupSend } from '../../groupOutbox';
 import { api } from '../../api';
 import {
@@ -29,6 +31,7 @@ import {
 import { resolveDesktopMediaTarget, type DesktopMediaContext } from '../../desktopMedia';
 import { resolveLinkedFilePreviewTarget, type FilePreviewTarget } from '../../filePreview';
 import { useI18n } from '../../i18n';
+import { RichAnswerHostProvider, useRichAnswerHost } from '../../richAnswerHost';
 import { buildRemoteThumbCacheKey, remoteMediaCache } from '../../net/browserMedia';
 import { AssistantBody, assistantPlainText } from '../AssistantBody';
 import { BotIdentityAvatar } from '../BuddyAvatar';
@@ -39,6 +42,7 @@ import {
 } from '../DesktopMediaViews';
 import { BotGroupPlanCard } from './BotGroupPlanCard';
 import { BotGroupSelectionQuoteBlock } from './BotGroupSelectionQuotes';
+import { BotGroupThreadPreview, groupAuthor } from './BotGroupThreadPreview';
 import { botGroupNoticeText, isBotGroupRuntimeFailureNotice } from './botGroupNoticeText';
 
 const DIRECT_URL_RE = /^(?:https?:\/\/|data:image\/|blob:|\/)/i;
@@ -71,17 +75,17 @@ function MentionHighlightedText({
 }
 
 function HumanMessageText({
-  message,
+  content,
   authorName,
   mentionLabels,
 }: {
-  message: BotGroupMessageView;
+  content: string;
   authorName: string | undefined;
   mentionLabels: readonly string[];
 }) {
   const { quotes, body } = useMemo(
-    () => parseBotGroupSelectionQuotes(message.content),
-    [message.content],
+    () => parseBotGroupSelectionQuotes(content),
+    [content],
   );
   return (
     <>
@@ -355,6 +359,86 @@ function GroupMessageAttachments({
   );
 }
 
+function ThreadShareContent({
+  share,
+  messageKey,
+  members,
+  mentionLabels,
+  mediaContext,
+  executorId,
+  hostOnline,
+  onOpenLightbox,
+  onOpenFile,
+}: {
+  share: BotGroupThreadShareView;
+  messageKey: string;
+  members: readonly BotGroupMemberView[];
+  mentionLabels: readonly string[];
+  mediaContext?: DesktopMediaContext;
+  executorId: string | null;
+  hostOnline: boolean;
+  onOpenLightbox: (target: LightboxImageTarget) => void;
+  onOpenFile?: (target: FilePreviewTarget) => void;
+}) {
+  const { t, locale } = useI18n();
+  const host = useRichAnswerHost();
+  const readOnlyHost = useMemo(() => ({ ...host, send: null, callPlugin: null }), [host]);
+  if (share.status === 'loading' && hostOnline) {
+    return (
+      <span
+        className="nara-bg-live-dot"
+        role="status"
+        aria-label={t('botGroup.thread.loading')}
+        title={t('botGroup.thread.loading')}
+      />
+    );
+  }
+  if (share.status !== 'available') {
+    return <span className="nara-bg-deleted-text">{t('botGroup.thread.unavailable')}</span>;
+  }
+  const { name } = groupAuthor(members, share);
+  return (
+    <div className="nara-bg-thread-share">
+      <div className="nara-bg-thread-share-label">
+        <CornerDownRight size={12} aria-hidden="true" />
+        <span>
+          {share.sharedByAuthor
+            ? t('botGroup.thread.alsoSent')
+            : t('botGroup.thread.sharedFrom', { name })}
+        </span>
+        {share.createdAt !== null && (
+          <time dateTime={new Date(share.createdAt).toISOString()}>
+            {formatBotMessageGroupTime(share.createdAt, locale)}
+          </time>
+        )}
+      </div>
+      {share.authorKind === 'bot' ? (
+        share.content.trim() && (
+          <div className="nara-bg-bot-text" data-selection-quote-author={name || undefined}>
+            <RichAnswerHostProvider value={readOnlyHost}>
+              <AssistantBody
+                text={share.content}
+                streaming={false}
+                messageKey={messageKey}
+                mediaContext={mediaContext}
+              />
+            </RichAnswerHostProvider>
+          </div>
+        )
+      ) : (
+        <HumanMessageText content={share.content} authorName={name} mentionLabels={mentionLabels} />
+      )}
+      <GroupMessageAttachments
+        attachments={share.attachments}
+        executorId={executorId}
+        hostOnline={hostOnline}
+        onOpenLightbox={onOpenLightbox}
+        onOpenFile={onOpenFile}
+      />
+    </div>
+  );
+}
+
 function taskStateLabel(state: string, t: ReturnType<typeof useI18n>['t']): string {
   switch (state) {
     case 'started':
@@ -511,6 +595,31 @@ export function BotGroupMessageRow({
       </button>
     ) : null;
 
+  const mediaContext = executorId
+    ? { executorId, executorOnline: hostOnline, onPreviewFile: onOpenFile }
+    : undefined;
+  const shareNode = message.threadShare ? (
+    <ThreadShareContent
+      share={message.threadShare}
+      messageKey={`bg:${group.id}:${message.id}`}
+      members={group.members}
+      mentionLabels={mentionLabels}
+      mediaContext={mediaContext}
+      executorId={executorId}
+      hostOnline={hostOnline}
+      onOpenLightbox={onOpenLightbox}
+      onOpenFile={onOpenFile}
+    />
+  ) : null;
+  const threadNode = (
+    <BotGroupThreadPreview
+      message={message}
+      members={group.members}
+      executorId={executorId}
+      hostOnline={hostOnline}
+    />
+  );
+
   if (isSelf) {
     return (
       <div
@@ -541,9 +650,10 @@ export function BotGroupMessageRow({
                 {message.deleted ? (
                   <span className="nara-bg-deleted-text">{t('botGroup.timeline.deleted')}</span>
                 ) : (
-                  <>
+                  shareNode ?? <>
+                    {message.title && <h3 className="nara-bg-topic-title">{message.title}</h3>}
                     <HumanMessageText
-                      message={message}
+                      content={message.content}
                       authorName={message.authorName || selfName}
                       mentionLabels={mentionLabels}
                     />
@@ -558,6 +668,7 @@ export function BotGroupMessageRow({
                 )}
               </div>
             </div>
+            {threadNode}
           </div>
         </div>
       </div>
@@ -576,9 +687,6 @@ export function BotGroupMessageRow({
     message.kind === 'plan' && message.planId
       ? (group.plans.find((p) => p.id === message.planId) ?? null)
       : null;
-  const mediaContext = executorId
-    ? { executorId, executorOnline: hostOnline, onPreviewFile: onOpenFile }
-    : undefined;
   const hasHumans = group.members.some((m) => m.actorKind === 'human');
 
   return (
@@ -680,6 +788,8 @@ export function BotGroupMessageRow({
               onSetAutoContinue={onSetPlanAutoContinue}
               onSkipStep={onSkipPlanStep}
             />
+          ) : shareNode ? (
+            <div className="nara-bg-other-bubble">{shareNode}</div>
           ) : message.authorKind === 'bot' ? (
             <div className="nara-bg-bot-content">
               {message.title && <h3 className="nara-bg-topic-title">{message.title}</h3>}
@@ -759,7 +869,7 @@ export function BotGroupMessageRow({
             <div className="nara-bg-other-bubble">
               {message.title && <h3 className="nara-bg-topic-title">{message.title}</h3>}
               <HumanMessageText
-                message={message}
+                content={message.content}
                 authorName={displayName}
                 mentionLabels={mentionLabels}
               />
@@ -772,6 +882,7 @@ export function BotGroupMessageRow({
               />
             </div>
           )}
+          {threadNode}
         </div>
       </div>
     </div>

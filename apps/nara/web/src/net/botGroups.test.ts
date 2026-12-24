@@ -451,3 +451,69 @@ it('keeps whether a conversation is direct', () => {
   expect(parseBotGroupChatData({ ...data, conversationKind: 'direct' })?.conversationKind).toBe('direct');
   expect(parseBotGroupChatData({ ...data, conversationKind: 'group' })).not.toHaveProperty('conversationKind');
 });
+
+describe('group thread fields', () => {
+  const reply = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    authorKind: 'user',
+    authorBotId: 'human-lin',
+    authorName: 'Maya Lin',
+    text: id,
+    attachments: [],
+    createdAt: 1_000,
+    ...extra,
+  });
+  const parse = (extra: Record<string, unknown>) =>
+    parseBotGroupChatData({
+      id: 'g',
+      name: 'g',
+      members: [],
+      messages: [
+        { id: 'm', sequence: 1, kind: 'message', authorKind: 'user', content: 'x', createdAt: 1, ...extra },
+      ],
+    })!.messages[0]!;
+
+  it('keeps the newest replies and survives a cache round trip', () => {
+    const message = parse({
+      replyCount: 3,
+      threadUnread: { count: 2, mentioned: true, latest: 9 },
+      threadPreview: { replies: [reply('a'), reply('b'), reply('c')] },
+    });
+    expect(message).toMatchObject({ replyCount: 3, threadUnread: { count: 2, mentioned: true } });
+    expect(message.threadPreview?.replies.map(({ id }) => id)).toEqual(['b', 'c']);
+    expect(parse({ ...message })).toEqual(message);
+    expect(
+      parse({ replyCount: 1, threadPreview: { replies: [reply('a'), reply('b')] } }).threadPreview?.replies,
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    ['no count', { threadPreview: { replies: [reply('a')] }, threadUnread: { count: 1 } }],
+    ['a fractional count', { replyCount: 1.5, threadPreview: { replies: [reply('a')] } }],
+    ['a reply as root', { threadRootId: 'r', replyCount: 2, threadPreview: { replies: [reply('a')] } }],
+  ])('ignores thread data with %s', (_name, extra) => {
+    const message = parse(extra);
+    expect(message.replyCount).toBeUndefined();
+    expect(message.threadPreview).toBeUndefined();
+    expect(message.threadUnread).toBeUndefined();
+  });
+
+  it('drops malformed replies and shares', () => {
+    const message = parse({
+      replyCount: 2,
+      threadUnread: { count: '2' },
+      threadPreview: {
+        replies: [reply('a', { createdAt: 1e20 }), reply('b', { attachments: [null, { name: 'f', category: 'x' }] })],
+      },
+      threadShare: { messageId: 'a', threadRootId: 'b', status: 'other', authorKind: 'user', authorName: '', content: '' },
+    });
+    expect(message.threadPreview?.replies).toEqual([
+      reply('b', { attachments: [{ name: 'f', category: 'file' }] }),
+    ]);
+    expect(message.threadUnread).toBeUndefined();
+    expect(message.threadShare).toBeUndefined();
+    expect(parse({ replyCount: 1, threadPreview: { replies: [reply('a', { deleted: true })] } })).not.toHaveProperty(
+      'threadPreview',
+    );
+  });
+});
