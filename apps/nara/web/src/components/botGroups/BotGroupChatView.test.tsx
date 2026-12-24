@@ -1018,6 +1018,7 @@ describe('BuddyStrip and BotGroupChatView', () => {
     expect(await mentionsAfter('gone')).toEqual({ all: false, botIds: [] });
 
     await show('test-scope-options-off', false);
+    expect(await mentionsAfter('named')).toEqual({ all: false, botIds: [] });
     expect(await mentionsAfter('assistant')).toEqual({ all: false, botIds: [] });
     demo.dispose();
   });

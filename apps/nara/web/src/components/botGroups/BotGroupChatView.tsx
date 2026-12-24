@@ -376,26 +376,28 @@ export function BotGroupChatView({
   const handleRichAnswerSend = useCallback(
     async (text: string, source: RichAnswerAuthor): Promise<boolean> => {
       if (!canExecute || !group) return false;
-      const allowAll = canMentionAllInBotGroup(group);
-      const allowAllBots =
-        group.supportsMentionAudiences === true && group.allowMentionAllBots === true;
-      const labels = {
-        members: mentionRoster,
-        allLabels: allowAll
-          ? [...BOT_GROUP_BROADCAST_MENTION_LABELS, t('botGroup.composer.everyone')]
-          : [],
-        allBotLabels: allowAllBots
-          ? [...BOT_GROUP_BOT_BROADCAST_LABELS, t('botGroup.composer.allBuddies')]
-          : [],
+      const allLabels = [...BOT_GROUP_BROADCAST_MENTION_LABELS, t('botGroup.composer.everyone')];
+      const allBotLabels = [...BOT_GROUP_BOT_BROADCAST_LABELS, t('botGroup.composer.allBuddies')];
+      const everyLabel = {
+        members: chatGroupMentionRoster(group.members),
+        allLabels,
+        allBotLabels,
       };
-      const named = resolveBotGroupMentions(text, labels);
+      const named = resolveBotGroupMentions(text, everyLabel);
       const namesSomeone =
         named.all ||
         named.allBots ||
         named.botIds.length > 0 ||
-        ambiguousBotGroupMentionLabels(text, labels).length > 0;
+        ambiguousBotGroupMentionLabels(text, everyLabel).length > 0;
       const mentions = namesSomeone
-        ? named
+        ? resolveBotGroupMentions(text, {
+            members: mentionRoster,
+            allLabels: canMentionAllInBotGroup(group) ? allLabels : [],
+            allBotLabels:
+              group.supportsMentionAudiences === true && group.allowMentionAllBots === true
+                ? allBotLabels
+                : [],
+          })
         : botGroupRichAnswerMentions({
             direct: group.conversationKind === 'direct',
             ...source,
