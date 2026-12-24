@@ -43,6 +43,12 @@ import {
   notifiableActivityDescriptor,
 } from '../orcaWorkerActivity';
 import {
+  parsePluginPageActivityPhase,
+  pluginPageAttentionPhase,
+  withoutRunningPluginPagePhase,
+  type PluginPageAttentionPhase,
+} from '../pluginPageActivity';
+import {
   isPendingCreationConfirmedByMessage,
   type PendingThreadCreation,
 } from '../pendingThreadCreation';
@@ -318,6 +324,7 @@ function applySessionMetadataPatchToThreads(
       'autoContinuePending' in patch
         ? patch.autoContinuePending === true
         : th.autoContinuePending;
+    const nextPluginPagePhase = parsePluginPageActivityPhase(patch.pluginPageActivityPhase);
     const {
       archivedAt: _archivedAt,
       inboxHandledAt: _inboxHandledAt,
@@ -346,6 +353,7 @@ function applySessionMetadataPatchToThreads(
       ...(nextAutoContinuePending !== undefined
         ? { autoContinuePending: nextAutoContinuePending }
         : {}),
+      ...(nextPluginPagePhase ? { pluginPageActivityPhase: nextPluginPagePhase } : {}),
       ...('tags' in patch ? { tags: normalizeTaskTags(patch.tags) } : {}),
     };
   });
@@ -417,8 +425,13 @@ export interface UseRuntimeEventsParams {
     setThreadActiveAttention: (
       threadKey: string,
       needsAttention: boolean,
-      options?: { openQuestion?: boolean },
+      options?: { openQuestion?: boolean; removed?: boolean },
     ) => void;
+    setPluginPageAttentionPhase?: (
+      threadKey: string,
+      phase: PluginPageAttentionPhase | undefined,
+    ) => void;
+    forgetRunningPluginPages?: (isOffline: (threadKey: string) => boolean) => void;
     clearActiveAttention?: () => void;
     handleOpenNotificationRef: MutableRefObject<(payload: NotificationOpenPayload) => void>;
     getNotificationContext: () => NotificationDispatchContext;
@@ -470,7 +483,11 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
 
     const activeRowLookups = new Map<string, symbol>();
 
-    const countFromActiveRows = async (deviceId: string, threadKeys: ReadonlySet<string>) => {
+    const countFromActiveRows = async (
+      deviceId: string,
+      threadKeys: ReadonlySet<string>,
+      options?: { pluginPages?: boolean },
+    ) => {
       const { shared } = paramsRef.current;
       const authScope = shared.authScopeKeyRef.current;
       const sessionGen = shared.authSessionGenRef?.current ?? 0;
@@ -494,6 +511,12 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         activeRowLookups.delete(threadKey);
         if (superseded) continue;
         const row = res?.threads.find((thread) => thread.id === threadKey);
+        if (options?.pluginPages && !row) {
+          if (!incomplete) {
+            current.notifications.setThreadActiveAttention(threadKey, false, { removed: true });
+          }
+          continue;
+        }
         const counts = row
           ? countsTowardAppBadge(row, current.shared.orcaRosterWorkerThreadIdsRef.current)
           : incomplete;
@@ -502,7 +525,49 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           counts,
           counts && row ? { openQuestion: hasBlockingPendingInteraction(row) } : undefined,
         );
+        if (row) {
+          current.notifications.setPluginPageAttentionPhase?.(
+            threadKey,
+            pluginPageAttentionPhase(row),
+          );
+        }
       }
+    };
+
+    const applyPluginPagePhase = (deviceId: string, threadKey: string, value: unknown) => {
+      const phase = parsePluginPageActivityPhase(value);
+      if (!phase) return;
+      const { shared, notifications } = paramsRef.current;
+      const findCached = (status: 'active' | 'archived') =>
+        api.getCachedThreads?.(status)?.threads.find((thread) => thread.id === threadKey);
+      const deep = shared.deepLinkThreadRef?.current;
+      const known =
+        shared.threadsRef.current.find((thread) => thread.id === threadKey) ??
+        (deep?.id === threadKey ? deep : undefined) ??
+        findCached(shared.statusModeRef.current === 'active' ? 'archived' : 'active');
+      notifications.setPluginPageAttentionPhase?.(
+        threadKey,
+        known
+          ? pluginPageAttentionPhase({ ...known, pluginPageActivityPhase: phase })
+          : undefined,
+      );
+      if (!known && phase === 'needs-interaction') {
+        void countFromActiveRows(deviceId, new Set([threadKey]), { pluginPages: true });
+      }
+    };
+
+    const forgetOfflinePluginPagePhases = (isOffline: (executorId: string) => boolean) => {
+      const { shared, notifications } = paramsRef.current;
+      notifications.forgetRunningPluginPages?.((threadKey) => {
+        const executorId = parseThreadKey(threadKey)?.executorId;
+        return executorId !== undefined && isOffline(executorId);
+      });
+      const deep = shared.deepLinkThreadRef?.current;
+      if (!deep || !isOffline(deep.executorId)) return;
+      const nextDeep = withoutRunningPluginPagePhase(deep);
+      if (nextDeep === deep) return;
+      shared.deepLinkThreadRef.current = nextDeep;
+      shared.setDeepLinkThread?.(nextDeep);
     };
 
     const applySessionActivityBatch = (
@@ -1041,7 +1106,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           return filtered.length === prev.length ? prev : filtered;
         });
         activeRowLookups.delete(threadKey);
-        notifications.setThreadActiveAttention(threadKey, false);
+        notifications.setThreadActiveAttention(threadKey, false, { removed: true });
         void closeThreadNotifications(threadKey);
         const activeThreadsById = new Map<string, UnifiedThread>(
           (api.getCachedThreads('active')?.threads ?? []).map((t) => [t.id, t]),
@@ -1499,7 +1564,8 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
                 if (listedOnline === false || (listedOnline === undefined && completeDir)) {
                   if (!t.executorOnline && !t.running && t.runningActivityAt === undefined) return t;
                   hasAffected = true;
-                  const { runningActivityAt: _runningActivityAt, ...rest } = t;
+                  const { runningActivityAt: _runningActivityAt, ...rest } =
+                    withoutRunningPluginPagePhase(t);
                   return { ...rest, executorOnline: false, running: false };
                 }
                 if (listedOnline === true && !t.executorOnline) {
@@ -1510,6 +1576,10 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
                 return t;
               });
               return hasAffected ? next : prev;
+            });
+            forgetOfflinePluginPagePhases((executorId) => {
+              const listedOnline = runnerOnlineById.get(executorId);
+              return listedOnline === false || (listedOnline === undefined && completeDir);
             });
             shared.setRunnersFreshTracked(true, completeDir);
             shared.setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
@@ -1619,11 +1689,13 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
                 if (t.executorId !== snap.deviceId) return t;
                 if (!t.executorOnline && !t.running && t.runningActivityAt === undefined) return t;
                 hasAffected = true;
-                const { runningActivityAt: _runningActivityAt, ...rest } = t;
+                const { runningActivityAt: _runningActivityAt, ...rest } =
+                  withoutRunningPluginPagePhase(t);
                 return { ...rest, executorOnline: false, running: false };
               });
               return hasAffected ? next : prev;
             });
+            forgetOfflinePluginPagePhases((executorId) => executorId === snap.deviceId);
             shared.setSchedules((prev) =>
               prev.map((s) =>
                 s.executorId === snap.deviceId ? { ...s, executorOnline: false, running: false } : s,
@@ -1853,7 +1925,8 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             'inboxHandledAt' in patch ||
             'imInboxBound' in patch ||
             'interruptedTurnStartedAt' in patch ||
-            'autoContinuePending' in patch
+            'autoContinuePending' in patch ||
+            'pluginPageActivityPhase' in patch
           ) {
             updateThreads((prev) => applySessionMetadataPatchToThreads(prev, threadKey, patch));
             const curDeep = shared.deepLinkThreadRef?.current;
@@ -1864,6 +1937,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
                 shared.setDeepLinkThread?.(nextDeep);
               }
             }
+            applyPluginPagePhase(deviceId, threadKey, patch.pluginPageActivityPhase);
           }
           if (push.status === 'archived' || push.status === 'active') {
             const curDeep = shared.deepLinkThreadRef?.current;
@@ -1903,7 +1977,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               });
             }
             activeRowLookups.delete(threadKey);
-            notifications.setThreadActiveAttention(threadKey, false);
+            notifications.setThreadActiveAttention(threadKey, false, { removed: true });
             void closeThreadNotifications(threadKey);
             const activeThreadsById = new Map<string, UnifiedThread>(
               (api.getCachedThreads('active')?.threads ?? []).map((t) => [t.id, t]),

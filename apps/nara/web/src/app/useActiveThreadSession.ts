@@ -43,6 +43,12 @@ import {
   mergeMessagesWithPendingCreation,
   type PendingThreadCreation,
 } from '../pendingThreadCreation';
+import {
+  hasRunningTurn,
+  isPluginPageThread,
+  pluginPageAttentionPhase,
+  type PluginPageAttentionPhase,
+} from '../pluginPageActivity';
 import { closeThreadNotifications } from '../pwa';
 import type { ReadReceiptGate } from '../readReceipt';
 import { TRANSCRIPT_TRIM_KEEP_MESSAGES, TRANSCRIPT_TRIM_MIN_MESSAGES } from '../responsive';
@@ -84,7 +90,15 @@ export interface UseActiveThreadSessionParams {
     opts?: { preserveHash?: boolean; hash?: string; exactLine?: boolean },
   ) => void;
   getViewedThreadId: () => string | null;
-  setThreadActiveAttention: (threadKey: string, needsAttention: boolean) => void;
+  setThreadActiveAttention: (
+    threadKey: string,
+    needsAttention: boolean,
+    options?: { removed?: boolean },
+  ) => void;
+  setPluginPageAttentionPhase?: (
+    threadKey: string,
+    phase: PluginPageAttentionPhase | undefined,
+  ) => void;
   tRef: MutableRefObject<(key: MessageKey, params?: Record<string, string | number>) => string>;
   readReceiptGateRef: MutableRefObject<ReadReceiptGate>;
   pendingCreationsRef: MutableRefObject<Record<string, PendingThreadCreation>>;
@@ -107,6 +121,7 @@ export function useActiveThreadSession({
   navigate,
   getViewedThreadId,
   setThreadActiveAttention,
+  setPluginPageAttentionPhase,
   tRef,
   readReceiptGateRef,
   pendingCreationsRef,
@@ -304,7 +319,12 @@ export function useActiveThreadSession({
     (
       targetThreadId: string,
       rawPatch: Record<string, unknown> | null | undefined,
-      opts?: { authoritative?: boolean; readStartedAtRev?: number; freshRead?: true },
+      opts?: {
+        authoritative?: boolean;
+        readStartedAtRev?: number;
+        freshRead?: true;
+        sessionKnown?: boolean;
+      },
     ) => {
       const sideChatCreatedAt =
         rawPatch && typeof rawPatch === 'object'
@@ -332,8 +352,18 @@ export function useActiveThreadSession({
         return anyChanged ? next : prev;
       });
       shared.setDeepLinkThread((prev) => (prev ? patchThread(prev) : prev));
+      if (opts?.freshRead) {
+        const read =
+          shared.threadsRef.current.find((item) => item.id === targetThreadId) ??
+          (shared.deepLinkThreadRef.current?.id === targetThreadId
+            ? shared.deepLinkThreadRef.current
+            : null);
+        if (read && isPluginPageThread(read)) {
+          setPluginPageAttentionPhase?.(targetThreadId, pluginPageAttentionPhase(read));
+        }
+      }
     },
-    [modelFieldRevisions, rememberSideChatCreatedAt, shared],
+    [modelFieldRevisions, rememberSideChatCreatedAt, setPluginPageAttentionPhase, shared],
   );
 
   const subscribeActiveThread = useCallback(
@@ -506,7 +536,7 @@ export function useActiveThreadSession({
               activeThreadsById.set(item.id, item);
             }
           }
-          setThreadActiveAttention(threadId, false);
+          setThreadActiveAttention(threadId, false, { removed: true });
           void closeThreadNotifications(threadId);
           const reconciled = reconcileBuddyAttentionAfterTerminalThreadPatch(
             shared.buddiesRef.current,
@@ -600,6 +630,7 @@ export function useActiveThreadSession({
           applySessionModelFieldsToThread(threadId, data.session, {
             readStartedAtRev: startModelPatchRev,
             freshRead: true,
+            sessionKnown: data.sessionKnown,
           });
         }
         store.batch(() => {
@@ -1122,7 +1153,7 @@ export function useActiveThreadSession({
                 messages: [],
                 pendingInteractions: liveSnapshot?.pendingInteractions ?? [],
                 streaming: liveSnapshot?.streaming ?? EMPTY_STREAMING,
-                inTurn: Boolean(liveSnapshot?.inTurn) || thread.running,
+                inTurn: Boolean(liveSnapshot?.inTurn) || hasRunningTurn(thread),
                 ...(isOffline ? { loadingMessages: true } : {}),
               });
               shouldReadIndexedDbCache = true;
@@ -1137,7 +1168,7 @@ export function useActiveThreadSession({
               messages: [],
               pendingInteractions: liveSnapshot?.pendingInteractions ?? [],
               streaming: liveSnapshot?.streaming ?? EMPTY_STREAMING,
-              inTurn: Boolean(liveSnapshot?.inTurn) || thread.running,
+              inTurn: Boolean(liveSnapshot?.inTurn) || hasRunningTurn(thread),
             });
           }
         }
@@ -1272,6 +1303,7 @@ export function useActiveThreadSession({
           applySessionModelFieldsToThread(thread.id, opts.prefetchedData.session, {
             readStartedAtRev: opts.prefetchedModelPatchRev,
             freshRead: true,
+            sessionKnown: opts.prefetchedData.sessionKnown,
           });
         }
         const nextMessages = unwrapMessages(opts.prefetchedData.messages);

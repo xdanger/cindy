@@ -1,3 +1,4 @@
+import { hasRunningTurn } from '../pluginPageActivity';
 import type { UnifiedThread, WorktreeRemovalPreflight } from '../types';
 
 export type BulkTaskAction = 'archive' | 'restore' | 'read' | 'pin' | 'unpin';
@@ -49,14 +50,14 @@ export type ThreadArchiveInspection = {
 export function readArchiveBlock(
   thread: Pick<
     UnifiedThread,
-    'executorOnline' | 'running' | 'autoContinuePending' | 'orcaWorkers' | 'pendingInteractionCount'
+    'executorOnline' | 'running' | 'source' | 'autoContinuePending' | 'orcaWorkers' | 'pendingInteractionCount'
   >,
   opts: { pendingCreation: boolean },
 ): BulkTaskReason | null {
   if (opts.pendingCreation) return 'starting';
   if (!thread.executorOnline) return 'offline';
   if (
-    thread.running ||
+    hasRunningTurn(thread) ||
     thread.autoContinuePending === true ||
     thread.orcaWorkers?.some((worker) => worker.running)
   ) {

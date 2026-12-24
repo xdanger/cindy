@@ -51,6 +51,7 @@ import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from '../ime';
 import { isBuddyMainThread } from '../net/buddies';
 import { isOrcaWorkerThread } from '../orca';
+import { projectPluginPageThreads } from '../pluginPageActivity';
 import { formatRelativeScheduleTime } from '../schedules';
 import { resolveThreadMenuCapabilities } from '../threadContextMenuModel';
 import {
@@ -237,7 +238,7 @@ function CommandPaletteContent({
 
   const otherMode: 'active' | 'archived' = statusMode === 'active' ? 'archived' : 'active';
   const [cachedOtherThreads, setCachedOtherThreads] = useState<UnifiedThread[]>(
-    () => api.getCachedThreads(otherMode)?.threads ?? [],
+    () => projectPluginPageThreads(api.getCachedThreads(otherMode)?.threads ?? []),
   );
   const [loadingOtherMode, setLoadingOtherMode] = useState(false);
 
@@ -285,7 +286,7 @@ function CommandPaletteContent({
 
   useEffect(() => {
     fetchedOtherModeRef.current = false;
-    setCachedOtherThreads(api.getCachedThreads(otherMode)?.threads ?? []);
+    setCachedOtherThreads(projectPluginPageThreads(api.getCachedThreads(otherMode)?.threads ?? []));
     setLoadingOtherMode(false);
   }, [otherMode]);
 
@@ -303,7 +304,7 @@ function CommandPaletteContent({
       .then((res) => {
         if (!mountedRef.current || otherModeRef.current !== requestedMode) return;
         if (Array.isArray(res?.threads)) {
-          setCachedOtherThreads(res.threads);
+          setCachedOtherThreads(projectPluginPageThreads(res.threads));
         }
       })
       .catch(() => {

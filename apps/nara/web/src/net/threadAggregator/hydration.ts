@@ -1,5 +1,6 @@
 import { normalizeTaskTags, reconcileTaskTags, type TaskTag } from '@cindy/maker-shared';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
+import { withoutRunningPluginPagePhase } from '../../pluginPageActivity';
 import { parseThreadKey } from '../../threadKey';
 import type { BuddyProfile, RunnerProjectOption, UnifiedThread } from '../../types';
 import { makeBuddyKey } from '../buddies';
@@ -71,6 +72,7 @@ export function hydrateFromCache(
       activityCompletionToken: _activityCompletionToken,
       hasError: _hasError,
       autoContinuePending: _autoContinuePending,
+      pluginPageActivityPhase: _pluginPageActivityPhase,
       ...persistedThread
     } = thread;
     ctx.cache.set(thread.id, {
@@ -271,7 +273,8 @@ export function markExecutorOnline(
   for (const [key, thread] of ctx.cache.entries()) {
     if (thread.executorId !== deviceId) continue;
     if (!online) {
-      const { runningActivityAt: _runningActivityAt, ...rest } = thread;
+      const { runningActivityAt: _runningActivityAt, ...rest } =
+        withoutRunningPluginPagePhase(thread);
       ctx.cache.set(key, {
         ...rest,
         executorOnline: false,

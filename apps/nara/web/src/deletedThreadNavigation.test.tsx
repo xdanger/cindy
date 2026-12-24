@@ -744,6 +744,7 @@ describe('useRouteThreadReconciliation deep-link hydration', () => {
       'threads',
       expect.objectContaining({ syncUrl: false }),
     );
+    expect(harness.shared.deepLinkThreadRef.current).toBe(harness.openThread.mock.calls[0]![0]);
   });
 
   it('opens a legacy host deep link when session lookup is unconfirmed and messages are returned', async () => {
@@ -1684,8 +1685,71 @@ describe('useActiveThreadSession stale cache invalidation', () => {
     expect(setThreads).toHaveBeenCalledWith([]);
     expect(setDeepLinkThread).toHaveBeenCalled();
     expect(setDeepLinkUnavailableId).toHaveBeenCalledWith('dev-1::s-stale');
-    expect(setThreadActiveAttention).toHaveBeenCalledWith('dev-1::s-stale', false);
+    expect(setThreadActiveAttention).toHaveBeenCalledWith('dev-1::s-stale', false, {
+      removed: true,
+    });
     expect(syncRuns.at(-1)?.error).toBe('i18n:route.threadUnavailableTitle');
+  });
+
+  it('refreshes a plugin page phase and its badge from a fresh session read', async () => {
+    const page = {
+      ...makeThread('dev-1::s-page'),
+      source: 'plugin-page',
+      pluginPageActivityPhase: 'needs-interaction' as const,
+    };
+    const { shared } = makeRoutingSharedState();
+    shared.threadsRef.current = [page];
+    shared.activeThreadRef = { current: null };
+    shared.authRef = { current: { authenticated: true } } as AppSharedState['authRef'];
+    shared.controllerStatusRef = { current: 'online' };
+    shared.appendLog = vi.fn();
+    shared.setSyncDiag = vi.fn();
+    const store = new ThreadSessionStore();
+    store.setThreadId(page.id);
+    apiMocks.getThreadInputProjection.mockResolvedValue(null);
+    apiMocks.getThreadMessages.mockResolvedValueOnce({
+      threadId: page.id,
+      executorId: 'dev-1',
+      sessionId: 's-page',
+      session: { id: 's-page', source: 'plugin-page', pluginPageActivityPhase: 'idle' },
+      sessionKnown: true,
+      messages: [],
+      pendingInteractions: [],
+      inTurn: false,
+    });
+    const setPluginPageAttentionPhase = vi.fn();
+    let latestSession!: ReturnType<typeof useActiveThreadSession>;
+    function Harness() {
+      latestSession = useActiveThreadSession({
+        store,
+        shared,
+        threads: [page],
+        deepLinkThread: null,
+        route: { kind: 'threads', statusMode: 'active', threadId: page.id },
+        routeRef: { current: { kind: 'threads', statusMode: 'active', threadId: page.id } },
+        threadTabsByThread: {},
+        threadTabsRef: { current: {} },
+        navigate: vi.fn(),
+        getViewedThreadId: () => store.getTargetThreadId(),
+        setThreadActiveAttention: vi.fn(),
+        setPluginPageAttentionPhase,
+        tRef: { current: (key: string) => key },
+        readReceiptGateRef: {
+          current: { resetRetries: vi.fn(), markViewed: vi.fn() } as unknown as ReadReceiptGate,
+        },
+        pendingCreationsRef: { current: {} },
+        updatePendingCreations: vi.fn(),
+      });
+      return null;
+    }
+    act(() => {
+      root!.render(<Harness />);
+    });
+    await act(async () => {
+      await latestSession.loadMessagesForThread(page.id, 'open');
+    });
+    expect(shared.threadsRef.current[0]?.pluginPageActivityPhase).toBe('idle');
+    expect(setPluginPageAttentionPhase).toHaveBeenLastCalledWith(page.id, undefined);
   });
 
   it('keeps the active thread open when session lookup is unconfirmed', async () => {

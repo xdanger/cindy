@@ -226,6 +226,7 @@ const ptPT: MessageCatalog = {
   'threads.offlineTooltip': '{title} ({device} está offline)',
   'threads.createdByLabel': 'Criado por',
   'threads.createdByBuddy': 'Criado por {name}',
+  'threads.originGroupLabel': 'Grupo',
   'threads.showOlder': 'Mostrar mais antigos',
   'threads.recentlyArchived': 'Arquivadas recentemente',
   'threads.backToActive': 'Voltar às ativas',

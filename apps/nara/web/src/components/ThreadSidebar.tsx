@@ -44,6 +44,7 @@ import {
 import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from '../ime';
 import { createBuddyOwnerResolver } from '../net/buddyTasks';
+import { originGroupName } from '../net/threadAggregator/normalize';
 import { BuddyAvatar } from './BuddyAvatar';
 import { InlineThreadRename, ThreadTagDots, threadTitleTagColor } from './ThreadContextMenu';
 import { ProjectIcon } from './ProjectIcon';
@@ -86,6 +87,7 @@ import {
 import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListNavigation';
 import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
 import { loadCollapsedOrcaLeads, saveCollapsedOrcaLeads } from '../orca';
+import { isPluginPageThread } from '../pluginPageActivity';
 import { formatOrcaWorkerName } from '../orcaWorkerName';
 import { useSidebarScrollAnchor } from '../sidebarScrollAnchor';
 import { useExecutorPresence } from '../executorPresence';
@@ -976,6 +978,8 @@ export function ThreadSidebar({
     const createdByLabel = creatorBuddy
       ? t('threads.createdByBuddy', { name: creatorBuddy.name })
       : undefined;
+    const groupName = originGroupName(thread);
+    const originHint = [createdByLabel, groupName].filter(Boolean).join(' · ');
     const buddyDotState = creatorBuddy
       ? rowRunning && !rowOffline
         ? 'running'
@@ -1067,7 +1071,7 @@ export function ThreadSidebar({
         }
       : undefined;
     const scheduleHint = isMobile && getScheduleHint ? getScheduleHint() : '';
-    const tooltip = [baseTooltip, createdByLabel, scheduleHint].filter(Boolean).join('\n');
+    const tooltip = [baseTooltip, originHint, scheduleHint].filter(Boolean).join('\n');
     const caps = resolveThreadMenuCapabilities(thread);
     const picking = selection.active && isTaskSelectable(thread);
     const picked = picking && selection.has(thread.id);
@@ -1083,7 +1087,10 @@ export function ThreadSidebar({
             ? 'archive'
             : null
         : null;
-    const archiveBlocked = archiveAction === 'archive' && (thread.running || Boolean(task?.isRunning));
+    const archiveBlocked =
+      archiveAction === 'archive' &&
+      !isPluginPageThread(thread) &&
+      (thread.running || Boolean(task?.isRunning));
     const archiveLabel = archiveBlocked
       ? t('threadMenu.archiveRunningBlocked')
       : t(archiveAction === 'unarchive' ? 'threadMenu.unarchive' : 'threadMenu.archive');
@@ -1149,6 +1156,12 @@ export function ThreadSidebar({
             <div className="nara-thread-title" data-tag-color={threadTitleTagColor(thread.tags)}>
               {displayTitle}
             </div>
+            {scopedBuddy && groupName && (
+              <span className="nara-thread-origin-group">
+                <Users size={11} strokeWidth={1.9} aria-hidden="true" />
+                <span>{groupName}</span>
+              </span>
+            )}
             <ThreadTagDots tags={thread.tags} />
             {thread.orcaRole === 'lead' && !hasTree && (
               <span className="nara-thread-meta-icon orca" title={t('orca.panel.title')}>

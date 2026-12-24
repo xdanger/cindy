@@ -47,12 +47,19 @@ export function parseCreatedBySession(value: unknown): ThreadCreatedBySession | 
   const deviceId = asTrimmedStringOrNull(value.deviceId);
   const botId = asTrimmedStringOrNull(value.botId);
   const groupId = asTrimmedStringOrNull(value.groupId);
+  const groupName = asTrimmedStringOrNull(value.groupName);
   return {
     sessionId,
     ...(deviceId ? { deviceId } : {}),
     ...(botId ? { botId } : {}),
     ...(groupId ? { groupId } : {}),
+    ...(groupName ? { groupName } : {}),
   };
+}
+
+export function originGroupName(thread: Pick<UnifiedThread, 'createdBySession'>): string | null {
+  const origin = thread.createdBySession;
+  return origin?.botId ? (origin.groupName ?? null) : null;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
