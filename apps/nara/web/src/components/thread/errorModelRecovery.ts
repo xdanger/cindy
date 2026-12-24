@@ -122,6 +122,24 @@ export function isDifferentEngineRoute(
   return false;
 }
 
+export function isDifferentModelRoute(
+  fromRoute: ThreadModelRoute,
+  toRoute: ThreadModelRoute,
+  localDeviceId: string,
+): boolean {
+  const fromModel = normalizeTrimmed(fromRoute.model);
+  const toModel = normalizeTrimmed(toRoute.model);
+  if (fromModel !== null && toModel !== null && fromModel !== toModel) return true;
+  if (
+    fromModel !== null &&
+    toModel !== null &&
+    normalizeTrimmed(fromRoute.providerId) !== normalizeTrimmed(toRoute.providerId)
+  ) {
+    return true;
+  }
+  return isDifferentEngineRoute(fromRoute, toRoute, localDeviceId);
+}
+
 export function useTurnPolicyFailedRoute(
   episodeKey: string | null,
   committedRoute: ThreadModelRoute,

@@ -105,7 +105,11 @@ export function presentPendingSends(
     const local = retained.find((entry) => entry.clientId === clientId);
     if (!local) return true;
     if (projection.queueSnapshot?.dispatchClientId === clientId) return false;
-    return local.mode === 'enqueue' || resolveQueuePauseState(projection).paused;
+    const refused =
+      Boolean(projection.error) &&
+      projection.recoveryKind === 'queue-head' &&
+      projection.recoveryClientId === clientId;
+    return local.mode === 'enqueue' || refused || resolveQueuePauseState(projection).paused;
   });
   for (const entry of retained) {
     const { clientId } = entry;

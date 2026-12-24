@@ -89,4 +89,24 @@ describe('presentPendingSends', () => {
     expect(paused.composerProjection?.pendingQueue).toEqual(queue);
     expect(paused.tailPendingSends).toHaveLength(0);
   });
+
+  it('moves an idle send the host refused into the queue until it goes out', () => {
+    const idle = { ...send, mode: 'send' as const };
+    const refused = {
+      ...projection,
+      error: 'WORKDIR_MISSING: working directory is missing for session s',
+      recoveryKind: 'queue-head' as const,
+      recoveryClientId: 'c',
+    };
+    const blocked = presentPendingSends([idle], refused, new Set());
+    expect(blocked.composerProjection?.pendingQueue).toEqual(queue);
+    expect(blocked.tailPendingSends).toHaveLength(0);
+    for (const other of [{ recoveryClientId: 'x' }, { recoveryKind: null }, { error: null }]) {
+      const view = presentPendingSends([idle], { ...refused, ...other }, new Set());
+      expect(view.composerProjection?.pendingQueue).toEqual([]);
+      expect(view.tailPendingSends).toHaveLength(1);
+    }
+    const retried = { ...refused, error: null, recoveryKind: null, recoveryClientId: null };
+    expect(presentPendingSends(blocked.retained, retried, new Set()).tailPendingSends).toHaveLength(1);
+  });
 });
