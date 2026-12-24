@@ -181,6 +181,10 @@ export function isAcpModelNotOfferedError(message: string | null | undefined): b
   return isAcpModelNotOfferedStartupError(stripTransportPrefix(trimmed));
 }
 
+export function readUnavailablePiModel(error: string | null | undefined): string | null {
+  return error ? (PI_MODEL_UNAVAILABLE_RE.exec(stripTransportPrefix(error))?.[1] ?? null) : null;
+}
+
 export function canSwitchFromUnavailablePiModel(
   projection: ThreadInputProjection | null | undefined,
 ): boolean {
@@ -190,7 +194,7 @@ export function canSwitchFromUnavailablePiModel(
   const clientId = projection.recoveryClientId;
   const rows = projection.pendingQueue.filter((row) => row.clientId === clientId);
   return (
-    PI_MODEL_UNAVAILABLE_RE.test(stripTransportPrefix(projection.error)) &&
+    readUnavailablePiModel(projection.error) !== null &&
     projection.tailRecovery?.action === 'retry' &&
     projection.tailRecovery.targetClientId === clientId &&
     !isHiddenPendingQueueClientId(clientId) &&

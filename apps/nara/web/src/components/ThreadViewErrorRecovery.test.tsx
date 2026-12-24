@@ -485,7 +485,7 @@ describe('ThreadView error localization and model-switch recovery', () => {
       intent: null,
     }));
     renderView({
-      thread: makeThread({ agentKind: 'pi', providerId: 'moonshot' }),
+      thread: makeThread({ agentKind: 'pi', providerId: 'moonshot', model: 'moonshot/kimi-k3' }),
       inputProjection: projection,
       onSwitchModel,
       onRetryInputError,
@@ -503,23 +503,25 @@ describe('ThreadView error localization and model-switch recovery', () => {
     expect(onRetryInputError).not.toHaveBeenCalled();
 
     renderView({
-      thread: makeThread({ agentKind: 'pi', providerId: 'moonshot' }),
+      thread: makeThread({ agentKind: 'pi', providerId: 'moonshot', model: 'moonshot/kimi-k3' }),
       inputProjection: { ...projection, tailRecovery: null },
       onSwitchModel,
       onRetryInputError,
     });
     expect(findErrorPills()).toHaveLength(0);
 
-    const piThread = makeThread({ agentKind: 'pi', providerId: 'moonshot' });
+    const piThread = makeThread({ agentKind: 'pi', providerId: 'moonshot', model: 'moonshot/kimi-k3' });
     const show = (
       thread: UnifiedThread,
       modelSwitchIntent: ThreadModelSwitchIntent | null = null,
       tailId = 'tail-1',
+      failedModel = 'moonshot/kimi-k3',
     ) => {
       renderView({
         thread,
         inputProjection: {
           ...projection,
+          error: `LAZY_CREATE_FAILED: Model '${failedModel}' is unavailable in the current Pi catalog.`,
           tailRecovery: { id: tailId, action: 'retry', targetClientId: 'cid-1' },
         },
         modelSwitchIntent,
@@ -544,7 +546,14 @@ describe('ThreadView error localization and model-switch recovery', () => {
     expect(show(switched)).toBe(0);
     expect(show({ ...switched, executorOnline: false })).toBe(0);
     expect(show(switched)).toBe(0);
-    expect(show(switched, null, 'tail-2')).toBe(1);
+    expect(show(switched, null, 'tail-2', 'kimi-k2')).toBe(1);
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    expect(show(switched)).toBe(0);
+    const unset = makeThread({ agentKind: 'pi', providerId: null, model: 'moonshot/kimi-k3' });
+    expect(show(unset, null, 'tail-3')).toBe(1);
+    expect(show(piThread, null, 'tail-3')).toBe(0);
   });
 
   it('renders localized MODEL_SELECTION_UNAVAILABLE reserve-floor error in the live error bar', () => {

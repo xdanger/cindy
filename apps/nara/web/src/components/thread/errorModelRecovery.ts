@@ -130,9 +130,13 @@ export function isDifferentModelRoute(
   const fromModel = normalizeTrimmed(fromRoute.model);
   const toModel = normalizeTrimmed(toRoute.model);
   if (fromModel !== null && toModel !== null && fromModel !== toModel) return true;
-  const fromProvider = normalizeTrimmed(fromRoute.providerId);
-  const toProvider = normalizeTrimmed(toRoute.providerId);
-  if (fromProvider !== null && toProvider !== null && fromProvider !== toProvider) return true;
+  if (
+    fromModel !== null &&
+    toModel !== null &&
+    normalizeTrimmed(fromRoute.providerId) !== normalizeTrimmed(toRoute.providerId)
+  ) {
+    return true;
+  }
   return isDifferentEngineRoute(fromRoute, toRoute, localDeviceId);
 }
 

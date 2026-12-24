@@ -30,6 +30,7 @@ import {
   isAcpModelNotOfferedError,
   isCompanionModelRefusal,
   isTurnPermissionPolicyUnsupportedReason,
+  readUnavailablePiModel,
   localizeCodedError,
 } from '../../codedError';
 import type { ComposerActionButtonState } from '../../composerState';
@@ -496,7 +497,11 @@ export function ThreadComposerDock({
   const canLeaveUnavailablePiModel =
     livePiModelEpisodeKey !== null &&
     (modelSwitchIntent?.preparation === 'failed' ||
-      !isDifferentModelRoute(livePiModelFailedRoute, effectiveModelRoute, activeThread.executorId));
+      !isDifferentModelRoute(
+        { ...livePiModelFailedRoute, model: readUnavailablePiModel(inputProjection?.error) },
+        effectiveModelRoute,
+        activeThread.executorId,
+      ));
   const isInputModelUnavailable =
     isAcpModelNotOfferedError(inputProjection?.error) || canLeaveUnavailablePiModel;
   const recoveryRequirement: ErrorModelRecoveryRequirement | null =
