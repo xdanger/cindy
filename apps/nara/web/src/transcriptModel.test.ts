@@ -2383,8 +2383,8 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
           { toolName },
         );
         expect(activity?.media).toEqual([
-          { kind: 'image', url: chart },
-          { kind: 'image', url: second },
+          { kind: 'image', url: chart, toolUseId: 'c1' },
+          { kind: 'image', url: second, toolUseId: 'c1' },
         ]);
         expect(activity?.steps[0]?.outputText).toBe('saved chart.png');
       },
@@ -2394,7 +2394,7 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       const activity = step(
         withToolProcessMedia(JSON.stringify({ ok: true, xdt_image_url: second }), [{ kind: 'image', url: chart }]),
       );
-      expect(activity?.media).toEqual([{ kind: 'image', url: chart }]);
+      expect(activity?.media).toEqual([{ kind: 'image', url: chart, toolUseId: 'c1' }]);
     });
 
     it('does not take media from what a command prints', () => {
@@ -2445,9 +2445,9 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
         content: withToolProcessMedia('saved', [{ kind: 'image', url: chart }]),
       });
       const activity = buildTranscriptItems(updated).find((item) => item.kind === 'activity');
-      expect(activity?.media).toEqual([{ kind: 'image', url: chart }]);
+      expect(activity?.media).toEqual([{ kind: 'image', url: chart, toolUseId: 'c1' }]);
       expect(activity?.steps).toHaveLength(1);
-      expect(buildActivityStepsFromWorkMessages(updated.slice(1)).media).toEqual([{ kind: 'image', url: chart }]);
+      expect(buildActivityStepsFromWorkMessages(updated.slice(1)).media).toEqual([{ kind: 'image', url: chart, toolUseId: 'c1' }]);
     });
 
     it('drops an image the reply already embeds', () => {
@@ -2464,7 +2464,87 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
         },
         { id: 'a1', role: 'assistant', content: `Done:\n\n![chart](${chart})` },
       ]);
-      expect(items.find((item) => item.kind === 'activity')?.media).toEqual([{ kind: 'image', url: second }]);
+      expect(items.find((item) => item.kind === 'activity')?.media).toEqual([{ kind: 'image', url: second, toolUseId: 'c1' }]);
+    });
+
+    it('keeps images in command order however the results arrive', () => {
+      const third = `cindy-media://blobs/${'f'.repeat(64)}.png`;
+      const use = (id: string, toolName = 'Bash'): RawMessage => ({
+        id: `use-${id}`,
+        role: 'tool_use',
+        toolUseId: id,
+        content: { toolName, input: { command: id } },
+      });
+      const result = (id: string, ...urls: string[]): RawMessage => ({
+        id: `result-${id}`,
+        role: 'tool_result',
+        toolUseId: id,
+        content: withToolProcessMedia('saved', urls.map((url) => ({ kind: 'image' as const, url }))),
+      });
+      const mediaOf = (results: RawMessage[]) =>
+        buildTranscriptItems([
+          { id: 'u1', role: 'user', content: 'Plot' },
+          use('one'),
+          use('two'),
+          use('gen', 'generate_image'),
+          ...results,
+        ]).find((item) => item.kind === 'activity')?.media;
+      const expected = [
+        { kind: 'image', url: chart, toolUseId: 'one' },
+        { kind: 'image', url: third, toolUseId: 'one' },
+        { kind: 'image', url: second, toolUseId: 'two' },
+      ];
+      expect(mediaOf([result('one', chart, third), result('two', second)])).toEqual(expected);
+      expect(mediaOf([result('two', second), result('one', chart, third)])).toEqual(expected);
+      expect(mediaOf([result('two', second, chart), result('one', chart, third)])).toEqual(expected);
+      expect(mediaOf([result('two', second), result('gen', third), result('one', chart)])).toEqual([
+        { kind: 'image', url: chart, toolUseId: 'one' },
+        { kind: 'image', url: second, toolUseId: 'two' },
+        { kind: 'image', url: third },
+      ]);
+    });
+
+    it('tells folded work of the same turn which images the reply renders', () => {
+      const work = (key: string): RawMessage => ({
+        id: `work-${key}`,
+        role: 'nara_history_work',
+        content: {
+          kind: 'history_work',
+          key,
+          summary: {
+            key,
+            firstMessageId: `${key}-1`,
+            lastMessageId: `${key}-2`,
+            startedAtMs: 1,
+            endedAtMs: 2,
+            isStreaming: false,
+            messageCount: 2,
+            toolCount: 1,
+            revision: 'r1',
+          },
+        },
+      });
+      const rows: RawMessage[] = [
+        { id: 'u0', role: 'user', content: 'Earlier' },
+        work('w0'),
+        { id: 'a0', role: 'assistant', content: 'Done.' },
+        { id: 'u1', role: 'user', content: 'Plot' },
+        work('w1'),
+        { id: 'a1', role: 'assistant', content: 'Next chart.' },
+        work('w2'),
+      ];
+      const reply = `![chart](${chart})\n\n\`${second}\``;
+      const urls = (items: ReturnType<typeof buildTranscriptItems>) =>
+        items.flatMap((item) => (item.kind === 'activity' ? [item.replyMediaUrls] : []));
+      expect(urls(buildTranscriptItems([...rows, { id: 'a2', role: 'assistant', content: reply }]))).toEqual([
+        undefined,
+        [chart],
+        [chart],
+      ]);
+      expect(
+        urls(buildTranscriptItems(rows, { text: reply, thinking: '', tools: [], timeline: [] }, true)),
+      ).toEqual([undefined, [chart], [chart]]);
+      expect(urls(buildTranscriptItems(rows))).toEqual([undefined, undefined, undefined]);
     });
   });
 

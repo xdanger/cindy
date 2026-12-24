@@ -429,13 +429,25 @@ function ensureGroup(state: ActivityGroupBuilderState, key: string, running = fa
   return state.currentGroup;
 }
 
+function commandMediaOrder(group: PendingActivityGroup, item: TranscriptToolMedia): number {
+  return item.toolUseId ? group.steps.findIndex((step) => step.toolUseId === item.toolUseId) : -1;
+}
+
 function appendGroupMedia(group: PendingActivityGroup, media?: readonly TranscriptToolMedia[]): void {
   if (!media || media.length === 0) return;
   for (const item of media) {
     const dedupeKey = `${item.kind}:${item.url}`;
-    if (group.mediaKeys.has(dedupeKey)) continue;
+    const order = commandMediaOrder(group, item);
+    if (group.mediaKeys.has(dedupeKey)) {
+      const heldIndex = group.media.findIndex((entry) => entry.kind === item.kind && entry.url === item.url);
+      const heldOrder = heldIndex >= 0 ? commandMediaOrder(group, group.media[heldIndex]!) : -1;
+      if (order < 0 || heldOrder <= order) continue;
+      group.media.splice(heldIndex, 1);
+    }
     group.mediaKeys.add(dedupeKey);
-    group.media.push(item);
+    const nextIndex = order < 0 ? -1 : group.media.findIndex((entry) => commandMediaOrder(group, entry) > order);
+    if (nextIndex >= 0) group.media.splice(nextIndex, 0, item);
+    else group.media.push(item);
   }
   if (group.emittedItem && group.media.length > 0 && !group.emittedItem.media) {
     group.emittedItem.media = group.media;
@@ -885,7 +897,7 @@ function handleToolResultEvent(
     commandStep ||
     (!hasCanonicalMcpTool && isCodingOrShellTool(cardTargetEntry?.step, cardTargetEntry?.rawToolName));
   const rawMedia = commandStep
-    ? commandStepImages(ev.rawResult)
+    ? commandStepImages(ev.rawResult, cardTargetEntry?.step.toolUseId)
     : codingOrShell && mediaToolName !== GENERATE_IMAGE_TOOL_NAME
       ? []
       : extractToolResultMedia(ev.rawResult, {
@@ -1160,6 +1172,35 @@ function mayContainManagedMediaUrl(text: string): boolean {
   );
 }
 
+function recordReplyMediaForDetails(items: readonly TranscriptItem[]): void {
+  let deferred: Extract<TranscriptItem, { kind: 'activity' }>[] = [];
+  for (const item of items) {
+    if (
+      (item.kind === 'user' && item.delivery !== 'steer') ||
+      item.kind === 'auto_resume' ||
+      (item.kind === 'system_card' && item.isUserTurnBoundary)
+    ) {
+      deferred = [];
+    } else if (item.kind === 'activity') {
+      if (item.deferredWork) deferred.push(item);
+    } else if (
+      item.kind === 'assistant' &&
+      !item.failedAttempt &&
+      deferred.length > 0 &&
+      mayContainManagedMediaUrl(item.text)
+    ) {
+      const urls = extractAssistantRenderedMediaUrls(item.text, {
+        streamKey: item.key,
+        streaming: Boolean(item.isLive),
+      });
+      if (urls.size === 0) continue;
+      for (const activity of deferred) {
+        activity.replyMediaUrls = [...new Set([...(activity.replyMediaUrls ?? []), ...urls])];
+      }
+    }
+  }
+}
+
 function deduplicateRenderedAssistantMedia(items: TranscriptItem[]): void {
   for (let i = 1; i < items.length; i += 1) {
     const next = items[i]!;
@@ -1375,6 +1416,7 @@ function buildItemsFromFlat(
     }
   }
   deduplicateRenderedAssistantMedia(state.items);
+  recordReplyMediaForDetails(state.items);
   const lastItem = state.items[state.items.length - 1];
   let trailingActivityHasMedia = false;
   for (let j = state.items.length - 1; j >= 0; j -= 1) {
@@ -1518,7 +1560,10 @@ export function buildTranscriptItems(
       (!tail.persistId || !persisted.assistantIds.has(tail.persistId))
     ) {
       if (!tail.item) return persisted.items.slice();
-      if (!persisted.trailingActivityHasMedia) return [...persisted.items, tail.item];
+      const liveReplyMayRepeatDetails =
+        mayContainManagedMediaUrl(tail.item.text) &&
+        persisted.items.some((item) => item.kind === 'activity' && item.deferredWork);
+      if (!persisted.trailingActivityHasMedia && !liveReplyMayRepeatDetails) return [...persisted.items, tail.item];
     }
   }
   const { flat, index } = flattenPersistedMessages(

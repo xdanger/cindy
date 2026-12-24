@@ -5,6 +5,7 @@ import type { DemoThreadRecord } from './demoSeed';
 const SESSION_ID = 'sess-command-images';
 const MINUTE = 60_000;
 const CHART_URL = `cindy-media://blobs/${'5c'.repeat(32)}.png`;
+const TREND_URL = `cindy-media://blobs/${'5f'.repeat(32)}.png`;
 const REFERENCE_URL = `cindy-media://blobs/${'5d'.repeat(32)}.png`;
 const REMOVED_URL = `cindy-media://blobs/${'5e'.repeat(32)}.png`;
 
@@ -29,8 +30,19 @@ function chartSvg(): string {
   );
 }
 
+function trendSvg(): string {
+  const points = LATENCY.map((value, index) => `${60 + index * 70},${250 - value}`).join(' ');
+  return (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 280" width="540" height="280" font-family="sans-serif">' +
+    '<rect width="540" height="280" fill="#f4f7fb"/>' +
+    '<text x="32" y="40" font-size="18" font-weight="600" fill="#1f2a33">Daily trend</text>' +
+    `<polyline points="${points}" fill="none" stroke="#3f6fb5" stroke-width="4" stroke-linejoin="round"/></svg>`
+  );
+}
+
 export function demoCommandImage(url: string): Blob | null {
-  return url === CHART_URL ? new Blob([chartSvg()], { type: 'image/svg+xml' }) : null;
+  const svg = url === CHART_URL ? chartSvg() : url === TREND_URL ? trendSvg() : null;
+  return svg ? new Blob([svg], { type: 'image/svg+xml' }) : null;
 }
 
 export function buildDemoCommandImagesRecord(now: number, online: boolean): DemoThreadRecord {
@@ -87,6 +99,11 @@ export function buildDemoCommandImagesRecord(now: number, online: boolean): Demo
         'Bash',
         { command: 'python scripts/plot_latency.py --days 7 --out out/latency.png' },
         withToolProcessMedia('Saved out/latency.png', [{ kind: 'image', url: CHART_URL }]),
+      ),
+      ...step(
+        'Bash',
+        { command: 'python scripts/plot_trend.py --out out/trend.png' },
+        withToolProcessMedia('Saved out/trend.png', [{ kind: 'image', url: TREND_URL }]),
       ),
       answer('p95 dropped from 168 ms to 97 ms on Tuesday, when the new relay region went live, and has stayed there.'),
       row({ role: 'user', content: 'Now the same chart for error rate.' }),
