@@ -20,6 +20,7 @@ import {
   type BotGroupThreadShareView,
 } from '@cindy/maker-shared/botGroupChat';
 import { splitBotGroupMentionSegments } from '@cindy/maker-shared/botGroupMentions';
+import { chatGroupHumanDisplayName } from '@cindy/maker-shared/botGroupPresentation';
 import { formatBotMessageGroupTime, formatBotTimelineClock } from '@cindy/maker-shared/botTimeline';
 import type { PendingBotGroupSend } from '../../groupOutbox';
 import { api } from '../../api';
@@ -677,7 +678,9 @@ export function BotGroupMessageRow({
 
   const authorMember = groupAuthor(group.members, message).member ?? null;
   const displayName =
-    authorMember?.displayName || authorMember?.name || message.authorName || t('botGroup.role.buddy');
+    (authorMember && chatGroupHumanDisplayName(authorMember)) ||
+    message.authorName ||
+    t('botGroup.role.buddy');
   const plan: BotGroupPlanView | null =
     message.kind === 'plan' && message.planId
       ? (group.plans.find((p) => p.id === message.planId) ?? null)

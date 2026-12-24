@@ -14,6 +14,7 @@ import {
 import {
   botGroupRichAnswerMentions,
   canMentionAllInBotGroup,
+  chatGroupHumanDisplayName,
   chatGroupMentionRoster,
   hasUnreadBotGroupMessages,
   type BotGroupUnreadBoundary,
@@ -519,6 +520,7 @@ export function BotGroupChatView({
     ]);
     for (const member of group.members) {
       if (member.name.trim()) labels.add(member.name.trim());
+      labels.add(chatGroupHumanDisplayName(member));
       if (member.displayName?.trim()) labels.add(member.displayName.trim());
       if (member.nickname?.trim()) labels.add(member.nickname.trim());
     }

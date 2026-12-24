@@ -4,6 +4,7 @@ import {
   type BotGroupRemoteChatData,
   type BotGroupSpeaker,
 } from '@cindy/maker-shared/botGroupChat';
+import { chatGroupHumanDisplayName } from '@cindy/maker-shared/botGroupPresentation';
 import { useI18n } from '../../i18n';
 import { BotIdentityAvatar } from '../BuddyAvatar';
 
@@ -50,7 +51,7 @@ export function BotGroupLiveStrip({
       <div className="nara-bg-live-speakers">
         {group.round.speakers.map((speaker, idx) => {
           const member = memberById.get(speaker.botId);
-          const name = member?.displayName || member?.name || speaker.botId;
+          const name = (member && chatGroupHumanDisplayName(member)) || speaker.botId;
           return (
             <div key={`${speaker.botId}:${speaker.executionId ?? idx}`} className="nara-bg-speaker-row">
               <BotIdentityAvatar

@@ -2,9 +2,11 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  Fragment,
   forwardRef,
   type ClipboardEvent,
   type DragEvent,
@@ -37,7 +39,6 @@ import {
 import {
   BOT_GROUP_BOT_BROADCAST_LABELS,
   BOT_GROUP_BROADCAST_MENTION_LABELS,
-  filterBotGroupMentionCandidates,
   findBotGroupMentionQuery,
   insertBotGroupMention,
   resolveBotGroupMentions,
@@ -48,11 +49,18 @@ import {
   botGroupMentionOptions,
   canMentionAllInBotGroup,
   canMentionBotGroupMember,
+  chatGroupHumanDisplayName,
   chatGroupMentionRoster,
+  collectBotGroupMentionContextIds,
   sortBotGroupMentionCandidates,
+  type BotGroupMentionOption,
 } from '@cindy/maker-shared/botGroupPresentation';
 import type { NaraSerializedAttachment } from '../../attachments';
 import { api } from '../../api';
+import {
+  preloadBotGroupMentionSearch,
+  useBotGroupMentionSearch,
+} from '../../botGroupMentionSearch';
 import { useI18n } from '../../i18n';
 import { isImeComposing } from '../../ime';
 import type { ComposerSendMode } from '../../shortcuts';
@@ -63,7 +71,7 @@ import type {
   SendBotGroupMessageParams,
 } from '../../useBotGroupChat';
 import { assistantPlainText } from '../AssistantBody';
-import { BotIdentityAvatar } from '../BuddyAvatar';
+import { BotGroupListAvatar, BotGroupListName } from './BotGroupListMember';
 import { canStopBotGroupRound } from './BotGroupLiveStrip';
 import { BotGroupSelectionQuoteChips } from './BotGroupSelectionQuotes';
 
@@ -85,6 +93,28 @@ interface DraftAttachmentItem {
   uploaded: NaraSerializedAttachment | null;
   failed: boolean;
   protectedUpload?: boolean;
+}
+
+const MENTION_HINT_KEYS = {
+  assistant: 'botGroup.role.assistant',
+  ownBuddy: 'botGroup.role.ownBuddy',
+  buddy: 'botGroup.role.buddy',
+  owner: 'botGroup.role.creator',
+  admin: 'botGroup.role.admin',
+  thread: 'botGroup.composer.recent',
+  recent: 'botGroup.composer.recent',
+} as const;
+
+function mentionOptionKey(option: BotGroupMentionOption): string {
+  return option.kind === 'member' ? `m:${option.member.botId}` : `b:${option.kind}`;
+}
+
+function defaultMentionIndex(options: readonly BotGroupMentionOption[], query: string): number {
+  const normalize = (label: string) => label.normalize('NFKC').trim().toLowerCase();
+  const needle = normalize(query);
+  if (!needle) return 0;
+  const exact = options.filter((option) => normalize(option.label) === needle);
+  return exact.length === 1 ? options.indexOf(exact[0]!) : 0;
 }
 
 export const BotGroupComposer = forwardRef<
@@ -125,7 +155,10 @@ export const BotGroupComposer = forwardRef<
   const [caret, setCaret] = useState(0);
   const [trackedMentions, setTrackedMentions] = useState<BotGroupTrackedMention[]>([]);
   const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
-  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionHighlight, setMentionHighlight] = useState<{
+    key: string;
+    byPointer: boolean;
+  } | null>(null);
   const [attachments, setAttachments] = useState<DraftAttachmentItem[]>([]);
   const [roomNeeded, setRoomNeeded] = useState(0);
   const [dragOver, setDragOver] = useState(false);
@@ -133,6 +166,7 @@ export const BotGroupComposer = forwardRef<
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const mentionListRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const attachmentsRef = useRef<DraftAttachmentItem[]>(attachments);
   attachmentsRef.current = attachments;
@@ -167,7 +201,6 @@ export const BotGroupComposer = forwardRef<
   useEffect(() => {
     setTrackedMentions([]);
     setMentionDismissedAt(null);
-    setMentionIndex(0);
     setText('');
     setCaret(0);
     setAttachments((prev) => {
@@ -269,26 +302,80 @@ export const BotGroupComposer = forwardRef<
     [allowAllBots, t],
   );
 
+  const mentionNames = useMemo(
+    () =>
+      mentionRoster.flatMap((member) => [
+        member,
+        ...[member.displayName, member.ownerName].flatMap((name) => (name ? [{ name }] : [])),
+      ]),
+    [mentionRoster],
+  );
   const mentionQuery = useMemo(() => {
     if (!canSend || !group) return null;
-    const found = findBotGroupMentionQuery(text, caret, mentionRoster);
+    const found = findBotGroupMentionQuery(text, caret, mentionNames);
     if (!found) return null;
     if (mentionDismissedAt === found.start) return null;
     return found;
-  }, [canSend, group, text, caret, mentionRoster, mentionDismissedAt]);
+  }, [canSend, group, text, caret, mentionNames, mentionDismissedAt]);
+
+  const mentionContextIds = useMemo(
+    () =>
+      group
+        ? collectBotGroupMentionContextIds(mentionRoster, {
+            mode: 'group',
+            messages: group.messages,
+            quoteAuthorBotId: quoteTarget?.authorBotId,
+            quoteMessageId: quoteTarget?.id,
+            quoteAuthorName: quoteTarget?.authorName,
+            activeSpeakerIds: group.round.speakers
+              .filter((speaker) => !speaker.threadRootId)
+              .map((speaker) => speaker.botId),
+            topicText: [group.name, group.topic].filter(Boolean).join(' '),
+          })
+        : [],
+    [group, mentionRoster, quoteTarget],
+  );
+  const searchMentions = useBotGroupMentionSearch(
+    mentionRoster,
+    mentionContextIds,
+    mentionQuery !== null,
+  );
 
   const mentionOptions = useMemo(() => {
     if (!mentionQuery || !group) return [];
-    const matches = filterBotGroupMentionCandidates(mentionQuery.query, mentionRoster);
+    const matches = searchMentions(mentionQuery.query);
     return botGroupMentionOptions(matches, mentionQuery.query, {
       ...(allowAll ? { all: t('botGroup.composer.everyone') } : {}),
       ...(allowAllBots ? { allBots: t('botGroup.composer.allBuddies') } : {}),
-    });
-  }, [mentionQuery, group, mentionRoster, allowAll, allowAllBots, t]);
+    }, { mode: 'group', contextIds: mentionContextIds });
+  }, [mentionQuery, group, searchMentions, mentionContextIds, allowAll, allowAllBots, t]);
 
-  useEffect(() => {
-    setMentionIndex(0);
-  }, [mentionQuery?.start, mentionQuery?.query, mentionOptions.length]);
+  const mentionAt = mentionQuery ? `${mentionQuery.start}:${mentionQuery.query}` : '';
+  const highlightedIndex = mentionHighlight
+    ? mentionOptions.findIndex((option) => mentionOptionKey(option) === mentionHighlight.key)
+    : -1;
+  const mentionIndex =
+    highlightedIndex >= 0
+      ? highlightedIndex
+      : defaultMentionIndex(mentionOptions, mentionQuery?.query ?? '');
+  const highlightMention = (option: BotGroupMentionOption, byPointer: boolean) =>
+    setMentionHighlight({ key: mentionOptionKey(option), byPointer });
+
+  useLayoutEffect(() => {
+    setMentionHighlight(null);
+  }, [mentionAt]);
+
+  useLayoutEffect(() => {
+    const option = mentionOptions[mentionIndex];
+    if (option && highlightedIndex < 0) highlightMention(option, false);
+  }, [highlightedIndex, mentionIndex, mentionOptions]);
+
+  useLayoutEffect(() => {
+    const list = mentionListRef.current;
+    if (!list || mentionHighlight?.byPointer) return;
+    if (mentionIndex === 0) list.scrollTop = 0;
+    else list.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [mentionAt, mentionHighlight, mentionIndex]);
 
   const slowmodeSeconds = useMemo(
     () =>
@@ -349,10 +436,7 @@ export const BotGroupComposer = forwardRef<
   const applyMentionChoice = useCallback(
     (option: (typeof mentionOptions)[number]) => {
       if (!mentionQuery) return;
-      const label =
-        option.kind === 'member'
-          ? option.member.displayName || option.member.name
-          : option.label;
+      const label = option.label;
       const inserted = insertBotGroupMention(
         textRef.current,
         { start: mentionQuery.start, end: caretRef.current },
@@ -498,7 +582,7 @@ export const BotGroupComposer = forwardRef<
       },
       insertMemberMention(member: BotGroupMemberView) {
         if (!canSend) return;
-        const label = member.displayName || member.name;
+        const label = chatGroupHumanDisplayName(member);
         const currentText = textRef.current;
         const pos = Math.max(0, Math.min(caretRef.current, currentText.length));
         const needsSpaceBefore = pos > 0 && !/\s/.test(currentText[pos - 1] ?? '');
@@ -626,12 +710,15 @@ export const BotGroupComposer = forwardRef<
     if (mentionOptions.length > 0 && mentionQuery) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setMentionIndex((idx) => (idx + 1) % mentionOptions.length);
+        highlightMention(mentionOptions[(mentionIndex + 1) % mentionOptions.length]!, false);
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setMentionIndex((idx) => (idx - 1 + mentionOptions.length) % mentionOptions.length);
+        highlightMention(
+          mentionOptions[(mentionIndex - 1 + mentionOptions.length) % mentionOptions.length]!,
+          false,
+        );
         return;
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
@@ -727,65 +814,57 @@ export const BotGroupComposer = forwardRef<
     >
       <div className="nara-bg-composer-anchor">
         {mentionQuery && mentionOptions.length > 0 && (
-          <div className="nara-bg-mention-popover" role="listbox">
+          <div ref={mentionListRef} className="nara-bg-mention-popover" role="listbox">
             {mentionOptions.map((option, idx) => {
               const active = idx === mentionIndex;
-              if (option.kind === 'member') {
-                const member = option.member;
-                const name = member.displayName || member.name;
-                return (
+              const member = option.kind === 'member' ? option.member : null;
+              const hint =
+                option.kind === 'member'
+                  ? option.ownBuddy
+                    ? 'ownBuddy'
+                    : (option.badge ?? option.recommended)
+                  : undefined;
+              return (
+                <Fragment key={mentionOptionKey(option)}>
+                  {option.dividerBefore && (
+                    <hr className="nara-bg-mention-divider" aria-hidden="true" />
+                  )}
                   <button
-                    key={`m:${member.botId}`}
                     type="button"
                     role="option"
                     aria-selected={active}
-                    className={`nara-bg-mention-item ${active ? 'active' : ''}`}
+                    className={`nara-bg-mention-item ${member ? '' : 'is-broadcast'} ${active ? 'active' : ''}`}
                     onMouseDown={(e) => {
                       e.preventDefault();
                       applyMentionChoice(option);
                     }}
-                    onMouseEnter={() => setMentionIndex(idx)}
+                    onMouseMove={(e) => {
+                      if (!active && (e.movementX !== 0 || e.movementY !== 0)) {
+                        highlightMention(option, true);
+                      }
+                    }}
                   >
-                    <BotIdentityAvatar
-                      identity={{
-                        name,
-                        avatar: member.avatar,
-                        avatarUrl: member.avatarUrl,
-                        avatarColor: member.avatarColor,
-                        executorId: member.homeDeviceId || executorId,
-                        executorOnline: hostOnline,
-                      }}
-                      size={22}
-                    />
-                    <span className="nara-bg-mention-item-name">{name}</span>
-                    {member.actorKind === 'bot' && (
-                      <span className="nara-bg-member-badge">
-                        {member.assistant
-                          ? t('botGroup.role.assistant')
-                          : t('botGroup.role.buddy')}
+                    {member ? (
+                      <BotGroupListAvatar
+                        member={member}
+                        index={idx}
+                        executorId={executorId}
+                        hostOnline={hostOnline}
+                        size={22}
+                      />
+                    ) : (
+                      <span className="nara-bg-mention-broadcast-icon">
+                        <Users size={13} />
                       </span>
                     )}
+                    <span className="nara-bg-mention-item-name" title={option.label}>
+                      {member ? <BotGroupListName member={member} /> : `@${option.label}`}
+                    </span>
+                    {hint && (
+                      <span className="nara-bg-member-badge">{t(MENTION_HINT_KEYS[hint])}</span>
+                    )}
                   </button>
-                );
-              }
-              return (
-                <button
-                  key={`b:${option.kind}`}
-                  type="button"
-                  role="option"
-                  aria-selected={active}
-                  className={`nara-bg-mention-item is-broadcast ${active ? 'active' : ''}`}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    applyMentionChoice(option);
-                  }}
-                  onMouseEnter={() => setMentionIndex(idx)}
-                >
-                  <span className="nara-bg-mention-broadcast-icon">
-                    <Users size={13} />
-                  </span>
-                  <span className="nara-bg-mention-item-name">@{option.label}</span>
-                </button>
+                </Fragment>
               );
             })}
           </div>
@@ -893,6 +972,7 @@ export const BotGroupComposer = forwardRef<
               onSelect={(e) => {
                 setCaret(e.currentTarget.selectionStart ?? text.length);
               }}
+              onFocus={preloadBotGroupMentionSearch}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
             />

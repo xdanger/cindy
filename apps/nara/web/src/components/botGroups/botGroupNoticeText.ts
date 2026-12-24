@@ -10,6 +10,7 @@ import {
 } from '@cindy/maker-shared/botGroupChat';
 import {
   botGroupNoticeVariant,
+  chatGroupHumanDisplayName,
   type BotGroupNoticeVariant,
 } from '@cindy/maker-shared/botGroupPresentation';
 import type { MessageKey, useI18n } from '../../i18n';
@@ -85,7 +86,10 @@ export function botGroupNoticeText(
   const member = message.authorBotId
     ? members.find((m) => m.botId === message.authorBotId || m.actorId === message.authorBotId)
     : undefined;
-  const name = message.authorName.trim() || member?.displayName || member?.name || t('botGroup.role.buddy');
+  const name =
+    message.authorName.trim() ||
+    (member && chatGroupHumanDisplayName(member)) ||
+    t('botGroup.role.buddy');
 
   if (message.capabilityNoticeCode) return t(CAPABILITY_KEYS[message.capabilityNoticeCode], { name });
 

@@ -1436,6 +1436,276 @@ describe('BuddyStrip and BotGroupChatView', () => {
     expect(fallbackMsg?.querySelector('.nara-bg-author-name')?.textContent).not.toBe('Buddy');
     demo.dispose();
   });
+
+  describe('mention picker', () => {
+    const base = { avatar: '', avatarColor: 'teal', status: 'active' } as const;
+    const members: BotGroupRemoteChatData['members'] = [
+      { ...base, botId: 'me', actorKind: 'human', name: 'Alex Chen', isSelf: true, role: 'owner' },
+      { ...base, botId: 'group', actorKind: 'bot', name: 'Cindy', displayName: 'Cindy', assistant: true },
+      { ...base, botId: 'mine', actorKind: 'bot', name: 'Cindy (Alex Chen)', displayName: 'Cindy', ownerName: 'Alex Chen', isOwned: true },
+      { ...base, botId: 'hers', actorKind: 'bot', name: 'Cindy (张敏)', displayName: 'Cindy', ownerName: '张敏', isOwned: false },
+      { ...base, botId: 'zhang', actorKind: 'human', name: '张敏', displayName: '张敏' },
+      { ...base, botId: 'uncle', actorKind: 'human', name: '伟叔', nickname: '伟叔', displayName: 'Robert Wei' },
+      { ...base, botId: 'acme', actorKind: 'human', name: 'Sam', displayName: 'Sam', orgName: 'Acme', showOrgName: true },
+      { ...base, botId: 'sam-2', actorKind: 'human', name: 'Sam', displayName: 'Sam' },
+      { ...base, botId: 'sam-3', actorKind: 'human', name: 'Sam', displayName: 'Sam' },
+      ...Array.from({ length: 20 }, (_, i) => ({
+        ...base, botId: `guest-${i}`, actorKind: 'human' as const, name: `Guest ${i}`,
+      })),
+    ];
+    const textarea = () => container.querySelector<HTMLTextAreaElement>('textarea.nara-bg-textarea')!;
+    const rows = () => [...container.querySelectorAll<HTMLButtonElement>('.nara-bg-mention-item')];
+    const rowName = (item: Element) =>
+      item.querySelector('.nara-bg-mention-item-name')?.firstChild?.textContent;
+    const names = () => rows().map(rowName);
+    const row = (name: string) =>
+      rows().find((item) => rowName(item) === name)!;
+    const active = () => rows().find((item) => item.getAttribute('aria-selected') === 'true')!;
+    const activeName = () => rowName(active());
+    const type = async (value: string) => {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea(), value);
+        textarea().setSelectionRange(value.length, value.length);
+        textarea().dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await flushUi(2);
+    };
+    const press = (key: string) =>
+      act(() => {
+        textarea().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      });
+    const pick = async (name: string) => {
+      act(() => {
+        row(name).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      });
+      await flushUi(2);
+    };
+
+    async function open(
+      patch: (data: BotGroupRemoteChatData) => Partial<BotGroupRemoteChatData> = () => ({}),
+    ) {
+      const demo = createDemoBotGroups('default', () => undefined);
+      onTestFinished(() => demo.dispose());
+      const resource = demo.handleGet('runner-studio', {
+        client: { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE], locale: 'en' },
+        ref: botGroupResourceRef(DEMO_HOUSEHOLD_GROUP_ID),
+      })!;
+      const data = resource.blocks[0]!.data as unknown as BotGroupRemoteChatData;
+      let current = { ...data, members, messages: [], ...patch(data) };
+      const listeners = new Set<Parameters<typeof api.subscribeEvents>[0]>();
+      vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
+      vi.spyOn(api, 'subscribeEvents').mockImplementation((listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      });
+      vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
+      vi.spyOn(api, 'remoteResourceGet').mockImplementation(
+        async () =>
+          ({
+            ...resource,
+            blocks: [{ ...resource.blocks[0]!, data: current }],
+          }) as unknown as typeof resource,
+      );
+      const sent: Array<{ text: string; mentions: { botIds: string[] } }> = [];
+      vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (deviceId, req) => {
+        if (req.actionId === 'send') sent.push(req.input as (typeof sent)[number]);
+        return demo.handleInvoke(deviceId, req);
+      });
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <BotGroupChatView
+              authenticated
+              accountScope="test-scope-mentions"
+              groupId={DEMO_HOUSEHOLD_GROUP_ID}
+              unifiedGroup={null}
+              buddies={[]}
+              runners={[makeRunner()]}
+              sendMode="enter"
+              isMobile={false}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushUi(6);
+      const push = async (next: Partial<BotGroupRemoteChatData>) => {
+        current = { ...current, ...next };
+        await act(async () => {
+          for (const listener of listeners) {
+            listener({
+              type: 'remote-resources-changed',
+              data: { deviceId: 'runner-studio', collectionId: BOT_GROUP_REMOTE_COLLECTION_ID },
+            } as Parameters<typeof listener>[0]);
+          }
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        });
+        await flushUi(4);
+      };
+      return { sent, push, message: data.messages[0]! };
+    }
+
+    it('tells same-named members apart and sends the mention to the one picked', async () => {
+      const { sent } = await open();
+      expect(container.querySelector('.nara-bg-members-trigger-count')?.textContent).toBe('29');
+      await type('@');
+      expect(names()).toEqual(
+        expect.arrayContaining(['Cindy', 'Cindy (Alex Chen)', 'Cindy (张敏)', '伟叔', 'Sam · Acme', 'Guest 19']),
+      );
+      expect(row('Cindy (Alex Chen)').textContent).toContain('My buddy');
+      expect(row('Cindy (张敏)').textContent).not.toContain('My buddy');
+
+      for (const [name, botId] of [
+        ['Cindy', 'group'],
+        ['Cindy (Alex Chen)', 'mine'],
+        ['Cindy (张敏)', 'hers'],
+        ['伟叔', 'uncle'],
+        ['Sam · Acme', 'acme'],
+        ['Guest 19', 'guest-19'],
+      ] as const) {
+        await type('@');
+        await pick(name);
+        expect(textarea().value).toBe(`@${name} `);
+        expect(rows()).toHaveLength(0);
+        await type(`@${name} hello`);
+        press('Enter');
+        await flushUi(4);
+        expect(sent.at(-1)).toMatchObject({ text: `@${name} hello`, mentions: { botIds: [botId] } });
+        expect(
+          [...container.querySelectorAll('.nara-bg-mention-token')].at(-1)?.textContent,
+        ).toBe(`@${name}`);
+      }
+
+      await type('@Sam');
+      const twins = rows().filter((item) => rowName(item) === 'Sam');
+      expect(twins).toHaveLength(2);
+      act(() => {
+        twins[1]!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      });
+      await flushUi(2);
+      press('Enter');
+      await flushUi(4);
+      expect(sent.at(-1)?.mentions.botIds).toEqual(['sam-3']);
+    });
+
+    it('finds members by pinyin, original name and buddy owner', async () => {
+      await open();
+      await type('@zhangmin');
+      await vi.waitFor(() => expect(names()).toEqual(['张敏', 'Cindy (张敏)']));
+      await type('@ws');
+      expect(names()).toEqual(['伟叔']);
+      expect(rows()[0]!.textContent).toContain('Robert Wei');
+      await type('@robert w');
+      expect(names()).toEqual(['伟叔']);
+      await type('@alex chen');
+      expect(names()).toEqual(['Cindy (Alex Chen)']);
+    });
+
+    it('names authors, members and mention labels the way the list does', async () => {
+      const { message } = await open((data) => ({
+        messages: [
+          { ...data.messages[0]!, id: 'from-hers', authorKind: 'bot', authorBotId: 'hers', authorName: 'Cindy (张敏)' },
+          { ...data.messages[0]!, id: 'from-uncle', sequence: 9, authorBotId: 'uncle', authorName: '伟叔' },
+        ],
+      }));
+      expect(message).toBeDefined();
+      const author = (id: string) =>
+        container.querySelector<HTMLButtonElement>(`[data-bot-group-msg-id="${id}"] .nara-bg-author-name`)!;
+      expect(author('from-hers').textContent).toBe('Cindy (张敏)');
+      expect(author('from-uncle').textContent).toBe('伟叔');
+      act(() => author('from-hers').click());
+      expect(textarea().value).toBe('@Cindy (张敏) ');
+      act(() => container.querySelector<HTMLButtonElement>('.nara-bg-members-trigger')!.click());
+      const listed = [...container.querySelectorAll('.nara-bg-member-name')].map((el) => el.textContent);
+      expect(listed).toEqual(expect.arrayContaining(['Cindy (张敏)', 'Sam · Acme', '伟叔Robert Wei']));
+    });
+
+    it('keeps the keyboard choice in view and on the same member when the order changes', async () => {
+      const { push, message } = await open();
+      await type('@');
+      const scrolled = vi.mocked(Element.prototype.scrollIntoView);
+      scrolled.mockClear();
+      for (let i = 0; i < 40 && activeName() !== 'Guest 3'; i += 1) press('ArrowDown');
+      expect(activeName()).toBe('Guest 3');
+      expect(scrolled.mock.contexts.at(-1)).toBe(active());
+      expect(scrolled).toHaveBeenLastCalledWith({ block: 'nearest' });
+
+      const saidBy = (guest: number) => ({
+        messages: [{ ...message, id: `fresh-${guest}`, authorBotId: `guest-${guest}`, authorName: `Guest ${guest}`, mentions: { all: false, botIds: [] }, content: 'hi', threadPreview: undefined, quote: undefined }],
+      });
+      scrolled.mockClear();
+      await push(saidBy(7));
+      expect(scrolled.mock.contexts.at(-1)).toBe(active());
+      expect(names()[0]).toBe('Guest 7');
+      expect(rows()[0]!.textContent).toContain('Recent');
+      expect(activeName()).toBe('Guest 3');
+
+      const list = container.querySelector('.nara-bg-mention-popover')!;
+      list.scrollTop = 120;
+      scrolled.mockClear();
+      await push({ name: 'household again' });
+      expect(list.scrollTop).toBe(120);
+      expect(scrolled).not.toHaveBeenCalled();
+
+      act(() => {
+        row('Guest 5').dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+      });
+      expect(activeName()).toBe('Guest 3');
+      const move = new MouseEvent('mousemove', { bubbles: true });
+      Object.defineProperty(move, 'movementY', { value: 2 });
+      act(() => {
+        row('Guest 5').dispatchEvent(move);
+      });
+      expect(activeName()).toBe('Guest 5');
+      expect(scrolled).not.toHaveBeenCalled();
+      press('Enter');
+      await flushUi(2);
+      expect(textarea().value).toBe('@Guest 5 ');
+
+      await type('');
+      await type('@');
+      expect(active()).toBe(rows()[0]);
+      const reopened = container.querySelector('.nara-bg-mention-popover')!;
+      reopened.scrollTop = 120;
+      await push({ name: 'household once more' });
+      expect(reopened.scrollTop).toBe(120);
+      expect(activeName()).toBe('Guest 7');
+      await push(saidBy(9));
+      expect(names()[0]).toBe('Guest 9');
+      expect(activeName()).toBe('Guest 7');
+    });
+
+    it('loads avatars of a long list only once their rows come into view', async () => {
+      const seen = new Map<Element, () => void>();
+      vi.stubGlobal(
+        'IntersectionObserver',
+        class {
+          constructor(private readonly notify: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+          observe(target: Element) {
+            seen.set(target, () => this.notify([{ isIntersecting: true }]));
+          }
+          unobserve() {}
+          disconnect() {}
+        },
+      );
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      await open(() => ({
+        members: members.map((member) => ({
+          ...member,
+          avatarUrl: `https://example.com/${member.botId}.png`,
+        })),
+      }));
+      await type('@');
+      const images = () => container.querySelectorAll('.nara-bg-mention-popover img').length;
+      expect(rows().length).toBeGreaterThan(28);
+      expect(images()).toBeLessThanOrEqual(16);
+      const before = images();
+      act(() => seen.get(row('Guest 19').querySelector('.nara-bg-list-avatar')!)!());
+      expect(images()).toBe(before + 1);
+      expect(row('Guest 19').querySelector('img')).not.toBeNull();
+    });
+  });
 });
 
 it('matches a retry once despite clock skew, missing quote metadata and identical messages', () => {
