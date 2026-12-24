@@ -1,9 +1,11 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { buddyReadReports } from '../../buddyReadReports';
 import { BuddyLookupContext } from '../../messageLinks';
+import { HISTORY_WORK_ROLE } from '../../historyView';
 import { parseMessageTimestamp } from '../../messageOrder';
 import { findBuddyReadMark } from '../../net/buddies';
 import { READ_RECEIPT_DWELL_MS } from '../../readReceipt';
+import { asRecord } from '../../record';
 import type { DisplayRow } from '../../relayFold';
 import { doesUrlTargetThread, type ThreadUrlAnchorContext } from '../../router';
 import {
@@ -38,30 +40,53 @@ interface BuddyVisit {
 
 type ReplyItem = Extract<TranscriptItem, { kind: 'assistant' }>;
 
-function countedReplyTime(message: RawMessage): number | null {
-  const meta = message.agentMeta;
-  if (message.role !== 'assistant' || !message.id) return null;
-  if (
-    meta &&
-    (meta.botPrivateReply ||
-      meta.botDirectMessage ||
-      meta.autoResume ||
-      meta.failedSamplingAttempt ||
-      meta.parentToolUseId ||
-      meta.parent_tool_use_id ||
-      meta.assistantPhase === 'commentary')
-  ) {
-    return null;
+const WORK_ROLES = new Set(['tool_use', 'tool_result', 'thinking', HISTORY_WORK_ROLE]);
+
+function isCompletedReply(meta: Record<string, unknown> | null): boolean {
+  if (!meta) return false;
+  const amount = asRecord(meta.turnMoney)?.amount;
+  const groupId = asRecord(meta.sourceGroup)?.groupId;
+  return (
+    meta.turnCompleted === true ||
+    (typeof amount === 'number' && amount > 0) ||
+    (typeof meta.turnCostUsd === 'number' && meta.turnCostUsd > 0) ||
+    meta.turnUsageDetails != null ||
+    (typeof groupId === 'string' && groupId.trim() !== '')
+  );
+}
+
+function countedReplies(messages: readonly RawMessage[]): Array<{ message: RawMessage; at: number }> {
+  const replies: Array<{ message: RawMessage; at: number }> = [];
+  let workFollows = false;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    const meta = asRecord(message.agentMeta);
+    if (WORK_ROLES.has(message.role)) workFollows = true;
+    if (message.role === 'user' && !meta?.autoResume && meta?.delivery !== 'steer') workFollows = false;
+    if (message.role !== 'assistant' || !message.id) continue;
+    if (
+      meta &&
+      (meta.botPrivateReply ||
+        meta.botDirectMessage ||
+        meta.autoResume ||
+        meta.failedSamplingAttempt ||
+        meta.samplingAttemptPending ||
+        meta.parentToolUseId ||
+        meta.parent_tool_use_id ||
+        meta.assistantPhase === 'commentary')
+    ) {
+      continue;
+    }
+    if (workFollows && !isCompletedReply(meta)) continue;
+    const at = parseMessageTimestamp(message.createdAt);
+    if (at !== null) replies.push({ message, at });
   }
-  return parseMessageTimestamp(message.createdAt);
+  return replies.reverse();
 }
 
 export function unreadMayPrecedeLoaded(messages: readonly RawMessage[], readAt: number): boolean {
-  for (const message of messages) {
-    const at = countedReplyTime(message);
-    if (at !== null) return at > readAt;
-  }
-  return true;
+  const first = countedReplies(messages)[0];
+  return !first || first.at > readAt;
 }
 
 interface CountedReply {
@@ -75,9 +100,8 @@ export function listCountedReplies(
   messages: readonly RawMessage[],
 ): CountedReply[] {
   const times = new Map<string, number>();
-  for (const message of messages) {
-    const at = countedReplyTime(message);
-    if (at !== null) times.set(message.clientId || message.id!, at);
+  for (const { message, at } of countedReplies(messages)) {
+    times.set(message.clientId || message.id!, at);
   }
   const replies: CountedReply[] = [];
   const add = (item: ReplyItem, foldKey?: string) => {

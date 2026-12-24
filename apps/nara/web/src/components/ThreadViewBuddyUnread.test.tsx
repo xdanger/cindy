@@ -8,7 +8,11 @@ import { BuddyLookupContext } from '../messageLinks';
 import { formatNaraUrl } from '../router';
 import { EMPTY_STREAMING } from '../streamingReconcile';
 import type { BuddyProfile, RawMessage, UnifiedThread } from '../types';
-import { FIRST_UNREAD_CONTEXT_PX, FIRST_UNREAD_DEADLINE_MS } from './thread/useBuddyConversationRead';
+import {
+  FIRST_UNREAD_CONTEXT_PX,
+  FIRST_UNREAD_DEADLINE_MS,
+  listCountedReplies,
+} from './thread/useBuddyConversationRead';
 import { ThreadView } from './ThreadView';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -264,6 +268,33 @@ describe('opening a buddy chat', () => {
     await render({ messages, readAt: readThrough(6) });
     expect(topOf('r8')).toBe(FIRST_UNREAD_CONTEXT_PX);
   });
+
+  it.each(['tool_use', 'thinking', 'nara_history_work'])(
+    'counts narration before %s work only when it closed its turn, as the host does',
+    (role) => {
+      const message = (id: string, messageRole: string, at: number, agentMeta?: Record<string, unknown>) =>
+        ({ id, clientId: id, role: messageRole, content: id, createdAt: at, agentMeta }) as RawMessage;
+      const counted = (messages: RawMessage[]) => {
+        const rows = messages
+          .filter((item) => item.role === 'assistant')
+          .map((item) => ({ kind: 'item', item: { kind: 'assistant', key: item.id, clientId: item.id } }));
+        return listCountedReplies(rows as never, messages).map((reply) => reply.key);
+      };
+      const turn = (meta?: Record<string, unknown>) => [
+        message('narration', 'assistant', 1, meta),
+        message('work', role, 2),
+        message('answer', 'assistant', 3),
+      ];
+      expect(counted(turn())).toEqual(['answer']);
+      expect(counted(turn({ turnCompleted: true }))).toEqual(['narration', 'answer']);
+      const next = (meta?: Record<string, unknown>) => {
+        const [first, ...rest] = turn();
+        return [first!, message('ask', 'user', 1.5, meta), ...rest];
+      };
+      expect(counted(next())).toEqual(['narration', 'answer']);
+      expect(counted(next({ delivery: 'steer' }))).toEqual(['answer']);
+    },
+  );
 
   it('does not report a private reply or tool activity after the last read reply', async () => {
     const messages: RawMessage[] = [
