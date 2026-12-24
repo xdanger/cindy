@@ -376,7 +376,10 @@ export function BotGroupChatView({
         visit.moved &&
         landingId !== null &&
         lastSeen >= visibleMessages.findIndex(({ id }) => id === landingId);
-      const unseenId = passed ? (visibleMessages[lastSeen + 1]?.id ?? null) : landingId;
+      const unseenId = passed
+        ? resolveBotGroupUnreadEntry(visibleMessages.slice(lastSeen + 1), activeEntry.boundary, true)
+            .landingId
+        : landingId;
       if (
         !visit.settled &&
         (first || !visit.moved || (unseenId !== null && isNearBottomRef.current))
@@ -424,8 +427,7 @@ export function BotGroupChatView({
   const reportRead = () => {
     const el = scrollRef.current;
     if (!group || !canMarkRead || !isNearBottomRef.current || !el) return;
-    const latest = visibleMessages.at(-1);
-    const row = latest && findMessageRow(el, latest.id);
+    const row = [...el.querySelectorAll<HTMLElement>('[data-bot-group-msg-id]')].at(-1);
     if (row && row.getBoundingClientRect().bottom > el.getBoundingClientRect().bottom + 1) return;
     visitRef.current.read = true;
     void markRead(group);

@@ -484,6 +484,26 @@ describe('opening a group with unread messages', () => {
     expect(reads).toEqual([]);
   });
 
+  it('skips a join notice when continuing after the cached messages', async () => {
+    writeCachedBotGroupDetail('unread-scope', unreadGroup({ messages: range(1, 20) }));
+    const joined = message(21, {
+      kind: 'notice',
+      authorKind: 'system',
+      noticeCode: 'member-joined',
+      authorName: 'Dash',
+    });
+    served.g1 = unreadGroup({ messages: [...range(1, 20), joined, ...range(22, 30)] });
+    let release = () => {};
+    heldGet = new Promise((resolve) => (release = resolve));
+    render();
+    await settle();
+    scrollBy(maxTop() - 20);
+    release();
+    await settle();
+    expect(scroller().scrollTop).toBe(20 * ROW + DIVIDER - CONTEXT);
+    expect(reads).toEqual([]);
+  });
+
   it('does not move a reader who left the end of the cached messages', async () => {
     writeCachedBotGroupDetail('unread-scope', unreadGroup({ messages: range(1, 20) }));
     served.g1 = unreadGroup();
