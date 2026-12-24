@@ -1612,4 +1612,33 @@ describe('ThreadUsageSection', () => {
     expect(listener).toHaveBeenCalledTimes(1);
     unsub();
   });
+
+  it('drops the placeholder compaction percent of a model nobody customised', async () => {
+    const invoke = vi.fn();
+    const endpoint = createEndpointInvoker(
+      'getModelContextLimit',
+      HOST_ENDPOINTS.getModelContextLimit,
+      { invoke: 1000 } as unknown as EndpointTimeoutTable,
+    );
+    const host = {
+      controller: { ensureLink: async () => undefined, invoke },
+      runOrProxy: <T,>(_method: string, _args: readonly unknown[], localFn: () => Promise<T>) => localFn(),
+    } as unknown as EndpointHost;
+    const read = async (raw: Record<string, unknown>) => {
+      invoke.mockResolvedValueOnce(raw);
+      return endpoint(host, 'dev-1', { providerId: 'anthropic', agent: 'claude-code', modelId: 'opus' });
+    };
+    expect(await read({ limit: 200_000, compaction: { pct: 90, isCustomized: false } })).toEqual({
+      limit: 200_000,
+      compactionPct: null,
+    });
+    expect(await read({ compaction: { pct: 80, isCustomized: true } })).toMatchObject({ compactionPct: 80 });
+    expect(await read({ compaction: { pct: 90 } })).toMatchObject({ compactionPct: 90 });
+    const codexContext = { contextWindow: 272_000, usableContextWindow: 258_400, autoCompactTokenLimit: 244_800 };
+    expect(await read({ compaction: { pct: 90, isCustomized: false }, codexContext })).toEqual({
+      limit: null,
+      compactionPct: null,
+      codexContext,
+    });
+  });
 });
