@@ -2,10 +2,12 @@ import {
   REMOTE_RESOURCE_PROTOCOL_VERSION,
   type RemoteActionInvokeRequest,
 } from '@cindy/device-link';
+import { registerAccountCacheReset } from './accountCacheReset';
 import { api } from './api';
 import { classifySyncErrorCode, diagnosticsReporter } from './diagnosticsReporter';
 import { TEAMMATES_COLLECTION_ID } from './net/buddySettings';
 import {
+  extractErrorCode,
   isExplicitUnsupportedChannelError,
   isUnsupportedChannelError,
 } from './net/channelErrors';
@@ -38,7 +40,6 @@ function readConfirmedPosition(response: unknown): number | null {
 }
 
 export class BuddyReadReports {
-  private scope = '';
   private reports = new Map<string, ReadReport>();
   private known = new Set<string>();
   private online: ReadonlySet<string> = new Set();
@@ -48,9 +49,7 @@ export class BuddyReadReports {
     private readonly send: (deviceId: string, botId: string, at: number) => Promise<unknown>,
   ) {}
 
-  setScope(scope: string): void {
-    if (scope === this.scope) return;
-    this.scope = scope;
+  clear(): void {
     for (const report of this.reports.values()) this.clearTimer(report);
     this.reports = new Map();
     this.known = new Set();
@@ -185,7 +184,6 @@ export class BuddyReadReports {
     report.notBefore = Number.POSITIVE_INFINITY;
     if (this.recordedOutages.has(report.deviceId)) return;
     this.recordedOutages.add(report.deviceId);
-    const code = (failure as { code?: unknown } | null)?.code;
     diagnosticsReporter.record({
       level: 'warn',
       category: 'sync-error',
@@ -199,7 +197,7 @@ export class BuddyReadReports {
             ? 'READ_NOT_CONFIRMED'
             : classifySyncErrorCode(
                 failure instanceof Error ? failure.message : String(failure),
-                typeof code === 'string' ? code : undefined,
+                extractErrorCode(failure),
               ),
       },
     });
@@ -219,3 +217,5 @@ export function buildBuddyReadRequest(botId: string, at: number): RemoteActionIn
 export const buddyReadReports = new BuddyReadReports((deviceId, botId, at) =>
   api.remoteResourceInvoke(deviceId, buildBuddyReadRequest(botId, at)),
 );
+
+registerAccountCacheReset(() => buddyReadReports.clear());

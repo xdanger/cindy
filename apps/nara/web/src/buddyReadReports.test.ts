@@ -213,14 +213,13 @@ describe('BuddyReadReports', () => {
     expect(record).toHaveBeenCalledTimes(2);
   });
 
-  it('drops an unfinished report and its diagnostic when the account changes', async () => {
+  it('drops an unfinished report and its diagnostic when cleared', async () => {
     let fail = (_error: Error) => {};
     const send = vi.fn(() => new Promise((_resolve, reject) => (fail = reject)));
     const reports = new BuddyReadReports(send);
-    reports.setScope('a');
     reports.sync([mark(100)], ONLINE);
     reports.report(mark(100), 200);
-    reports.setScope('b');
+    reports.clear();
     fail(new Error('timed out'));
     reports.report(mark(100), 300);
     await vi.advanceTimersByTimeAsync(10 * 60_000);
@@ -228,13 +227,12 @@ describe('BuddyReadReports', () => {
     expect(record).not.toHaveBeenCalled();
   });
 
-  it('forgets positions when the account changes', async () => {
+  it('forgets positions when cleared', async () => {
     const send = vi.fn(async () => undefined);
     const reports = new BuddyReadReports(send);
-    reports.setScope('a');
     reports.sync([mark(100)], OFFLINE);
     reports.report(mark(100), 200);
-    reports.setScope('b');
+    reports.clear();
     reports.sync([mark(100)], ONLINE);
     await flushed();
     expect(send).not.toHaveBeenCalled();

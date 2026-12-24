@@ -1015,7 +1015,7 @@ export function App() {
   );
   const onlineRunnerCount = onlineRunnerIds.size;
   useBuddyReadReports(
-    authScopeKey,
+    authScopeKey ? `${authScopeKey}\0${userCacheScope}` : '',
     buddies,
     controller?.status === 'online' ? onlineRunnerIds : NO_ONLINE_RUNNERS,
   );

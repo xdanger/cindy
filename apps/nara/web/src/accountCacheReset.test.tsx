@@ -11,6 +11,7 @@ import {
   syncAccountCacheScope,
 } from './accountCacheReset';
 import { api } from './api';
+import { BUDDY_READ_MIN_INTERVAL_MS, buddyReadReports } from './buddyReadReports';
 import { AutomationEditor } from './components/automation/AutomationEditor';
 import { TemplateCards } from './components/automation/TemplateCards';
 import { readWriteSupport, refreshWriteSupport } from './components/automation/useAutomationDevice';
@@ -594,5 +595,47 @@ describe('account cache reset on scope switch and logout', () => {
     syncAccountCacheScope('global:alice:', '["global","alice"]');
     await renderEditor();
     expect(host.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('');
+  });
+
+  it('clears buddyReadReports timers and positions on logout, scope collision, and clearAccountCaches', async () => {
+    vi.useFakeTimers();
+    const invoke = vi
+      .spyOn(api, 'remoteResourceInvoke')
+      .mockRejectedValueOnce(new Error('timed out'))
+      .mockResolvedValue({ effects: [], lastReadAt: 300 });
+    const mark = { executorId: 'dev-1', botId: 'bot-1', threadId: 'dev-1::s1', lastReadAt: 100 };
+
+    const first = scopeFor('global', 'team:bob', 'org-2');
+    syncAccountCacheScope(first.auth, first.user);
+    buddyReadReports.sync([mark], new Set(['dev-1']));
+    buddyReadReports.report(mark, 200);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(buddyReadReports.position(mark)).toBe(200);
+
+    syncAccountCacheScope('', '');
+    expect(buddyReadReports.position(mark)).toBe(0);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    syncAccountCacheScope(first.auth, first.user);
+    buddyReadReports.sync([mark], new Set(['dev-1']));
+    buddyReadReports.report(mark, 200);
+    await vi.advanceTimersByTimeAsync(0);
+    buddyReadReports.report(mark, 300);
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    const colliding = scopeFor('global', 'team', 'bob:org-2');
+    expect(colliding.auth).toBe(first.auth);
+    syncAccountCacheScope(colliding.auth, colliding.user);
+    expect(buddyReadReports.position(mark)).toBe(0);
+    await vi.advanceTimersByTimeAsync(BUDDY_READ_MIN_INTERVAL_MS * 2);
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    buddyReadReports.sync([mark], new Set());
+    buddyReadReports.report(mark, 400);
+    expect(buddyReadReports.position(mark)).toBe(400);
+    clearAccountCaches();
+    expect(buddyReadReports.position(mark)).toBe(0);
   });
 });
