@@ -33,6 +33,7 @@ import { failDemoSendOnce } from './demoSendFailure';
 
 export const DEMO_HOUSEHOLD_GROUP_ID = '11111111-1111-4111-8111-111111111111';
 export const DEMO_SQUAD_GROUP_ID = '22222222-2222-4222-8222-222222222222';
+export const DEMO_HIKERS_GROUP_ID = '33333333-3333-4333-8333-333333333333';
 export const DEMO_HOUSEHOLD_MSG_1_ID = '11111111-1111-4111-8111-000000000001';
 export const DEMO_HOUSEHOLD_MSG_2_ID = '11111111-1111-4111-8111-000000000002';
 export const DEMO_HOUSEHOLD_MSG_3_ID = '11111111-1111-4111-8111-000000000003';
@@ -573,8 +574,106 @@ function buildInitialGroups(now: number): Map<string, DemoGroupState> {
     supportsOwnedStop: true,
   };
 
+  const hikerBase = { avatar: '', avatarColor: 'teal', status: 'active', isSelf: false } as const;
+  const hikerMembers: BotGroupMemberView[] = [
+    householdMembers[0]!,
+    householdMembers[1]!,
+    {
+      ...householdMembers[2]!,
+      botId: 'bot-cindy-alex',
+      actorId: 'bot-cindy-alex',
+      name: 'Cindy (Alex Chen)',
+      displayName: 'Cindy',
+      ownerName: 'Alex Chen',
+      avatar: 'cindy://avatar/preset/cindy',
+      avatarColor: 'blue',
+    },
+    {
+      ...hikerBase,
+      botId: 'bot-cindy-maya',
+      actorId: 'bot-cindy-maya',
+      actorKind: 'bot',
+      name: 'Cindy (Maya Lin)',
+      displayName: 'Cindy',
+      ownerName: 'Maya Lin',
+      avatar: 'cindy://avatar/preset/cindy',
+      isOwned: false,
+    },
+    householdMembers[3]!,
+    {
+      ...hikerBase,
+      botId: 'human-wei',
+      actorId: 'human-wei',
+      actorKind: 'human',
+      name: '伟叔',
+      nickname: '伟叔',
+      displayName: 'Zhang Wei',
+      role: 'admin',
+      avatarColor: 'violet',
+    },
+    ...[
+      'Ana Silva', 'Ben Ortiz', 'Chloe Martin', 'Daniel Kim', 'Emma Novak', 'Felix Braun', 'Grace Lee',
+      'Hugo Costa', 'Ivy Zhao', 'Jonas Weber', 'Kira Sato', 'Liam Walsh', 'Nina Rossi', 'Omar Haddad',
+    ].map((name, index): BotGroupMemberView => ({
+      ...hikerBase,
+      botId: `human-hiker-${index + 1}`,
+      actorId: `human-hiker-${index + 1}`,
+      actorKind: 'human',
+      name,
+      displayName: name,
+      role: 'member',
+    })),
+  ];
+  const hikerMessage = (
+    sequence: number,
+    author: BotGroupMemberView,
+    content: string,
+    botIds: string[] = [],
+  ): BotGroupMessageView => ({
+    id: `hk-msg-${sequence}`,
+    sequence,
+    serverSequence: String(100 + sequence),
+    kind: 'message',
+    authorKind: author.actorKind === 'bot' ? 'bot' : 'user',
+    isSelf: false,
+    authorBotId: author.botId,
+    authorName: author.name,
+    content,
+    mentions: { all: false, botIds },
+    noticeCode: null,
+    planId: null,
+    files: [],
+    attachments: [],
+    createdAt: now - (60 - sequence) * 3_600_000,
+  });
+  const hikerMessages = [
+    hikerMessage(1, hikerMembers[5]!, '@Cindy (Maya Lin) how is the ridge trail this weekend?', ['bot-cindy-maya']),
+    hikerMessage(2, hikerMembers[3]!, 'Dry until Sunday noon. The north car park is closed.'),
+    hikerMessage(3, hikerMembers[2]!, 'I moved the start to 08:30 at the south entrance.'),
+  ];
+  const hikers: BotGroupDetail = {
+    ...household,
+    id: DEMO_HIKERS_GROUP_ID,
+    name: 'Weekend Hikers',
+    readSequence: '103',
+    serverUnread: { count: 0, mentioned: false },
+    members: hikerMembers,
+    lastMessage: {
+      authorKind: 'bot',
+      authorName: 'Cindy (Alex Chen)',
+      preview: 'I moved the start to 08:30 at the south entrance.',
+      createdAt: hikerMessages[2]!.createdAt,
+    },
+    lastReplyAt: hikerMessages[2]!.createdAt,
+    createdAt: now - 30 * 86_400_000,
+    updatedAt: hikerMessages[2]!.createdAt,
+    messages: hikerMessages,
+    hasMoreBefore: false,
+  };
+
   return new Map<string, DemoGroupState>([
     [household.id, { detail: household, devices: ['runner-studio', 'runner-linux'], localReadAt: 0, revision: 1 }],
+    [hikers.id, { detail: hikers, devices: ['runner-studio'], localReadAt: 0, revision: 1 }],
     [squad.id, { detail: squad, devices: ['runner-studio'], localReadAt: now - 40 * 60_000, revision: 1 }],
   ]);
 }
@@ -599,7 +698,7 @@ function toCollectionItem(state: DemoGroupState): RemoteCollectionItem {
     ref: groupRef(detail.id),
     display: {
       title: detail.name,
-      subtitle: detail.members.map((m) => m.displayName || m.name).join('、'),
+      subtitle: detail.members.map((m) => m.name).join('、'),
       ...(preview ? { preview } : {}),
       timestamp: Math.max(detail.lastMessage?.createdAt ?? 0, detail.createdAt),
       lastReplyAt: detail.lastReplyAt,
@@ -614,7 +713,7 @@ function toCollectionItem(state: DemoGroupState): RemoteCollectionItem {
           kind: 'resource' as const,
           ref: { collectionId: 'teammates', kind: 'bot', id: member.botId },
         },
-        label: member.displayName || member.name,
+        label: member.name,
       })),
     revision: `demo-rev-${state.revision}`,
   };
@@ -920,7 +1019,7 @@ export function createDemoBotGroups(
               kind: 'message',
               authorKind: 'bot',
               authorBotId: targetBot.botId,
-              authorName: targetBot.displayName || targetBot.name,
+              authorName: targetBot.name,
               content: replyText,
               mentions: { all: false, botIds: [] },
               noticeCode: null,
@@ -968,7 +1067,7 @@ export function createDemoBotGroups(
             kind: 'message',
             authorKind: 'bot',
             authorBotId: bot.botId,
-            authorName: bot.displayName || bot.name,
+            authorName: bot.name,
             content: 'Continuing with the next follow-up item.',
             mentions: { all: false, botIds: [] },
             noticeCode: null,

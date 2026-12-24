@@ -10,13 +10,9 @@ import {
   sortBotGroupMembers,
 } from '@cindy/maker-shared/botGroupPresentation';
 import { useI18n } from '../../i18n';
-import { BotIdentityAvatar } from '../BuddyAvatar';
 import { useDismissableLayer } from '../useDismissableLayer';
 import { BotGroupAvatar } from './BotGroupAvatar';
-
-function memberDisplayName(member: BotGroupMemberView): string {
-  return member.displayName?.trim() || chatGroupHumanDisplayName(member) || member.name;
-}
+import { BotGroupListAvatar, BotGroupListName } from './BotGroupListMember';
 
 export function BotGroupHeader({
   group,
@@ -66,7 +62,7 @@ export function BotGroupHeader({
 
   const activeSpeakers = useMemo(() => {
     if (!group || group.archived || group.dissolvedAt) return [];
-    const byId = new Map(group.members.map((m) => [m.botId, memberDisplayName(m)]));
+    const byId = new Map(group.members.map((m) => [m.botId, chatGroupHumanDisplayName(m)]));
     return group.round.speakers.map((speaker) => byId.get(speaker.botId) ?? speaker.botId);
   }, [group]);
 
@@ -93,8 +89,8 @@ export function BotGroupHeader({
         <span className="nara-bg-members-popover-count">{sortedMembers.length}</span>
       </div>
       <div className="nara-bg-members-list">
-        {sortedMembers.map((member) => {
-          const name = memberDisplayName(member);
+        {sortedMembers.map((member, index) => {
+          const name = chatGroupHumanDisplayName(member);
           const mentionable =
             canMention &&
             Boolean(onMentionMember) &&
@@ -140,18 +136,16 @@ export function BotGroupHeader({
               }}
               title={mentionable ? `@${name}` : name}
             >
-              <BotIdentityAvatar
-                identity={{
-                  name,
-                  avatar: member.avatar,
-                  avatarUrl: member.avatarUrl,
-                  avatarColor: member.avatarColor,
-                  executorId: member.homeDeviceId || executorId,
-                  executorOnline: hostOnline,
-                }}
+              <BotGroupListAvatar
+                member={member}
+                index={index}
+                executorId={executorId}
+                hostOnline={hostOnline}
                 size={26}
               />
-              <span className="nara-bg-member-name">{name}</span>
+              <span className="nara-bg-member-name">
+                <BotGroupListName member={member} />
+              </span>
               {badges.length > 0 && (
                 <span className="nara-bg-member-badges">
                   {badges.map((badge, idx) => (

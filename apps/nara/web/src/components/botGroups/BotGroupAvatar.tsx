@@ -1,6 +1,7 @@
 import { useId, type CSSProperties } from 'react';
 import { Users } from 'lucide-react';
 import type { BotGroupMemberView } from '@cindy/maker-shared/botGroupChat';
+import { chatGroupHumanDisplayName } from '@cindy/maker-shared/botGroupPresentation';
 import { BotIdentityAvatar } from '../BuddyAvatar';
 
 export interface BotGroupAvatarProps {
@@ -19,7 +20,7 @@ function memberToIdentity(
   executorOnline?: boolean,
 ) {
   return {
-    name: member.displayName || member.name,
+    name: chatGroupHumanDisplayName(member),
     avatar: member.avatar,
     avatarUrl: member.avatarUrl,
     avatarColor: member.avatarColor,

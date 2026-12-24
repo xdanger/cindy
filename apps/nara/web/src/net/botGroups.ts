@@ -159,6 +159,7 @@ const MAX_TEXT = 200_000;
 const MAX_PREVIEW_TEXT = 4_096;
 const MAX_TIMESTAMP = 8_640_000_000_000_000;
 const MAX_FILES = 64;
+const MAX_GROUP_MEMBERS = 1_000;
 const MAX_PERSISTED_GROUPS = 200;
 const MAX_MEMORY_DETAIL_CACHE = 20;
 const MAX_PERSISTED_DETAILS = 5;
@@ -756,7 +757,7 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
   }
   const serverBacked = record.serverBacked === true;
   const avatarUrl = parseAvatarUrl(record.avatarUrl);
-  const members = record.members.slice(0, 16).flatMap((raw) => {
+  const members = record.members.slice(0, MAX_GROUP_MEMBERS).flatMap((raw) => {
     const member = parseMember(raw, serverBacked ? undefined : 'bot');
     return member ? [member] : [];
   });

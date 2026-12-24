@@ -302,6 +302,17 @@
   white-space: nowrap;
 }
 
+.nara-bg-list-avatar {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.nara-bg-member-full-name {
+  margin-inline-start: 6px;
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+}
+
 .nara-bg-member-badges {
   display: inline-flex;
   align-items: center;
@@ -1532,9 +1543,16 @@ button.nara-bg-thread-toggle:focus-visible {
   cursor: pointer;
 }
 
-.nara-bg-mention-item.active,
-.nara-bg-mention-item:hover {
+.nara-bg-mention-item.active {
   background: var(--nara-hover);
+}
+
+.nara-bg-mention-divider {
+  width: calc(100% - 8px);
+  flex-shrink: 0;
+  margin: 4px;
+  border: none;
+  border-top: 1px solid var(--nara-border);
 }
 
 .nara-bg-mention-item-name {

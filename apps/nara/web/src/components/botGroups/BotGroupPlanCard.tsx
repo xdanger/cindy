@@ -15,7 +15,10 @@ import type {
   BotGroupPlanStepView,
   BotGroupPlanView,
 } from '@cindy/maker-shared/botGroupChat';
-import { canSkipBotGroupPlanStep } from '@cindy/maker-shared/botGroupPresentation';
+import {
+  canSkipBotGroupPlanStep,
+  chatGroupHumanDisplayName,
+} from '@cindy/maker-shared/botGroupPresentation';
 import { useI18n } from '../../i18n';
 import { BotIdentityAvatar } from '../BuddyAvatar';
 
@@ -102,7 +105,7 @@ export function BotGroupPlanCard({
       <div className="nara-bg-plan-steps">
         {visibleSteps.map((step) => {
           const member = memberById.get(step.botId);
-          const botName = member?.displayName || member?.name || step.botName || step.botId;
+          const botName = (member && chatGroupHumanDisplayName(member)) || step.botName || step.botId;
           const canSkip = canExecute && canSkipBotGroupPlanStep(plan, step);
           return (
             <div key={step.position} className={`nara-bg-plan-step is-${step.status}`}>

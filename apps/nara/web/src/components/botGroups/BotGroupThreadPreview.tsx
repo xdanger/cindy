@@ -5,6 +5,7 @@ import type {
   BotGroupMessageView,
   BotGroupThreadPreviewReply,
 } from '@cindy/maker-shared/botGroupChat';
+import { chatGroupHumanDisplayName } from '@cindy/maker-shared/botGroupPresentation';
 import { formatBotMessageGroupTime } from '@cindy/maker-shared/botTimeline';
 import { useI18n } from '../../i18n';
 import { assistantPlainText } from '../AssistantBody';
@@ -22,7 +23,7 @@ export function groupAuthor(
     : trimmedName
       ? members.find((m) => m.name === author.authorName)
       : undefined;
-  return { member, name: trimmedName || member?.displayName || member?.name || '' };
+  return { member, name: trimmedName || (member ? chatGroupHumanDisplayName(member) : '') };
 }
 
 const HOST_PREVIEW_CHARS = 280;
