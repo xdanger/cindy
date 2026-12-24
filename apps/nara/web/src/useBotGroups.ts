@@ -21,9 +21,17 @@ import {
   type UnifiedBotGroup,
 } from './net/botGroups';
 import type { RunnerDevice } from './types';
-import { useDocumentVisible } from './useDocumentVisible';
+import { readDocumentVisible, useDocumentVisible } from './useDocumentVisible';
 
 const REFRESH_COALESCE_MS = 150;
+const RETRY_BASE_MS = 5_000;
+const RETRY_MAX_MS = 15_000;
+const MAX_AUTOMATIC_RETRIES = 2;
+
+interface ListRetry {
+  attempts: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
 
 export interface UseBotGroupsResult {
   groups: UnifiedBotGroup[];
@@ -37,6 +45,12 @@ export interface UseBotGroupsResult {
     executionTier?: BotGroupExecutionTier,
   ) => void;
   recordGroupRead: (groupId: string, patch: BotGroupLocalReadState) => void;
+}
+
+function canReadGroups(runners: readonly RunnerDevice[], deviceId: string): boolean {
+  return runners.some(
+    (runner) => runner.deviceId === deviceId && runner.online && runner.remoteControlEnabled,
+  );
 }
 
 export function useBotGroups({
@@ -72,6 +86,7 @@ export function useBotGroups({
   const executionTierByHostGroupRef = useRef<Map<string, BotGroupExecutionTier>>(new Map());
   const unsupportedDeviceVersionRef = useRef<Map<string, string>>(new Map());
   const deviceRequestSeqRef = useRef<Map<string, number>>(new Map());
+  const retryByDeviceRef = useRef<Map<string, ListRetry>>(new Map());
   const wasDocumentVisibleRef = useRef(documentVisible);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingDevicesRef = useRef<Set<string> | null>(null);
@@ -109,8 +124,19 @@ export function useBotGroups({
     }
   }, []);
 
+  const clearRetry = useCallback((deviceId: string) => {
+    const timer = retryByDeviceRef.current.get(deviceId)?.timer;
+    if (timer) clearTimeout(timer);
+    retryByDeviceRef.current.delete(deviceId);
+  }, []);
+
+  const clearAllRetries = useCallback(() => {
+    for (const deviceId of [...retryByDeviceRef.current.keys()]) clearRetry(deviceId);
+  }, [clearRetry]);
+
   useEffect(() => {
     generationRef.current += 1;
+    clearAllRetries();
     entriesByDeviceRef.current.clear();
     executionTierByHostGroupRef.current.clear();
     unsupportedDeviceVersionRef.current.clear();
@@ -137,7 +163,7 @@ export function useBotGroups({
       if (detail) seededDetails[group.id] = detail;
     }
     setDetailByGroupId(seededDetails);
-  }, [authenticated, accountScope]);
+  }, [authenticated, accountScope, clearAllRetries]);
 
   useEffect(() => {
     if (!authenticated || !accountScope) return undefined;
@@ -147,8 +173,8 @@ export function useBotGroups({
     return unsubRead;
   }, [authenticated, accountScope]);
 
-  const refreshGroups = useCallback(
-    async (targetDeviceIds?: readonly string[]) => {
+  const readGroups = useCallback(
+    async (targetDeviceIds: readonly string[] | undefined, automatic: boolean) => {
       if (!authenticated || !scopeRef.current) return;
       const startGen = generationRef.current;
       const currentRunners = runnersRef.current;
@@ -178,14 +204,39 @@ export function useBotGroups({
       try {
         const now = Date.now();
         const requestSeqs = candidates.map((deviceId) => {
+          if (!automatic) clearRetry(deviceId);
           const seq = (deviceRequestSeqRef.current.get(deviceId) ?? 0) + 1;
           deviceRequestSeqRef.current.set(deviceId, seq);
           return seq;
         });
+        const retryLater = (deviceId: string) => {
+          const attempts = retryByDeviceRef.current.get(deviceId)?.attempts ?? 0;
+          if (attempts >= MAX_AUTOMATIC_RETRIES) return;
+          const timer = setTimeout(() => {
+            if (!readDocumentVisible() || !canReadGroups(runnersRef.current, deviceId)) {
+              clearRetry(deviceId);
+              return;
+            }
+            retryByDeviceRef.current.set(deviceId, { attempts: attempts + 1, timer: null });
+            void readGroups([deviceId], true);
+          }, Math.min(RETRY_BASE_MS * 2 ** attempts, RETRY_MAX_MS));
+          retryByDeviceRef.current.set(deviceId, { attempts, timer });
+        };
         const results = await Promise.allSettled(
-          candidates.map(async (deviceId) => {
-            const items = await listRemoteBotGroupsOnDevice(deviceId, localeRef.current);
-            return { deviceId, items };
+          candidates.map(async (deviceId, index) => {
+            try {
+              const items = await listRemoteBotGroupsOnDevice(deviceId, localeRef.current);
+              return { deviceId, items };
+            } catch (error) {
+              if (
+                generationRef.current === startGen &&
+                deviceRequestSeqRef.current.get(deviceId) === requestSeqs[index] &&
+                !isBotGroupUnsupportedError(error)
+              ) {
+                retryLater(deviceId);
+              }
+              throw error;
+            }
           }),
         );
         if (generationRef.current !== startGen) return;
@@ -200,6 +251,7 @@ export function useBotGroups({
           const result = results[i]!;
           const runner = runnerById.get(deviceId);
           if (result.status === 'fulfilled') {
+            clearRetry(deviceId);
             unsupportedDeviceVersionRef.current.delete(deviceId);
             const deviceName = runner?.name ?? deviceId;
             const entries: BotGroupHostEntry[] = result.value.items.map((item) => {
@@ -214,6 +266,7 @@ export function useBotGroups({
             entriesByDeviceRef.current.set(deviceId, entries);
             changed = true;
           } else if (isBotGroupUnsupportedError(result.reason)) {
+            clearRetry(deviceId);
             unsupportedDeviceVersionRef.current.set(deviceId, runner?.appVersion ?? '');
             if (entriesByDeviceRef.current.delete(deviceId)) {
               changed = true;
@@ -249,7 +302,12 @@ export function useBotGroups({
         }
       }
     },
-    [authenticated, recomputeUnified],
+    [authenticated, clearRetry, recomputeUnified],
+  );
+
+  const refreshGroups = useCallback(
+    (targetDeviceIds?: readonly string[]) => readGroups(targetDeviceIds, false),
+    [readGroups],
   );
 
   const scheduleRefresh = useCallback(
@@ -280,8 +338,10 @@ export function useBotGroups({
         clearTimeout(refreshTimerRef.current);
         refreshTimerRef.current = null;
       }
+      generationRef.current += 1;
+      clearAllRetries();
     };
-  }, []);
+  }, [clearAllRetries]);
 
   useEffect(() => {
     if (!authenticated || !accountScope) return;
@@ -342,6 +402,7 @@ export function useBotGroups({
             data.deviceId,
             (deviceRequestSeqRef.current.get(data.deviceId) ?? 0) + 1,
           );
+          clearRetry(data.deviceId);
           unsupportedDeviceVersionRef.current.delete(data.deviceId);
           if (entriesByDeviceRef.current.delete(data.deviceId)) {
             recomputeUnified();
@@ -354,7 +415,7 @@ export function useBotGroups({
         }
       }
     });
-  }, [authenticated, recomputeUnified, scheduleRefresh]);
+  }, [authenticated, clearRetry, recomputeUnified, scheduleRefresh]);
 
   const recordGroupDetail = useCallback(
     (
