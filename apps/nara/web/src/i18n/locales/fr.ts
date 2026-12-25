@@ -63,6 +63,7 @@ const fr: MessageCatalog = {
   'buddy.strip.all': 'Toutes les tâches',
   'buddy.mainChat': '{name} · Conversation principale',
   'buddy.empty': 'Aucune conversation avec {name} pour le moment',
+  'buddy.pinned': 'Épinglé',
   'buddy.offlineLabel': '{name} (hors ligne)',
   'buddy.searchPlaceholder': 'Rechercher des amis…',
   'buddy.listEmpty': 'Aucun ami pour le moment',

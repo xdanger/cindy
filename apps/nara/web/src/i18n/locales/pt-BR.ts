@@ -63,6 +63,7 @@ const ptBR: MessageCatalog = {
   'buddy.strip.all': 'Todas as tarefas',
   'buddy.mainChat': '{name} · Conversa principal',
   'buddy.empty': 'Ainda sem conversas com {name}',
+  'buddy.pinned': 'Fixado',
   'buddy.offlineLabel': '{name} (offline)',
   'buddy.searchPlaceholder': 'Pesquisar amigos…',
   'buddy.listEmpty': 'Ainda sem amigos',

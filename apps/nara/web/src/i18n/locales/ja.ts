@@ -63,6 +63,7 @@ const ja: MessageCatalog = {
   'buddy.strip.all': 'すべてのタスク',
   'buddy.mainChat': '{name} · メインチャット',
   'buddy.empty': '{name} との会話はまだありません',
+  'buddy.pinned': 'ピン留め済み',
   'buddy.offlineLabel': '{name}（オフライン）',
   'buddy.searchPlaceholder': '仲間を検索…',
   'buddy.listEmpty': '仲間はまだいません',

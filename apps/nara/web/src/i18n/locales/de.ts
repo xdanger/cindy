@@ -63,6 +63,7 @@ const de: MessageCatalog = {
   'buddy.strip.all': 'Alle Aufgaben',
   'buddy.mainChat': '{name} · Haupt-Chat',
   'buddy.empty': 'Noch keine Unterhaltungen mit {name}',
+  'buddy.pinned': 'Angeheftet',
   'buddy.offlineLabel': '{name} (offline)',
   'buddy.searchPlaceholder': 'Freunde suchen…',
   'buddy.listEmpty': 'Noch keine Freunde',

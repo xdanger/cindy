@@ -98,6 +98,8 @@ export function useBuddyTasks(buddies: BuddyProfile[], threads: UnifiedThread[])
   );
 }
 
+const PIN_DIVIDER_SPACE_PX = 9;
+
 export function BuddyStrip({
   creation,
   stages,
@@ -258,7 +260,11 @@ export function BuddyStrip({
       : (visible.find((item) => item.key === (focus ? stop : selected))?.key ??
         visible[0]?.key ??
         'add');
-  const signature = visible.map((item) => item.key + Number(item.needs)).join('|');
+  const firstUnpinned = visible.findIndex((item) => !item.pin);
+  const pinBoundary =
+    firstUnpinned > 0 && visible.slice(firstUnpinned).every((item) => !item.pin) ? firstUnpinned : -1;
+  const signature =
+    visible.map((item) => item.key + Number(item.needs)).join('|') + '#' + pinBoundary;
   const numberTargets = useRef({ visible, onSelectBuddy, onSelectGroup });
   numberTargets.current = { visible, onSelectBuddy, onSelectGroup };
   const numberKeys = visible.map((item) => item.key).join('|');
@@ -319,7 +325,8 @@ export function BuddyStrip({
       );
     };
     const resize = () => {
-      const width = strip.clientWidth - 12;
+      const divider = strip.querySelector('.after-pins') ? PIN_DIVIDER_SPACE_PX : 0;
+      const width = strip.clientWidth - 12 - divider;
       const count = strip.childElementCount;
       const slots = Math.max(1, Math.floor((width + 2) / 50));
       strip.style.setProperty(
@@ -371,7 +378,7 @@ export function BuddyStrip({
     reveal();
     const frame = window.requestAnimationFrame?.(reveal);
     return () => window.cancelAnimationFrame?.(frame);
-  }, [selected, selectedIndex]);
+  }, [selected, selectedIndex, pinBoundary]);
   useEffect(() => () => clearTimeout(timer.current), []);
   const context = visible.find((item) => item.key === menu?.id);
   const buddy = context?.buddy;
@@ -443,7 +450,7 @@ export function BuddyStrip({
           }
         }}
       >
-        {visible.map(({ key, name, buddy, group, primary, avatar, needs, running, offline, failed }, i) => {
+        {visible.map(({ key, name, pin, buddy, group, primary, avatar, needs, running, offline, failed }, i) => {
           const unsent = sumUnsent(
             outboxCounts,
             (id) =>
@@ -452,6 +459,7 @@ export function BuddyStrip({
           const label = [
             name,
             buddy?.executorName,
+            pin && t('buddy.pinned'),
             offline && t('buddy.offlineLabel', { name }),
             needs && t('threads.needYou'),
             running && t('threads.running'),
@@ -474,6 +482,7 @@ export function BuddyStrip({
               className={[
                 'nara-strip-item',
                 group && 'group',
+                i === pinBoundary && 'after-pins',
                 offline && 'offline',
                 needs && 'needs',
                 running && 'running',

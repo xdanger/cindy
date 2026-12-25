@@ -71,6 +71,19 @@
   border-radius: 12px;
   scroll-snap-align: start;
 }
+.nara-strip-item.after-pins {
+  position: relative;
+  margin-inline-start: 9px;
+}
+.nara-strip-item.after-pins::before {
+  content: '';
+  position: absolute;
+  inset-block: 14px;
+  inset-inline-start: -6px;
+  width: 1px;
+  background: var(--nara-border);
+  pointer-events: none;
+}
 .nara-strip-item[aria-current] {
   background: var(--nara-selected);
   color: var(--nara-fg);

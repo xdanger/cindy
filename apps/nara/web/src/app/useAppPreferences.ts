@@ -11,6 +11,7 @@ import {
   type SetStateAction,
   type TouchEvent as ReactTouchEvent,
 } from 'react';
+import { trackPointerDrag } from '../pointerDrag';
 import {
   dismissAgentNetPromptDevice,
   isAgentNetPromptStorageEvent,
@@ -366,16 +367,11 @@ export function useAppPreferences({
         latestWidth = clampSidebarWidth(startWidth + (ev.clientX - startX));
         setSidebarWidth(latestWidth);
       };
-      const onUp = () => {
+      trackPointerDrag(e.pointerId, onMove, (committed) => {
         setResizingSidebar(false);
-        saveSidebarWidth(latestWidth);
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
+        if (committed) saveSidebarWidth(latestWidth);
+        else setSidebarWidth(startWidth);
+      });
     },
     [isMobile, sidebarWidth],
   );
@@ -419,9 +415,10 @@ export function useAppPreferences({
         latestWidth = clampRightSidebarWidth(startWidth - (ev.clientX - startX), maxWidth);
         setRightSidebarWidth(latestWidth);
       };
-      const onUp = () => {
+      trackPointerDrag(e.pointerId, onMove, (committed) => {
         setResizingRightSidebar(false);
-        saveRightSidebarWidth(latestWidth);
+        if (committed) saveRightSidebarWidth(latestWidth);
+        else setRightSidebarWidth(rightSidebarWidth);
         if (typeof target.releasePointerCapture === 'function') {
           try {
             target.releasePointerCapture(pointerId);
@@ -429,13 +426,7 @@ export function useAppPreferences({
             void 0;
           }
         }
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
+      });
     },
     [isMobile, rightSidebarWidth],
   );

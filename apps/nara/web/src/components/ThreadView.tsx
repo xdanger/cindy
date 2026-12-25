@@ -117,6 +117,7 @@ import { useFileDropZone } from './useFileDropZone';
 import { useIdempotentSend } from './useIdempotentSend';
 import { runnerRouteKind } from './deviceVisuals';
 import { FeatureTabIcon } from './thread/FeatureTabIcon';
+import { trackPointerDrag } from '../pointerDrag';
 import { useWithdrawnQuestionRecovery } from './thread/useWithdrawnQuestionRecovery';
 import { ChangesPane, FilesPane, workspaceToolsFor } from './workspace/WorkspacePanels';
 import {
@@ -1856,14 +1857,9 @@ export function ThreadView({
       const onMove = (ev: PointerEvent) => {
         setLocalRightWidth(clampRightSidebarWidth(startWidth - (ev.clientX - startX), maxWidth));
       };
-      const onUp = () => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
+      trackPointerDrag(e.pointerId, onMove, (committed) => {
+        if (!committed) setLocalRightWidth(localRightWidth);
+      });
     },
     [computeWorkspaceMaxRightWidth, isMobile, localRightWidth, rightSidebar],
   );

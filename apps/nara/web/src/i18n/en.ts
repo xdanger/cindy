@@ -61,6 +61,7 @@ export const en = {
   'buddy.strip.all': 'All tasks',
   'buddy.mainChat': '{name} · Main chat',
   'buddy.empty': 'No conversations with {name} yet',
+  'buddy.pinned': 'Pinned',
   'buddy.offlineLabel': '{name} (offline)',
   'buddy.searchPlaceholder': 'Search buddies…',
   'buddy.listEmpty': 'No buddies yet',
