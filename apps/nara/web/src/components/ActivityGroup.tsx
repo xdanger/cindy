@@ -7,6 +7,7 @@ import { ToolStepDetail, useToolStepView } from './workspace/ToolStepDetail';
 import type { FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
 import { useDocumentVisible } from '../useDocumentVisible';
+import { WorkDetailsReadError, warnWorkDetailsRefreshFailure } from '../workDetailsDiagnostics';
 import { historyDetailRevision, type HistoryWorkReference, type HistoryWorkSummary } from '../historyView';
 import { pluginNamesSignature, type PluginNames } from '../pluginCalls';
 import type { RawMessage } from '../types';
@@ -474,12 +475,12 @@ async function readWholeWorkDetails(
   let after: string | undefined;
   while (true) {
     const page = await load(summary, { signal, ...(after ? { after } : {}) });
-    if (isSuperseded()) throw new Error('History work details superseded');
+    if (isSuperseded()) throw new WorkDetailsReadError('SUPERSEDED');
     messages = mergeDetailMessages(messages, page.messages);
     if (page.complete) return { messages, complete: true, nextCursor: null };
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
     if (!page.nextCursor || seenCursors.has(page.nextCursor)) {
-      throw new Error('History detail cursor did not advance');
+      throw new WorkDetailsReadError('CURSOR_STUCK');
     }
     seenCursors.add(page.nextCursor);
     after = page.nextCursor;
@@ -1178,8 +1179,8 @@ export function ActivityGroup({
         : null;
     setLoadingDetails(true);
     setDetailsErrorKey(null);
-    const request =
-      prevLoaded?.key === targetKey && prevLoaded.complete
+    const refreshing = prevLoaded?.key === targetKey && prevLoaded.complete;
+    const request = refreshing
         ? readWholeWorkDetails(onLoadWorkDetails, deferredWork.summary, controller.signal, () => {
             const latest = latestContentRevisionRef.current;
             const reading = deferredWork.summary.contentRevision;
@@ -1222,7 +1223,7 @@ export function ActivityGroup({
             : partialReadScope(targetKey, deferredWork.summary),
         );
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (detailsAbortRef.current === controller) {
           detailsAbortRef.current = null;
         }
@@ -1233,6 +1234,7 @@ export function ActivityGroup({
         ) {
           return;
         }
+        if (refreshing) warnWorkDetailsRefreshFailure(error);
         detailsInFlightRef.current = false;
         setLoadingDetails(false);
         setDetailsErrorKey(

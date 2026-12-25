@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HistoryWorkSummary } from '../historyView';
 import { I18nProvider } from '../i18n';
 import type { RawMessage } from '../types';
+import { resetWorkDetailsWarningsForTest } from '../workDetailsDiagnostics';
 import { ActivityGroup } from './ActivityGroup';
 
 type Page = { messages: RawMessage[]; complete: boolean; nextCursor?: string | null };
@@ -29,6 +30,8 @@ const load = (ref: Ref, opts?: { signal?: AbortSignal; after?: string }) =>
 
 beforeEach(() => {
   reads = [];
+  resetWorkDetailsWarningsForTest();
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -208,6 +211,25 @@ describe('ActivityGroup refresh of an open group', () => {
     expect(reads).toHaveLength(3);
     await settle(() => reads[2]!.resolve(whole('a.ts', 'b.ts')));
     expect(rows()).toHaveLength(2);
+  });
+
+  it('records why a quiet refresh failed once, without the error text', async () => {
+    vi.useFakeTimers();
+    render('r:s1', 'c1');
+    open();
+    await settle(() => reads[0]!.resolve(whole('a.ts')));
+    render('r:s2', 'c2');
+    await settle(() => reads[1]!.resolve({ messages: toolRead('a.ts'), complete: false, nextCursor: null }));
+    await settle(() => vi.advanceTimersByTime(3_100));
+    await settle(() => reads[2]!.resolve({ messages: toolRead('a.ts'), complete: false, nextCursor: null }));
+    expect(vi.mocked(console.warn).mock.calls).toEqual([
+      ['[nara-work-details] refresh failed', { op: 'work_details_refresh', stage: 'paging', code: 'CURSOR_STUCK' }],
+    ]);
+
+    render('r:s3', 'c3');
+    await settle(() => reads[3]!.reject(new Error('timed out reading /repo/secret.ts')));
+    expect(console.warn).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain('secret');
   });
 
   it('drops a long refresh for the newer content that replaced it', async () => {
