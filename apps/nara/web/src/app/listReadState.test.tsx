@@ -45,7 +45,7 @@ function mountSync() {
   const root = createRoot(document.createElement('div'));
   act(() => root.render(<Harness />));
   onTestFinished(() => act(() => root.unmount()));
-  return { seen, sync: () => sync };
+  return { seen, refs, sync: () => sync };
 }
 
 it('knows an unread or failed automation list from one that is really empty', async () => {
@@ -65,21 +65,36 @@ it('knows an unread or failed automation list from one that is really empty', as
   expect(await read({})).toBe('loaded');
   expect(await read({ directoryComplete: false })).toBe('failed');
   expect(await read({ interruptedBySuspend: true })).toBe('failed');
+
+  list.mockClear();
+  list.mockResolvedValue({ schedules: [], errors: [] });
+  await act(async () => {
+    await sync().refreshSchedulesNow(false, ['dev-1']);
+    await Promise.resolve();
+  });
+  expect(list.mock.calls.map(([, targets]) => targets)).toEqual([['dev-1'], null]);
+  expect(seen.schedules).toBe('loaded');
 });
 
 it('knows an unread or failed device list from one that is really empty', async () => {
-  const { seen, sync } = mountSync();
+  const { seen, sync, refs } = mountSync();
   const list = vi.spyOn(api, 'listRunners');
   onTestFinished(() => list.mockRestore());
-  const read = async (result: Partial<Awaited<ReturnType<typeof api.listRunners>>>) => {
-    list.mockResolvedValueOnce({ runners: [], ...result });
+  const read = async (result: Partial<Awaited<ReturnType<typeof api.listRunners>>> | Error) => {
+    if (result instanceof Error) list.mockRejectedValueOnce(result);
+    else list.mockResolvedValueOnce({ runners: [], ...result });
     await act(async () => {
       sync().handleRefreshRunners();
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
     return seen.devices;
   };
   expect(seen.devices).toBe('loading');
   expect(await read({ directoryConfirmed: false, directoryComplete: false })).toBe('failed');
   expect(await read({ directoryConfirmed: true, directoryComplete: true })).toBe('loaded');
+  expect(await read(new Error('timeout'))).toBe('failed');
+  expect(await read({ directoryConfirmed: true, directoryComplete: true })).toBe('loaded');
+  (refs.directoryEvidenceEpochRef as { current: number }).current = 5;
+  expect(await read({ directoryConfirmed: false, directoryComplete: false })).toBe('loaded');
+  expect(await read(new Error('timeout'))).toBe('loaded');
 });
