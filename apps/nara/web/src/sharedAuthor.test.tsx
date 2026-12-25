@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ORCA_AUTO_BRIDGE_FAILURE_MARKER } from '@cindy/maker-shared/message-sender';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -151,8 +152,18 @@ describe('another member in a shared task', () => {
         queued('hers', MEI),
         queued('ids', authored({})),
         { ...queued('letter'), origin: { kind: 'session', senderSessionTitle: 'Artwork', senderBotName: 'Clara' } },
-        { ...queued('worker'), origin: { kind: 'orca', senderLabel: 'tester' } },
+        {
+          ...queued('worker'),
+          text: '[From Orca Worker tester] raw prompt',
+          origin: {
+            kind: 'orca',
+            senderLabel: 'tester',
+            autoBridge: true,
+            displayText: `${ORCA_AUTO_BRIDGE_FAILURE_MARKER}\n\nBuild broke`,
+          },
+        },
         { ...queued('nightly'), origin: { kind: 'scheduler', scheduleName: 'Nightly check' } },
+        { ...queued('guest'), origin: { kind: 'scheduler' } },
       ],
       unsentInputs: [{ generation: 'g', item: queued('unsent', MEI) }],
     })!;
@@ -199,8 +210,13 @@ describe('another member in a shared task', () => {
       'Clara · Artwork',
       'tester',
       'Nightly check',
+      'Automation',
     ]);
-    expect(rows.map((row) => row.querySelectorAll('button').length)).toEqual([3, 3, 3, 1, 2, 1]);
+    expect(rows[4]!.querySelector('.nara-input-queue-item-text')?.textContent).toBe('Build broke');
+    expect(rows.map((row) => Boolean(row.querySelector('.nara-queue-report-failed-mark')))).toEqual([
+      false, false, false, false, true, false, false,
+    ]);
+    expect(rows.map((row) => row.querySelectorAll('button').length)).toEqual([3, 3, 3, 1, 2, 1, 1]);
     expect(host.innerHTML).not.toMatch(/synthetic-/);
     expect(unsentTimelineRow(projection.unsentInputs![0]!).item.sharedAuthor?.name).toBe('Mei Lin');
   });

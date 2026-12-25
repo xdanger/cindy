@@ -1,5 +1,6 @@
 import { isRecord } from './record';
 import {
+  OPEN_CODE_GO_REGION_GUIDANCE,
   formatModelRecoveryAction,
   modelRetryCounts,
   readModelRecoveryAction,
@@ -114,6 +115,13 @@ export function sameModelRetryProgress(
     a.maxAttempts === b.maxAttempts &&
     a.providerGuidance === b.providerGuidance
   );
+}
+
+export function formatProviderGuidance(
+  guidance: string | undefined,
+  t: (key: MessageKey) => string,
+): string | undefined {
+  return guidance === OPEN_CODE_GO_REGION_GUIDANCE ? t('thread.retry.openCodeGoRegion') : guidance;
 }
 
 const RECOVERY_LABEL_KEYS: Record<string, MessageKey> = {

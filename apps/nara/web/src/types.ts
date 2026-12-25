@@ -628,7 +628,8 @@ export interface QueuedInputItem {
   held?: boolean;
   sharedAuthor?: SharedAuthor;
   sender?: MessageSender;
-  automationName?: string;
+  reportFailed?: boolean;
+  automation?: { name?: string };
 }
 
 export interface UnsentQueuedInput {

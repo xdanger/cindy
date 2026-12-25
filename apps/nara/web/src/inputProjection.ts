@@ -165,10 +165,14 @@ export function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedI
       const nonSteerable = synthetic || answeredQuestion || autoSent;
       const sharedAuthor = readSharedAuthor(item);
       const sender = readMessageSender(item.persistedContent, item);
-      const automationName = extractMessageAutomationOrigin(item)?.scheduleName;
+      const senderText = asRecord(item.origin)?.displayText;
+      const senderDisplay = sender
+        ? messageSenderDisplay(sender, typeof senderText === 'string' && senderText.trim() ? senderText : visible)
+        : null;
+      const automation = extractMessageAutomationOrigin(item);
       return {
         clientId,
-        text: synthetic ? '' : sender ? messageSenderDisplay(sender, visible).text : visible,
+        text: synthetic ? '' : (senderDisplay?.text ?? visible),
         ...(filesCount > 0 ? { filesCount } : {}),
         ...(files.length > 0 ? { files } : {}),
         ...(slashCommandRanges !== undefined ? { slashCommandRanges } : {}),
@@ -178,7 +182,10 @@ export function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedI
         ...(item.held === true ? { held: true } : {}),
         ...(sharedAuthor ? { sharedAuthor } : {}),
         ...(sender ? { sender } : {}),
-        ...(automationName ? { automationName } : {}),
+        ...(senderDisplay?.autoReport === 'failed' ? { reportFailed: true } : {}),
+        ...(automation
+          ? { automation: automation.scheduleName ? { name: automation.scheduleName } : {} }
+          : {}),
       };
     })
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null)

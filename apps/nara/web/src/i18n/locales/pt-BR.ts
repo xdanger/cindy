@@ -312,6 +312,7 @@ const ptBR: MessageCatalog = {
   'thread.liveRate.tokens': '{tokens} tokens',
   'thread.liveRate.rate': '{rate} tok/s',
   'thread.retry.retrying': 'Tentando novamente',
+  'thread.retry.openCodeGoRegion': 'Este modelo Go exige as regiões Global. Selecione Global nas configurações de Privacy do seu workspace do OpenCode.',
   'thread.retry.currentSource': 'Tentando a origem novamente',
   'thread.retry.anotherSource': 'Tentando outra origem',
   'thread.waitingBackgroundTool': 'Aguardando ferramenta em segundo plano: {tool}',
