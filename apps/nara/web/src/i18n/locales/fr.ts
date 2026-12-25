@@ -763,6 +763,8 @@ const fr: MessageCatalog = {
   'thread.pr.panelLabel': 'Pull requests',
   'thread.pr.threads': 'Commentaires de revue non résolus',
   'thread.pr.checks.failed': 'Échoués',
+  'thread.pr.checks.cancelled': 'Annulé',
+  'thread.pr.checks.timedOut': 'Délai dépassé',
   'thread.pr.checks.running': 'En cours d’exécution',
   'thread.pr.checks.passed': 'Réussis',
   'thread.pr.checks.skipped': 'Ignorés',

@@ -640,6 +640,8 @@ export const en = {
   'thread.pr.panelLabel': 'Pull requests',
   'thread.pr.threads': 'Unresolved review comments',
   'thread.pr.checks.failed': 'Failed',
+  'thread.pr.checks.cancelled': 'Cancelled',
+  'thread.pr.checks.timedOut': 'Timed out',
   'thread.pr.checks.running': 'Running',
   'thread.pr.checks.passed': 'Passed',
   'thread.pr.checks.skipped': 'Skipped',

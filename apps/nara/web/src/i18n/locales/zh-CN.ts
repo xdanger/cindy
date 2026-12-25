@@ -639,6 +639,8 @@ const zhCN: MessageCatalog = {
   'thread.pr.panelLabel': 'PR 状态',
   'thread.pr.threads': '未解决的 review 评论',
   'thread.pr.checks.failed': '失败',
+  'thread.pr.checks.cancelled': '已取消',
+  'thread.pr.checks.timedOut': '超时',
   'thread.pr.checks.running': '运行中',
   'thread.pr.checks.passed': '通过',
   'thread.pr.checks.skipped': '跳过',

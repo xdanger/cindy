@@ -670,6 +670,10 @@ a.nara-pr-detail-check:focus-visible {
   color: var(--pr-bad);
 }
 
+.nara-pr-detail-check[data-state='timedOut'] > .nara-pr-detail-check-icon {
+  color: var(--pr-act);
+}
+
 .nara-pr-detail-check[data-state='running'] > .nara-pr-detail-check-icon,
 .nara-pr-detail-check[data-state='queued'] > .nara-pr-detail-check-icon {
   color: var(--pr-busy);
