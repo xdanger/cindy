@@ -2,6 +2,7 @@ import {
   HISTORY_VIEW_VERSION,
   HISTORY_WORK_PATCH_CHANNEL,
   hasVisibleHistoryResult,
+  historyDetailRevision,
   isHistoryDetailTool,
   isHistoryViewUnavailable,
   type HistoryDetailPage,
@@ -22,6 +23,7 @@ import type { RawMessage } from './types';
 export {
   HISTORY_VIEW_VERSION,
   HISTORY_WORK_PATCH_CHANNEL,
+  historyDetailRevision,
   isHistoryViewUnavailable,
   type HistoryDetailPage,
   type HistoryViewItem,

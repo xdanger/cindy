@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { parseHistoryWorkMessage } from '../historyView';
 import { unwrapMessages } from '../messageOrder';
 import { BrowserNaraRuntime } from '../net/browserRuntime';
 import { applyDemoQueueMove } from './demoQueue';
@@ -225,6 +226,30 @@ describe('demoRuntime', () => {
         (entry) => (entry.request?.requestId ?? entry.requestId) === 'req-handoff-demo-1',
       )?.request;
       expect(updatedHandoff).toMatchObject({ picture: true, revision: 2 });
+    } finally {
+      rt.dispose();
+    }
+  });
+
+  it('serves folded work whose contentRevision outlives writes elsewhere in the task', async () => {
+    const rt = createDemoRuntime('default');
+    try {
+      await rt.bootstrap();
+      const threadId = 'runner-studio::sess-work-details';
+      const firstGroup = async () => {
+        const page = await rt.getThreadMessages(threadId);
+        return unwrapMessages(page.messages).flatMap((message) => parseHistoryWorkMessage(message)?.summary ?? [])[0]!;
+      };
+      const before = await firstGroup();
+      expect(before.toolCount).toBe(8);
+      expect(before.contentRevision).toBeTruthy();
+      const details = await rt.loadThreadWorkDetails(threadId, before);
+      expect(details.messages).toHaveLength(before.messageCount);
+
+      await rt.sendMessage(threadId, 'continue');
+      const after = await firstGroup();
+      expect(after.revision).not.toBe(before.revision);
+      expect(after.contentRevision).toBe(before.contentRevision);
     } finally {
       rt.dispose();
     }

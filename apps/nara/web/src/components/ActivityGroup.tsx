@@ -6,7 +6,7 @@ import { StepExtras } from '../subagents/StepExtras';
 import { ToolStepDetail, useToolStepView } from './workspace/ToolStepDetail';
 import type { FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
-import type { HistoryWorkReference, HistoryWorkSummary } from '../historyView';
+import { historyDetailRevision, type HistoryWorkReference, type HistoryWorkSummary } from '../historyView';
 import { pluginNamesSignature, type PluginNames } from '../pluginCalls';
 import type { RawMessage } from '../types';
 import { groupMediaBySteps, withoutInlineStepMedia, type StepMediaGroup } from '../stepMedia';
@@ -28,6 +28,8 @@ import { observeWorkSteps, rememberWorkDetails } from '../turnFold';
 const COLLAPSE_MS = 300;
 /** Must cover the `[data-activity-settled]` animations in styles.css. */
 const SETTLE_MS = 700;
+const REFRESH_RETRY_MS = 3_000;
+const REFRESH_RETRY_MAX_MS = 60_000;
 const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
 /** Lets the fold around the group and the group's own list finish opening before scrolling to it. */
 const REVEAL_SETTLE_MS = 360;
@@ -455,6 +457,42 @@ function mergeDetailMessages(
   return merged;
 }
 
+type LoadWorkDetails = (
+  ref: HistoryWorkReference & { revision?: string; contentRevision?: string },
+  opts?: { signal?: AbortSignal; after?: string },
+) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
+
+async function readWholeWorkDetails(
+  load: LoadWorkDetails,
+  summary: HistoryWorkSummary,
+  signal: AbortSignal,
+  isSuperseded: () => boolean,
+): Promise<{ messages: RawMessage[]; complete: true; nextCursor: null }> {
+  const seenCursors = new Set<string>();
+  let messages: RawMessage[] = [];
+  let after: string | undefined;
+  while (true) {
+    const page = await load(summary, { signal, ...(after ? { after } : {}) });
+    if (isSuperseded()) throw new Error('History work details superseded');
+    messages = mergeDetailMessages(messages, page.messages);
+    if (page.complete) return { messages, complete: true, nextCursor: null };
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!page.nextCursor || seenCursors.has(page.nextCursor)) {
+      throw new Error('History detail cursor did not advance');
+    }
+    seenCursors.add(page.nextCursor);
+    after = page.nextCursor;
+  }
+}
+
+function failedReadScope(key: string, summary: HistoryWorkSummary): string {
+  return `${key}\0failed\0${summary.revision}\0${summary.contentRevision ?? ''}`;
+}
+
+function partialReadScope(key: string, summary: HistoryWorkSummary): string {
+  return `${key}\0partial\0${historyDetailRevision(summary)}`;
+}
+
 function settleSingleHydratedStep(step: ActivityStep): ActivityStep {
   return {
     ...step,
@@ -553,7 +591,7 @@ function extractExactRevisionRunningKeys(
   sourceRevision: string | undefined,
 ): Set<string> | null {
   if (!sourceComplete || !sourceSummary || !sourceMessages) return null;
-  if (sourceRevision !== sourceSummary.revision) return null;
+  if (sourceRevision !== historyDetailRevision(sourceSummary)) return null;
   if (sourceMessages.length !== sourceSummary.messageCount) return null;
   const indexes = parseRevisionRunningIndexes(sourceSummary.revision);
   if (!indexes) return null;
@@ -700,6 +738,7 @@ export function ActivityGroup({
   deferredWork,
   onLoadWorkDetails,
   detailsInvalidationRev = 0,
+  online = true,
   media,
   mediaScope = '',
   replyMediaUrls,
@@ -723,11 +762,9 @@ export function ActivityGroup({
     summary: HistoryWorkSummary;
     pluginNames?: PluginNames;
   };
-  onLoadWorkDetails?: (
-    ref: HistoryWorkReference & { revision?: string },
-    opts?: { signal?: AbortSignal; after?: string },
-  ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
+  onLoadWorkDetails?: LoadWorkDetails;
   detailsInvalidationRev?: number;
+  online?: boolean;
   media?: readonly TranscriptToolMedia[];
   mediaScope?: string;
   replyMediaUrls?: readonly string[];
@@ -826,6 +863,16 @@ export function ActivityGroup({
   const previewAbortRef = useRef<AbortController | null>(null);
   const previewInFlightRef = useRef(false);
   const mountedRef = useRef(true);
+  const connectionRef = useRef(0);
+  const wasOnlineRef = useRef(online);
+  useEffect(() => {
+    if (online && !wasOnlineRef.current) {
+      connectionRef.current += 1;
+      setDetailsErrorKey(null);
+      setPreviewErrorKey(null);
+    }
+    wasOnlineRef.current = online;
+  }, [online]);
 
   const abortDeferredFetch = useCallback(() => {
     detailsAbortRef.current?.abort();
@@ -849,7 +896,10 @@ export function ActivityGroup({
   }, [abortDeferredFetch, abortPreviewFetch]);
 
   const deferredKey = deferredWork?.key ?? null;
-  const deferredRevision = deferredWork?.summary.revision ?? null;
+  const deferredRevision = deferredWork ? historyDetailRevision(deferredWork.summary) : null;
+  const latestContentRevisionRef = useRef(deferredWork?.summary.contentRevision);
+  latestContentRevisionRef.current = deferredWork?.summary.contentRevision;
+  const refreshFailuresRef = useRef(0);
   const effectiveExpandedFlag = !runningToolsOnly && expanded && !(headless && running);
   const showRunningToolsPreview =
     !running && effectiveHasRunningTools && (runningToolsOnly || !effectiveExpandedFlag);
@@ -859,11 +909,14 @@ export function ActivityGroup({
     deferredWork?.summary.preview
       ? deferredWork.summary.preview
       : null;
-  const currentErrorScope =
-    deferredKey && deferredRevision ? `${deferredKey}\0${deferredRevision}` : null;
-  const detailsError = Boolean(currentErrorScope && detailsErrorKey === currentErrorScope);
+  const detailsError = Boolean(
+    deferredWork &&
+      detailsErrorKey &&
+      (detailsErrorKey === failedReadScope(deferredWork.key, deferredWork.summary) ||
+        detailsErrorKey === partialReadScope(deferredWork.key, deferredWork.summary)),
+  );
   const currentPreviewErrorScope =
-    deferredKey && previewSummary ? `${deferredKey}\0${previewSummary.revision}` : null;
+    deferredKey && previewSummary ? failedReadScope(deferredKey, previewSummary) : null;
   const previewError = Boolean(currentPreviewErrorScope && previewErrorKey === currentPreviewErrorScope);
   const hasCurrentLoadedDetails = Boolean(
     deferredKey &&
@@ -878,9 +931,10 @@ export function ActivityGroup({
       previewSummary &&
       loadedPreview &&
       loadedPreview.key === deferredKey &&
-      loadedPreview.revision === previewSummary.revision &&
+      loadedPreview.revision === historyDetailRevision(previewSummary) &&
       loadedPreview.complete,
   );
+  const refreshesInPlace = Boolean(loadedDetails && loadedDetails.key === deferredKey && loadedDetails.complete);
   const canLoadDeferred = Boolean(deferredWork && onLoadWorkDetails);
   const hydratedPreviewSteps = useMemo(
     () =>
@@ -1106,8 +1160,8 @@ export function ActivityGroup({
     detailsInFlightRef.current = true;
     const reqSeq = ++detailsReqSeqRef.current;
     const targetKey = deferredWork.key;
-    const targetRevision = deferredWork.summary.revision;
-    const errorScope = `${targetKey}\0${targetRevision}`;
+    const targetRevision = historyDetailRevision(deferredWork.summary);
+    const connection = connectionRef.current;
     const prevLoaded = loadedDetailsRef.current;
     const resumeFrom =
       prevLoaded &&
@@ -1119,10 +1173,18 @@ export function ActivityGroup({
         : null;
     setLoadingDetails(true);
     setDetailsErrorKey(null);
-    void onLoadWorkDetails(deferredWork.summary, {
-      signal: controller.signal,
-      ...(resumeFrom?.nextCursor ? { after: resumeFrom.nextCursor } : {}),
-    })
+    const request =
+      prevLoaded?.key === targetKey && prevLoaded.complete
+        ? readWholeWorkDetails(onLoadWorkDetails, deferredWork.summary, controller.signal, () => {
+            const latest = latestContentRevisionRef.current;
+            const reading = deferredWork.summary.contentRevision;
+            return latest !== undefined && reading !== undefined && latest !== reading;
+          })
+        : onLoadWorkDetails(deferredWork.summary, {
+            signal: controller.signal,
+            ...(resumeFrom?.nextCursor ? { after: resumeFrom.nextCursor } : {}),
+          });
+    void request
       .then((result) => {
         if (detailsAbortRef.current === controller) {
           detailsAbortRef.current = null;
@@ -1148,7 +1210,12 @@ export function ActivityGroup({
           nextCursor: result.complete ? null : (result.nextCursor ?? null),
         });
         setLoadingDetails(false);
-        setDetailsErrorKey(result.complete ? null : errorScope);
+        if (result.complete) refreshFailuresRef.current = 0;
+        setDetailsErrorKey(
+          result.complete || connectionRef.current !== connection
+            ? null
+            : partialReadScope(targetKey, deferredWork.summary),
+        );
       })
       .catch(() => {
         if (detailsAbortRef.current === controller) {
@@ -1163,7 +1230,9 @@ export function ActivityGroup({
         }
         detailsInFlightRef.current = false;
         setLoadingDetails(false);
-        setDetailsErrorKey(errorScope);
+        setDetailsErrorKey(
+          connectionRef.current === connection ? failedReadScope(targetKey, deferredWork.summary) : null,
+        );
       });
   }, [abortDeferredFetch, deferredWork, onLoadWorkDetails, visible]);
 
@@ -1176,8 +1245,9 @@ export function ActivityGroup({
     previewInFlightRef.current = true;
     const reqSeq = ++previewReqSeqRef.current;
     const targetKey = deferredKey;
-    const targetRevision = previewSummary.revision;
-    const errorScope = `${targetKey}\0${targetRevision}`;
+    const targetRevision = historyDetailRevision(previewSummary);
+    const errorScope = failedReadScope(targetKey, previewSummary);
+    const connection = connectionRef.current;
     const prevPreview = loadedPreviewRef.current;
     const resumeFrom =
       prevPreview &&
@@ -1241,7 +1311,7 @@ export function ActivityGroup({
           requestedSourceKeys,
         });
         setLoadingPreview(false);
-        setPreviewErrorKey(result.complete ? null : errorScope);
+        setPreviewErrorKey(result.complete || connectionRef.current !== connection ? null : errorScope);
       })
       .catch(() => {
         if (previewAbortRef.current === controller) {
@@ -1256,7 +1326,7 @@ export function ActivityGroup({
         }
         previewInFlightRef.current = false;
         setLoadingPreview(false);
-        setPreviewErrorKey(errorScope);
+        setPreviewErrorKey(connectionRef.current === connection ? errorScope : null);
       });
   }, [abortPreviewFetch, deferredKey, onLoadWorkDetails, previewSummary, visible]);
 
@@ -1343,6 +1413,16 @@ export function ActivityGroup({
     fetchDeferredDetails,
   ]);
 
+  useEffect(() => {
+    if (!refreshesInPlace || !detailsError || !fullDetailsWanted || !visible || !online) return;
+    const delay = Math.min(REFRESH_RETRY_MAX_MS, REFRESH_RETRY_MS * 2 ** refreshFailuresRef.current);
+    const timer = window.setTimeout(() => {
+      refreshFailuresRef.current += 1;
+      setDetailsErrorKey(null);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [refreshesInPlace, detailsError, fullDetailsWanted, visible, online]);
+
   // The steps read on opening are what the fold's rhythm strip was missing: the saved ones only,
   // since a call that is not saved yet reaches the strip on its own.
   const readSteps = loadedDetails && loadedDetails.key === deferredKey ? loadedDetails.steps : null;
@@ -1410,7 +1490,8 @@ export function ActivityGroup({
   if (visibleCount > 0 && retainedCount !== visibleCount) {
     setRetainedCount(visibleCount);
   }
-  const closing = visibleCount === 0 && retainedCount > 0 && !(view.effectiveExpanded && (loadingDetails || detailsError));
+  const showDetailsStatus = view.effectiveExpanded && !refreshesInPlace && (loadingDetails || detailsError);
+  const closing = visibleCount === 0 && retainedCount > 0 && !showDetailsStatus;
   useEffect(() => {
     if (!closing) return;
     const timer = window.setTimeout(() => setRetainedCount(0), COLLAPSE_MS);
@@ -1442,7 +1523,6 @@ export function ActivityGroup({
     onInlineMediaChange(inlineUrlsKey.split('\0'));
     return () => onInlineMediaChange([]);
   }, [inlineUrlsKey, onInlineMediaChange]);
-  const showDetailsStatus = view.effectiveExpanded && (loadingDetails || detailsError);
   const bodyMounted = renderedSteps.length > 0 || showDetailsStatus;
 
   // The full list unfolds and folds on one reversible CSS transition, so closing mid-open simply
@@ -1708,13 +1788,13 @@ export function ActivityGroup({
                 />
               );
             })}
-            {view.effectiveExpanded && loadingDetails && (
+            {showDetailsStatus && loadingDetails && (
               <div className="nara-activity-status-row" role="status">
                 <Spinner size={12} />
                 <span>{t('thread.activity.loadingDetails')}</span>
               </div>
             )}
-            {view.effectiveExpanded && detailsError && !loadingDetails && (
+            {showDetailsStatus && !loadingDetails && (
               <div className="nara-activity-status-row is-error">
                 <span>{t('thread.activity.loadDetailsFailed')}</span>
                 <button

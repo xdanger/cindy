@@ -99,7 +99,13 @@ describe('createSharedNaraRpcHandlers', () => {
     await handlers.loadOlderThreadMessages(['dev::s1', undefined], ctx);
     expect(runtime.loadOlderThreadMessages).toHaveBeenCalledWith('dev::s1', {});
 
-    const workRef = { key: 'work-1', firstMessageId: 'm1', lastMessageId: 'm2' };
+    const workRef = {
+      key: 'work-1',
+      firstMessageId: 'm1',
+      lastMessageId: 'm2',
+      revision: 'r1',
+      contentRevision: 'c1',
+    };
     await handlers.loadThreadWorkDetails(['dev::s1', workRef, { after: 'c1' }], ctx);
     expect(runtime.loadThreadWorkDetails).toHaveBeenCalledWith(
       'dev::s1',

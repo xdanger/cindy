@@ -140,7 +140,7 @@ export interface TranscriptItemRowProps {
   orcaTeamActive?: boolean;
   onEnableOrcaTeam?: () => void;
   onLoadWorkDetails?: (
-    ref: HistoryWorkReference & { revision?: string },
+    ref: HistoryWorkReference & { revision?: string; contentRevision?: string },
     opts?: { signal?: AbortSignal; after?: string },
   ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
   workDetailsInvalidationRev?: number;
@@ -381,9 +381,11 @@ function areTranscriptItemRowPropsEqual(
       a.durationMs !== b.durationMs ||
       a.deferredWork?.key !== b.deferredWork?.key ||
       a.deferredWork?.summary.revision !== b.deferredWork?.summary.revision ||
+      a.deferredWork?.summary.contentRevision !== b.deferredWork?.summary.contentRevision ||
       a.deferredWork?.summary.toolCount !== b.deferredWork?.summary.toolCount ||
       a.deferredWork?.summary.hasRunningTools !== b.deferredWork?.summary.hasRunningTools ||
       a.deferredWork?.summary.preview?.revision !== b.deferredWork?.summary.preview?.revision ||
+      a.deferredWork?.summary.preview?.contentRevision !== b.deferredWork?.summary.preview?.contentRevision ||
       pluginNamesSignature(a.deferredWork?.pluginNames) !==
         pluginNamesSignature(b.deferredWork?.pluginNames) ||
       a.steps.length !== b.steps.length
@@ -980,6 +982,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
           deferredWork={item.deferredWork}
           onLoadWorkDetails={onLoadWorkDetails}
           detailsInvalidationRev={workDetailsInvalidationRev}
+          online={executorOnline}
           fileLinks={fileLinks}
         />
       );
@@ -1007,6 +1010,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
             deferredWork={item.deferredWork}
             onLoadWorkDetails={onLoadWorkDetails}
             detailsInvalidationRev={workDetailsInvalidationRev}
+            online={executorOnline}
             onWorkExpandedChange={!inFold ? setActivityWorkExpanded : undefined}
             media={visibleMedia}
             mediaScope={item.key}

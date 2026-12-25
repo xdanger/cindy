@@ -6164,6 +6164,18 @@ describe('BrowserNaraRuntime & review regressions', () => {
         expect(details2).toEqual(details1);
         expect(detailCalls).toHaveLength(2);
 
+        const settledRef = { key: 'work-live', firstMessageId: 'm-10', lastMessageId: 'm-210' };
+        await rt.loadThreadWorkDetails('dev-modern::s-1', { ...settledRef, revision: 'rev-3', contentRevision: 'c-1' });
+        expect(detailCalls).toHaveLength(4);
+        await rt.loadThreadWorkDetails('dev-modern::s-1', { ...settledRef, revision: 'rev-4', contentRevision: 'c-1' });
+        expect(detailCalls).toHaveLength(4);
+        await rt.loadThreadWorkDetails('dev-modern::s-1', { ...settledRef, revision: 'rev-4', contentRevision: 'c-2' });
+        expect(detailCalls).toHaveLength(6);
+        const sentRefs = invokeSpy.mock.calls
+          .filter(([, channel]) => channel === 'local-db:messages:work-details')
+          .map(([, , args]) => (args as unknown[])[1]);
+        expect(sentRefs.at(-1)).toEqual(settledRef);
+
         // Legacy host returning CHANNEL_NOT_ALLOWED falls back to `local-db:messages:list` and caches unsupported.
         const legacy1 = await rt.getThreadMessages('dev-legacy::s-leg', 80);
         expect((legacy1.messages as Array<{ id?: string }>)[0]?.id).toBe('leg-1');

@@ -199,7 +199,7 @@ export interface LoadOlderThreadMessagesOptions {
   cacheOnly?: boolean;
 }
 
-export type ThreadWorkDetailRef = HistoryWorkReference & { revision?: string };
+export type ThreadWorkDetailRef = HistoryWorkReference & { revision?: string; contentRevision?: string };
 
 export interface ThreadWorkDetailsResult {
   messages: RawMessage[];

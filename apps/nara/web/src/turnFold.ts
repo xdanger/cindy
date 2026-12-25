@@ -1,4 +1,5 @@
 import { isDeliveryProseText } from '@cindy/maker-shared/message-render';
+import { historyDetailRevision } from './historyView';
 import type { ActivityStep, TranscriptItem, TranscriptToolMedia } from './transcriptModel';
 
 type AssistantItem = Extract<TranscriptItem, { kind: 'assistant' }>;
@@ -488,7 +489,7 @@ function knownFacts(item: ActivityItem, scope: string): { facts: StepFact[]; cou
     }
   }
   facts.push(...unnamed);
-  if (!item.running && memory.completeRevision === summary.revision) return { facts, counted: 0 };
+  if (!item.running && memory.completeRevision === historyDetailRevision(summary)) return { facts, counted: 0 };
   // One call can be drawn as several steps, so calls are counted by the message they came from.
   const calls = new Set<string>();
   let unsourced = 0;

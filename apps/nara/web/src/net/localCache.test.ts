@@ -1440,9 +1440,11 @@ describe('NaraLocalCache (IndexedDB SWR cache)', () => {
           messageCount: 1,
           toolCount: 1,
           revision: 'r1',
+          contentRevision: 'c1',
           preview: {
             isStreaming: true,
             hasRunningTools: true,
+            contentRevision: 'pc1',
             lines: [
               { kind: 'tool', key: 't1', toolName: 'Bash', status: 'running' },
             ],
@@ -1468,6 +1470,8 @@ describe('NaraLocalCache (IndexedDB SWR cache)', () => {
     expect('hasRunningTools' in restoredSummary).toBe(false);
     const restoredPreview = restoredSummary.preview as Record<string, unknown>;
     expect(restoredPreview.isStreaming).toBe(false);
+    expect(restoredSummary.contentRevision).toBe('c1');
+    expect(restoredPreview.contentRevision).toBe('pc1');
     expect('hasRunningTools' in restoredPreview).toBe(false);
 
     await cache.putOlderThreadHistoryPage('cn:u1', 'dev-1::s-bg', {

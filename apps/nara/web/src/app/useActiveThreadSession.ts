@@ -980,7 +980,7 @@ export function useActiveThreadSession({
 
   const handleLoadWorkDetails = useCallback(
     async (
-      ref: HistoryWorkReference & { revision?: string },
+      ref: HistoryWorkReference & { revision?: string; contentRevision?: string },
       opts?: { signal?: AbortSignal; after?: string },
     ): Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }> => {
       const targetThreadId = store.getTargetThreadId();
