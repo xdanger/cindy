@@ -679,6 +679,11 @@
   color: var(--nara-fg-muted);
 }
 
+.nara-queue-report-failed-mark {
+  flex: none;
+  color: var(--nara-fg-secondary);
+}
+
 .nara-input-queue-item-files {
   display: inline-flex;
   align-items: center;

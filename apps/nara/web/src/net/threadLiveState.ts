@@ -1382,7 +1382,7 @@ export class ThreadLiveStateStore {
         const newHostTurn = hostTurn === 'replaced' || hostTurn === 'next';
         if (ev.type === 'error' && !endsMakerTurn(ev)) {
           if (isBackgroundMakerEvent(ev)) return null;
-          const progress = readErrorRetryProgress(ev.data);
+          const progress = readErrorRetryProgress(ev.data, ev.source);
           const existing = this.entries.get(threadId);
           const hostTurnReset = newHostTurn && existing ? this.resetForNewHostTurn(existing, hostTurn) : false;
           if (!progress) {

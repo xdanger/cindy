@@ -436,7 +436,7 @@ describe('demoRuntime', () => {
       await rt.bootstrap();
       const threadId = 'runner-studio::sess-queue';
       const initial = await rt.getThreadInputProjection(threadId);
-      const [first, second, third] = initial?.pendingQueue ?? [];
+      const [first, second, third, ...rest] = initial?.pendingQueue ?? [];
       expect(first && second && third).toBeTruthy();
       const controller = (rt as unknown as BrowserNaraRuntime).controller;
       const pending = controller.invoke<Record<string, unknown>>('runner-studio', 'maker:input:move', [
@@ -450,7 +450,7 @@ describe('demoRuntime', () => {
       const visibleIds = (updated.pendingQueue as Array<{ clientId: string }>)
         .map((item) => item.clientId)
         .filter((id) => !id.startsWith('remote-exec-bg:'));
-      expect(visibleIds).toEqual([third!.clientId, first!.clientId, second!.clientId]);
+      expect(visibleIds).toEqual([third!, first!, second!, ...rest].map((item) => item.clientId));
 
       const stale = controller.invoke<Record<string, unknown>>('runner-studio', 'maker:input:move', [
         'sess-queue',

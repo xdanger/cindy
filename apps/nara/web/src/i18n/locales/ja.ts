@@ -312,6 +312,7 @@ const ja: MessageCatalog = {
   'thread.liveRate.tokens': '{tokens} tokens',
   'thread.liveRate.rate': '{rate} tok/s',
   'thread.retry.retrying': '再試行中',
+  'thread.retry.openCodeGoRegion': 'この Go モデルには Global リージョンが必要です。OpenCode ワークスペースの Privacy 設定で Global を選択してください。',
   'thread.retry.currentSource': '同じソースで再試行中',
   'thread.retry.anotherSource': '別のソースを試行中',
   'thread.waitingBackgroundTool': 'バックグラウンドツールを待機中：{tool}',

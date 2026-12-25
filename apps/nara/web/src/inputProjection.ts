@@ -21,6 +21,8 @@ import { readNetworkRecoveryWait, readUsageLimitWait } from './autoContinueWait'
 import { readPendingAutoResume } from './autoResume';
 import { readAutoResumeRecovery } from './modelRetry';
 import { asRecord } from './record';
+import { messageSenderDisplay, readMessageSender } from '@cindy/maker-shared/message-sender';
+import { extractMessageAutomationOrigin } from './schedules';
 import { readSharedAuthor } from './sharedAuthor';
 import type { SlashCommandRange } from './slashCommandTypes';
 import type {
@@ -86,6 +88,22 @@ function normalizeQueuedFileRef(raw: unknown, idx: number): NaraSerializedAttach
     originalName,
     ...(!isRemoteRef ? { pathOrigin: 'desktop-host' as const } : {}),
   };
+}
+
+function senderBody(item: Record<string, unknown>): string | undefined {
+  const origin = asRecord(item.origin);
+  const displayText = nonBlankText(origin?.displayText);
+  if (displayText || origin?.kind !== 'orca') return displayText;
+  if (typeof item.persistedContent !== 'string' || !item.persistedContent.startsWith('{')) return undefined;
+  try {
+    return nonBlankText(asRecord(JSON.parse(item.persistedContent))?.content);
+  } catch {
+    return undefined;
+  }
+}
+
+function nonBlankText(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
 export function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedInputItem[] {
@@ -162,9 +180,12 @@ export function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedI
         hasNonRoundTripAttachments;
       const nonSteerable = synthetic || answeredQuestion || autoSent;
       const sharedAuthor = readSharedAuthor(item);
+      const sender = readMessageSender(item.persistedContent, item);
+      const senderDisplay = sender ? messageSenderDisplay(sender, senderBody(item) ?? visible) : null;
+      const automation = extractMessageAutomationOrigin(item);
       return {
         clientId,
-        text: synthetic ? '' : visible,
+        text: synthetic ? '' : (senderDisplay?.text ?? visible),
         ...(filesCount > 0 ? { filesCount } : {}),
         ...(files.length > 0 ? { files } : {}),
         ...(slashCommandRanges !== undefined ? { slashCommandRanges } : {}),
@@ -173,6 +194,11 @@ export function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedI
         ...(nonSteerable && !synthetic ? { nonSteerable: true } : {}),
         ...(item.held === true ? { held: true } : {}),
         ...(sharedAuthor ? { sharedAuthor } : {}),
+        ...(sender ? { sender } : {}),
+        ...(senderDisplay?.autoReport === 'failed' ? { reportFailed: true } : {}),
+        ...(automation
+          ? { automation: automation.scheduleName ? { name: automation.scheduleName } : {} }
+          : {}),
       };
     })
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null)

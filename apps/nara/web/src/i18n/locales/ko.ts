@@ -312,6 +312,7 @@ const ko: MessageCatalog = {
   'thread.liveRate.tokens': '{tokens} tokens',
   'thread.liveRate.rate': '{rate} tok/s',
   'thread.retry.retrying': '재시도 중',
+  'thread.retry.openCodeGoRegion': '이 Go 모델에는 Global 리전이 필요합니다. OpenCode 워크스페이스의 Privacy 설정에서 Global을 선택하세요.',
   'thread.retry.currentSource': '같은 소스로 재시도 중',
   'thread.retry.anotherSource': '다른 소스 시도 중',
   'thread.waitingBackgroundTool': '백그라운드 도구 대기 중: {tool}',

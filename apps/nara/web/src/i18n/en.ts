@@ -310,6 +310,7 @@ export const en = {
   'thread.liveRate.tokens': '{tokens} tokens',
   'thread.liveRate.rate': '{rate} tok/s',
   'thread.retry.retrying': 'Retrying',
+  'thread.retry.openCodeGoRegion': "This Go model requires Global regions. Select Global in your OpenCode workspace's Privacy settings to use it.",
   'thread.retry.currentSource': 'Retrying source',
   'thread.retry.anotherSource': 'Trying another source',
   'thread.waitingBackgroundTool': 'Waiting for background tool: {tool}',

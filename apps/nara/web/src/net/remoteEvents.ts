@@ -37,6 +37,7 @@ import type { InteractionRequest, RawMessage, ThreadInputProjection } from '../t
 
 export interface MakerPushEvent {
   type?: string;
+  source?: unknown;
   turnScope?: unknown;
   hostTurn?: unknown;
   data?: Record<string, unknown>;

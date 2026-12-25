@@ -85,6 +85,22 @@ export function buildDemoQueueProjection(now: number): Record<string, unknown> {
         ),
         sharedTaskAuthor,
       },
+      {
+        ...queued('demo-queued-handoff', '发布说明的配图已经放进 assets 目录，请在合并前引用。'),
+        persistedContent: '发布说明的配图已经放进 assets 目录，请在合并前引用。',
+        origin: {
+          kind: 'session',
+          senderSessionId: 'sess-docs-old',
+          senderSessionTitle: 'Release artwork',
+          senderBotId: 'clara',
+          senderBotName: 'Clara',
+        },
+      },
+      {
+        ...queued('demo-queued-schedule', '检查今晚的构建结果，有失败就列出来。'),
+        persistedContent: '检查今晚的构建结果，有失败就列出来。',
+        origin: { kind: 'scheduler', scheduleId: 'sch-nightly', scheduleName: 'Nightly build check' },
+      },
       { ...queued('demo-queued-tag', '最后打一个 v0.9.0-rc.1 的预发布 tag。'), held: true },
     ],
     unsentInputs: [

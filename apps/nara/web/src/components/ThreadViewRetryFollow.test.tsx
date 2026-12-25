@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { OPEN_CODE_GO_REGION_GUIDANCE } from '@cindy/maker-shared/agent-input-projection';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -180,6 +181,16 @@ describe('ThreadView retry row follow', () => {
     renderView(retrying);
     expect(container.querySelector('.nara-turn-pulse.is-retrying')?.textContent).toContain('2/5');
     expect(el.scrollTop).toBe(525);
+  });
+
+  it('spells out provider guidance under the retry row', async () => {
+    renderView({ ...retrying, providerGuidance: 'Select Global in Privacy settings.' });
+    expect(container.querySelector('.nara-turn-guidance')?.textContent).toBe('Select Global in Privacy settings.');
+    await loadLocaleCatalog('zh-CN');
+    renderView({ ...retrying, providerGuidance: OPEN_CODE_GO_REGION_GUIDANCE }, { locale: 'zh-CN' });
+    expect(container.querySelector('.nara-turn-guidance')?.textContent).toContain('请在 OpenCode 工作区');
+    renderView(retrying);
+    expect(container.querySelector('.nara-turn-guidance')).toBeNull();
   });
 
   it('leaves a reader who scrolled up where they are', () => {
