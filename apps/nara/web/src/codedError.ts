@@ -9,6 +9,7 @@ import {
   parseAgentErrorCode,
   PROVIDER_SAFETY_REFUSAL_REASON,
   REQUEST_BUDGET_EXCEEDED_REASON,
+  redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { isCompanionModelRequiredError } from './companionModelRequired';
@@ -85,16 +86,32 @@ const AGENT_ERROR_CODE_KEYS: ReadonlyMap<string, MessageKey> = new Map([
 const ATTACHMENT_SOURCE_UNAVAILABLE_RE =
   /^(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?\[ATTACHMENT_SOURCE_UNAVAILABLE\](?:\s|$)/;
 
+const MODEL_CONTEXT_USAGE_UNKNOWN_RE =
+  /^(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?\[MODEL_CONTEXT_USAGE_UNKNOWN\](?:\s|$)/;
+const MODEL_RESELECT_MARKER = 'choose the model again';
+const REMOTE_CONTEXT_USAGE_REFUSALS: ReadonlySet<string> = new Set(
+  [
+    'current context usage is unknown and the target window cannot be verified to retain it',
+    'verified model-window confirmation usage is unavailable',
+    'Pi cannot verify the replacement window before retiring the current runtime',
+    'the final Pi window cannot safely retain the current context',
+  ].map((message) => `[PRECONDITION_FAILED] ${message}`),
+);
+
 const ATTACHMENT_TRANSFER_REASON_RE = /^Attachment transfer failed \(([a-z0-9_]+)\)$/;
 const ATTACHMENT_TRANSFER_REASON_KEYS: ReadonlyMap<string, MessageKey> = new Map([
   ['download_timeout', 'thread.error.attachmentDownloadTimeout'],
+  ['download_empty', 'thread.error.attachmentDownloadEmpty'],
+  ['download_failed', 'thread.error.attachmentDownloadFailed'],
   ['download_http_403', 'thread.error.attachmentDownloadHttp403'],
   ['download_http_503', 'thread.error.attachmentDownloadHttp503'],
   ['integrity_mismatch', 'thread.error.attachmentIntegrityMismatch'],
   ['peer_denied', 'thread.error.attachmentPeerDenied'],
+  ['peer_cancelled', 'thread.error.attachmentPeerCancelled'],
   ['peer_unavailable', 'thread.error.attachmentPeerUnavailable'],
   ['local_storage_failed', 'thread.error.attachmentLocalStorageFailed'],
   ['source_unavailable', 'thread.error.attachmentSourceUnavailable'],
+  ['media_backend_unavailable', 'thread.error.attachmentBackendUnavailable'],
 ]);
 
 const REJECTED_BEFORE_DISPATCH_RE = /^provider-rejected-before-dispatch: \[([A-Z_]+)\] /;
@@ -264,6 +281,28 @@ export function toMaintenanceRetryWireMessage(error: unknown): string {
     : MAINTENANCE_RETRY_WIRE_MESSAGE;
 }
 
+function readSafeModelName(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const name = value.trim();
+  if (!name || name.length > 100 || /[\p{C}{}"\\=]|:\/\/|\b(?:bearer\s|sk-)/iu.test(name)) return null;
+  return redactSensitiveText(name) === name ? name : null;
+}
+
+function readModelSwitchNames(message: string): { current: string | null; target: string | null } {
+  const encoded = / models=(\[.{1,220}\])$/u.exec(message.trim())?.[1];
+  if (encoded) {
+    try {
+      const names: unknown = JSON.parse(encoded);
+      if (Array.isArray(names) && names.length === 2) {
+        return { current: readSafeModelName(names[0]), target: readSafeModelName(names[1]) };
+      }
+    } catch {
+      return { current: null, target: null };
+    }
+  }
+  return { current: null, target: null };
+}
+
 export function localizeCodedError(
   message: string | null | undefined,
   t: CodedErrorTranslate,
@@ -356,6 +395,24 @@ export function localizeCodedError(
       : undefined;
     if (transferKey) {
       return t(transferKey);
+    }
+    if (MODEL_CONTEXT_USAGE_UNKNOWN_RE.test(unwrapped) || REMOTE_CONTEXT_USAGE_REFUSALS.has(unwrapped)) {
+      const names = readModelSwitchNames(unwrapped);
+      return [
+        t(
+          queueHead || unwrapped.includes(MODEL_RESELECT_MARKER)
+            ? 'thread.error.modelReselectRequired'
+            : 'thread.error.modelContextUsageUnknown',
+        ),
+        [
+          names.current && t('thread.error.currentModelLabel', { model: names.current }),
+          names.target && t('thread.error.targetModelLabel', { model: names.target }),
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      ]
+        .filter(Boolean)
+        .join(' ');
     }
     const codeKey = parsed ? AGENT_ERROR_CODE_KEYS.get(parsed.code) : undefined;
     if (codeKey) {

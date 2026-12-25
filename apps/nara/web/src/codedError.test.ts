@@ -255,6 +255,63 @@ describe('localizeCodedError', () => {
     expect(localizeCodedError(error, tEn)).toBe(en['thread.error.codexAuthRequired']);
   });
 
+  it('names the current and target model when a switch is refused for unknown context usage', async () => {
+    await loadAllLocaleCatalogs();
+    const refusal = '[MODEL_CONTEXT_USAGE_UNKNOWN] current context usage is unknown';
+    const named = `${refusal} models=["GPT-5.5","Claude Opus 5.6"]`;
+    for (const locale of SUPPORTED_LOCALES) {
+      const tLoc = (key: MessageKey, params?: Record<string, string | number>) =>
+        translate(locale, key, params);
+      for (const raw of [
+        named,
+        `[IPC_ERROR] ${named}`,
+        `Error invoking remote method 'maker:switch-agent': Error: ${named}`,
+      ]) {
+        const text = localizeCodedError(raw, tLoc, { locale });
+        expect(text).toContain(translate(locale, 'thread.error.modelContextUsageUnknown'));
+        expect(text).toContain(translate(locale, 'thread.error.currentModelLabel', { model: 'GPT-5.5' }));
+        expect(text).toContain(translate(locale, 'thread.error.targetModelLabel', { model: 'Claude Opus 5.6' }));
+        expect(text).not.toMatch(/models=|MODEL_CONTEXT/);
+      }
+    }
+    const tNamed = (key: MessageKey, params?: Record<string, string | number>) =>
+      translate('en', key, params);
+    const plain = en['thread.error.modelContextUsageUnknown'];
+    expect(localizeCodedError(refusal, tNamed)).toBe(plain);
+    expect(localizeCodedError(`${refusal} models=[null,"Opus"]`, tNamed)).toBe(`${plain} Target model: Opus`);
+    for (const unsafe of ['sk-abcdefghijkl', 'https://example.com', 'Bearer abc']) {
+      expect(localizeCodedError(`${refusal} models=["${unsafe}",null]`, tNamed)).toBe(plain);
+    }
+    expect(localizeCodedError(`${refusal} models=[broken]`, tNamed)).toBe(plain);
+    for (const message of [
+      'current context usage is unknown and the target window cannot be verified to retain it',
+      'verified model-window confirmation usage is unavailable',
+      'Pi cannot verify the replacement window before retiring the current runtime',
+      'the final Pi window cannot safely retain the current context',
+    ]) {
+      expect(localizeCodedError(`[PRECONDITION_FAILED] ${message}`, tNamed)).toBe(plain);
+      expect(localizeCodedError(`[IPC_ERROR] [PRECONDITION_FAILED] ${message}`, tNamed)).toBe(plain);
+    }
+    expect(
+      localizeCodedError(refusal, tNamed, {
+        projection: {
+          pendingQueue: [{ clientId: 'cid-1', text: 'next' }],
+          recoveryKind: 'queue-head',
+          recoveryClientId: 'cid-1',
+        },
+      }),
+    ).toBe(en['thread.error.modelReselectRequired']);
+    expect(localizeCodedError('[PRECONDITION_FAILED] session is busy', tNamed)).toBe(
+      '[PRECONDITION_FAILED] session is busy',
+    );
+    expect(
+      localizeCodedError(
+        '[MODEL_CONTEXT_USAGE_UNKNOWN] Current context usage cannot be verified; choose the model again models=["GPT-5.5","Opus"]',
+        tNamed,
+      ),
+    ).toBe(`${en['thread.error.modelReselectRequired']} Current model: GPT-5.5 · Target model: Opus`);
+  });
+
   it('explains why an attachment or image kept the message unsent in every language', async () => {
     await loadAllLocaleCatalogs();
     const transfer = (reason: string) =>
@@ -263,6 +320,10 @@ describe('localizeCodedError', () => {
       `provider-rejected-before-dispatch: [${code}] Your message was not sent.`;
     const cases: Array<[string, MessageKey]> = [
       [transfer('download_timeout'), 'thread.error.attachmentDownloadTimeout'],
+      [transfer('download_empty'), 'thread.error.attachmentDownloadEmpty'],
+      [transfer('download_failed'), 'thread.error.attachmentDownloadFailed'],
+      [transfer('peer_cancelled'), 'thread.error.attachmentPeerCancelled'],
+      [transfer('media_backend_unavailable'), 'thread.error.attachmentBackendUnavailable'],
       [transfer('download_http_403'), 'thread.error.attachmentDownloadHttp403'],
       [transfer('download_http_503'), 'thread.error.attachmentDownloadHttp503'],
       [transfer('integrity_mismatch'), 'thread.error.attachmentIntegrityMismatch'],
