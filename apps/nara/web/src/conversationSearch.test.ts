@@ -410,5 +410,33 @@ describe('conversationSearch', () => {
         expect(segments.some((segment) => segment.matched)).toBe(true);
       }
     }
+
+    const matchAllHit = await searchConversationsAcrossRunners({
+      query: 'café'.normalize('NFC'),
+      matchAll: true,
+      status: 'all',
+      lastActivity: 'all',
+      project: 'all',
+      sortBy: 'relevance',
+      unnamedLabel: 'Untitled',
+      runners: [makeRunner({ deviceId: 'dev-off', online: false })],
+      cachedThreads: cached,
+      searchRunner: vi.fn(),
+    });
+    expect(matchAllHit.response.results.map((item) => item.session.id)).toEqual(['s-nfd']);
+
+    const matchAllMiss = await searchConversationsAcrossRunners({
+      query: `${'café'.normalize('NFC')} missing`,
+      matchAll: true,
+      status: 'all',
+      lastActivity: 'all',
+      project: 'all',
+      sortBy: 'relevance',
+      unnamedLabel: 'Untitled',
+      runners: [makeRunner({ deviceId: 'dev-off', online: false })],
+      cachedThreads: cached,
+      searchRunner: vi.fn(),
+    });
+    expect(matchAllMiss.response.results).toEqual([]);
   });
 });

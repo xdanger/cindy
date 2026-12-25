@@ -319,29 +319,32 @@ export function searchCachedThreadsAsConversationResults(
     if (projectFilter && projectFilter !== 'all' && project.key !== projectFilter) continue;
     const title = conversationSearchTitle(th.title ?? '', request.unnamedLabel);
     const preview = th.preview ?? '';
-    const titleMatch = parsed.explicit
+    const explicitTitleMatch = parsed.explicit
       ? matchExplicitConversationSearchText(title, parsed)
-      : (() => {
-          const matchedTerms = matchTermsInText(title);
-          if (matchedTerms.length === 0 || (parsed.all && matchedTerms.length !== terms.length)) {
-            return null;
-          }
-          return {
-            score: matchedTerms.length,
+      : null;
+    const matchedTitleTerms = matchTermsInText(title);
+    const unicodeTitleMatch =
+      matchedTitleTerms.length > 0 && (!parsed.all || matchedTitleTerms.length === terms.length)
+        ? {
+            score: matchedTitleTerms.length,
             indices: findTermMatchIndices(
               title,
-              matchedTerms.map((term) => term.raw),
+              matchedTitleTerms.map((term) => term.raw),
             ),
-          };
-        })();
+          }
+        : null;
+    const titleMatch =
+      explicitTitleMatch && (!unicodeTitleMatch || explicitTitleMatch.score >= unicodeTitleMatch.score)
+        ? explicitTitleMatch
+        : unicodeTitleMatch;
 
     const secondaryHaystack = `${preview} ${project.hasProject ? project.label : ''} ${th.workingDir ?? ''}`;
-    const secondaryMatched = parsed.explicit
-      ? Boolean(matchExplicitConversationSearchText(secondaryHaystack, parsed))
-      : (() => {
-          const matched = matchTermsInText(secondaryHaystack);
-          return parsed.all ? matched.length === terms.length : matched.length > 0;
-        })();
+    const secondaryMatched =
+      (parsed.explicit && Boolean(matchExplicitConversationSearchText(secondaryHaystack, parsed))) ||
+      (() => {
+        const matched = matchTermsInText(secondaryHaystack);
+        return parsed.all ? matched.length === terms.length : matched.length > 0;
+      })();
 
     if (!titleMatch && !secondaryMatched) continue;
 
