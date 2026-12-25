@@ -106,6 +106,7 @@ import {
   INITIAL_SYNC_DIAGNOSTICS,
   createHeartbeatBackoffState,
   getActiveSyncErrorCount,
+  resolveDeviceDirectoryState,
   type SyncDiagnosticsState,
 } from './syncDiagnostics';
 import { parseThreadKey } from './threadKey';
@@ -2018,7 +2019,9 @@ export function App() {
       schedules={schedules}
       scheduleIndex={scheduleIndex}
       selectedAutomationId={selectedAutomation?.id ?? requestedScheduleId}
-      schedulesLoading={schedulesLoading}
+      schedulesLoadFailed={
+        failedScheduleRunnerIds.size > 0 || resolveDeviceDirectoryState(syncDiag) === 'failed'
+      }
       schedulesSyncedOnce={schedulesSyncedOnce}
       statusMode={statusMode}
       filter={filter}

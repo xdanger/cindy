@@ -38,6 +38,7 @@ import {
 } from '@cindy/device-link';
 import { api } from '../../api';
 import { useI18n, type MessageKey } from '../../i18n';
+import { isImeComposing } from '../../ime';
 import {
   openWebPluginOauthSession,
   runWebPluginAuthorization,
@@ -1425,7 +1426,7 @@ export function InputHandoffInteractionCard({
                       disabled={disabled}
                       onChange={(e) => handleFieldChange(control.id, e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        if (e.key === 'Enter' && !e.shiftKey && !isImeComposing(e)) {
                           e.preventDefault();
                           e.currentTarget.form?.requestSubmit();
                         }
@@ -1452,7 +1453,7 @@ export function InputHandoffInteractionCard({
                         onKeyDown={(e) => {
                           if (
                             e.key !== 'Enter' ||
-                            e.nativeEvent.isComposing ||
+                            isImeComposing(e) ||
                             e.shiftKey ||
                             e.ctrlKey ||
                             e.metaKey ||

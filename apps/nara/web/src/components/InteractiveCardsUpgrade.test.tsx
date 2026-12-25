@@ -1294,6 +1294,16 @@ describe('Upgraded interactive remote cards', () => {
     expect(limitInvokeCount).toBe(0);
     expect(areas[0]!.value).toBe(chunk3000);
     expect(container.textContent).toContain('8192');
+
+    const pressEnter = async (keyCode: number) => {
+      const event = new KeyboardEvent('keydown', { key: 'Enter', keyCode, bubbles: true, cancelable: true });
+      await act(async () => {
+        areas[0]!.dispatchEvent(event);
+      });
+      return event.defaultPrevented;
+    };
+    expect(await pressEnter(229)).toBe(false);
+    expect(await pressEnter(13)).toBe(true);
   });
 
   it('reloads picture and accepts a second tap when host advances revision before status settles, and preserves loopback OAuth fallback across failed revisions', async () => {

@@ -38,6 +38,7 @@ export function AutomationsSidebar({
   schedules,
   selectedScheduleId,
   loading,
+  loadFailed = false,
   isMobile = false,
   mobileChrome,
   desktopChrome,
@@ -49,6 +50,7 @@ export function AutomationsSidebar({
   schedules: readonly UnifiedSchedule[];
   selectedScheduleId: string | null;
   loading: boolean;
+  loadFailed?: boolean;
   isMobile?: boolean;
   mobileChrome?: MobileDrawerChromeProps;
   desktopChrome?: DesktopSidebarChromeProps;
@@ -279,9 +281,11 @@ export function AutomationsSidebar({
           <div className="nara-empty-muted">
             {loading && schedules.length === 0
               ? t('automations.loading')
-              : statusFilter !== 'all' || effectiveQuery
-                ? t('automations.emptyFiltered')
-                : t('automations.empty')}
+              : loadFailed && schedules.length === 0
+                ? t('automations.loadFailed')
+                : statusFilter !== 'all' || effectiveQuery
+                  ? t('automations.emptyFiltered')
+                  : t('automations.empty')}
           </div>
         ) : (
           <div className="nara-project-group expanded">

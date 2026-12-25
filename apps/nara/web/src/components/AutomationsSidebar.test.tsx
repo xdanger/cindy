@@ -74,7 +74,10 @@ describe('AutomationsSidebar', () => {
     container.remove();
   });
 
-  async function renderSidebar(schedules: UnifiedSchedule[]): Promise<void> {
+  async function renderSidebar(
+    schedules: UnifiedSchedule[],
+    state: { loading?: boolean; loadFailed?: boolean } = {},
+  ): Promise<void> {
     await act(async () => {
       root.render(
         <I18nProvider>
@@ -82,12 +85,23 @@ describe('AutomationsSidebar', () => {
             schedules={schedules}
             selectedScheduleId={null}
             loading={false}
+            {...state}
             onSelectSchedule={() => {}}
           />
         </I18nProvider>,
       );
     });
   }
+
+  it('says when automations are loading or could not be read instead of calling them empty', async () => {
+    const shown = () => container.querySelector('.nara-empty-muted')?.textContent;
+    await renderSidebar([], { loading: true });
+    expect(shown()).toBe('Loading automations…');
+    await renderSidebar([], { loadFailed: true });
+    expect(shown()).toBe('Couldn’t load automations');
+    await renderSidebar([]);
+    expect(shown()).toBe('No automations');
+  });
 
   it('keeps schedule clocks beside titles and failure badges on the crystal', async () => {
     await renderSidebar([

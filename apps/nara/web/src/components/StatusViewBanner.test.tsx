@@ -21,7 +21,11 @@ vi.hoisted(() => {
 
 import { I18nProvider } from '../i18n';
 import { en } from '../i18n/en';
-import { INITIAL_SYNC_DIAGNOSTICS } from '../syncDiagnostics';
+import {
+  INITIAL_SYNC_DIAGNOSTICS,
+  pushSyncRun,
+  type SyncRunRecord,
+} from '../syncDiagnostics';
 import type { ControllerStatus } from '../types';
 import { StatusView } from './StatusView';
 
@@ -48,7 +52,11 @@ afterEach(() => {
   container.remove();
 });
 
-function renderStatusView(controller: ControllerStatus, onRejoinDevice = vi.fn()): void {
+function renderStatusView(
+  controller: ControllerStatus,
+  onRejoinDevice = vi.fn(),
+  diag = INITIAL_SYNC_DIAGNOSTICS,
+): void {
   act(() => {
     root.render(
       <I18nProvider>
@@ -59,7 +67,7 @@ function renderStatusView(controller: ControllerStatus, onRejoinDevice = vi.fn()
           controller={controller}
           credentialStorageMode="browser"
           logs={[]}
-          diag={INITIAL_SYNC_DIAGNOSTICS}
+          diag={diag}
           onRenameRunner={vi.fn(async () => undefined)}
           onDeleteRunner={vi.fn(async () => undefined)}
           onRejoinDevice={onRejoinDevice}
@@ -71,6 +79,31 @@ function renderStatusView(controller: ControllerStatus, onRejoinDevice = vi.fn()
     );
   });
 }
+
+describe('StatusView empty device list', () => {
+  it.each([
+    [null, 'status.devices.loading'],
+    ['degraded', 'status.devices.loadFailed'],
+    ['ok', 'status.devices.empty'],
+  ] as const)('after a %s read says %s', (outcome, key) => {
+    const diag = outcome
+      ? pushSyncRun(INITIAL_SYNC_DIAGNOSTICS, {
+          id: 1,
+          target: 'threads',
+          reason: 'test',
+          startedAt: 1,
+          finishedAt: 2,
+          outcome,
+        } as SyncRunRecord)
+      : INITIAL_SYNC_DIAGNOSTICS;
+    renderStatusView(
+      { status: 'online', primaryEncrypted: true, linkedDeviceIds: [], recentLogs: [] },
+      undefined,
+      diag,
+    );
+    expect(container.querySelector('.nara-device-empty')?.textContent).toBe(en[key]);
+  });
+});
 
 describe('StatusView Agent-Net refusal banner', () => {
   it.each([

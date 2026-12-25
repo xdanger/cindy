@@ -225,7 +225,7 @@ export interface AppSidebarSwitchProps {
   schedules: UnifiedSchedule[];
   scheduleIndex: ReturnType<typeof buildThreadScheduleIndex>;
   selectedAutomationId: string | null;
-  schedulesLoading: boolean;
+  schedulesLoadFailed: boolean;
   schedulesSyncedOnce: boolean;
   statusMode: 'active' | 'archived';
   filter: SidebarFilter;
@@ -292,7 +292,7 @@ export function AppSidebarSwitch({
   schedules,
   scheduleIndex,
   selectedAutomationId,
-  schedulesLoading,
+  schedulesLoadFailed,
   schedulesSyncedOnce,
   statusMode,
   filter,
@@ -512,7 +512,8 @@ export function AppSidebarSwitch({
       <AutomationsSidebar
         schedules={schedules}
         selectedScheduleId={selectedAutomationId}
-        loading={schedulesLoading && !schedulesSyncedOnce}
+        loading={!schedulesSyncedOnce && !schedulesLoadFailed}
+        loadFailed={!schedulesSyncedOnce && schedulesLoadFailed}
         isMobile={isMobile}
         mobileChrome={isMobile ? mobileChrome : undefined}
         desktopChrome={desktopChrome}

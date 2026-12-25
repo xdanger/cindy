@@ -23,13 +23,18 @@ import {
 } from 'lucide-react';
 import { OverlayPanelModal, type OverlayPanelNavItem } from './OverlayPanelModal';
 import { Spinner } from './Spinner';
-import { formatLocalizedClock, useI18n } from '../i18n';
+import { formatLocalizedClock, useI18n, type MessageKey } from '../i18n';
 import { canReadVitals, useDeviceVitals } from '../deviceVitals';
 import { canOpenAgentNetSettings, resolveAgentNetPromptMode } from '../agentNetPrompt';
 import { deviceRemovedNoticeKey, isAgentNetDegradedIssue } from '../controllerIssueDiagnostic';
 import type { StatusTab } from '../router';
 import type { AuthRegion } from '@cindy/auth-client';
-import { getActiveSyncErrorCount, type SyncDiagnosticsState } from '../syncDiagnostics';
+import {
+  getActiveSyncErrorCount,
+  resolveDeviceDirectoryState,
+  type DeviceDirectoryState,
+  type SyncDiagnosticsState,
+} from '../syncDiagnostics';
 import type { DiagnosticsReporterStatus } from '../diagnosticsReporter';
 import type { ControllerStatus, LogEntry, RunnerDevice } from '../types';
 import { DeviceActivity, DeviceUpdateNote, DeviceVitalsMeters } from './DeviceVitals';
@@ -99,6 +104,12 @@ function mapDeleteErrorKey(error: unknown): string {
   }
   return 'status.devices.deleteFailed';
 }
+
+const DEVICE_EMPTY_KEYS: Record<DeviceDirectoryState, MessageKey> = {
+  loading: 'status.devices.loading',
+  failed: 'status.devices.loadFailed',
+  loaded: 'status.devices.empty',
+};
 
 export function StatusView({
   tab,
@@ -375,6 +386,7 @@ export function StatusView({
   }, [tab, hasOfflineLastSeen]);
   const activeErrorCount = getActiveSyncErrorCount(diag);
   const isSyncing = diag.inFlightThreads || diag.inFlightMessages;
+  const directoryState = resolveDeviceDirectoryState(diag);
 
   const syncStateLabel = diag.inFlightThreads
     ? diag.queuedThreadsReason
@@ -619,7 +631,12 @@ export function StatusView({
         {tab === 'devices' && (
           <div className="nara-device-groups">
             {runners.length === 0 ? (
-              <div className="nara-device-empty">{t('status.devices.empty')}</div>
+              <div
+                className={`nara-device-empty${directoryState === 'loading' ? ' is-loading' : ''}`}
+                role="status"
+              >
+                {t(DEVICE_EMPTY_KEYS[directoryState])}
+              </div>
             ) : (
               [
                 { key: 'online' as const, title: t('status.devices.groupOnline'), items: onlineRunners },

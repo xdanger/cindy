@@ -10,6 +10,7 @@ import {
   isCleanThreadsSyncResult,
   pushSyncRun,
   recordHeartbeatDirectoryOutcome,
+  resolveDeviceDirectoryState,
   resolveThreadsSyncOutcome,
   shouldSkipScheduledThreadsSync,
   shouldSyncOnAuthEvent,
@@ -1110,6 +1111,27 @@ describe('CoalescedSyncScheduler & SyncDiagnostics', () => {
         unhealthyRunners: [],
       }),
     ).toBe(false);
+  });
+
+  it('tells an unread device list from a failed one and an empty one', () => {
+    type Run = Parameters<typeof pushSyncRun>[1];
+    let state = INITIAL_SYNC_DIAGNOSTICS;
+    let id = 0;
+    const run = (outcome: Run['outcome'], target: Run['target'] = 'threads') => {
+      id += 1;
+      const record = { id, target, reason: 'test', startedAt: id } as Run;
+      state = pushSyncRun(state, { ...record, outcome: 'running' });
+      if (outcome !== 'running') state = pushSyncRun(state, { ...record, outcome, finishedAt: id });
+      return resolveDeviceDirectoryState(state);
+    };
+    expect(resolveDeviceDirectoryState(state)).toBe('loading');
+    expect(run('ok', 'messages')).toBe('loading');
+    expect(run('interrupted')).toBe('loading');
+    expect(run('degraded')).toBe('failed');
+    expect(run('running')).toBe('failed');
+    expect(run('ok')).toBe('loaded');
+    expect(run('stale-dropped')).toBe('loaded');
+    expect(run('error')).toBe('failed');
   });
 
   it('does not mark threads as loaded when a sync finishes as stale-dropped', () => {
