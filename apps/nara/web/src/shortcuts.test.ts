@@ -171,7 +171,7 @@ describe('Nara keyboard shortcuts registry', () => {
     vi.unstubAllGlobals();
   });
 
-  it('persists composer send mode with multiline-mod-enter as default and rejects invalid values', () => {
+  it('persists composer send mode with mod-enter as default and rejects invalid values', () => {
     const store = new Map<string, string>();
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => store.get(key) ?? null,
@@ -183,19 +183,21 @@ describe('Nara keyboard shortcuts registry', () => {
       },
     });
 
-    expect(DEFAULT_COMPOSER_SEND_MODE).toBe('multiline-mod-enter');
-    expect(loadComposerSendMode()).toBe('multiline-mod-enter');
+    expect(DEFAULT_COMPOSER_SEND_MODE).toBe('mod-enter');
+    expect(loadComposerSendMode()).toBe('mod-enter');
+    expect(store.has(SEND_MODE_STORAGE_KEY)).toBe(false);
 
     saveComposerSendMode('enter');
     expect(store.get(SEND_MODE_STORAGE_KEY)).toBe('enter');
     expect(loadComposerSendMode()).toBe('enter');
 
-    saveComposerSendMode('mod-enter');
-    expect(loadComposerSendMode()).toBe('mod-enter');
+    saveComposerSendMode('multiline-mod-enter');
+    expect(store.get(SEND_MODE_STORAGE_KEY)).toBe('multiline-mod-enter');
+    expect(loadComposerSendMode()).toBe('multiline-mod-enter');
 
     store.set(SEND_MODE_STORAGE_KEY, 'unknown-mode');
     expect(isComposerSendMode('unknown-mode')).toBe(false);
-    expect(loadComposerSendMode()).toBe('multiline-mod-enter');
+    expect(loadComposerSendMode()).toBe('mod-enter');
   });
 
   it('gives persisted overrides precedence over newly added default bindings', () => {

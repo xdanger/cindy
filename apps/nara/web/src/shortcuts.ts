@@ -303,7 +303,7 @@ export type ShortcutBindings = Record<ShortcutActionId, string>;
 export type ShortcutOverrides = Partial<Record<ShortcutActionId, string>>;
 
 export type ComposerSendMode = 'enter' | 'multiline-mod-enter' | 'mod-enter';
-export const DEFAULT_COMPOSER_SEND_MODE: ComposerSendMode = 'multiline-mod-enter';
+export const DEFAULT_COMPOSER_SEND_MODE: ComposerSendMode = 'mod-enter';
 export const SEND_MODE_STORAGE_KEY = 'nara_send_mode_v1';
 
 export function isComposerSendMode(value: unknown): value is ComposerSendMode {
