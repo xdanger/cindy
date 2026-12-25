@@ -71,6 +71,7 @@ import {
   type CustomProjectOrders,
   DEFAULT_THREAD_FILTERS,
   filterThreads,
+  getThreadLatestActivityAt,
   getThreadRecencyTimestamp,
   groupThreadsByProject,
   hasActiveFilters,
@@ -554,7 +555,7 @@ export function ThreadSidebar({
     const cutoff = filterNow - rangeMs;
     let earliestTs = Number.POSITIVE_INFINITY;
     for (const th of threads) {
-      const ts = getThreadRecencyTimestamp(th);
+      const ts = getThreadLatestActivityAt(th);
       if (ts >= cutoff && ts < earliestTs) {
         earliestTs = ts;
       }
@@ -935,7 +936,7 @@ export function ThreadSidebar({
     const rowOffline = resolvePresence(thread.executorId, thread.executorOnline) === 'offline';
     const task = taskById.get(thread.id);
     const rowNeedsYou = thread.needsYou;
-    const taskStatus = task?.status === 'pending' ? task.unreadDone ? t('buddy.tasks.status.unreadDone') : null : task ? t(`buddy.tasks.status.${task.status}` as MessageKey) : null;
+    const taskStatus = task?.status === 'pending' && task.isRunning ? t('buddy.tasks.status.running') : task?.status === 'pending' ? task.unreadDone ? t('buddy.tasks.status.unreadDone') : null : task ? t(`buddy.tasks.status.${task.status}` as MessageKey) : null;
     const workersLabel = t('orca.sidebar.collabBadge', { count: workers.length });
     const withWorkers = (row: ReactNode) =>
       hasTree ? (

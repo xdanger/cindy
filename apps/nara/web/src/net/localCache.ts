@@ -265,8 +265,8 @@ const scopedKey = (...parts: string[]): string => parts.join('::');
 const stripRunningActivityAt = (
   thread: ThreadsResponse['threads'][number],
 ): ThreadsResponse['threads'][number] => {
-  if (thread.runningActivityAt === undefined) return thread;
-  const { runningActivityAt: _runningActivityAt, ...persisted } = thread;
+  if (thread.runningActivityAt === undefined && thread.autoRunStartedAtMs === undefined) return thread;
+  const { runningActivityAt: _runningActivityAt, autoRunStartedAtMs: _autoRunStartedAtMs, ...persisted } = thread;
   return persisted;
 };
 const sanitizeThreadsResponse = (data: ThreadsResponse): ThreadsResponse => ({

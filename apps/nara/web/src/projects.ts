@@ -11,7 +11,7 @@ import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { nameMatchKey } from './nameMatch';
 import { collapseWorktreeDir, extractProjectBasename } from './net/projectNaming';
 import { resolveOrcaLeadThreadKeyForWorker } from './orca';
-import { compareThreadsByRecency, getThreadRecencyTimestamp } from './threadFilters';
+import { compareThreadsByRecency, getThreadLatestActivityAt, getThreadRecencyTimestamp } from './threadFilters';
 import { makeThreadKey, parseThreadKey } from './threadKey';
 import type { RunnerDevice, RunnerProjectCatalog, UnifiedThread } from './types';
 
@@ -235,7 +235,7 @@ export function buildProjects(input: {
     if (thread.needsYou) project.needsYouCount += 1;
     const threadActiveAt = getThreadRecencyTimestamp(projectThread);
     project.lastActiveAt = Math.max(project.lastActiveAt ?? 0, threadActiveAt) || null;
-    for (const day of new Set([thread.createdAt, thread.updatedAt, threadActiveAt].map((at) => Math.floor(at / DAY_MS)))) {
+    for (const day of new Set([thread.createdAt, thread.updatedAt, getThreadLatestActivityAt(projectThread)].map((at) => Math.floor(at / DAY_MS)))) {
       const slot = PROJECT_ACTIVITY_DAYS - 1 - (today - day);
       if (slot >= 0 && slot < PROJECT_ACTIVITY_DAYS) project.activity[slot]! += 1;
     }

@@ -1,4 +1,5 @@
 import { normalizeTaskTags } from '@cindy/maker-shared';
+import { parseAutoRunStartedAt } from '@cindy/maker-shared/live-task-priority';
 import { parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import {
   reconcileLegacySessionErrorDeadline,
@@ -8,7 +9,7 @@ import {
 import { parsePluginPageActivityPhase } from '../../pluginPageActivity';
 import { sideChatCreatedAtOf } from '../../sideChatHistory';
 import { parseThreadTaskMove } from '../../taskMoveRecord';
-import { getThreadRecencyTimestamp } from '../../threadFilters';
+import { getThreadLatestActivityAt } from '../../threadFilters';
 import { makeThreadKey, parseOrcaRemoteLead } from '../../threadKey';
 import { isClearableUnreadActivity } from '../../threadMarkRead';
 import type { RunnerDevice, UnifiedThread } from '../../types';
@@ -177,6 +178,8 @@ export function indexActiveSessions(rawActive: unknown): Map<string, ActiveSessi
       typeof row.activityStartedAtMs === 'number' && Number.isFinite(row.activityStartedAtMs)
         ? row.activityStartedAtMs
         : undefined;
+    const autoRunStartedAtMs =
+      phase === 'running' ? parseAutoRunStartedAt(row.activityAutoRunStartedAtMs) : undefined;
     const pendingCount = hasExplicitPendingCount
       ? Math.max(row.pendingInteractionCount as number, 1)
       : needsInteraction
@@ -223,6 +226,7 @@ export function indexActiveSessions(rawActive: unknown): Map<string, ActiveSessi
       isOrdinaryErrorAttention,
       ...(activityLastActivityAtMs !== undefined ? { activityLastActivityAtMs } : {}),
       ...(activityStartedAtMs !== undefined ? { activityStartedAtMs } : {}),
+      ...(autoRunStartedAtMs !== undefined ? { autoRunStartedAtMs } : {}),
     });
   }
   return activeBySession;
@@ -614,6 +618,9 @@ function buildUnifiedThread(
         : inFlightRunningAt
       : baseRunningAt
     : undefined;
+  const autoRunStartedAtMs = runningRecencyAllowed
+    ? (hasNewerRunning ? inFlight : activeMeta)?.autoRunStartedAtMs
+    : undefined;
 
   const modelGroupRouteName = asTrimmedStringOrNull(row.modelGroupRouteName);
   let effectiveCompletionToken =
@@ -748,6 +755,7 @@ function buildUnifiedThread(
     createdAt,
     updatedAt,
     ...(runningActivityAt !== undefined ? { runningActivityAt } : {}),
+    ...(autoRunStartedAtMs !== undefined ? { autoRunStartedAtMs } : {}),
   };
   return {
     thread,
@@ -826,7 +834,7 @@ function pruneRunnerCachedThreads(
       overflowCandidates.sort(
         (a, b) =>
           Number(params.seenIds.has(b.id)) - Number(params.seenIds.has(a.id)) ||
-          getThreadRecencyTimestamp(b) - getThreadRecencyTimestamp(a) ||
+          getThreadLatestActivityAt(b) - getThreadLatestActivityAt(a) ||
           b.updatedAt - a.updatedAt,
       );
       for (const evict of overflowCandidates.slice(retentionCap)) {

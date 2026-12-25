@@ -443,8 +443,8 @@ export function computeThreadsSnapshotFingerprint(data: ThreadsResponse): string
   }));
   const stableThreads = data.threads
     .map((thread) => {
-      if (thread.runningActivityAt === undefined) return thread;
-      const { runningActivityAt: _runningActivityAt, ...persisted } = thread;
+      if (thread.runningActivityAt === undefined && thread.autoRunStartedAtMs === undefined) return thread;
+      const { runningActivityAt: _runningActivityAt, autoRunStartedAtMs: _autoRunStartedAtMs, ...persisted } = thread;
       return persisted;
     })
     .sort(compareThreadsByRecency);

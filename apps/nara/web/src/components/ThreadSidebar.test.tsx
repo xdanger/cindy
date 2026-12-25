@@ -2032,6 +2032,11 @@ describe('Thread list keyboard navigation', () => {
       const rows = [...container.querySelectorAll<HTMLAnchorElement>('a.nara-thread-row')];
       expect(rows[0]!.title).toContain('Created by Dash · Household');
       expect(rows[2]!.title).not.toContain('Visitors');
+
+      const running = { ...threads[0]!, running: true };
+      const item = { thread: running, status: 'pending', unreadDone: false, isRunning: true, activityAtMs: 5_000 } as const;
+      renderThreadSidebar({ threads: [running], buddies: [dash], scopedBuddy: dash, buddyTasks: [item], filters });
+      expect(container.querySelector('.nara-thread-row .nara-sr-only')?.textContent).toBe('Running');
     } finally {
       vi.useRealTimers();
     }

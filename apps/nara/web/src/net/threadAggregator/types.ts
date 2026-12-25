@@ -177,6 +177,7 @@ export interface ActiveSessionMeta {
   isOrdinaryErrorAttention: boolean;
   activityLastActivityAtMs?: number;
   activityStartedAtMs?: number;
+  autoRunStartedAtMs?: number;
 }
 
 export interface InFlightInteractionLowerWindow {
@@ -190,6 +191,7 @@ export interface InFlightThreadActivity {
   running?: boolean;
   runningSeq: number;
   runningActivityAt?: number;
+  autoRunStartedAtMs?: number;
   runningReceivedAtMs?: number;
   progressCandidateAt?: number;
   clearedRunningSeq: number;

@@ -752,7 +752,7 @@ export function syncCachedEntitiesOnlineState(
     if (runner) {
       const nextOnline = runner.online && runner.remoteControlEnabled;
       if (!nextOnline) {
-        const { runningActivityAt: _runningActivityAt, ...rest } =
+        const { runningActivityAt: _runningActivityAt, autoRunStartedAtMs: _autoRunStartedAtMs, ...rest } =
           withoutRunningPluginPagePhase(thread);
         ctx.cache.set(key, {
           ...rest,
@@ -768,7 +768,7 @@ export function syncCachedEntitiesOnlineState(
         });
       }
     } else if (isAbsentOffline(thread.executorId)) {
-      const { runningActivityAt: _runningActivityAt, ...rest } =
+      const { runningActivityAt: _runningActivityAt, autoRunStartedAtMs: _autoRunStartedAtMs, ...rest } =
         withoutRunningPluginPagePhase(thread);
       ctx.cache.set(key, {
         ...rest,

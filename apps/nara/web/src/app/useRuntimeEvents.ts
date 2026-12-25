@@ -108,6 +108,7 @@ interface SessionActivityThreadUpdate {
   running: boolean;
   classified: SessionActivityPush['classified'];
   lastActivityAtMs: number | undefined;
+  autoRunStartedAtMs: number | undefined;
   listNeedsAttention: boolean;
   effectiveAttention: boolean | undefined;
   completionToken: string | undefined;
@@ -129,6 +130,8 @@ function computeNextActivityThread(
     nextRunning,
     u.lastActivityAtMs,
   );
+  const nextAutoRunStartedAtMs =
+    nextRunning && t.status !== 'archived' ? u.autoRunStartedAtMs : undefined;
   const nextNeedsYou = u.listNeedsAttention
     ? true
     : u.effectiveAttention === false || u.clearsPhase
@@ -172,6 +175,7 @@ function computeNextActivityThread(
   if (
     t.running === nextRunning &&
     t.runningActivityAt === nextRunningActivityAt &&
+    t.autoRunStartedAtMs === nextAutoRunStartedAtMs &&
     t.needsYou === nextNeedsYou &&
     Boolean(t.hasError) === nextHasError &&
     Boolean(t.unreadAttention) === Boolean(resolvedUnreadAttention) &&
@@ -181,12 +185,15 @@ function computeNextActivityThread(
   ) {
     return t;
   }
-  const { runningActivityAt: _runningActivityAt, hasError: _hasError, ...rest } = t;
+  const { runningActivityAt: _runningActivityAt, autoRunStartedAtMs: _autoRunStartedAtMs, hasError: _hasError, ...rest } = t;
   return {
     ...rest,
     running: nextRunning,
     ...(nextRunningActivityAt !== undefined
       ? { runningActivityAt: nextRunningActivityAt }
+      : {}),
+    ...(nextAutoRunStartedAtMs !== undefined
+      ? { autoRunStartedAtMs: nextAutoRunStartedAtMs }
       : {}),
     needsYou: nextNeedsYou,
     ...(nextHasError ? { hasError: true } : {}),
@@ -782,6 +789,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           running,
           classified,
           lastActivityAtMs: item.lastActivityAtMs,
+          autoRunStartedAtMs: item.autoRunStartedAtMs,
           listNeedsAttention,
           effectiveAttention,
           completionToken,
@@ -1567,13 +1575,13 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
                 if (listedOnline === false || (listedOnline === undefined && completeDir)) {
                   if (!t.executorOnline && !t.running && t.runningActivityAt === undefined) return t;
                   hasAffected = true;
-                  const { runningActivityAt: _runningActivityAt, ...rest } =
+                  const { runningActivityAt: _runningActivityAt, autoRunStartedAtMs: _autoRunStartedAtMs, ...rest } =
                     withoutRunningPluginPagePhase(t);
                   return { ...rest, executorOnline: false, running: false };
                 }
                 if (listedOnline === true && !t.executorOnline) {
                   hasAffected = true;
-                  const { runningActivityAt: _runningActivityAt, ...rest } = t;
+                  const { runningActivityAt: _runningActivityAt, autoRunStartedAtMs: _autoRunStartedAtMs, ...rest } = t;
                   return { ...rest, executorOnline: true, running: false };
                 }
                 return t;
@@ -1692,7 +1700,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
                 if (t.executorId !== snap.deviceId) return t;
                 if (!t.executorOnline && !t.running && t.runningActivityAt === undefined) return t;
                 hasAffected = true;
-                const { runningActivityAt: _runningActivityAt, ...rest } =
+                const { runningActivityAt: _runningActivityAt, autoRunStartedAtMs: _autoRunStartedAtMs, ...rest } =
                   withoutRunningPluginPagePhase(t);
                 return { ...rest, executorOnline: false, running: false };
               });
@@ -1710,7 +1718,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               const next = prev.map((t) => {
                 if (t.executorId !== snap.deviceId || t.executorOnline) return t;
                 hasAffected = true;
-                const { runningActivityAt: _runningActivityAt, ...rest } = t;
+                const { runningActivityAt: _runningActivityAt, autoRunStartedAtMs: _autoRunStartedAtMs, ...rest } = t;
                 return { ...rest, executorOnline: true, running: false };
               });
               return hasAffected ? next : prev;

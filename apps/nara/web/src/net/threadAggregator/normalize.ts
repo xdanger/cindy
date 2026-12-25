@@ -112,8 +112,10 @@ export function asTimestamp(value: unknown, fallback = 0): number {
 }
 
 export function extractSessionActivityTimestamp(row: Record<string, unknown>, fallback = 0): number {
+  const undeliveredAt =
+    row.lastActivityAt === null && row.status !== 'archived' ? (row.userSendAt ?? row.createdAt) : null;
   return asTimestamp(
-    row.lastActivityAt ?? row.updatedAt ?? row.lastMessageAt ?? row.createdAt,
+    row.lastActivityAt ?? undeliveredAt ?? row.updatedAt ?? row.lastMessageAt ?? row.createdAt,
     fallback,
   );
 }
