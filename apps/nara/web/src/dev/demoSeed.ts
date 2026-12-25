@@ -742,6 +742,27 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
         createdAt: now - 26 * 60 * 1000 + 1_000,
       },
       {
+        id: 'm-stream-bg-build',
+        toolUseId: 'demo-bg-build',
+        role: 'tool_use',
+        content: {
+          toolName: 'Bash',
+          input: { command: 'pnpm --filter @cindy/nara build', run_in_background: true },
+        },
+        createdAt: now - 10 * 60 * 1000,
+        agentMeta: {
+          agentTaskStatus: 'failed',
+          backgroundBashResult: { taskId: 'demo-bg-build', summary: 'exit code 1' },
+        },
+      },
+      {
+        id: 'm-stream-demo-bg-build-result',
+        toolUseId: 'demo-bg-build',
+        role: 'tool_result',
+        content: 'Command running in background with ID: demo-bg-build',
+        createdAt: now - 10 * 60 * 1000 + 1_000,
+      },
+      {
         id: 'm-stream-bg-watch',
         toolUseId: 'demo-bg-watch',
         role: 'tool_use',

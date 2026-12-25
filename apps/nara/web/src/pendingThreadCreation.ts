@@ -1,3 +1,5 @@
+import { asRecord } from './record';
+import { normalizeAgentTaskTerminalStatus } from '@cindy/maker-shared/agent-task';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import { parseMcpAppHistory, parseMcpAppRecord } from '@cindy/maker-shared/mcp-apps';
 import { readToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
@@ -352,13 +354,46 @@ function replaceWithToolProcessMediaRow(prev: readonly RawMessage[], incoming: R
   return next;
 }
 
+function backgroundTaskEnd(message: RawMessage | undefined): string | null {
+  const meta = message?.role === 'tool_use' ? message.agentMeta : null;
+  if (!meta || typeof meta !== 'object') return null;
+  const { agentTaskStatus, backgroundBashResult } = meta as Record<string, unknown>;
+  if (!backgroundBashResult || !normalizeAgentTaskTerminalStatus(agentTaskStatus)) return null;
+  return JSON.stringify([agentTaskStatus, backgroundBashResult]);
+}
+
+function replaceWithBackgroundTaskEndRow(
+  prev: readonly RawMessage[],
+  incoming: RawMessage,
+): RawMessage[] | null {
+  const end = backgroundTaskEnd(incoming);
+  if (!incoming.id || end === null) return null;
+  const heldIdx = prev.findIndex((m) => m.id === incoming.id);
+  const held = prev[heldIdx];
+  if (held?.role !== 'tool_use' || backgroundTaskEnd(held) === end) return null;
+  const next = [...prev];
+  const known = asRecord(asRecord(held.agentMeta)?.backgroundBashResult);
+  const latest = asRecord(asRecord(incoming.agentMeta)?.backgroundBashResult);
+  const summary = known?.taskId === latest?.taskId ? { summary: known?.summary } : {};
+  next[heldIdx] = {
+    ...held,
+    agentMeta: {
+      ...(held.agentMeta ?? {}),
+      ...(incoming.agentMeta ?? {}),
+      backgroundBashResult: { ...summary, ...latest },
+    },
+  };
+  return next;
+}
+
 export function replaceWithSettledRow(prev: readonly RawMessage[], incoming: RawMessage): RawMessage[] | null {
   return (
     replaceWithClosingPlanRow(prev, incoming) ??
     replaceWithFailedAttemptRow(prev, incoming) ??
     replaceWithMcpAppResultRow(prev, incoming) ??
     replaceWithAgentSwitchRow(prev, incoming) ??
-    replaceWithToolProcessMediaRow(prev, incoming)
+    replaceWithToolProcessMediaRow(prev, incoming) ??
+    replaceWithBackgroundTaskEndRow(prev, incoming)
   );
 }
 

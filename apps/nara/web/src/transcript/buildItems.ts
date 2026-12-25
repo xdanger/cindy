@@ -885,7 +885,11 @@ function handleToolResultEvent(
   }
   const targetEntry =
     pairedById ??
-    (state.lastToolStep && state.lastToolStep.step.outputText === undefined ? state.lastToolStep : undefined);
+    (state.lastToolStep &&
+    (state.lastToolStep.step.outputText === undefined ||
+      (state.lastToolStep.step.backgroundFailure && state.lastToolStep.step.outputText === ''))
+      ? state.lastToolStep
+      : undefined);
   const mismatchedToolUseId = Boolean(
     !pairedById && ev.toolUseId && targetEntry?.step.toolUseId && ev.toolUseId !== targetEntry.step.toolUseId,
   );
@@ -935,7 +939,10 @@ function handleToolResultEvent(
     const failedImageId = failedImageDeliveryId(ev.rawResult);
     if (failedImageId) targetEntry.step.failedImageId = failedImageId;
     else delete targetEntry.step.failedImageId;
-    targetEntry.step.isError = ev.isError || resultSaysFailed(ev, targetEntry);
+    targetEntry.step.isError =
+      ev.isError ||
+      resultSaysFailed(ev, targetEntry) ||
+      targetEntry.step.backgroundFailure !== undefined;
     targetEntry.step.running = false;
     const startedTask =
       targetEntry.step.isError || (!pairedById && ev.toolUseId && targetEntry.step.toolUseId)

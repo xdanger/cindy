@@ -37,6 +37,7 @@ export interface ActivityStep {
   outputText?: string;
   failedImageId?: string;
   isError?: boolean;
+  backgroundFailure?: { exitCode?: string };
   running?: boolean;
   startedTask?: StartedTask;
   ghostCardIds?: readonly string[];

@@ -91,9 +91,10 @@ export function readStringRecord(raw: unknown): Record<string, string> | undefin
 }
 
 export function resultSaysFailed(
-  result: { outputText: string; resultPreview?: string },
+  result: { outputText: string; resultPreview?: string; explicitIsError?: boolean },
   call?: { step: Pick<ActivityStep, 'category' | 'toolInput'>; rawToolName?: string; rawInput?: unknown },
 ): boolean {
+  if (result.explicitIsError !== undefined) return result.explicitIsError;
   const preview = result.resultPreview ?? result.outputText;
   if (
     !call ||

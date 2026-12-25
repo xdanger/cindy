@@ -1,3 +1,4 @@
+import { readExplicitToolResultIsError } from '@cindy/maker-shared/message-normalize';
 import {
   createdPathsFromDescriptor,
   describeToolUse,
@@ -179,7 +180,10 @@ function extractMessageToolResults(msg: RawMessage, parsed: unknown): ExtractedT
       readString(obj?.tool_use_id) ??
       readString(obj?.id);
     if (id) {
-      results.push({ id, failed: isFailedToolResult(msg.content, parsed) });
+      results.push({
+        id,
+        failed: readExplicitToolResultIsError(msg.agentMeta) ?? isFailedToolResult(msg.content, parsed),
+      });
     }
     return results;
   }

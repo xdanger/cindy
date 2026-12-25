@@ -358,6 +358,16 @@ describe('tool steps', () => {
     expect(resolveToolStepView(hydrated)).toBeNull();
   });
 
+  it('stops showing a command as running once its details say how it failed', () => {
+    const line = describeToolCall({ id: 'bg', toolName: 'Bash', input: { command: 'make' } });
+    const step = enrichWorkLineStep(
+      { ...line, running: true },
+      { ...line, isError: true, backgroundFailure: { exitCode: '1' } },
+    );
+    expect(step).toMatchObject({ isError: true, backgroundFailure: { exitCode: '1' } });
+    expect(step.running).toBeUndefined();
+  });
+
   it('reconciles category when a live ACP edit replaces a command-guessed persisted call even after updatedLive clears', () => {
     const patch = [
       '*** Begin Patch',

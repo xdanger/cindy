@@ -133,6 +133,103 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     expect(act.kind === 'activity' && act.steps[0]?.isError === true).toBe(failed);
   });
 
+  it.each([
+    ['a passing command that prints an error line', bash, 'Error: 0 problems found', false],
+    ['a passing command that prints an exit line', bash, 'Command exited with code 2', false],
+    ['a passing query about a failed run', read, { status: 'failed', isError: true }, false],
+    ['a failed command with quiet output', bash, 'nothing to see', true],
+  ])('trusts the status the computer recorded over the output text: %s', (_name, call, result, failed) => {
+    const messages = [
+      { id: 'tu1', toolUseId: 'c1', role: 'tool_use', content: call },
+      {
+        id: 'tr1',
+        toolUseId: 'c1',
+        role: 'tool_result',
+        content: result,
+        agentMeta: { toolResultIsError: failed },
+      },
+      { id: 'a1', role: 'assistant', content: 'Done.' },
+    ];
+    for (const ordered of [messages, [messages[1]!, messages[0]!, messages[2]!]]) {
+      const steps = buildTranscriptItems(ordered).flatMap((item) =>
+        item.kind === 'activity' ? item.steps : [],
+      );
+      expect(steps.map((step) => step.isError === true)).toEqual(steps.map(() => failed));
+    }
+  });
+
+  it('marks a background command by how it ended, not by its start receipt', () => {
+    const step = (agentMeta: unknown, input: Record<string, unknown> = { run_in_background: true }) => {
+      const [item] = buildTranscriptItems([
+        {
+          id: 'tu1',
+          toolUseId: 'c1',
+          role: 'tool_use',
+          content: { toolName: 'Bash', input: { command: 'pnpm build', ...input } },
+          agentMeta,
+        },
+        {
+          id: 'tr1',
+          toolUseId: 'c1',
+          role: 'tool_result',
+          content: 'Command running in background with ID: b1',
+          agentMeta: { toolResultIsError: false },
+        },
+        { id: 'a1', role: 'assistant', content: 'Done.' },
+      ]);
+      return item!.kind === 'activity' ? item.steps[0]! : null;
+    };
+    const ended = (agentTaskStatus: string, summary?: string) => ({
+      agentTaskStatus,
+      backgroundBashResult: { taskId: 'b1', ...(summary ? { summary } : {}) },
+    });
+    expect(step(ended('failed', 'exit code 1'))).toMatchObject({
+      isError: true,
+      backgroundFailure: { exitCode: '1' },
+    });
+    expect(step(ended('failed'))).toMatchObject({ isError: true, backgroundFailure: {} });
+    expect(step(ended('failed', 'rm -rf went wrong'))!.backgroundFailure).toEqual({});
+    for (const meta of [
+      undefined,
+      ended('completed', 'exit code 0'),
+      ended('stopped', 'exit code 143'),
+      { agentTaskStatus: 'failed' },
+    ]) {
+      expect(step(meta)).toMatchObject({ isError: false });
+      expect(step(meta)!.backgroundFailure).toBeUndefined();
+    }
+    expect(step(ended('failed', 'exit code 1'), {})!.backgroundFailure).toBeUndefined();
+
+    const receiptOnly = buildTranscriptItems([
+      {
+        id: 'tu1',
+        toolUseId: 'c1',
+        role: 'tool_use',
+        content: { toolName: 'Bash', input: { command: 'make', run_in_background: true } },
+        agentMeta: ended('failed', 'exit code 2'),
+      },
+      { id: 'tr1', role: 'tool_result', content: 'Command running in background with ID: b1' },
+      { id: 'a1', role: 'assistant', content: 'Done.' },
+    ])[0]!;
+    expect(receiptOnly.kind === 'activity' && receiptOnly.steps).toHaveLength(1);
+
+    const [unpaired] = buildTranscriptItems(
+      [
+        {
+          id: 'tu1',
+          toolUseId: 'c1',
+          role: 'tool_use',
+          content: { toolName: 'Bash', input: { command: 'make', run_in_background: true } },
+          agentMeta: ended('failed', 'exit code 2'),
+        },
+      ],
+      null,
+      true,
+    );
+    expect(unpaired!.kind === 'activity' && unpaired.steps[0]).toMatchObject({ isError: true });
+    expect(unpaired!.kind === 'activity' && unpaired.steps[0]!.running === true).toBe(false);
+  });
+
   it('produces Amp-style multi-category summaries like "Ran 3 commands, ran 1 search, read 2 files"', () => {
     const steps = [
       describeToolCall({ id: '1', toolName: 'Bash', input: { command: 'eza -l drafts | tail -15' } }),

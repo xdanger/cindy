@@ -172,6 +172,31 @@ describe('pendingThreadCreation helpers', () => {
     ).toBe(false);
   });
 
+  it('applies how a held background command ended and ignores older repeats', () => {
+    const call = (agentMeta?: Record<string, unknown>): RawMessage => ({
+      id: 'row-bg',
+      clientId: 'row-bg',
+      toolUseId: 'c1',
+      role: 'tool_use',
+      content: { toolName: 'Bash', input: { command: 'make', run_in_background: true } },
+      ...(agentMeta ? { agentMeta } : {}),
+    });
+    const ended = call({
+      agentTaskStatus: 'failed',
+      backgroundBashResult: { taskId: 'b1', summary: 'exit code 1' },
+    });
+    const settled = upsertPushedMessage([call({ model: 'm' })], ended);
+    expect(settled).toHaveLength(1);
+    expect(settled[0]!.agentMeta).toEqual({ model: 'm', ...ended.agentMeta });
+    expect(upsertPushedMessage(settled, ended)).toBe(settled);
+    expect(upsertPushedMessage(settled, call())).toBe(settled);
+    const replayed = upsertPushedMessage(
+      settled,
+      call({ agentTaskStatus: 'failed', backgroundBashResult: { taskId: 'b1' } }),
+    );
+    expect(replayed[0]!.agentMeta).toEqual(settled[0]!.agentMeta);
+  });
+
   // Basis: the host re-sends a Codex plan row under its existing id when the turn ends. Dropping
   //   it as a duplicate left the finished plan pinned above the composer as if still running.
   // Minimal failing input: a held `update_plan` row, then the same id with `terminalPlanSnapshot`.

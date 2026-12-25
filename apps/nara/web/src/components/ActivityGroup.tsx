@@ -184,7 +184,11 @@ function ActivityStepRow({
       </span>
 
       {!isThinking && step.isError && (
-        <span className="nara-activity-err-badge">{t('thread.activity.error')}</span>
+        <span className="nara-activity-err-badge">
+          {step.backgroundFailure?.exitCode !== undefined
+            ? t('systemCard.cmd.exitCode', { code: step.backgroundFailure.exitCode })
+            : t('thread.activity.error')}
+        </span>
       )}
 
       {canExpand && (
@@ -415,8 +419,10 @@ export function enrichWorkLineStep(step: ActivityStep, hydrated: ActivityStep): 
     ...step,
     ...(hydrated.outputText !== undefined ? { outputText: hydrated.outputText } : {}),
     ...(step.isError || hydrated.isError ? { isError: true } : {}),
+    ...(hydrated.backgroundFailure ? { backgroundFailure: hydrated.backgroundFailure } : {}),
     ...(hydrated.startedTask ? { startedTask: hydrated.startedTask } : {}),
   };
+  if (hydrated.backgroundFailure) delete next.running;
   if (hydrated.inputText !== undefined) {
     next.inputText = hydrated.inputText;
     if (hydrated.toolInput !== undefined) next.toolInput = hydrated.toolInput;
