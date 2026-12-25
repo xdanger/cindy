@@ -111,6 +111,22 @@ function makeCachedSchedule(overrides: Partial<UnifiedSchedule>): UnifiedSchedul
 }
 
 describe('listSchedules background failure reconciliation', () => {
+  it('says when no device has ever been read instead of passing off an empty list', async () => {
+    const { runtime, invokeMock } = createMockRuntime(async () => []);
+    const listDevices = vi.mocked(runtime.controller.listDevices);
+    const [device] = await runtime.controller.listDevices();
+    listDevices.mockResolvedValue([{ ...device!, online: false }]);
+    expect(await listSchedules(runtime)).toMatchObject({ schedules: [], errors: [], noDeviceRead: true });
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    listDevices.mockResolvedValue([device!]);
+    expect(await listSchedules(runtime)).toMatchObject({ schedules: [], noDeviceRead: false });
+    listDevices.mockResolvedValue([{ ...device!, online: false }]);
+    expect(await listSchedules(runtime)).toMatchObject({ schedules: [], noDeviceRead: false });
+    listDevices.mockResolvedValue([]);
+    expect(await listSchedules(runtime)).toMatchObject({ schedules: [], noDeviceRead: false });
+  });
+
   it('preserves a read execution failure after a subsequent read quiet precheck regardless of whether running was observed', async () => {
     const scheduleRow = {
       id: 'sch-1',

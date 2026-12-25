@@ -369,6 +369,9 @@ export async function listSchedules(runtime: BrowserRuntimeContext, force = fals
           schedules: sortUnifiedSchedules(merged),
           errors,
           directoryComplete,
+          noDeviceRead:
+            runners.length > 0 &&
+            !runners.some((runner) => runtime.schedulesCacheByDevice.has(runner.deviceId)),
         };
       })();
 

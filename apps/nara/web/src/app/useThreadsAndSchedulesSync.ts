@@ -667,8 +667,8 @@ export function useThreadsAndSchedulesSync({
           shared.setScheduleListState('failed');
         } else if (!normalizedTargets) {
           schedulesLiveSyncedRef.current = true;
-          scheduleListFailedRef.current = false;
-          shared.setScheduleListState('loaded');
+          scheduleListFailedRef.current = res.noDeviceRead === true;
+          shared.setScheduleListState(res.noDeviceRead ? 'failed' : 'loaded');
           shared.setSchedulesSyncedOnce(true);
         } else if (scheduleListFailedRef.current) {
           pendingScheduleSyncAllRef.current = true;

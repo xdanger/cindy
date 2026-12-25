@@ -63,6 +63,8 @@ it('knows an unread or failed automation list from one that is really empty', as
   expect(seen.schedules).toBe('loading');
   expect(await read(new Error('offline'))).toBe('failed');
   expect(await read({})).toBe('loaded');
+  expect(await read({ noDeviceRead: true })).toBe('failed');
+  expect(await read({ noDeviceRead: false })).toBe('loaded');
   expect(await read({ directoryComplete: false })).toBe('failed');
   expect(await read({ interruptedBySuspend: true })).toBe('failed');
 
