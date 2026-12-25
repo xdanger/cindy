@@ -870,6 +870,8 @@ const zhHantLzh: MessageCatalog = {
   'thread.interaction.answerOnlyPlaceholder': '請書所答…',
   'thread.interaction.submitAnswer': '呈答',
   'thread.interaction.skipQuestion': '略過',
+  'thread.interaction.questionWithdrawn': '無須再答',
+  'thread.interaction.sendSupplement': '傳送補充',
   'thread.interaction.multiSelectHint': '可複選',
   'thread.interaction.nextQuestion': '次問',
   'thread.interaction.prevQuestion': '前問',

@@ -873,6 +873,8 @@ const de: MessageCatalog = {
   'thread.interaction.answerOnlyPlaceholder': 'Antwort eingeben…',
   'thread.interaction.submitAnswer': 'Antwort senden',
   'thread.interaction.skipQuestion': 'Überspringen',
+  'thread.interaction.questionWithdrawn': 'Keine Antwort mehr nötig',
+  'thread.interaction.sendSupplement': 'Ergänzung senden',
   'thread.interaction.multiSelectHint': 'Eine oder mehrere auswählen',
   'thread.interaction.nextQuestion': 'Weiter',
   'thread.interaction.prevQuestion': 'Zurück',

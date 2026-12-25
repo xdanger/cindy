@@ -27,6 +27,37 @@ describe('demoRuntime', () => {
     expect(parseDemoScenario('?demo=legacy')).toBe('legacy');
   });
 
+  it('withdraws an async question and accepts the draft as a late reply', async () => {
+    const rt = createDemoRuntime('default');
+    await rt.bootstrap();
+    const threadId = 'runner-studio::sess-async-questions';
+    const events: unknown[] = [];
+    rt.onEvent((event) => events.push(event));
+    expect(rt.withdrawQuestion('req-async-1', 'Found the setting')).toBe(true);
+    expect(rt.withdrawQuestion('req-async-1', 'again')).toBe(false);
+    expect((await rt.getThreadMessages(threadId)).pendingInteractions).toHaveLength(1);
+    expect(events).toContainEqual({
+      type: 'remote-push',
+      data: expect.objectContaining({
+        payload: {
+          sessionId: 'sess-async-questions',
+          requestId: 'req-async-1',
+          reason: 'question_withdrawn',
+          withdrawalReason: 'Found the setting',
+        },
+      }),
+    });
+    await rt.sendQuestionSupplement(threadId, {
+      requestId: 'req-async-1',
+      persistId: 'm-async-ask-1',
+      questions: [{ id: 'req-async-1', question: 'Format?' }],
+      answers: { 'req-async-1': 'CSV' },
+    });
+    const messages = unwrapMessages((await rt.getThreadMessages(threadId)).messages);
+    expect(messages.some((m) => m.clientId?.startsWith('question-reply:req-async-1:'))).toBe(true);
+    rt.dispose();
+  });
+
   it('provides rich active/archived threads, resolves interactions, and creates threads', async () => {
     const rt = createDemoRuntime('default');
     const state = await rt.bootstrap();

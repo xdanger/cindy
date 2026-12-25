@@ -228,6 +228,7 @@ function cloneNullProtoRecord<T>(src: Record<string, T>, cloneVal: (v: T) => T):
 
 class AskUserDraftCache {
   private entries = new Map<string, AskUserWizardDraft>();
+  private sources = new Map<string, { threadId: string; entry: PendingInteractionEntry }>();
 
   private makeKey(threadId: string | undefined, requestId: string): string {
     return `${threadId ?? '_'}::${requestId}`;
@@ -248,13 +249,17 @@ class AskUserDraftCache {
     };
   }
 
-  set(threadId: string | undefined, requestId: string, draft: AskUserWizardDraft): void {
+  set(threadId: string | undefined, requestId: string, draft: AskUserWizardDraft, source?: PendingInteractionEntry): void {
     const key = this.makeKey(threadId, requestId);
+    if (threadId && source) this.sources.set(key, { threadId, entry: source });
     if (this.entries.has(key)) {
       this.entries.delete(key);
     } else if (this.entries.size >= MAX_DRAFT_ENTRIES) {
       const oldest = this.entries.keys().next().value;
-      if (oldest !== undefined) this.entries.delete(oldest);
+      if (oldest !== undefined) {
+        this.entries.delete(oldest);
+        this.sources.delete(oldest);
+      }
     }
     this.entries.set(key, {
       currentIndex: draft.currentIndex,
@@ -265,11 +270,39 @@ class AskUserDraftCache {
   }
 
   delete(threadId: string | undefined, requestId: string): void {
-    this.entries.delete(this.makeKey(threadId, requestId));
+    const key = this.makeKey(threadId, requestId);
+    this.entries.delete(key);
+    this.sources.delete(key);
+  }
+
+  getSource(threadId: string, requestId: string): PendingInteractionEntry | null {
+    return this.sources.get(this.makeKey(threadId, requestId))?.entry ?? null;
+  }
+
+  findThreadId(requestId: string, accepts: (threadId: string) => boolean): string | null {
+    for (const { threadId, entry } of this.sources.values()) {
+      if (entry.request?.requestId === requestId && accepts(threadId)) return threadId;
+    }
+    return null;
+  }
+
+  startedRequestIds(threadId: string): string[] {
+    const ids: string[] = [];
+    for (const [key, source] of this.sources) {
+      const requestId = source.entry.request?.requestId;
+      const draft = this.entries.get(key);
+      if (source.threadId !== threadId || !requestId || !draft) continue;
+      const started =
+        Object.values(draft.selectedOptions).some((list) => list.length > 0) ||
+        Object.values(draft.customTexts).some((text) => text.trim().length > 0);
+      if (started) ids.push(requestId);
+    }
+    return ids;
   }
 
   clear(): void {
     this.entries.clear();
+    this.sources.clear();
   }
 }
 

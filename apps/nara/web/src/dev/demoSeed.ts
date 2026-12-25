@@ -1389,6 +1389,76 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
     ],
   });
 
+  const asyncQuestions = [
+    {
+      requestId: 'req-async-1',
+      persistId: 'm-async-ask-1',
+      questions: [
+        {
+          id: 'req-async-1',
+          question: 'Which export format should the monthly report use?',
+          options: [{ label: 'CSV' }, { label: 'Excel workbook' }, { label: 'PDF' }],
+          multiSelect: true,
+        },
+      ],
+    },
+    {
+      requestId: 'req-async-2',
+      persistId: 'm-async-ask-2',
+      questions: [{ id: 'req-async-2', question: 'Who should receive the report each month?' }],
+    },
+  ];
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-async-questions',
+      sessionId: 'sess-async-questions',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Monthly report export',
+      preview: 'Preparing the export while waiting for two answers',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'codex',
+      model: 'gpt-5-codex',
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: true,
+      waitingOn: 'user',
+      pendingInteractionCount: asyncQuestions.length,
+      createdAt: now - 50 * 60 * 1000,
+      updatedAt: now - 9 * 60 * 1000,
+    },
+    inTurn: false,
+    messages: [
+      {
+        id: 'm-async-1',
+        role: 'user',
+        content: 'Set up the monthly report export.',
+        createdAt: now - 50 * 60 * 1000,
+      },
+      {
+        id: 'm-async-2',
+        role: 'assistant',
+        content: 'I am checking the existing exporter. Two details would help in the meantime.',
+        createdAt: now - 10 * 60 * 1000,
+      },
+      ...asyncQuestions.map(({ requestId, persistId, questions }) => ({
+        id: persistId,
+        clientId: persistId,
+        role: 'ask_user',
+        content: JSON.stringify({ requestId, status: 'pending', questions }),
+        createdAt: now - 9 * 60 * 1000,
+      })),
+    ],
+    pendingInteractions: asyncQuestions.map(({ requestId, persistId, questions }) => ({
+      persistId,
+      request: { requestId, kind: 'ask_user_question', delivery: 'async', questions },
+    })),
+  });
+
   addRecord({
     thread: {
       id: 'runner-studio::sess-long',

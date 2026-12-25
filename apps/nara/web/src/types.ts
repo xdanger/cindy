@@ -567,6 +567,8 @@ export interface InteractionRequest {
   planFilePath?: string;
   questions?: InteractionQuestion[];
   delivery?: 'async' | string;
+  withdrawalReason?: string;
+  persistId?: string;
   remoteConfirmSupported?: boolean;
   ghostId?: string;
   ghostName?: string;
@@ -613,6 +615,7 @@ export interface InteractionRequest {
 export interface PendingInteractionEntry {
   request?: InteractionRequest;
   requestId?: string;
+  persistId?: string;
   kind?: string;
 }
 

@@ -376,12 +376,15 @@ function sameSessionBackgroundToolWait(
 export function upsertPendingInteraction(
   prev: PendingInteractionEntry[],
   request: InteractionRequest,
+  persistId?: string,
 ): PendingInteractionEntry[] {
   const existingIndex = prev.findIndex(
     (entry) => (entry.request?.requestId ?? entry.requestId) === request.requestId,
   );
-  if (existingIndex < 0) return [...prev, { request }];
   const existing = prev[existingIndex];
+  const entryPersistId = persistId ?? existing?.persistId;
+  const nextEntry = { request, ...(entryPersistId ? { persistId: entryPersistId } : {}) };
+  if (existingIndex < 0) return [...prev, nextEntry];
   if (
     typeof existing?.request?.revision === 'number' &&
     typeof request.revision === 'number' &&
@@ -389,7 +392,7 @@ export function upsertPendingInteraction(
   ) {
     return prev;
   }
-  return prev.map((entry, index) => (index === existingIndex ? { request } : entry));
+  return prev.map((entry, index) => (index === existingIndex ? nextEntry : entry));
 }
 
 export function dismissPendingInteraction(
@@ -1064,7 +1067,9 @@ export class ThreadSessionStore {
         if (callbacks.bumpInteractionLiveRev) this.liveRevision += 1;
         this.freshRevision += 1;
         this.batch(() => {
-          this.updatePendingInteractions((prev) => upsertPendingInteraction(prev, push.request));
+          this.updatePendingInteractions((prev) =>
+            upsertPendingInteraction(prev, push.request, push.persistId),
+          );
           this.patch({ pendingInteractionsKnown: true });
         });
         return true;

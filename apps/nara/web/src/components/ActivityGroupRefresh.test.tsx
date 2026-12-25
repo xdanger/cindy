@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HistoryWorkSummary } from '../historyView';
 import { I18nProvider } from '../i18n';
 import type { RawMessage } from '../types';
-import { resetWorkDetailsWarningsForTest } from '../workDetailsDiagnostics';
+import { resetThrottledWarningsForTest } from '../throttledWarning';
 import { ActivityGroup } from './ActivityGroup';
 
 type Page = { messages: RawMessage[]; complete: boolean; nextCursor?: string | null };
@@ -30,7 +30,7 @@ const load = (ref: Ref, opts?: { signal?: AbortSignal; after?: string }) =>
 
 beforeEach(() => {
   reads = [];
-  resetWorkDetailsWarningsForTest();
+  resetThrottledWarningsForTest();
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   container = document.createElement('div');
   document.body.appendChild(container);

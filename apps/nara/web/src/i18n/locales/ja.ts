@@ -873,6 +873,8 @@ const ja: MessageCatalog = {
   'thread.interaction.answerOnlyPlaceholder': '回答を入力…',
   'thread.interaction.submitAnswer': '回答を送信',
   'thread.interaction.skipQuestion': 'スキップ',
+  'thread.interaction.questionWithdrawn': '回答は不要になりました',
+  'thread.interaction.sendSupplement': '補足を送信',
   'thread.interaction.multiSelectHint': '複数選択可',
   'thread.interaction.nextQuestion': '次へ',
   'thread.interaction.prevQuestion': '前へ',

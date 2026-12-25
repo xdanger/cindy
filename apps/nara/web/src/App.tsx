@@ -57,6 +57,7 @@ import { resolveAutomationsNavSignal, resolveThreadsNavSignal } from './navSigna
 import { useI18n, type MessageKey } from './i18n';
 import { isImeComposing } from './ime';
 import { clearAllInteractionDrafts } from './interactionQuestionModel';
+import { withdrawnQuestionStore } from './withdrawnQuestionStore';
 import { preloadLazyViews } from './lazyView';
 import {
   ArchivedThreadLookupContext,
@@ -607,6 +608,7 @@ export function App() {
     notifications.clearActiveAttention();
     if (prevScope !== authScopeKey) {
       clearAllInteractionDrafts();
+      withdrawnQuestionStore.clear();
       deepLinkThreadRef.current = null;
       setDeepLinkThread(null);
       setDeepLinkUnavailableId(null);
@@ -1662,6 +1664,7 @@ export function App() {
     session.pendingSubscribeThreadIdRef.current = null;
     diagnosticsReporter.clearPendingQueue();
     clearAllInteractionDrafts();
+    withdrawnQuestionStore.clear();
     syncAccountCacheScope('', '');
     lastControllerIssueSigRef.current = null;
     setLogs([]);

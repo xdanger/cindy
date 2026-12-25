@@ -184,6 +184,7 @@ export type DemoNaraRuntime = NaraRuntime & {
   emit(event: NaraRuntimeEvent): void;
   focusDemoWindowDisplay(displayId: string): { id: string; serial: number } | null;
   setOnline(online: boolean): void;
+  withdrawQuestion(requestId: string, reason: string): boolean;
 };
 
 interface DemoDeviceProjects {
@@ -746,6 +747,7 @@ function createDemoController(
   buddiesForSnapshot(now: number): BuddyProfile[];
   focusDemoWindowDisplay(displayId: string): { id: string; serial: number } | null;
   setOnline(online: boolean): void;
+  withdrawQuestion(requestId: string, reason: string): boolean;
   dispose(): void;
 } {
   const { runners, records, orcaWorkersByLead, logs } = seed;
@@ -2422,9 +2424,13 @@ function createDemoController(
           rec.thread.needsYou = rec.pendingInteractions.length > 0;
           if (!rec.thread.needsYou && rec.thread.waitingOn === 'user') rec.thread.waitingOn = 'none';
           rec.thread.updatedAt = Date.now();
+          if (entry.request?.delivery === 'async') {
+            settleAskRow(rec, entry.persistId, { status: 'answered', answers: decision?.answers ?? {} });
+          }
           pushRemote(deviceId, 'maker:interaction-dismissed', { sessionId: rec.thread.sessionId, requestId });
+          return { ok: true, accepted: true };
         }
-        return { ok: true };
+        return { ok: true, accepted: false };
       }
       case 'notification:clear-session-attention': {
         const rec = recOf(args[0]);
@@ -3196,6 +3202,33 @@ function createDemoController(
       throw demoError('not connected to relay', { code: 'NOT_CONNECTED', uncertainDelivery: false });
     }
   };
+  const settleAskRow = (rec: DemoThreadRecord, persistId: string | undefined, patch: Record<string, unknown>) => {
+    const row = persistId ? rec.messages.find((message) => message.clientId === persistId) : undefined;
+    if (!row || typeof row.content !== 'string') return;
+    row.content = JSON.stringify({ ...(JSON.parse(row.content) as Record<string, unknown>), ...patch });
+  };
+
+  const withdrawQuestion = (requestId: string, reason: string): boolean => {
+    for (const rec of records.values()) {
+      const index = rec.pendingInteractions.findIndex((entry) => entry.request?.requestId === requestId);
+      const entry = rec.pendingInteractions[index];
+      if (!entry) continue;
+      rec.pendingInteractions.splice(index, 1);
+      rec.thread.pendingInteractionCount = rec.pendingInteractions.length;
+      rec.thread.needsYou = rec.pendingInteractions.length > 0;
+      if (!rec.thread.needsYou && rec.thread.waitingOn === 'user') rec.thread.waitingOn = 'none';
+      settleAskRow(rec, entry.persistId, { status: 'cancelled', withdrawalReason: reason });
+      pushRemote(rec.thread.executorId, 'maker:interaction-dismissed', {
+        sessionId: rec.thread.sessionId,
+        requestId,
+        reason: 'question_withdrawn',
+        withdrawalReason: reason,
+      });
+      return true;
+    }
+    return false;
+  };
+
   const setOnline = (online: boolean): void => {
     if (online === linkUp) return;
     linkUp = online;
@@ -3421,6 +3454,7 @@ function createDemoController(
     loadRemoteDesktopIce: async () => ({ kind: 'stun' }),
     focusDemoWindowDisplay,
     setOnline,
+    withdrawQuestion,
   };
 }
 
@@ -3565,6 +3599,7 @@ export function createDemoRuntime(scenario: DemoScenario): DemoNaraRuntime {
     baseEmit(event);
   };
   demo.setOnline = controller.setOnline;
+  demo.withdrawQuestion = controller.withdrawQuestion;
   const followBrowser = () => controller.setOnline(navigator.onLine);
   if (typeof window !== 'undefined' && scenario !== 'offline') {
     window.addEventListener('online', followBrowser);

@@ -40,6 +40,7 @@ import {
   type VersionUpdateState,
 } from '../versionUpdate';
 import { leavingLosesOutbox } from '../outbox';
+import { withdrawnQuestionStore } from '../withdrawnQuestionStore';
 import type { AppSharedState } from './types';
 import type { useActiveThreadSession } from './useActiveThreadSession';
 import type { useAppPreferences } from './useAppPreferences';
@@ -49,6 +50,7 @@ import type { usePendingCreationsState } from './usePendingThreadCreations';
 function hasUnsentFormOrModal(): boolean {
   if (typeof document === 'undefined') return false;
   if (leavingLosesOutbox()) return true;
+  if (withdrawnQuestionStore.hasAny()) return true;
   if (document.querySelector('[data-composer-busy="true"]')) return true;
   if (document.querySelector('[data-plugin-sandbox-active="true"]')) return true;
   if (document.querySelector('[role="dialog"][aria-modal="true"]')) return true;

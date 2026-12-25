@@ -170,6 +170,14 @@ describe('remoteEvents', () => {
       decodeRemotePush('dev-1', 'maker:interaction-request', { request: { requestId: 'r-1', sessionId: 's-4' } }),
     ).toMatchObject({ kind: 'interaction-request', threadId: 'dev-1::s-4', requestId: 'r-1' });
     expect(decodeRemotePush('dev-1', 'maker:interaction-request', { sessionId: 's-4' }).kind).toBe('unknown');
+    expect(
+      decodeRemotePush('dev-1', 'maker:interaction-dismissed', {
+        sessionId: 's-1',
+        requestId: 'r-1',
+        reason: 'question_withdrawn',
+        withdrawalReason: 'Found it',
+      }),
+    ).toMatchObject({ reason: 'question_withdrawn', withdrawalReason: 'Found it' });
     expect(decodeRemotePush('dev-1', 'maker:interaction-dismissed', { requestId: 'r-1' })).toMatchObject({
       kind: 'interaction-dismissed',
       sessionId: null,

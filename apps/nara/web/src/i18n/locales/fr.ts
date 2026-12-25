@@ -873,6 +873,8 @@ const fr: MessageCatalog = {
   'thread.interaction.answerOnlyPlaceholder': 'Saisissez votre réponse…',
   'thread.interaction.submitAnswer': 'Envoyer la réponse',
   'thread.interaction.skipQuestion': 'Ignorer',
+  'thread.interaction.questionWithdrawn': 'Réponse désormais inutile',
+  'thread.interaction.sendSupplement': 'Envoyer un complément',
   'thread.interaction.multiSelectHint': 'Sélectionnez une ou plusieurs options',
   'thread.interaction.nextQuestion': 'Suivant',
   'thread.interaction.prevQuestion': 'Précédent',

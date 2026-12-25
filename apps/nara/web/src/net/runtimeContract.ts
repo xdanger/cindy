@@ -14,6 +14,7 @@ import type {
   TaskTagRequest,
   TaskTagResult,
 } from '@cindy/maker-shared';
+import type { AskQuestion } from '@cindy/maker-shared/interaction';
 import type { RichCallRequest, RichPluginCallResult } from '@cindy/maker-shared/rich-answer';
 import type { UsageCostMoney, UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
 import type { NaraSerializedAttachment } from '../attachments';
@@ -214,6 +215,13 @@ export interface SendMessageOptions {
   planMode?: boolean;
 }
 
+export interface QuestionSupplement {
+  requestId: string;
+  persistId?: string;
+  questions: AskQuestion[];
+  answers: Record<string, string>;
+}
+
 export interface UploadAttachmentOptions {
   signal?: AbortSignal;
   onProgress?: (loadedBytes: number, totalBytes: number) => void;
@@ -389,6 +397,7 @@ export interface NaraRuntime extends Omit<EndpointClient<HostEndpointMap>, 'remo
     attachments?: readonly NaraSerializedAttachment[],
     opts?: SendMessageOptions,
   ): Promise<ThreadInputProjection | null>;
+  sendQuestionSupplement(threadId: string, supplement: QuestionSupplement): Promise<void>;
   uploadAttachment(
     deviceId: string,
     file: File,

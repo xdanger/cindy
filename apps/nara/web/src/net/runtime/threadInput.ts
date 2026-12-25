@@ -2,6 +2,7 @@ import type { BrowserRuntimeContext } from './context';
 import {
   COMPACT_SESSION_INVOKE_TIMEOUT_MS,
   COMPACT_SESSION_RPC_TIMEOUT_MS,
+  QUESTION_SUPPLEMENT_RPC_TIMEOUT_MS,
   QUEUE_MOVE_RPC_TIMEOUT_MS,
 } from './constants';
 import {
@@ -13,7 +14,17 @@ import {
 import { readRuntimeLocale, translateRuntime } from '../../i18n/runtimeBridge';
 import { projectionContainsInput, type UnsentInputMutation } from '@cindy/device-link';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
-import { isQueueMoveAnchorStaleError } from '@cindy/maker-shared/queue';
+import {
+  ASYNC_QUESTION_REPLY_CLIENT_ID_PREFIX,
+  asyncQuestionNeedsSupplement,
+  buildAskUserQuestionDecision,
+  formatAsyncQuestionReplyDisplay,
+  formatAsyncQuestionSupplement,
+} from '@cindy/maker-shared/interaction';
+import { isExecutionPausedLocks, isQueueMoveAnchorStaleError } from '@cindy/maker-shared/queue';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils';
+import { warnQuestionFailure, type QuestionFailureStage } from '../../questionDiagnostics';
 import type { NaraSerializedAttachment } from '../../attachments';
 import {
   QUEUE_MOVE_UNSUPPORTED_ERROR_CODE,
@@ -34,6 +45,7 @@ import { commitInputProjection } from '../endpoints';
 import type {
   CompactThreadChannel,
   CompactThreadResult,
+  QuestionSupplement,
   QueuedInputReceiptResult,
 } from '../runtimeContract';
 import { makeThreadKey, parseThreadKey } from '../../threadKey';
@@ -258,6 +270,29 @@ export async function getThreadInputProjection(runtime: BrowserRuntimeContext, t
   );
 }
 
+function pendingFormDelivery(threadId: string): Promise<boolean> | null {
+  const parsed = parseThreadKey(threadId);
+  if (!parsed) return null;
+  return (
+    pendingGhostCardFormDelivery(JSON.stringify([parsed.executorId, parsed.sessionId])) ?? null
+  );
+}
+
+async function assertFormDelivered(
+  runtime: BrowserRuntimeContext,
+  threadId: string,
+  formDelivery: Promise<boolean>,
+  stopGen: number,
+): Promise<void> {
+  const ok = await formDelivery;
+  if ((runtime.threadStopGeneration?.get(threadId) ?? 0) !== stopGen) {
+    throw createRuntimeError('Message cancelled by Stop', { code: 'CANCELLED_BY_STOP' });
+  }
+  if (!ok) {
+    throw new Error(translateRuntime('ghostCard.formSyncFailed'));
+  }
+}
+
 export async function sendMessage(
   runtime: BrowserRuntimeContext,
   threadId: string,
@@ -272,21 +307,8 @@ export async function sendMessage(
       },
 ): Promise<ThreadInputProjection | null> {
   const stopGenBeforeBarrier = runtime.threadStopGeneration?.get(threadId) ?? 0;
-  const parsedThread = parseThreadKey(threadId);
-  if (parsedThread) {
-    const formDelivery = pendingGhostCardFormDelivery(
-      JSON.stringify([parsedThread.executorId, parsedThread.sessionId]),
-    );
-    if (formDelivery) {
-      const ok = await formDelivery;
-      if ((runtime.threadStopGeneration?.get(threadId) ?? 0) !== stopGenBeforeBarrier) {
-        throw createRuntimeError('Message cancelled by Stop', { code: 'CANCELLED_BY_STOP' });
-      }
-      if (!ok) {
-        throw new Error(translateRuntime('ghostCard.formSyncFailed'));
-      }
-    }
-  }
+  const formDelivery = pendingFormDelivery(threadId);
+  if (formDelivery) await assertFormDelivered(runtime, threadId, formDelivery, stopGenBeforeBarrier);
   const sendOpts = {
     ...opts,
     uiLanguage: opts?.uiLanguage !== undefined ? opts.uiLanguage : readRuntimeLocale(),
@@ -326,6 +348,8 @@ async function sendMessageLocal(
         slashCommandRanges?: readonly SlashCommandRange[];
         uiLanguage?: string | null;
         planMode?: boolean;
+        displayText?: string;
+        assertCurrent?: () => void;
       },
   initialStopGen?: number,
 ): Promise<ThreadInputProjection | null> {
@@ -336,6 +360,7 @@ async function sendMessageLocal(
 
   const stopGen = initialStopGen ?? (runtime.threadStopGeneration.get(threadId) ?? 0);
   const assertNotStopped = () => {
+    opts?.assertCurrent?.();
     if ((runtime.threadStopGeneration.get(threadId) ?? 0) !== stopGen) {
       throw createRuntimeError('Message cancelled by Stop', { code: 'CANCELLED_BY_STOP' });
     }
@@ -344,15 +369,18 @@ async function sendMessageLocal(
 
   const ctx = await hydrateQueuedContext(runtime, threadId, parsed.executorId, parsed.sessionId);
   assertNotStopped();
-  const queued = buildQueuedMessagePayload({
+  const queued = {
+    ...buildQueuedMessagePayload({
+      text: opts?.displayText ?? trimmed,
+      attachments,
+      clientId: opts?.clientId,
+      slashCommandRanges: opts?.slashCommandRanges,
+      uiLanguage: opts?.uiLanguage ?? readRuntimeLocale(),
+      planMode: opts?.planMode,
+      ...ctx,
+    }),
     text: trimmed,
-    attachments,
-    clientId: opts?.clientId,
-    slashCommandRanges: opts?.slashCommandRanges,
-    uiLanguage: opts?.uiLanguage ?? readRuntimeLocale(),
-    planMode: opts?.planMode,
-    ...ctx,
-  });
+  };
   const invokeOpts = {
     ...(hasAttachments ? { timeoutMs: attachmentInvokeTimeoutMs(attachments) } : {}),
     beforeDispatch: assertNotStopped,
@@ -492,6 +520,119 @@ async function sendMessageLocal(
   } finally {
     untrackPending();
   }
+}
+
+export async function sendQuestionSupplement(
+  runtime: BrowserRuntimeContext,
+  threadId: string,
+  supplement: QuestionSupplement,
+): Promise<void> {
+  const stopGenBeforeSend = runtime.threadStopGeneration?.get(threadId) ?? 0;
+  const scopeGeneration = runtime.scopeGeneration;
+  const assertSameAccount = () => {
+    if (runtime.scopeGeneration !== scopeGeneration) {
+      throw createRuntimeError('Account changed while sending', { code: 'ACCOUNT_SCOPE_CHANGED' });
+    }
+  };
+  const formDelivery = pendingFormDelivery(threadId);
+  if (formDelivery) {
+    await assertFormDelivered(runtime, threadId, formDelivery, stopGenBeforeSend);
+    assertSameAccount();
+  }
+  return runtime.runOrProxy(
+    'sendQuestionSupplement',
+    [threadId, supplement],
+    async () => {
+      const { executorId, sessionId } = runtime.requireThreadKey(threadId);
+      const { requestId, persistId, questions, answers } = supplement;
+      let stage: QuestionFailureStage = 'resolve';
+      const needsSupplement = await asyncQuestionNeedsSupplement(
+        () =>
+          runtime.controller.invoke<{ accepted: boolean } | void>(
+            executorId,
+            'maker:resolve-interaction',
+            [requestId, buildAskUserQuestionDecision(answers)],
+          ),
+        async () => {
+          assertSameAccount();
+          stage = 'history';
+          if (!persistId) return undefined;
+          const rows = await runtime.controller.invoke(
+            executorId,
+            'local-db:messages:around-client-id',
+            [sessionId, persistId, { radius: 0 }],
+          );
+          return unwrapMessages(rows).find(
+            (row) => row.clientId === persistId && row.role === 'ask_user',
+          )?.content;
+        },
+        requestId,
+      ).catch((err: unknown) => {
+        warnQuestionFailure('question_supplement', stage, err);
+        throw err;
+      });
+      assertSameAccount();
+      if (!needsSupplement) return;
+      const live = runtime.liveThreads.getSnapshot(threadId);
+      const wasPaused = live?.inputProjection?.queuePaused === true;
+      const running = live?.inTurn === true;
+      const text = formatAsyncQuestionSupplement(questions, answers, { late: !running });
+      if (!text) throw new Error(translateRuntime('runtime.errEmptyMessage'));
+      const answerId = bytesToHex(sha256(formatAsyncQuestionSupplement(questions, answers)));
+      let projection: ThreadInputProjection | null;
+      try {
+        projection = await sendMessageLocal(
+          runtime,
+          threadId,
+          text,
+          running && !wasPaused ? 'steer' : 'enqueue',
+          [],
+          {
+            clientId: `${ASYNC_QUESTION_REPLY_CLIENT_ID_PREFIX}${requestId}:${answerId}`,
+            planMode: false,
+            displayText: formatAsyncQuestionReplyDisplay(questions, answers),
+            assertCurrent: assertSameAccount,
+          },
+          stopGenBeforeSend,
+        );
+      } catch (err) {
+        if ((err as { code?: unknown } | null)?.code === INPUT_RETAINED_UNSENT_ERROR_CODE) return;
+        warnQuestionFailure('question_supplement', 'send', err);
+        throw err;
+      }
+      if (runtime.scopeGeneration !== scopeGeneration) return;
+      const stoppedSince = () =>
+        (runtime.threadStopGeneration.get(threadId) ?? 0) !== stopGenBeforeSend;
+      if (
+        wasPaused &&
+        !stoppedSince() &&
+        projection?.queuePaused &&
+        !isExecutionPausedLocks(projection.queueInteractionLocks)
+      ) {
+        const resumed = await runtime.controller
+          .invoke<unknown>(executorId, 'maker:input:resume', [sessionId, { resumeExecution: false }], {
+            beforeDispatch: () => {
+              assertSameAccount();
+              if (stoppedSince()) {
+                throw createRuntimeError('Resume cancelled by Stop', { code: 'CANCELLED_BY_STOP' });
+              }
+            },
+          })
+          .catch((err: unknown) => {
+            warnQuestionFailure('question_supplement', 'resume', err);
+            return null;
+          });
+        if (runtime.scopeGeneration !== scopeGeneration) return;
+        projection = normalizeInputProjection(resumed) ?? projection;
+      }
+      if (projection) {
+        const snap = runtime.liveThreads.applyInputProjection(threadId, projection);
+        if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
+      }
+      runtime.emit({ type: 'threads-changed', data: { reason: 'send-message', threadId } });
+    },
+    { timeoutMs: QUESTION_SUPPLEMENT_RPC_TIMEOUT_MS },
+  );
 }
 
 export async function abortThread(runtime: BrowserRuntimeContext, threadId: string): Promise<ThreadInputProjection | null> {

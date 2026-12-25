@@ -97,6 +97,7 @@ import type {
 } from '../types';
 import type { createUnsentRetryTracker } from '../unsentRetryTracker';
 import type { AppSharedState } from './types';
+import { withdrawnQuestionStore } from '../withdrawnQuestionStore';
 
 const TERMINAL_ACTIVITY_BURST_THRESHOLD = 3;
 const TERMINAL_ACTIVITY_BURST_RESET_MS = 50;
@@ -1114,6 +1115,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           return filtered.length === prev.length ? prev : filtered;
         });
         activeRowLookups.delete(threadKey);
+        withdrawnQuestionStore.releaseThread(threadKey);
         notifications.setThreadActiveAttention(threadKey, false, { removed: true });
         void closeThreadNotifications(threadKey);
         const activeThreadsById = new Map<string, UnifiedThread>(
@@ -2097,6 +2099,14 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         const reqId = push.requestId;
         const activeId = store.getTargetThreadId();
         liveInteractionIds.dismiss(deviceId, reqId);
+        if (push.reason === 'question_withdrawn') {
+          withdrawnQuestionStore.retainDismissed(
+            deviceId,
+            push.threadId,
+            reqId,
+            push.withdrawalReason ?? '',
+          );
+        }
         if (!store.applyRemotePush(push, pushCallbacks)) {
           store.freshRevision += 1;
         }

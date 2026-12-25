@@ -83,8 +83,8 @@ export type DecodedRemotePush =
   | ThreadPush<'messages-deleted', { readonly deletedIds: ReadonlySet<string> }>
   | PushBase<'session-patched', { readonly patch: Record<string, unknown> | null; readonly status: SessionPatchStatus | null; readonly hasClearedAt: boolean; readonly clearedAt: number | null }>
   | ThreadPush<'session-activity', { readonly phase: string; readonly classified: ClassifiedActivityPhase; readonly attention: boolean | undefined; readonly workingPhase: string; readonly compactDetail: string; readonly completionNotification: string | undefined; readonly completionToken: string | undefined; readonly lastActivityAtMs: number | undefined; readonly autoRunStartedAtMs: number | undefined; readonly orcaWorkerActivityHost: boolean }>
-  | ThreadPush<'interaction-request', { readonly request: InteractionRequest; readonly requestId: string | null }>
-  | PushBase<'interaction-dismissed', { readonly requestId: string }>
+  | ThreadPush<'interaction-request', { readonly request: InteractionRequest; readonly requestId: string | null; readonly persistId?: string }>
+  | PushBase<'interaction-dismissed', { readonly requestId: string; readonly reason?: string; readonly withdrawalReason?: string }>
   | ThreadPush<'input-projection', { readonly projection: ThreadInputProjection | null; readonly rawPayload: Record<string, unknown> }>
   | ThreadPush<'running-status-changed', { readonly running: boolean }>
   | ThreadPush<'message-turn-cost', { readonly clientId: string; readonly patch: Record<string, unknown> }>
@@ -307,12 +307,17 @@ export function decodeRemotePush(
         ? makePush('interaction-request', deviceId, channel, sessionId, {
             request: reqRecord as unknown as InteractionRequest,
             requestId: typeof reqRecord.requestId === 'string' ? reqRecord.requestId : null,
+            ...(typeof p?.persistId === 'string' && p.persistId ? { persistId: p.persistId } : {}),
           })
         : unknown();
     }
     case 'maker:interaction-dismissed':
       return p && typeof p.requestId === 'string'
-        ? makePush('interaction-dismissed', deviceId, channel, readLiveSessionId(p), { requestId: p.requestId })
+        ? makePush('interaction-dismissed', deviceId, channel, readLiveSessionId(p), {
+            requestId: p.requestId,
+            ...(typeof p.reason === 'string' ? { reason: p.reason } : {}),
+            ...(typeof p.withdrawalReason === 'string' ? { withdrawalReason: p.withdrawalReason } : {}),
+          })
         : unknown();
     case 'maker:input:projection': {
       const sessionId = p ? readLiveSessionId(p) : null;

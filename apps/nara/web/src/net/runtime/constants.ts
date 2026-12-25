@@ -92,3 +92,4 @@ export const WORKDIR_ERROR_KEYS = {
   REMOTE_WORKDIR_UNAVAILABLE: 'runtime.errWorkdirUnavailable',
 } as const;
 export const ANSWER_PLUGIN_CALL_UNCONFIRMED: AnswerPluginCallOutcome = { ok: false, message: '', unconfirmed: true };
+export const QUESTION_SUPPLEMENT_RPC_TIMEOUT_MS = 180_000;

@@ -27,6 +27,8 @@ import type { AuthRegion } from '@cindy/auth-client';
 import { recordRunnerMetaModelNames } from '../../modelNameCache';
 import { getDeviceListSnapshotMeta } from '../browserController';
 import { readRemotePush } from '../remoteEvents';
+import { asRecord } from '../../record';
+import { INTERACTION_NOT_ACCEPTED_ERROR_CODE } from '../../runtimeErrorCodes';
 import { extractVisibleWorkdirs, type DeviceConfigSnapshot } from '../deviceConfigStore';
 import {
   readDeviceProviderUsage,
@@ -680,10 +682,26 @@ async function listSlashCommandsLocal(runtime: BrowserRuntimeContext, params: Li
   };
 }
 
+function hasQuestionAnswers(decision: unknown): boolean {
+  const record = asRecord(decision);
+  const answers = asRecord(record?.answers);
+  return record?.kind === 'ask_user_question' && Boolean(answers && Object.keys(answers).length > 0);
+}
+
 export async function resolveInteraction(runtime: BrowserRuntimeContext, executorId: string, requestId: string, decision: unknown): Promise<void> {
   return runtime.runOrProxy('resolveInteraction', [executorId, requestId, decision], async () => {
     const sessionId = runtime.liveThreads.findSessionIdForInteraction(executorId, requestId);
-    await runtime.controller.invoke(executorId, 'maker:resolve-interaction', [requestId, decision]);
+    const receipt = await runtime.controller.invoke<{ accepted?: boolean } | void>(
+      executorId,
+      'maker:resolve-interaction',
+      [requestId, decision],
+    );
+    if (receipt?.accepted === false && hasQuestionAnswers(decision)) {
+      throw createRuntimeError(translateRuntime('thread.interaction.submitFailed'), {
+        code: INTERACTION_NOT_ACCEPTED_ERROR_CODE,
+        uncertainDelivery: false,
+      });
+    }
     if (sessionId && shouldOptimisticallyDropInteraction(decision)) {
       const dismissedData = {
         deviceId: executorId,

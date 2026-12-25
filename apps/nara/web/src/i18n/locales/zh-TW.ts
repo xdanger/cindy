@@ -870,6 +870,8 @@ const zhTW: MessageCatalog = {
   'thread.interaction.answerOnlyPlaceholder': '輸入你的回答…',
   'thread.interaction.submitAnswer': '送出回答',
   'thread.interaction.skipQuestion': '略過',
+  'thread.interaction.questionWithdrawn': '無需再回答',
+  'thread.interaction.sendSupplement': '傳送補充',
   'thread.interaction.multiSelectHint': '可複選',
   'thread.interaction.nextQuestion': '下一題',
   'thread.interaction.prevQuestion': '上一題',

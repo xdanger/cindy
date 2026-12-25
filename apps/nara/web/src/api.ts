@@ -11,6 +11,7 @@ import type {
   CloudAuthContext,
   NaraRuntime,
   NaraRuntimeEvent,
+  QuestionSupplement,
   ScheduleDeleteTarget,
   SendMessageOptions,
 } from './net/runtimeContract';
@@ -60,6 +61,8 @@ const apiOverrides = {
     ok: true,
     inputProjection: await runtime.sendMessage(threadId, text, mode, attachments, opts),
   }),
+  sendQuestionSupplement: (threadId: string, supplement: QuestionSupplement) =>
+    runtime.sendQuestionSupplement(threadId, supplement),
   abortThread: async (
     threadId: string,
   ): Promise<{ ok: boolean; inputProjection: ThreadInputProjection | null }> => ({

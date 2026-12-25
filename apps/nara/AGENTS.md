@@ -23,7 +23,7 @@
 
 ## 演示模式
 
-- 开发服务器（`pnpm --filter @cindy/nara dev:web`）的地址加 `?demo=1` 时，由 [demoRuntime.ts](web/src/dev/demoRuntime.ts) 代替真实宿主；实例挂在 `window.__naraDemo`，浏览器脚本可用它的 `emit()` 推送宿主事件，用 `setOnline(false)` / `setOnline(true)`（或开发者工具的离线开关）断开和恢复连接。发送内容含 `#offline` 时首次投递会断线重试，含 `#refused` 时首次投递会被拒绝。
+- 开发服务器（`pnpm --filter @cindy/nara dev:web`）的地址加 `?demo=1` 时，由 [demoRuntime.ts](web/src/dev/demoRuntime.ts) 代替真实宿主；实例挂在 `window.__naraDemo`，浏览器脚本可用它的 `emit()` 推送宿主事件，用 `setOnline(false)` / `setOnline(true)`（或开发者工具的离线开关）断开和恢复连接，用 `withdrawQuestion(requestId, reason)` 撤回待答问题。发送内容含 `#offline` 时首次投递会断线重试，含 `#refused` 时首次投递会被拒绝。
 - 新增运行时方法时，同时在 demoRuntime 与 [browserRuntime.ts](web/src/net/browserRuntime.ts) 的跟随标签页代理里实现，并补上能展示新界面的演示数据。
 - 界面改动在开 PR 前，于演示模式的真实浏览器里检查浅色与深色、桌面宽度与约 380px 窄屏。
 

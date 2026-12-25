@@ -749,6 +749,8 @@ const zhCN: MessageCatalog = {
   'thread.interaction.answerOnlyPlaceholder': '输入你的回答…',
   'thread.interaction.submitAnswer': '提交',
   'thread.interaction.skipQuestion': '跳过',
+  'thread.interaction.questionWithdrawn': '无需再回答',
+  'thread.interaction.sendSupplement': '发送补充',
   'thread.interaction.multiSelectHint': '可多选',
   'thread.interaction.nextQuestion': '下一题',
   'thread.interaction.prevQuestion': '上一题',
