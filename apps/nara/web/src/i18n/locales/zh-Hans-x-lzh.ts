@@ -869,6 +869,8 @@ const zhHansLzh: MessageCatalog = {
   'thread.interaction.answerOnlyPlaceholder': '请书所答…',
   'thread.interaction.submitAnswer': '呈答',
   'thread.interaction.skipQuestion': '略过',
+  'thread.interaction.questionWithdrawn': '无须再答',
+  'thread.interaction.sendSupplement': '发送补充',
   'thread.interaction.multiSelectHint': '可多选',
   'thread.interaction.nextQuestion': '次问',
   'thread.interaction.prevQuestion': '前问',

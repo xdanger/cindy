@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -17,6 +18,7 @@ import { useExecutorPresence } from '../executorPresence';
 import type { FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
 import { isWebActionableInteraction } from '../interactionQuestionModel';
+import { withdrawnQuestionStore } from '../withdrawnQuestionStore';
 import { lazyView } from '../lazyView';
 import {
   isPluginEngineProviderId,
@@ -1634,10 +1636,28 @@ export function ThreadView({
     ],
   );
 
+  const shownInteractionIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    withdrawnQuestionStore.syncFromMessages(activeThread.id, messages);
+  }, [activeThread.id, messages]);
+  const withdrawnQuestions = useSyncExternalStore(withdrawnQuestionStore.subscribe, () =>
+    taskMoveFence ? NO_PENDING_INTERACTIONS : withdrawnQuestionStore.list(activeThread.id),
+  );
+  const interactionEntries = useMemo(() => {
+    if (withdrawnQuestions.length === 0) return pendingInteractions;
+    const keptIds = new Set(withdrawnQuestions.map((entry) => entry.request?.requestId));
+    return [
+      ...pendingInteractions.filter(
+        (entry) => !keptIds.has(entry.request?.requestId ?? entry.requestId),
+      ),
+      ...withdrawnQuestions,
+    ];
+  }, [pendingInteractions, withdrawnQuestions]);
+
   useEffect(() => {
     const currentBlockingIds = new Set<string>();
     let hasNewBlocking = false;
-    for (const entry of pendingInteractions) {
+    for (const entry of interactionEntries) {
       if (!isWebActionableInteraction(entry)) continue;
       const id = entry.request?.requestId ?? entry.requestId ?? null;
       if (!id) continue;
@@ -1650,33 +1670,43 @@ export function ThreadView({
     if (currentBlockingIds.size === 0 || hasNewBlocking) {
       setInteractionsCollapsed(false);
     }
-  }, [pendingInteractions]);
+  }, [interactionEntries]);
 
   const resolvedInteractionIndex = (() => {
-    if (pendingInteractions.length === 0) return -1;
+    if (interactionEntries.length === 0) return -1;
     if (activeInteractionId) {
-      const matched = pendingInteractions.findIndex(
+      const matched = interactionEntries.findIndex(
         (entry) => (entry.request?.requestId ?? entry.requestId ?? null) === activeInteractionId,
       );
       if (matched >= 0) return matched;
     }
-    const firstSyncBlocking = pendingInteractions.findIndex(
+    const firstSyncBlocking = interactionEntries.findIndex(
       (entry) => isWebActionableInteraction(entry) && entry.request?.delivery !== 'async',
     );
     if (firstSyncBlocking >= 0) return firstSyncBlocking;
-    const firstActionable = pendingInteractions.findIndex((entry) =>
+    const shownWithdrawn = interactionEntries.findIndex(
+      (entry) =>
+        entry.request?.withdrawalReason !== undefined &&
+        entry.request.requestId === shownInteractionIdRef.current,
+    );
+    if (shownWithdrawn >= 0) return shownWithdrawn;
+    const firstActionable = interactionEntries.findIndex((entry) =>
       isWebActionableInteraction(entry),
     );
     return firstActionable >= 0 ? firstActionable : 0;
   })();
   const activeInteractionEntry =
-    resolvedInteractionIndex >= 0 ? pendingInteractions[resolvedInteractionIndex]! : null;
+    resolvedInteractionIndex >= 0 ? interactionEntries[resolvedInteractionIndex]! : null;
   const activeInteractionReqId =
     activeInteractionEntry?.request?.requestId ?? activeInteractionEntry?.requestId ?? null;
   const hasAnyBlockingInteraction = pendingInteractions.some((entry) =>
     isWebActionableInteraction(entry),
   );
-  const activeInteractionCollapsed = hasAnyBlockingInteraction && interactionsCollapsed;
+  useEffect(() => {
+    shownInteractionIdRef.current = activeInteractionReqId;
+  }, [activeInteractionReqId]);
+  const canCollapseInteractions = hasAnyBlockingInteraction || withdrawnQuestions.length > 0;
+  const activeInteractionCollapsed = canCollapseInteractions && interactionsCollapsed;
   const hideComposerForInteraction = hasAnyBlockingInteraction && !interactionsCollapsed;
   const safetyRefusal = useSafetyRefusalRecovery({
     accountScope,
@@ -2095,7 +2125,7 @@ export function ThreadView({
                 onOpenSettingsLink={helpers.handleOpenSettingsLink}
               />
             </div>
-            {pendingInteractions.length > 0 && (
+            {interactionEntries.length > 0 && (
               <ThreadInteractionDock
                 threadId={activeThread.id}
                 executorId={activeThread.executorId}
@@ -2103,11 +2133,11 @@ export function ThreadView({
                 chatSurfaceVisible={chatSurfaceVisible}
                 fileTabContext={fileTabContext}
                 onOpenSettingsLink={helpers.handleOpenSettingsLink}
-                pendingInteractions={pendingInteractions}
+                interactionEntries={interactionEntries}
                 activeInteractionEntry={activeInteractionEntry}
                 activeInteractionReqId={activeInteractionReqId}
                 resolvedInteractionIndex={resolvedInteractionIndex}
-                hasAnyBlockingInteraction={hasAnyBlockingInteraction}
+                canCollapseInteractions={canCollapseInteractions}
                 activeInteractionCollapsed={activeInteractionCollapsed}
                 hideComposerForInteraction={false}
                 hasComposerAuxStrip={false}
@@ -2224,11 +2254,11 @@ export function ThreadView({
           chatSurfaceVisible={chatSurfaceVisible}
           fileTabContext={fileTabContext}
           onOpenSettingsLink={helpers.handleOpenSettingsLink}
-          pendingInteractions={pendingInteractions}
+          interactionEntries={interactionEntries}
           activeInteractionEntry={activeInteractionEntry}
           activeInteractionReqId={activeInteractionReqId}
           resolvedInteractionIndex={resolvedInteractionIndex}
-          hasAnyBlockingInteraction={hasAnyBlockingInteraction}
+          canCollapseInteractions={canCollapseInteractions}
           activeInteractionCollapsed={activeInteractionCollapsed}
           hideComposerForInteraction={hideComposerForInteraction}
           hasComposerAuxStrip={hasComposerAuxStrip}

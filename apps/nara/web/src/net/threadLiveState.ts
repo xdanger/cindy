@@ -1675,6 +1675,10 @@ export class ThreadLiveStateStore {
       case 'interaction-request': {
         const entry = this.getOrCreate(push.threadId);
         const req = push.request;
+        const item: PendingInteractionEntry = {
+          request: req,
+          ...(push.persistId ? { persistId: push.persistId } : {}),
+        };
         const existing = entry.pendingInteractions.find(
           (x) => (x.request?.requestId ?? x.requestId) === req.requestId,
         );
@@ -1685,10 +1689,12 @@ export class ThreadLiveStateStore {
             return null;
           }
           entry.pendingInteractions = entry.pendingInteractions.map((x) =>
-            (x.request?.requestId ?? x.requestId) === req.requestId ? { request: req } : x,
+            (x.request?.requestId ?? x.requestId) === req.requestId
+              ? { ...(x.persistId ? { persistId: x.persistId } : {}), ...item }
+              : x,
           );
         } else {
-          entry.pendingInteractions = [...entry.pendingInteractions, { request: req }];
+          entry.pendingInteractions = [...entry.pendingInteractions, item];
         }
         if (req.requestId) this.recordInteractionChange(push.threadId, req.requestId);
         entry.updatedAt = Date.now();

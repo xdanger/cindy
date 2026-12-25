@@ -4,6 +4,7 @@ import { useI18n } from '../i18n';
 import { interactionSubmissionStore } from '../interactionQuestionModel';
 import type { WebPluginAuthIdentity } from '../net/pluginOauthClient';
 import type { InteractionRequest, PendingInteractionEntry } from '../types';
+import { withdrawnQuestionStore } from '../withdrawnQuestionStore';
 import type { MarkdownMediaContext } from './MarkdownProse';
 import { AskUserInteractionCard } from './interactions/AskUserInteractionCard';
 import { DesktopOnlyCard } from './interactions/CardShell';
@@ -14,6 +15,7 @@ import { PluginSetupInteractionCard } from './interactions/PluginSetupInteractio
 import type { InteractionQueueMeta } from './interactions/helpers';
 import { PermissionInteractionCard } from './interactions/PermissionInteractionCard';
 import { PlanReviewInteractionCard } from './interactions/PlanReviewInteractionCard';
+import { WithdrawnQuestionCard } from './interactions/WithdrawnQuestionCard';
 
 export { CollapsedInteractionBar } from './interactions/CollapsedInteractionBar';
 export {
@@ -71,11 +73,11 @@ export function InteractionCard({
 
   if (!requestId) return null;
 
-  const submit = async (decision: unknown): Promise<boolean> => {
+  const track = async (send: () => Promise<void>): Promise<boolean> => {
     if (interactionSubmissionStore.get(submissionKey).submitting) return false;
     interactionSubmissionStore.set(submissionKey, { submitting: true, error: null });
     try {
-      await onResolve(requestId, decision);
+      await send();
       interactionSubmissionStore.delete(submissionKey);
       return true;
     } catch {
@@ -86,6 +88,26 @@ export function InteractionCard({
       return false;
     }
   };
+  const submit = (decision: unknown) => track(() => onResolve(requestId, decision));
+
+  if (threadId && typeof req.withdrawalReason === 'string') {
+    return (
+      <WithdrawnQuestionCard
+        entry={entry}
+        threadId={threadId}
+        submitting={submitting}
+        error={error}
+        queueMeta={queueMeta}
+        mediaContext={mediaContext}
+        onCollapse={onCollapse}
+        onSubmit={track}
+        onDiscard={() => {
+          interactionSubmissionStore.delete(submissionKey);
+          withdrawnQuestionStore.release(threadId, requestId);
+        }}
+      />
+    );
+  }
 
   if (req.kind === 'permission') {
     return (
@@ -104,6 +126,7 @@ export function InteractionCard({
     return (
       <AskUserInteractionCard
         req={req}
+        persistId={entry.persistId}
         threadId={threadId}
         submitting={submitting}
         error={error}

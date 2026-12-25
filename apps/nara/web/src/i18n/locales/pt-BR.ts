@@ -872,6 +872,8 @@ const ptBR: MessageCatalog = {
   'thread.interaction.answerOnlyPlaceholder': 'Digite sua resposta…',
   'thread.interaction.submitAnswer': 'Enviar resposta',
   'thread.interaction.skipQuestion': 'Pular',
+  'thread.interaction.questionWithdrawn': 'Não precisa mais de resposta',
+  'thread.interaction.sendSupplement': 'Enviar complemento',
   'thread.interaction.multiSelectHint': 'Selecione uma ou mais',
   'thread.interaction.nextQuestion': 'Próxima',
   'thread.interaction.prevQuestion': 'Anterior',

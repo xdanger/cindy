@@ -108,11 +108,11 @@ export interface ThreadComposerDockProps {
   chatSurfaceVisible: boolean;
   fileTabContext: MarkdownMediaContext;
   onOpenSettingsLink: (target: SettingsNavigationTarget) => Promise<boolean | void>;
-  pendingInteractions: PendingInteractionEntry[];
+  interactionEntries: PendingInteractionEntry[];
   activeInteractionEntry: PendingInteractionEntry | null;
   activeInteractionReqId: string | null;
   resolvedInteractionIndex: number;
-  hasAnyBlockingInteraction: boolean;
+  canCollapseInteractions: boolean;
   activeInteractionCollapsed: boolean;
   hideComposerForInteraction: boolean;
   hasComposerAuxStrip: boolean;
@@ -202,11 +202,11 @@ export interface ThreadInteractionDockProps {
   chatSurfaceVisible: boolean;
   fileTabContext: Omit<MarkdownMediaContext, 'cacheScope'>;
   onOpenSettingsLink: (target: SettingsNavigationTarget) => Promise<boolean | void>;
-  pendingInteractions: readonly PendingInteractionEntry[];
+  interactionEntries: readonly PendingInteractionEntry[];
   activeInteractionEntry: PendingInteractionEntry | null;
   activeInteractionReqId: string | null;
   resolvedInteractionIndex: number;
-  hasAnyBlockingInteraction: boolean;
+  canCollapseInteractions: boolean;
   activeInteractionCollapsed: boolean;
   hideComposerForInteraction: boolean;
   hasComposerAuxStrip: boolean;
@@ -226,11 +226,11 @@ export function ThreadInteractionDock({
   chatSurfaceVisible,
   fileTabContext,
   onOpenSettingsLink,
-  pendingInteractions,
+  interactionEntries,
   activeInteractionEntry,
   activeInteractionReqId,
   resolvedInteractionIndex,
-  hasAnyBlockingInteraction,
+  canCollapseInteractions,
   activeInteractionCollapsed,
   hideComposerForInteraction,
   hasComposerAuxStrip,
@@ -260,8 +260,8 @@ export function ThreadInteractionDock({
         <CollapsedInteractionBar
           entry={activeInteractionEntry}
           threadId={threadId}
-          pendingEntries={pendingInteractions}
-          pendingCount={pendingInteractions.length}
+          pendingEntries={interactionEntries}
+          pendingCount={interactionEntries.length}
           onExpand={() => setInteractionsCollapsed(false)}
         />
       ) : (
@@ -282,12 +282,12 @@ export function ThreadInteractionDock({
             visible: chatSurfaceVisible,
           }}
           queueMeta={
-            pendingInteractions.length > 1
+            interactionEntries.length > 1
               ? {
                   index: resolvedInteractionIndex,
-                  total: pendingInteractions.length,
+                  total: interactionEntries.length,
                   onSelect: (nextIdx) => {
-                    const target = pendingInteractions[nextIdx];
+                    const target = interactionEntries[nextIdx];
                     const targetId = target?.request?.requestId ?? target?.requestId ?? null;
                     setActiveInteractionId(targetId);
                   },
@@ -295,7 +295,7 @@ export function ThreadInteractionDock({
               : undefined
           }
           onCollapse={
-            hasAnyBlockingInteraction ? () => setInteractionsCollapsed(true) : undefined
+            canCollapseInteractions ? () => setInteractionsCollapsed(true) : undefined
           }
           onResolve={onResolveInteraction}
         />
@@ -319,11 +319,11 @@ export function ThreadComposerDock({
   chatSurfaceVisible,
   fileTabContext,
   onOpenSettingsLink,
-  pendingInteractions,
+  interactionEntries,
   activeInteractionEntry,
   activeInteractionReqId,
   resolvedInteractionIndex,
-  hasAnyBlockingInteraction,
+  canCollapseInteractions,
   activeInteractionCollapsed,
   hideComposerForInteraction,
   hasComposerAuxStrip,
@@ -572,11 +572,11 @@ export function ThreadComposerDock({
         chatSurfaceVisible={chatSurfaceVisible}
         fileTabContext={fileTabContext}
         onOpenSettingsLink={onOpenSettingsLink}
-        pendingInteractions={pendingInteractions}
+        interactionEntries={interactionEntries}
         activeInteractionEntry={activeInteractionEntry}
         activeInteractionReqId={activeInteractionReqId}
         resolvedInteractionIndex={resolvedInteractionIndex}
-        hasAnyBlockingInteraction={hasAnyBlockingInteraction}
+        canCollapseInteractions={canCollapseInteractions}
         activeInteractionCollapsed={activeInteractionCollapsed}
         hideComposerForInteraction={hideComposerForInteraction}
         hasComposerAuxStrip={hasComposerAuxStrip}

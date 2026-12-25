@@ -872,6 +872,8 @@ const ptPT: MessageCatalog = {
   'thread.interaction.answerOnlyPlaceholder': 'Escreva a sua resposta…',
   'thread.interaction.submitAnswer': 'Enviar resposta',
   'thread.interaction.skipQuestion': 'Ignorar',
+  'thread.interaction.questionWithdrawn': 'Já não precisa de resposta',
+  'thread.interaction.sendSupplement': 'Enviar complemento',
   'thread.interaction.multiSelectHint': 'Selecione uma ou mais',
   'thread.interaction.nextQuestion': 'Seguinte',
   'thread.interaction.prevQuestion': 'Anterior',

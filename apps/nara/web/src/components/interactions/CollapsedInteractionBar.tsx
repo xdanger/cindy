@@ -31,6 +31,7 @@ function hasCachedDraftForEntry(
   if (interactionSubmissionStore.get(interactionSubmissionStore.makeKey(threadId, req.requestId)).submitting) {
     return true;
   }
+  if (typeof req.withdrawalReason === 'string') return true;
   if (!threadId) return false;
   if (req.kind === 'ask_user_question') {
     const draft = askUserDraftStore.get(threadId, req.requestId);
@@ -79,7 +80,11 @@ export function CollapsedInteractionBar({
 
   if (req.kind === 'ask_user_question') {
     icon = <HelpCircle size={14} />;
-    label = t('thread.interaction.questionTitle');
+    label = t(
+      typeof req.withdrawalReason === 'string'
+        ? 'thread.interaction.questionWithdrawn'
+        : 'thread.interaction.questionTitle',
+    );
     const questions = Array.isArray(req.questions) ? req.questions : [];
     const draft = threadId ? askUserDraftStore.get(threadId, req.requestId) : null;
     const activeIdx =

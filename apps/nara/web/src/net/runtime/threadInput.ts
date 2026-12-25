@@ -2,6 +2,7 @@ import type { BrowserRuntimeContext } from './context';
 import {
   COMPACT_SESSION_INVOKE_TIMEOUT_MS,
   COMPACT_SESSION_RPC_TIMEOUT_MS,
+  QUESTION_SUPPLEMENT_RPC_TIMEOUT_MS,
   QUEUE_MOVE_RPC_TIMEOUT_MS,
 } from './constants';
 import {
@@ -13,7 +14,16 @@ import {
 import { readRuntimeLocale, translateRuntime } from '../../i18n/runtimeBridge';
 import { projectionContainsInput, type UnsentInputMutation } from '@cindy/device-link';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
-import { isQueueMoveAnchorStaleError } from '@cindy/maker-shared/queue';
+import {
+  ASYNC_QUESTION_REPLY_CLIENT_ID_PREFIX,
+  asyncQuestionNeedsSupplement,
+  buildAskUserQuestionDecision,
+  formatAsyncQuestionReplyDisplay,
+  formatAsyncQuestionSupplement,
+} from '@cindy/maker-shared/interaction';
+import { isExecutionPausedLocks, isQueueMoveAnchorStaleError } from '@cindy/maker-shared/queue';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils';
 import type { NaraSerializedAttachment } from '../../attachments';
 import {
   QUEUE_MOVE_UNSUPPORTED_ERROR_CODE,
@@ -34,6 +44,7 @@ import { commitInputProjection } from '../endpoints';
 import type {
   CompactThreadChannel,
   CompactThreadResult,
+  QuestionSupplement,
   QueuedInputReceiptResult,
 } from '../runtimeContract';
 import { makeThreadKey, parseThreadKey } from '../../threadKey';
@@ -326,6 +337,7 @@ async function sendMessageLocal(
         slashCommandRanges?: readonly SlashCommandRange[];
         uiLanguage?: string | null;
         planMode?: boolean;
+        displayText?: string;
       },
   initialStopGen?: number,
 ): Promise<ThreadInputProjection | null> {
@@ -344,15 +356,18 @@ async function sendMessageLocal(
 
   const ctx = await hydrateQueuedContext(runtime, threadId, parsed.executorId, parsed.sessionId);
   assertNotStopped();
-  const queued = buildQueuedMessagePayload({
+  const queued = {
+    ...buildQueuedMessagePayload({
+      text: opts?.displayText ?? trimmed,
+      attachments,
+      clientId: opts?.clientId,
+      slashCommandRanges: opts?.slashCommandRanges,
+      uiLanguage: opts?.uiLanguage ?? readRuntimeLocale(),
+      planMode: opts?.planMode,
+      ...ctx,
+    }),
     text: trimmed,
-    attachments,
-    clientId: opts?.clientId,
-    slashCommandRanges: opts?.slashCommandRanges,
-    uiLanguage: opts?.uiLanguage ?? readRuntimeLocale(),
-    planMode: opts?.planMode,
-    ...ctx,
-  });
+  };
   const invokeOpts = {
     ...(hasAttachments ? { timeoutMs: attachmentInvokeTimeoutMs(attachments) } : {}),
     beforeDispatch: assertNotStopped,
@@ -492,6 +507,94 @@ async function sendMessageLocal(
   } finally {
     untrackPending();
   }
+}
+
+export async function sendQuestionSupplement(
+  runtime: BrowserRuntimeContext,
+  threadId: string,
+  supplement: QuestionSupplement,
+): Promise<void> {
+  const stopGenBeforeSend = runtime.threadStopGeneration.get(threadId) ?? 0;
+  return runtime.runOrProxy(
+    'sendQuestionSupplement',
+    [threadId, supplement],
+    async () => {
+      const { executorId, sessionId } = runtime.requireThreadKey(threadId);
+      const { requestId, persistId, questions, answers } = supplement;
+      const scopeGeneration = runtime.scopeGeneration;
+      const assertSameAccount = () => {
+        if (runtime.scopeGeneration !== scopeGeneration) {
+          throw createRuntimeError('Account changed while sending', { code: 'ACCOUNT_SCOPE_CHANGED' });
+        }
+      };
+      const needsSupplement = await asyncQuestionNeedsSupplement(
+        () =>
+          runtime.controller.invoke<{ accepted: boolean } | void>(
+            executorId,
+            'maker:resolve-interaction',
+            [requestId, buildAskUserQuestionDecision(answers)],
+          ),
+        async () => {
+          assertSameAccount();
+          if (!persistId) return undefined;
+          const rows = await runtime.controller.invoke(
+            executorId,
+            'local-db:messages:around-client-id',
+            [sessionId, persistId, { radius: 0 }],
+          );
+          return unwrapMessages(rows).find(
+            (row) => row.clientId === persistId && row.role === 'ask_user',
+          )?.content;
+        },
+        requestId,
+      );
+      assertSameAccount();
+      if (!needsSupplement) return;
+      const live = runtime.liveThreads.getSnapshot(threadId);
+      const wasPaused = live?.inputProjection?.queuePaused === true;
+      const running = live?.inTurn === true;
+      const text = formatAsyncQuestionSupplement(questions, answers, { late: !running });
+      if (!text) return;
+      const answerId = bytesToHex(sha256(formatAsyncQuestionSupplement(questions, answers)));
+      let projection: ThreadInputProjection | null;
+      try {
+        projection = await sendMessageLocal(
+          runtime,
+          threadId,
+          text,
+          running && !wasPaused ? 'steer' : 'enqueue',
+          [],
+          {
+            clientId: `${ASYNC_QUESTION_REPLY_CLIENT_ID_PREFIX}${requestId}:${answerId}`,
+            planMode: false,
+            displayText: formatAsyncQuestionReplyDisplay(questions, answers),
+          },
+          stopGenBeforeSend,
+        );
+      } catch (err) {
+        if ((err as { code?: unknown } | null)?.code === INPUT_RETAINED_UNSENT_ERROR_CODE) return;
+        throw err;
+      }
+      if (runtime.scopeGeneration !== scopeGeneration) return;
+      if (
+        wasPaused &&
+        projection?.queuePaused &&
+        !isExecutionPausedLocks(projection.queueInteractionLocks)
+      ) {
+        const resumed = await runtime.controller
+          .invoke<unknown>(executorId, 'maker:input:resume', [sessionId, { resumeExecution: false }])
+          .catch(() => null);
+        if (runtime.scopeGeneration !== scopeGeneration) return;
+        projection = normalizeInputProjection(resumed) ?? projection;
+      }
+      if (projection) {
+        const snap = runtime.liveThreads.applyInputProjection(threadId, projection);
+        if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
+      }
+      runtime.emit({ type: 'threads-changed', data: { reason: 'send-message', threadId } });
+    },
+    { timeoutMs: QUESTION_SUPPLEMENT_RPC_TIMEOUT_MS },
+  );
 }
 
 export async function abortThread(runtime: BrowserRuntimeContext, threadId: string): Promise<ThreadInputProjection | null> {

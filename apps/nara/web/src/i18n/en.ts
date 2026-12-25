@@ -749,6 +749,8 @@ export const en = {
   'thread.interaction.answerOnlyPlaceholder': 'Type your answer…',
   'thread.interaction.submitAnswer': 'Submit answer',
   'thread.interaction.skipQuestion': 'Skip',
+  'thread.interaction.questionWithdrawn': 'No longer needs an answer',
+  'thread.interaction.sendSupplement': 'Send additional information',
   'thread.interaction.multiSelectHint': 'Select one or more',
   'thread.interaction.nextQuestion': 'Next',
   'thread.interaction.prevQuestion': 'Previous',

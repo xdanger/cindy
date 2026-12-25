@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, HelpCircle } from 'lucide-react';
 import {
   buildAskUserQuestionDecision,
@@ -9,6 +9,7 @@ import { isImeComposing } from '../../ime';
 import { askUserDraftStore, findNextUnaddressedIndex } from '../../interactionQuestionModel';
 import { stripRedundantQuestionPrefix } from '../../transcriptModel';
 import type { InteractionRequest } from '../../types';
+import { withdrawnQuestionStore } from '../../withdrawnQuestionStore';
 import { QuestionMarkdown, type MarkdownMediaContext } from '../MarkdownProse';
 import { Spinner } from '../Spinner';
 import {
@@ -29,6 +30,7 @@ const SINGLE_SELECT_ADVANCE_DELAY_MS = 180;
 
 export function AskUserInteractionCard({
   req,
+  persistId,
   threadId,
   submitting,
   error,
@@ -38,6 +40,7 @@ export function AskUserInteractionCard({
   onSubmit,
 }: {
   req: InteractionRequest;
+  persistId?: string;
   threadId?: string;
   submitting: boolean;
   error: string | null;
@@ -96,6 +99,15 @@ export function AskUserInteractionCard({
 
   useEffect(() => cancelPendingAdvance, [cancelPendingAdvance]);
 
+  useLayoutEffect(
+    () => () => {
+      if (cardRef.current?.contains(document.activeElement)) {
+        withdrawnQuestionStore.noteAnswerFocus(req.requestId);
+      }
+    },
+    [req.requestId],
+  );
+
   useEffect(() => {
     cancelPendingAdvance();
     resolvedRef.current = false;
@@ -127,8 +139,8 @@ export function AskUserInteractionCard({
       selectedOptions,
       customTexts,
       skippedKeys: [...skippedKeys],
-    });
-  }, [threadId, req.requestId, currentIndex, selectedOptions, customTexts, skippedKeys]);
+    }, { request: req, ...(persistId ? { persistId } : {}) });
+  }, [threadId, req, persistId, currentIndex, selectedOptions, customTexts, skippedKeys]);
 
   const computeAnswers = useCallback(
     (

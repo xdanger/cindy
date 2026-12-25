@@ -203,6 +203,7 @@ const PUBLIC_RUNTIME_METHODS = {
   forkThread: threadFork.forkThread,
   getThreadInputProjection: threadInput.getThreadInputProjection,
   sendMessage: threadInput.sendMessage,
+  sendQuestionSupplement: threadInput.sendQuestionSupplement,
   abortThread: threadInput.abortThread,
   compactThread: threadInput.compactThread,
   moveQueuedInput: threadInput.moveQueuedInput,

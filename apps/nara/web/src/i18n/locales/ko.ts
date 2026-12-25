@@ -872,6 +872,8 @@ const ko: MessageCatalog = {
   'thread.interaction.answerOnlyPlaceholder': '답변을 입력하세요…',
   'thread.interaction.submitAnswer': '답변 제출',
   'thread.interaction.skipQuestion': '건너뛰기',
+  'thread.interaction.questionWithdrawn': '더 이상 답변이 필요하지 않습니다',
+  'thread.interaction.sendSupplement': '추가 정보 보내기',
   'thread.interaction.multiSelectHint': '하나 이상 선택',
   'thread.interaction.nextQuestion': '다음',
   'thread.interaction.prevQuestion': '이전',
