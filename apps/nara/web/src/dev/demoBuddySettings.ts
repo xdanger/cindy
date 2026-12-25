@@ -37,6 +37,7 @@ interface DemoBotMemory extends BuddyMemoryDetail {}
 
 interface DemoBotRecord {
   id: string;
+  pinnedAt?: number;
   lastReplyAt?: number;
   lastReadAt?: number;
   home?: string;
@@ -134,6 +135,7 @@ function createSeedBots(scenario: DemoScenario, now: number): DemoBotRecord[] {
     },
     {
       id: 'bot-clara',
+      pinnedAt: 1,
       name: 'Clara',
       description: 'Finance & Ops Buddy',
       identitySource:
@@ -361,6 +363,7 @@ export function createDemoBuddySettings(
       canonicalSessionId: bot.canonicalSessionId,
       sessions: bot.sessions,
       lastReplyAt: bot.lastReplyAt,
+      pinnedAt: bot.pinnedAt ?? null,
     }));
   };
 
@@ -388,6 +391,7 @@ export function createDemoBuddySettings(
         canonicalThreadId,
         sessionIds: bot.sessions.map((s) => s.id),
         lastReplyAt: bot.lastReplyAt,
+        pinnedAt: bot.pinnedAt ?? null,
         lastActivityAt: records.get(canonicalThreadId)?.thread.updatedAt ?? at - 9 * HOUR,
         running: !!count && bot.id === 'bot-dash',
         needsYou: !!count && (bot.id === 'bot-cindy'||bot.name==='Sage'),
@@ -1146,6 +1150,7 @@ export function createDemoBuddySettings(
           title: bot.name,
           subtitle: bot.description,
           lastReplyAt: bot.lastReplyAt,
+          ...(bot.pinnedAt ? { pinnedAt: bot.pinnedAt } : {}),
           ...(scenario === 'legacy' ? {} : { lastReadAt: bot.lastReadAt ?? 0 }),
           timestamp: bot.createdAt ?? now - (index + 1) * HOUR,
           avatar: {

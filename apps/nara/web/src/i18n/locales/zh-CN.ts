@@ -63,6 +63,7 @@ const zhCN: MessageCatalog = {
   'buddy.strip.all': '全部任务',
   'buddy.mainChat': '{name} · 主对话',
   'buddy.empty': '暂无与 {name} 的对话记录',
+  'buddy.pinned': '已置顶',
   'buddy.offlineLabel': '{name}（离线）',
   'buddy.searchPlaceholder': '搜索伙伴…',
   'buddy.listEmpty': '暂无伙伴',

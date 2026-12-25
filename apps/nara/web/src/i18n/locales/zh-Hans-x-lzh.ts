@@ -63,6 +63,7 @@ const zhHansLzh: MessageCatalog = {
   'buddy.strip.all': '诸差事',
   'buddy.mainChat': '{name} · 主言谈',
   'buddy.empty': '与 {name} 尚未启言谈。',
+  'buddy.pinned': '已置首',
   'buddy.offlineLabel': '{name}（离线）',
   'buddy.searchPlaceholder': '寻同伴…',
   'buddy.listEmpty': '尚无同伴。',

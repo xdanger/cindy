@@ -137,12 +137,12 @@ describe('BuddyStrip', () => {
     const legacy = makeBuddy({ id: 'x::legacy', name: 'Unknown', lastActivityAt: 99000 });
     const pinned = makeBuddy({ id: 'x::pin', name: 'Pinned', pinnedAt: 1, lastReplyAt: 7 });
     const newerPin = makeBuddy({ id: 'x::pin2', name: 'Newer pin', pinnedAt: 50, lastReplyAt: 5 });
-    const show = (drawerOpen: boolean, lastReplyAt: number) => {
+    const show = (drawerOpen: boolean, lastReplyAt: number, pinnedAt: number | null = null) => {
       act(() =>
         root.render(
           <I18nProvider>
             <BuddyStrip
-              buddies={[legacy, { ...early, lastReplyAt }, newerPin, pinned, later]}
+              buddies={[legacy, { ...early, lastReplyAt, pinnedAt }, newerPin, pinned, later]}
               tasks={new Map()}
               threads={[makeThread({ updatedAt: 100000 })]}
               activeBuddyId={null}
@@ -156,9 +156,23 @@ describe('BuddyStrip', () => {
       );
       return Array.from(container.querySelectorAll('.nara-strip-name'), (el) => el.textContent);
     };
+    const divided = () =>
+      Array.from(container.querySelectorAll('.after-pins .nara-strip-name'), (el) => el.textContent);
     expect(show(false, 10)).toEqual(['Pinned', 'Newer pin', 'Later', 'Early', 'Unknown']);
+    expect(divided()).toEqual(['Later']);
     expect(show(true, 30)).toEqual(['Pinned', 'Newer pin', 'Later', 'Early', 'Unknown']);
     expect(show(false, 30)).toEqual(['Pinned', 'Newer pin', 'Early', 'Later', 'Unknown']);
+    expect(divided()).toEqual(['Early']);
+    const segments = () =>
+      Array.from(container.querySelectorAll('button'), (el) =>
+        el.getAttribute('aria-label')!.split(' · ').slice(1).includes('Pinned'),
+      );
+    expect(segments()).toEqual([true, true, false, false, false]);
+    expect(show(true, 30, 60)).toEqual(['Pinned', 'Newer pin', 'Early', 'Later', 'Unknown']);
+    expect(divided()).toEqual(['Later']);
+    show(false, 5);
+    expect(show(true, 5, 60)).toEqual(['Pinned', 'Newer pin', 'Later', 'Early', 'Unknown']);
+    expect(divided()).toEqual([]);
   });
 
   it('keeps pinned buddies first, selects one tab stop and searches previews without removing the strip', () => {
@@ -204,6 +218,7 @@ describe('BuddyStrip', () => {
     expect(settings).toHaveBeenCalledWith(first, first.executorId);
     show('checklist');
     expect(container.textContent).toBe('Clara');
+    expect(container.querySelector('.after-pins')).toBeNull();
     show('absent');
     expect(container.querySelector('[data-owns-horizontal-swipe]')).not.toBeNull();
     expect(container.querySelectorAll('button')).toHaveLength(0);

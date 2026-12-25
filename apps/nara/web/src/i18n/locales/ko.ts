@@ -63,6 +63,7 @@ const ko: MessageCatalog = {
   'buddy.strip.all': '모든 작업',
   'buddy.mainChat': '{name} · 기본 채팅',
   'buddy.empty': '{name}님과의 대화가 아직 없습니다',
+  'buddy.pinned': '고정됨',
   'buddy.offlineLabel': '{name} (오프라인)',
   'buddy.searchPlaceholder': '동반자 검색…',
   'buddy.listEmpty': '아직 동반자가 없습니다',
