@@ -33,14 +33,19 @@ function subsequenceMatches(value: string, query: string): boolean {
   return query.length === 0;
 }
 
-function rankAtResource(item: AtResource, query: string): number {
+const OTHER_SPELLING_PENALTY = 0.5;
+
+function rankAtResource(item: AtResource, typed: string): number {
+  const query = normalizeSearchText(typed);
   if (!query) return 0;
-  const path = normalizeSearchText(item.relPath);
-  const rank = rankResourceText(normalizeSearchText(item.name), path, query);
-  const storedPath = item.relPath.toLowerCase();
-  if (rank === 0 || storedPath === path) return rank;
-  const storedRank = rankResourceText(item.name.toLowerCase(), storedPath, query);
-  return rank < 0 || (storedRank >= 0 && storedRank < rank) ? storedRank : rank;
+  const rank = rankResourceText(
+    normalizeSearchText(item.name),
+    normalizeSearchText(item.relPath),
+    query,
+  );
+  const storedRank = rankResourceText(item.name.toLowerCase(), item.relPath.toLowerCase(), typed);
+  if (storedRank >= 0 && (rank < 0 || storedRank <= rank)) return storedRank;
+  return rank < 0 ? rank : rank + OTHER_SPELLING_PENALTY;
 }
 
 function rankResourceText(name: string, path: string, query: string): number {
@@ -72,7 +77,7 @@ export function filterAtResources(
   rawQuery: string,
   limit: number,
 ): AtResource[] {
-  const query = normalizeSearchText(rawQuery).replace(/[\\/]+$/, '');
+  const query = rawQuery.toLowerCase().replace(/[\\/]+$/, '');
   return items
     .map((item, index) => ({ item, index, rank: rankAtResource(item, query) }))
     .filter((entry) => entry.rank >= 0)

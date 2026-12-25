@@ -118,6 +118,11 @@ describe('files', () => {
   it('keeps a plain query matching an accented file name above a folder', () => {
     const accented = 'café.md'.normalize('NFD');
     expect(rankFiles(['cafe/x', accented], 'cafe')).toEqual([accented, 'cafe/x']);
+    const composed = accented.normalize('NFC');
+    expect(rankFiles([composed, accented], accented)).toEqual([accented, composed]);
+    expect(rankFiles([accented, composed], composed)).toEqual([composed, accented]);
+    const partial = '각.md'.normalize('NFD');
+    expect(rankFiles([partial], partial.slice(0, 2))).toEqual([partial]);
   });
 
   it.each(['보고서.pdf', 'ガイド.md', 'Résumé.md'])('finds %s however the name is stored or typed', (name) => {
