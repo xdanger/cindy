@@ -4,6 +4,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { AUTOMATION_LIST_EMPTY_KEYS, type ListReadState } from '../listReadState';
 import type { RunnerDevice, UnifiedSchedule } from '../types';
 import { MarkAllRunsRead } from './automation/MarkAllRunsRead';
 import { ProjectImports } from './automation/ProjectImports';
@@ -37,7 +38,7 @@ export type AutomationsStatusFilter = 'all' | 'active' | 'paused' | 'failed';
 export function AutomationsSidebar({
   schedules,
   selectedScheduleId,
-  loading,
+  listState = 'loaded',
   isMobile = false,
   mobileChrome,
   desktopChrome,
@@ -48,7 +49,7 @@ export function AutomationsSidebar({
 }: {
   schedules: readonly UnifiedSchedule[];
   selectedScheduleId: string | null;
-  loading: boolean;
+  listState?: ListReadState;
   isMobile?: boolean;
   mobileChrome?: MobileDrawerChromeProps;
   desktopChrome?: DesktopSidebarChromeProps;
@@ -276,12 +277,10 @@ export function AutomationsSidebar({
       >
         {isMobile && !effectiveQuery && <ProjectImports runners={runners} />}
         {visibleSchedules.length === 0 ? (
-          <div className="nara-empty-muted">
-            {loading && schedules.length === 0
-              ? t('automations.loading')
-              : statusFilter !== 'all' || effectiveQuery
-                ? t('automations.emptyFiltered')
-                : t('automations.empty')}
+          <div className={`nara-empty-muted${schedules.length === 0 && listState === 'loading' ? ' is-loading' : ''}`}>
+            {(schedules.length > 0 || listState === 'loaded') && (statusFilter !== 'all' || effectiveQuery)
+              ? t('automations.emptyFiltered')
+              : t(AUTOMATION_LIST_EMPTY_KEYS[listState])}
           </div>
         ) : (
           <div className="nara-project-group expanded">

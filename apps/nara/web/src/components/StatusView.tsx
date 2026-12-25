@@ -24,6 +24,7 @@ import {
 import { OverlayPanelModal, type OverlayPanelNavItem } from './OverlayPanelModal';
 import { Spinner } from './Spinner';
 import { formatLocalizedClock, useI18n } from '../i18n';
+import { DEVICE_LIST_EMPTY_KEYS, type ListReadState } from '../listReadState';
 import { canReadVitals, useDeviceVitals } from '../deviceVitals';
 import { canOpenAgentNetSettings, resolveAgentNetPromptMode } from '../agentNetPrompt';
 import { deviceRemovedNoticeKey, isAgentNetDegradedIssue } from '../controllerIssueDiagnostic';
@@ -108,6 +109,7 @@ export function StatusView({
   credentialStorageMode,
   logs,
   diag,
+  deviceListState = 'loaded',
   diagnosticsStatus,
   canRename = true,
   legacyTransportConfirmed = false,
@@ -130,6 +132,7 @@ export function StatusView({
   credentialStorageMode: string;
   logs: LogEntry[];
   diag: SyncDiagnosticsState;
+  deviceListState?: ListReadState;
   diagnosticsStatus?: DiagnosticsReporterStatus;
   canRename?: boolean;
   legacyTransportConfirmed?: boolean;
@@ -619,7 +622,12 @@ export function StatusView({
         {tab === 'devices' && (
           <div className="nara-device-groups">
             {runners.length === 0 ? (
-              <div className="nara-device-empty">{t('status.devices.empty')}</div>
+              <div
+                className={`nara-device-empty${deviceListState === 'loading' ? ' is-loading' : ''}`}
+                role="status"
+              >
+                {t(DEVICE_LIST_EMPTY_KEYS[deviceListState])}
+              </div>
             ) : (
               [
                 { key: 'online' as const, title: t('status.devices.groupOnline'), items: onlineRunners },

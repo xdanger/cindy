@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from 'react';
 import { Plus } from 'lucide-react';
+import { AUTOMATION_LIST_EMPTY_KEYS, type ListReadState } from '../listReadState';
 import { useI18n } from '../i18n';
 import { sortByUpcoming } from '../automationTimeline';
 import type { RunnerDevice, UnifiedSchedule } from '../types';
@@ -15,6 +16,7 @@ export function AutomationsOverview({
   runners = [],
   isMobile,
   leadingControl,
+  listState = 'loaded',
   onSelect,
   onCreate,
 }: {
@@ -22,6 +24,7 @@ export function AutomationsOverview({
   runners?: readonly RunnerDevice[];
   isMobile: boolean;
   leadingControl?: ReactNode;
+  listState?: ListReadState;
   onSelect: (schedule: UnifiedSchedule) => void;
   onCreate?: (template?: AutomationTemplateRef) => void;
 }) {
@@ -60,7 +63,11 @@ export function AutomationsOverview({
             onSelect={onSelect}
           />
         ) : (
-          (!onCreate || devices.length === 0) && <div className="nara-empty-muted">{t('automations.empty')}</div>
+          (!onCreate || devices.length === 0 || listState !== 'loaded') && (
+            <div className={`nara-empty-muted${listState === 'loading' ? ' is-loading' : ''}`}>
+              {t(AUTOMATION_LIST_EMPTY_KEYS[listState])}
+            </div>
+          )
         )}
         {onCreate && devices[0] && <TemplateCards deviceId={devices[0]} onSelect={onCreate} />}
       </div>

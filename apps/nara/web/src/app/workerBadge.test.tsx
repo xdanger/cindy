@@ -97,6 +97,8 @@ describe('app badge and Orca Workers', () => {
         setRunners: vi.fn(),
         setSchedules: vi.fn(),
         setFailedScheduleRunnerIds: vi.fn(),
+        setScheduleListState: vi.fn(),
+        setDeviceListState: vi.fn(),
         setLogs: vi.fn(),
         setSyncDiag: vi.fn(),
         diagSeqRef: { current: 1 },

@@ -72,6 +72,7 @@ export function useThreadsAndSchedulesSync({
   const schedulesRunIdRef = useRef(0);
   const schedulesActiveRunIdRef = useRef<number | null>(null);
   const pendingScheduleSyncAllRef = useRef(false);
+  const scheduleListFailedRef = useRef(false);
   const pendingScheduleSyncDevicesRef = useRef<Set<string>>(new Set());
 
   const resetScheduleSyncState = useCallback(
@@ -88,6 +89,7 @@ export function useThreadsAndSchedulesSync({
       shared.setSchedulesLoading(false);
       if (clearSyncedOnce) {
         shared.setSchedulesSyncedOnce(false);
+        shared.setScheduleListState('loading');
       }
     },
     [shared],
@@ -143,6 +145,9 @@ export function useThreadsAndSchedulesSync({
         }
       } else if (isCurrentDirectoryEvidence) {
         shared.setRunnersDirectoryComplete(false);
+      }
+      if (!res.interruptedBySuspend && isCurrentDirectoryEvidence) {
+        shared.setDeviceListState(isCompleteDirectorySnapshot(res) ? 'loaded' : 'failed');
       }
     },
     [shared],
@@ -455,6 +460,9 @@ export function useThreadsAndSchedulesSync({
         cleanSyncedStatusesRef.current.delete(targetMode);
         shared.setLoadingStatusSwitch(false);
         if (!isTargetedRetry) {
+          if (shared.directoryEvidenceEpochRef.current <= syncPresenceEpoch) {
+            shared.setDeviceListState('failed');
+          }
           heartbeatBackoffRef.current = recordHeartbeatDirectoryOutcome(
             heartbeatBackoffRef.current,
             false,
@@ -655,9 +663,15 @@ export function useThreadsAndSchedulesSync({
         shared.setSchedules(res.schedules);
         if (res.errors.length > 0 || res.directoryComplete === false) {
           schedulesLiveSyncedRef.current = false;
+          scheduleListFailedRef.current = true;
+          shared.setScheduleListState('failed');
         } else if (!normalizedTargets) {
           schedulesLiveSyncedRef.current = true;
+          scheduleListFailedRef.current = res.noDeviceRead === true;
+          shared.setScheduleListState(res.noDeviceRead ? 'failed' : 'loaded');
           shared.setSchedulesSyncedOnce(true);
+        } else if (scheduleListFailedRef.current) {
+          pendingScheduleSyncAllRef.current = true;
         }
         if (res.schedules.length > 0) {
           shared.setSchedulesSyncedOnce(true);
@@ -694,6 +708,8 @@ export function useThreadsAndSchedulesSync({
           return;
         }
         schedulesLiveSyncedRef.current = false;
+        scheduleListFailedRef.current = true;
+        shared.setScheduleListState('failed');
         shared.setSyncDiag((prev) =>
           pushTraceEvent(prev, {
             id: shared.diagSeqRef.current++,
@@ -875,6 +891,9 @@ export function useThreadsAndSchedulesSync({
             }
             const isCurrentDirectoryEvidence =
               shared.directoryEvidenceEpochRef.current <= syncPresenceEpoch;
+            if (isCurrentDirectoryEvidence) {
+              shared.setDeviceListState(isCompleteDirectorySnapshot(res) ? 'loaded' : 'failed');
+            }
             if (
               shared.controllerStatusRef.current === 'online' &&
               (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
@@ -892,7 +911,15 @@ export function useThreadsAndSchedulesSync({
             }
           }
         })
-        .catch(() => undefined);
+        .catch(() => {
+          if (
+            shared.authScopeKeyRef.current === startScope &&
+            shared.onlineEpochRef.current === syncOnlineEpoch &&
+            shared.directoryEvidenceEpochRef.current <= syncPresenceEpoch
+          ) {
+            shared.setDeviceListState('failed');
+          }
+        });
     };
     runRefresh(0);
   }, [shared]);

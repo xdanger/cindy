@@ -21,6 +21,7 @@ vi.hoisted(() => {
 
 import { I18nProvider } from '../i18n';
 import { en } from '../i18n/en';
+import type { ListReadState } from '../listReadState';
 import { INITIAL_SYNC_DIAGNOSTICS } from '../syncDiagnostics';
 import type { ControllerStatus } from '../types';
 import { StatusView } from './StatusView';
@@ -48,7 +49,11 @@ afterEach(() => {
   container.remove();
 });
 
-function renderStatusView(controller: ControllerStatus, onRejoinDevice = vi.fn()): void {
+function renderStatusView(
+  controller: ControllerStatus,
+  onRejoinDevice = vi.fn(),
+  deviceListState?: ListReadState,
+): void {
   act(() => {
     root.render(
       <I18nProvider>
@@ -60,6 +65,7 @@ function renderStatusView(controller: ControllerStatus, onRejoinDevice = vi.fn()
           credentialStorageMode="browser"
           logs={[]}
           diag={INITIAL_SYNC_DIAGNOSTICS}
+          deviceListState={deviceListState}
           onRenameRunner={vi.fn(async () => undefined)}
           onDeleteRunner={vi.fn(async () => undefined)}
           onRejoinDevice={onRejoinDevice}
@@ -71,6 +77,21 @@ function renderStatusView(controller: ControllerStatus, onRejoinDevice = vi.fn()
     );
   });
 }
+
+describe('StatusView empty device list', () => {
+  it.each([
+    ['loading', 'status.devices.loading'],
+    ['failed', 'status.devices.loadFailed'],
+    ['loaded', 'status.devices.empty'],
+  ] as const)('says what is known while the list is %s', (state, key) => {
+    renderStatusView(
+      { status: 'online', primaryEncrypted: true, linkedDeviceIds: [], recentLogs: [] },
+      undefined,
+      state,
+    );
+    expect(container.querySelector('.nara-device-empty')?.textContent).toBe(en[key]);
+  });
+});
 
 describe('StatusView Agent-Net refusal banner', () => {
   it.each([

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { I18nProvider, setActiveLocaleForTests } from '../i18n';
 import { en } from '../i18n/en';
 import type { UnifiedSchedule } from '../types';
+import type { ListReadState } from '../listReadState';
 import { AutomationsSidebar } from './AutomationsSidebar';
 
 function makeSchedule(overrides: Partial<UnifiedSchedule> & { scheduleId: string; name: string }): UnifiedSchedule {
@@ -74,20 +75,33 @@ describe('AutomationsSidebar', () => {
     container.remove();
   });
 
-  async function renderSidebar(schedules: UnifiedSchedule[]): Promise<void> {
+  async function renderSidebar(
+    schedules: UnifiedSchedule[],
+    listState?: ListReadState,
+  ): Promise<void> {
     await act(async () => {
       root.render(
         <I18nProvider>
           <AutomationsSidebar
             schedules={schedules}
             selectedScheduleId={null}
-            loading={false}
+            listState={listState}
             onSelectSchedule={() => {}}
           />
         </I18nProvider>,
       );
     });
   }
+
+  it('says when automations are loading or could not be read instead of calling them empty', async () => {
+    const shown = () => container.querySelector('.nara-empty-muted')?.textContent;
+    await renderSidebar([], 'loading');
+    expect(shown()).toBe('Loading automations…');
+    await renderSidebar([], 'failed');
+    expect(shown()).toBe('Couldn’t load automations');
+    await renderSidebar([]);
+    expect(shown()).toBe('No automations');
+  });
 
   it('keeps schedule clocks beside titles and failure badges on the crystal', async () => {
     await renderSidebar([

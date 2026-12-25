@@ -1021,6 +1021,7 @@ export interface SchedulesResponse {
   directoryComplete?: boolean;
   /** True when the directory read was interrupted mid-flight by OS sleep/freeze before polling runners. */
   interruptedBySuspend?: boolean;
+  noDeviceRead?: boolean;
 }
 
 export interface RunScheduleNowResult {

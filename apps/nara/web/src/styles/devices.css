@@ -25,6 +25,19 @@
   color: var(--nara-fg-muted);
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .nara-device-empty.is-loading,
+  .nara-empty-muted.is-loading {
+    animation: nara-list-loading-breathe 1.8s ease-in-out infinite;
+  }
+}
+
+@keyframes nara-list-loading-breathe {
+  50% {
+    opacity: 0.55;
+  }
+}
+
 .nara-device-group {
   display: flex;
   flex-direction: column;

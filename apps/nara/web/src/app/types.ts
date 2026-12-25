@@ -1,3 +1,4 @@
+import type { ListReadState } from '../listReadState';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type { SharedTaskHostState } from '@cindy/device-link';
 import type { ArchiveBoundSchedule } from '../archiveBoundSchedules';
@@ -140,6 +141,8 @@ export interface AppSharedState {
   setSchedules: Dispatch<SetStateAction<UnifiedSchedule[]>>;
   setSchedulesLoading: Dispatch<SetStateAction<boolean>>;
   setSchedulesSyncedOnce: Dispatch<SetStateAction<boolean>>;
+  setScheduleListState: Dispatch<SetStateAction<ListReadState>>;
+  setDeviceListState: Dispatch<SetStateAction<ListReadState>>;
   setFailedScheduleRunnerIds: Dispatch<SetStateAction<Set<string>>>;
   setSyncDiag: Dispatch<SetStateAction<SyncDiagnosticsState>>;
   diagSeqRef: MutableRefObject<number>;

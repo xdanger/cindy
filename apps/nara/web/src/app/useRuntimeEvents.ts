@@ -1409,6 +1409,8 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           shared.setThreads([]);
           shared.setSchedules([]);
           shared.setFailedScheduleRunnerIds(new Set());
+          shared.setScheduleListState('loading');
+          shared.setDeviceListState('loading');
           shared.buddiesRef.current = [];
           shared.setBuddies([]);
           shared.runnersRef.current = [];
@@ -1546,6 +1548,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           const snapshotOnlineCount = snap.runners.filter(
             (r) => r.online && r.remoteControlEnabled,
           ).length;
+          shared.setDeviceListState(isCompleteDirectorySnapshot(snap) ? 'loaded' : 'failed');
           if (snap.directoryConfirmed !== false || snapshotOnlineCount > 0) {
             const canMergePartial = shared.runnersFreshRef.current;
             shared.setRunners((prev) =>

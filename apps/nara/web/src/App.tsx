@@ -99,6 +99,7 @@ import {
   buildThreadScheduleIndex,
   getSchedulesForThread,
 } from './schedules';
+import type { ListReadState } from './listReadState';
 import { selectableRunners } from './runnerSelection';
 import { detectIsMac } from './shortcuts';
 import { historyAfterBoundary, sideChatHistoryBoundary } from './sideChatHistory';
@@ -267,6 +268,8 @@ export function App() {
   const [schedules, setSchedules] = useState<UnifiedSchedule[]>([]);
   const [schedulesLoading, setSchedulesLoading] = useState(false);
   const [schedulesSyncedOnce, setSchedulesSyncedOnce] = useState(false);
+  const [scheduleListState, setScheduleListState] = useState<ListReadState>('loading');
+  const [deviceListState, setDeviceListState] = useState<ListReadState>('loading');
   const [failedScheduleRunnerIds, setFailedScheduleRunnerIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -381,6 +384,8 @@ export function App() {
       setSchedules,
       setSchedulesLoading,
       setSchedulesSyncedOnce,
+      setScheduleListState,
+      setDeviceListState,
       setFailedScheduleRunnerIds,
       setSyncDiag,
       diagSeqRef,
@@ -1651,6 +1656,8 @@ export function App() {
     sync.cleanSyncedStatusesRef.current.clear();
     sync.schedulesLiveSyncedRef.current = false;
     setSchedulesSyncedOnce(false);
+    setScheduleListState('loading');
+    setDeviceListState('loading');
     session.subscribedThreadIdRef.current = null;
     session.pendingSubscribeThreadIdRef.current = null;
     diagnosticsReporter.clearPendingQueue();
@@ -2018,8 +2025,7 @@ export function App() {
       schedules={schedules}
       scheduleIndex={scheduleIndex}
       selectedAutomationId={selectedAutomation?.id ?? requestedScheduleId}
-      schedulesLoading={schedulesLoading}
-      schedulesSyncedOnce={schedulesSyncedOnce}
+      scheduleListState={scheduleListState}
       statusMode={statusMode}
       filter={filter}
       onSetFilter={setFilter}
@@ -2399,6 +2405,7 @@ export function App() {
                         }
                         schedule={selectedAutomation}
                         scheduleNotFound={selectedAutomationNotFound}
+                        listState={scheduleListState}
                         loading={
                           schedulesLoading &&
                           (!schedulesSyncedOnce || (Boolean(requestedScheduleId) && !selectedAutomation))
@@ -2768,6 +2775,7 @@ export function App() {
                   credentialStorageMode={credentialStorageMode}
                   logs={logs}
                   syncDiag={syncDiag}
+                  deviceListState={deviceListState}
                   diagnosticsStatus={diagnosticsStatus}
                   legacyTransportConfirmed={legacyTransportConfirmed}
                   rejoiningDevice={rejoiningDevice}
