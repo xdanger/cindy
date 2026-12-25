@@ -1011,6 +1011,7 @@ export function useScrollFollowTail({
   inTurn,
   newestTailPendingSendId,
   trailingTurnRow,
+  providerGuidance,
 }: {
   scroll: ReturnType<typeof useThreadScrollPagination>;
   messagesRef: MutableRefObject<RawMessage[]>;
@@ -1018,6 +1019,7 @@ export function useScrollFollowTail({
   inTurn?: boolean;
   newestTailPendingSendId: string | null;
   trailingTurnRow: 'retrying' | 'waiting' | 'pulse' | null;
+  providerGuidance?: string;
 }) {
   const {
     scrollRef,
@@ -1046,5 +1048,6 @@ export function useScrollFollowTail({
     scrollRef,
     setScrollTopProgrammatically,
     trailingTurnRow,
+    providerGuidance,
   ]);
 }

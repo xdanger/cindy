@@ -100,6 +100,7 @@ export interface ThreadTranscriptPaneProps {
   workDetailsInvalidationRev?: number;
   trailingTurnRow: 'retrying' | 'waiting' | 'pulse' | null;
   recoveryLabel: string | null;
+  providerGuidance?: string;
   waitingLabel?: string | null;
   onChooseAnotherModelForTailError?: () => void;
   modelQueue: ReturnType<typeof useThreadModelSwitchQueue>;
@@ -247,6 +248,7 @@ export function ThreadTranscriptPane({
   workDetailsInvalidationRev,
   trailingTurnRow,
   recoveryLabel,
+  providerGuidance,
   waitingLabel = null,
   onChooseAnotherModelForTailError,
   modelQueue,
@@ -657,13 +659,15 @@ export function ThreadTranscriptPane({
                 ))}
 
                 {trailingTurnRow === 'retrying' ? (
-                  <div
-                    className="nara-turn-pulse is-retrying"
-                    role="status"
-                    title={recoveryLabel ?? undefined}
-                  >
-                    <RefreshCw size={11} className="nara-turn-pulse-icon" aria-hidden="true" />
-                    <span className="nara-turn-pulse-label">{recoveryLabel}</span>
+                  <div role="status">
+                    <div
+                      className="nara-turn-pulse is-retrying"
+                      title={recoveryLabel ?? undefined}
+                    >
+                      <RefreshCw size={11} className="nara-turn-pulse-icon" aria-hidden="true" />
+                      <span className="nara-turn-pulse-label">{recoveryLabel}</span>
+                    </div>
+                    {providerGuidance && <p className="nara-turn-guidance">{providerGuidance}</p>}
                   </div>
                 ) : trailingTurnRow === 'waiting' && waitingLabel ? (
                   <div

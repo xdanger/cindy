@@ -24,7 +24,7 @@ import {
   type ModelPickerSources,
 } from '../modelPicker';
 import { formatBackgroundToolWaitStatus } from '../backgroundToolWait';
-import { formatModelRetryProgress } from '../modelRetry';
+import { formatModelRetryProgress, formatProviderGuidance } from '../modelRetry';
 import { presentPendingSends, reconcilePendingSends } from '../pendingSends';
 import { resolvePrAttentionTone } from '../prSignal';
 import { requestPrFocus } from '../prFocus';
@@ -1054,6 +1054,7 @@ export function ThreadView({
     trailingTranscriptItem?.kind === 'activity' && trailingTranscriptItem.running;
   const recoveryProgress = inputProjection?.autoResumeRecovery ?? (inTurn ? modelRetry : null);
   const recoveryLabel = recoveryProgress ? formatModelRetryProgress(recoveryProgress, t) : null;
+  const providerGuidance = formatProviderGuidance(inTurn ? modelRetry?.providerGuidance : undefined, t);
   const waitingLabel =
     inTurn && backgroundToolWait ? formatBackgroundToolWaitStatus(backgroundToolWait, t) : null;
   const autoContinueWait = useAutoContinueWait(inputProjection);
@@ -1450,6 +1451,7 @@ export function ThreadView({
     inTurn,
     newestTailPendingSendId,
     trailingTurnRow: autoResumePending ? 'retrying' : trailingTurnRow,
+    providerGuidance,
   });
 
   const [expandedWorkKeys, setExpandedWorkKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -2178,6 +2180,7 @@ export function ThreadView({
           workDetailsInvalidationRev={workDetailsInvalidationRev}
           trailingTurnRow={trailingTurnRow}
           recoveryLabel={recoveryLabel}
+          providerGuidance={providerGuidance}
           waitingLabel={waitingLabel}
           onChooseAnotherModelForTailError={onChooseAnotherModelForTailError}
           modelQueue={modelQueue}

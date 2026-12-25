@@ -312,6 +312,7 @@ const zhTW: MessageCatalog = {
   'thread.liveRate.tokens': '{tokens} tokens',
   'thread.liveRate.rate': '{rate} tok/s',
   'thread.retry.retrying': '正在重試',
+  'thread.retry.openCodeGoRegion': '此 Go 模型需要使用 Global 區域。請在 OpenCode 工作區的 Privacy 設定中選擇 Global。',
   'thread.retry.currentSource': '正在重試目前來源',
   'thread.retry.anotherSource': '正在嘗試其他來源',
   'thread.waitingBackgroundTool': '等待背景工具：{tool}',

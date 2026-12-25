@@ -312,6 +312,7 @@ const fr: MessageCatalog = {
   'thread.liveRate.tokens': '{tokens} jetons',
   'thread.liveRate.rate': '{rate} tok/s',
   'thread.retry.retrying': 'Nouvelle tentative',
+  'thread.retry.openCodeGoRegion': 'Ce modèle Go nécessite les régions Global. Sélectionnez Global dans les paramètres Privacy de votre espace de travail OpenCode.',
   'thread.retry.currentSource': 'Nouvelle tentative sur la source',
   'thread.retry.anotherSource': 'Essai d’une autre source',
   'thread.waitingBackgroundTool': 'En attente de l’outil en arrière-plan : {tool}',
