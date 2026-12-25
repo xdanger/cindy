@@ -4,7 +4,7 @@ import type { MessageSender } from '@cindy/maker-shared/message-sender';
 import type { NaraSerializedAttachment } from '../../attachments';
 import type { BackgroundToolWaitStatus } from '../../backgroundToolWait';
 import type { StashedComposerDraft } from '../../composerState';
-import type { HistoryWorkReference } from '../../historyView';
+import type { ThreadWorkDetailRef, ThreadWorkDetailsResult } from '../../net/runtimeContract';
 import type { MessageKey } from '../../i18n';
 import type { LiveGeneration } from '../../liveGeneration';
 import type { ModelRetryProgress } from '../../modelRetry';
@@ -75,9 +75,9 @@ export interface ThreadViewProps {
     cancelled?: boolean;
   }>;
   onLoadWorkDetails?: (
-    ref: HistoryWorkReference & { revision?: string; contentRevision?: string },
+    ref: ThreadWorkDetailRef,
     opts?: { signal?: AbortSignal; after?: string },
-  ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
+  ) => Promise<ThreadWorkDetailsResult>;
   workDetailsInvalidationRev?: number;
   onTrimToRecentWindow?: () => void;
   onRegisterScrollAnchorCapture?: (capture: (() => void) | null) => void;

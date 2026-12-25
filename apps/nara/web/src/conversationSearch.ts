@@ -19,6 +19,7 @@ import {
   type ConversationSearchSortBy,
   type ConversationSearchStatusFilter,
 } from '@cindy/maker-shared/conversation-search';
+import { normalizeSearchText } from '@cindy/maker-shared/search-text';
 import { collapseWorktreeDir, extractProjectBasename } from './net/projectNaming';
 import { isOrcaWorkerThread } from './orca';
 import { createScopedStore } from './scopedStorage';
@@ -291,7 +292,25 @@ export function searchCachedThreadsAsConversationResults(
   if (!query) return emptyConversationSearchResponse('');
   const parsed = parseConversationSearchQuery(query);
   if (parsed.terms.length === 0) return emptyConversationSearchResponse(query);
-  const terms = parsed.terms.map((term) => term.text.toLowerCase());
+  const terms = parsed.terms.map((term) => {
+    const rawLower = term.text.toLowerCase();
+    return {
+      raw: term.text,
+      rawLower,
+      normalized: normalizeSearchText(rawLower),
+    };
+  });
+  const matchTermsInText = (text: string) => {
+    const lower = text.toLowerCase();
+    const normalized = normalizeSearchText(lower);
+    const sameText = normalized === lower;
+    return terms.filter(
+      (term) =>
+        normalized.includes(term.normalized) ||
+        (!sameText && lower.includes(term.normalized)) ||
+        (term.rawLower !== term.normalized && lower.includes(term.rawLower)),
+    );
+  };
   const results: ConversationSearchResultItem[] = [];
 
   for (const th of threads) {
@@ -303,14 +322,16 @@ export function searchCachedThreadsAsConversationResults(
     const titleMatch = parsed.explicit
       ? matchExplicitConversationSearchText(title, parsed)
       : (() => {
-          const lowerTitle = title.toLowerCase();
-          const matchedTerms = terms.filter((term) => lowerTitle.includes(term));
+          const matchedTerms = matchTermsInText(title);
           if (matchedTerms.length === 0 || (parsed.all && matchedTerms.length !== terms.length)) {
             return null;
           }
           return {
             score: matchedTerms.length,
-            indices: findTermMatchIndices(title, matchedTerms),
+            indices: findTermMatchIndices(
+              title,
+              matchedTerms.map((term) => term.raw),
+            ),
           };
         })();
 
@@ -318,8 +339,7 @@ export function searchCachedThreadsAsConversationResults(
     const secondaryMatched = parsed.explicit
       ? Boolean(matchExplicitConversationSearchText(secondaryHaystack, parsed))
       : (() => {
-          const lower = secondaryHaystack.toLowerCase();
-          const matched = terms.filter((term) => lower.includes(term));
+          const matched = matchTermsInText(secondaryHaystack);
           return parsed.all ? matched.length === terms.length : matched.length > 0;
         })();
 

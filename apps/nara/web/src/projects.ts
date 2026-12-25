@@ -7,8 +7,8 @@ import {
   resolveProjectIcon,
   resolveProjectNotificationsMuted,
 } from '@cindy/maker-shared/project-alias-sync';
+import { matchesSearchText, normalizeSearchText } from '@cindy/maker-shared/search-text';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
-import { nameMatchKey } from './nameMatch';
 import { collapseWorktreeDir, extractProjectBasename } from './net/projectNaming';
 import { resolveOrcaLeadThreadKeyForWorker } from './orca';
 import { compareThreadsByRecency, getThreadLatestActivityAt, getThreadRecencyTimestamp } from './threadFilters';
@@ -255,9 +255,12 @@ export function buildProjects(input: {
 }
 
 export function filterProjects(projects: readonly ProjectSummary[], query: string): ProjectSummary[] {
-  const needle = nameMatchKey(query.trim());
+  const raw = query.trim().toLowerCase();
+  const needle = normalizeSearchText(raw);
   if (!needle) return [...projects];
   return projects.filter((project) =>
-    [project.name, project.dir, project.deviceName].some((field) => nameMatchKey(field).includes(needle)),
+    [project.name, project.dir, project.deviceName].some(
+      (field) => matchesSearchText(field, needle) || (raw !== needle && field.toLowerCase().includes(raw)),
+    ),
   );
 }

@@ -370,4 +370,45 @@ describe('conversationSearch', () => {
     expect(res.response.poolCapped).toBe(true);
     expect(res.response.results.map((item) => item.session.id)).toEqual(['s-dialogue']);
   });
+
+  it('matches NFD titles and workingDirs in cached fallback without breaking UTF-16 highlight offsets', async () => {
+    const nfdDir = '/workspace/café'.normalize('NFD');
+    const nfdResume = 'résumé'.normalize('NFD');
+    const nfdTitle = `Café ${nfdResume}`.normalize('NFD');
+    const cached = [
+      makeThread({
+        id: 'dev-off::s-nfd',
+        executorId: 'dev-off',
+        title: nfdTitle,
+        workingDir: nfdDir,
+        projectDir: nfdDir,
+        projectName: 'café'.normalize('NFD'),
+      }),
+    ];
+    for (const [query, expectMarked] of [
+      ['café'.normalize('NFC'), false],
+      ['cafe', true],
+      ['café'.normalize('NFD'), true],
+      [nfdResume.slice(0, -1), true],
+    ] as const) {
+      const res = await searchConversationsAcrossRunners({
+        query,
+        matchAll: false,
+        status: 'all',
+        lastActivity: 'all',
+        project: 'all',
+        sortBy: 'relevance',
+        unnamedLabel: 'Untitled',
+        runners: [makeRunner({ deviceId: 'dev-off', online: false })],
+        cachedThreads: cached,
+        searchRunner: vi.fn(),
+      });
+      expect(res.response.results.map((item) => item.session.id)).toEqual(['s-nfd']);
+      const segments = buildHighlightSegments(nfdTitle, res.response.results[0]!.titleMatchIndices);
+      expect(segments.map((segment) => segment.text).join('')).toBe(nfdTitle);
+      if (expectMarked) {
+        expect(segments.some((segment) => segment.matched)).toBe(true);
+      }
+    }
+  });
 });

@@ -16,7 +16,7 @@ import {
   readLiveRuntimeAuthScope,
 } from './components/thread/modelSwitchCoordinator';
 import type { NaraSerializedAttachment } from './attachments';
-import type { HistoryWorkReference } from './historyView';
+import type { ThreadWorkDetailRef, ThreadWorkDetailsResult } from './net/runtimeContract';
 import {
   extractSessionClearedAt,
   mergeFreshLatestPage,
@@ -241,9 +241,9 @@ export interface UseWorkerThreadSessionResult {
     failed?: boolean;
   }>;
   onLoadWorkDetails: (
-    ref: HistoryWorkReference & { revision?: string; contentRevision?: string },
+    ref: ThreadWorkDetailRef,
     opts?: { signal?: AbortSignal; after?: string },
-  ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
+  ) => Promise<ThreadWorkDetailsResult>;
   workDetailsInvalidationRev: number;
   onTrimToRecentWindow: () => void;
   onRegisterScrollAnchorCapture: (capture: (() => void) | null) => void;
@@ -1502,9 +1502,9 @@ export function useWorkerThreadSession({
 
   const onLoadWorkDetails = useCallback(
     async (
-      ref: HistoryWorkReference & { revision?: string; contentRevision?: string },
+      ref: ThreadWorkDetailRef,
       opts?: { signal?: AbortSignal; after?: string },
-    ): Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }> => {
+    ): Promise<ThreadWorkDetailsResult> => {
       const activeId = store.getTargetThreadId();
       if (!activeId) return { messages: [], complete: true, nextCursor: null };
       return api.loadThreadWorkDetails(activeId, ref, opts);

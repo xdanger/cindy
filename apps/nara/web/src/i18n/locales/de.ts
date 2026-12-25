@@ -510,6 +510,7 @@ const de: MessageCatalog = {
   'thread.error.attachmentPeerUnavailable': 'Die Quelle des Anhangs ist vorübergehend nicht verfügbar. Die Nachricht wurde nicht gesendet. Prüfe die Geräteverbindung. Falls es erneut fehlschlägt, entferne den Anhang und füge ihn neu hinzu.',
   'thread.error.attachmentLocalStorageFailed': 'Auf dem Computer, der den Anhang verarbeitet, ist ein Speicherfehler aufgetreten. Die Nachricht wurde nicht gesendet. Prüfe zuerst Speicherplatz und Zustand des Datenträgers auf diesem Computer.',
   'thread.error.attachmentSourceUnavailable': 'Die Datei des Anhangs wurde nicht gefunden. Die Nachricht wurde nicht gesendet. Entferne den Anhang und füge ihn neu hinzu.',
+  'thread.error.attachmentAccessDenied': 'Cindy kann den ursprünglichen Anhang nicht lesen; die Nachricht wurde nicht gesendet. Speichere eine Kopie im Ordner Downloads oder einem anderen zugänglichen Ordner, entferne den ursprünglichen Anhang und füge die Kopie über die Anhang-Schaltfläche hinzu, bevor du erneut sendest.',
   'thread.error.acpImagePromptTooLarge': 'Die Nachricht wurde nicht gesendet. Sende weniger Bilder auf einmal oder verkleinere sie und versuche es erneut.',
   'thread.error.sharedTurnBusy': 'Deine Nachricht wurde nicht gesendet. Der Computer, auf dem der Agent läuft, bearbeitet noch die vorherige Nachricht. Versuche es gleich noch einmal.',
   'thread.error.sharedTurnStopped': 'Deine Nachricht wurde nicht gesendet. Der Computer, auf dem der Agent läuft, hat sie vor dem Senden gestoppt.',

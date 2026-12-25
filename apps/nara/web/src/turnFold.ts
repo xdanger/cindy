@@ -1,4 +1,5 @@
 import { isDeliveryProseText } from '@cindy/maker-shared/message-render';
+import { registerAccountCacheReset } from './accountCacheReset';
 import { historyDetailRevision } from './historyView';
 import type { ActivityStep, TranscriptItem, TranscriptToolMedia } from './transcriptModel';
 
@@ -421,8 +422,10 @@ export function workMemoryVersion(): number {
 
 export function resetWorkMemory(): void {
   stepMemory.clear();
-  memoryVersion += 1;
+  memoryChanged();
 }
+
+registerAccountCacheReset(resetWorkMemory);
 
 /**
  * Keeps the steps the computer has named; the rest (`unnamed`) are for the caller to draw while

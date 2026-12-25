@@ -508,6 +508,7 @@ export const en = {
   'thread.error.attachmentPeerUnavailable': 'The attachment source is temporarily unavailable. The message was not sent. Check the device connection. If it fails again, remove the attachment and add it again.',
   'thread.error.attachmentLocalStorageFailed': 'The computer processing the attachment had a storage error. The message was not sent. Check that computer\'s disk space and status first.',
   'thread.error.attachmentSourceUnavailable': 'The attachment file could not be found. The message was not sent. Remove the attachment and add it again.',
+  'thread.error.attachmentAccessDenied': 'Cindy cannot read the source attachment; the message was not sent. Save a copy to Downloads or another accessible folder, remove the original attachment, and add the copy using the attachment button before sending again.',
   'thread.error.acpImagePromptTooLarge': 'Your message was not sent. Send fewer images at once or reduce their size and try again.',
   'thread.error.sharedTurnBusy': 'Your message was not sent. The computer running the Agent is still handling the previous message. Try again in a moment.',
   'thread.error.sharedTurnStopped': 'Your message was not sent. The computer running the Agent stopped it before sending.',

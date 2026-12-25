@@ -272,6 +272,15 @@ describe('localizeCodedError', () => {
       [transfer('source_unavailable'), 'thread.error.attachmentSourceUnavailable'],
       [transfer('something_new'), 'thread.error.attachmentTransferFailed'],
       ['[DEVICE_LINK_MEDIA_TRANSFER_FAILED] x', 'thread.error.attachmentTransferFailed'],
+      ['[DEVICE_LINK_MEDIA_ACCESS_DENIED] Cannot read the source attachment.', 'thread.error.attachmentAccessDenied'],
+      ['LAZY_CREATE_FAILED: [DEVICE_LINK_MEDIA_ACCESS_DENIED] denied', 'thread.error.attachmentAccessDenied'],
+      ['[ATTACHMENT_SOURCE_UNAVAILABLE] sample.png', 'thread.error.attachmentSourceUnavailable'],
+      ['[ATTACHMENT_SOURCE_UNAVAILABLE]', 'thread.error.attachmentSourceUnavailable'],
+      [
+        "Error invoking remote method 'maker:input:enqueue': Error: [ATTACHMENT_SOURCE_UNAVAILABLE] sample.png",
+        'thread.error.attachmentSourceUnavailable',
+      ],
+      ['LAZY_CREATE_FAILED: [ATTACHMENT_SOURCE_UNAVAILABLE] sample.png', 'thread.error.attachmentSourceUnavailable'],
       [rejected('ACP_IMAGE_PROMPT_TOO_LARGE'), 'thread.error.acpImagePromptTooLarge'],
       [rejected('SHARED_TURN_BUSY'), 'thread.error.sharedTurnBusy'],
       [rejected('SHARED_TURN_STOPPED'), 'thread.error.sharedTurnStopped'],
@@ -284,6 +293,9 @@ describe('localizeCodedError', () => {
         }
       }
     }
+    expect(localizeCodedError('User quoted [ATTACHMENT_SOURCE_UNAVAILABLE] in text', tEn)).toBe(
+      'User quoted [ATTACHMENT_SOURCE_UNAVAILABLE] in text',
+    );
     expect(localizeCodedError(rejected('PI_RETRY_CONTEXT_UNAVAILABLE'), tEn)).toBe(
       rejected('PI_RETRY_CONTEXT_UNAVAILABLE'),
     );

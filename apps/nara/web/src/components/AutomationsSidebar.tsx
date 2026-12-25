@@ -4,6 +4,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { matchesSearchText, normalizeSearchText } from '@cindy/maker-shared/search-text';
 import { AUTOMATION_LIST_EMPTY_KEYS, type ListReadState } from '../listReadState';
 import type { RunnerDevice, UnifiedSchedule } from '../types';
 import { MarkAllRunsRead } from './automation/MarkAllRunsRead';
@@ -85,7 +86,8 @@ export function AutomationsSidebar({
     return { active, paused, failed };
   }, [schedules]);
 
-  const effectiveQuery = (isMobile ? mobileChrome?.searchQuery ?? '' : searchOpen ? searchQuery : '').trim().toLowerCase();
+  const rawQuery = (isMobile ? mobileChrome?.searchQuery ?? '' : searchOpen ? searchQuery : '').trim().toLowerCase();
+  const effectiveQuery = normalizeSearchText(rawQuery);
 
   const visibleSchedules = useMemo(() => {
     return schedules.filter((item) => {
@@ -96,10 +98,13 @@ export function AutomationsSidebar({
       }
       if (!effectiveQuery) return true;
       const displayName = formatAutomationDisplayName(item.name, t);
-      const haystack = `${displayName} ${item.name} ${item.prompt} ${item.projectName ?? ''} ${item.cronExpr}`.toLowerCase();
-      return haystack.includes(effectiveQuery);
+      const haystack = `${displayName} ${item.name} ${item.prompt} ${item.projectName ?? ''} ${item.cronExpr}`;
+      return (
+        matchesSearchText(haystack, effectiveQuery) ||
+        (rawQuery !== effectiveQuery && haystack.toLowerCase().includes(rawQuery))
+      );
     });
-  }, [schedules, statusFilter, effectiveQuery, t]);
+  }, [schedules, statusFilter, effectiveQuery, rawQuery, t]);
 
   const activeLabel = t('automations.filter.active');
   const pausedLabel = t('automations.filter.paused');

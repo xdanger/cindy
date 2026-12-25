@@ -214,6 +214,9 @@ describe('projectNaming (aligned with Cindy Desktop)', () => {
         resolveDirName: decomposedLabel,
       }),
     ).toBe(decomposedDir);
+    const cafeNfdDir = '/Users/dev/Work/café'.normalize('NFD');
+    expect(filterWorkdirDirs([cafeNfdDir], 'cafe')).toEqual([cafeNfdDir]);
+    expect(filterWorkdirDirs([cafeNfdDir], 'café'.normalize('NFC'))).toEqual([cafeNfdDir]);
 
     // Unmatched custom path still selects the literal typed path
     expect(

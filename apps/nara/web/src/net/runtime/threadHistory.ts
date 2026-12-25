@@ -1,4 +1,5 @@
 import { readListedInteractions } from '../threadLiveState';
+import type { ThreadWorkDetailRef, ThreadWorkDetailsResult } from '../runtimeContract';
 import type { BrowserRuntimeContext } from './context';
 import { computeThreadsSnapshotFingerprint, type OlderAnchorRevalidationEntry } from './helpers';
 import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 } from '@cindy/device-link';
@@ -797,9 +798,9 @@ async function fetchLatestHistoryPage(
 export async function loadThreadWorkDetails(
   runtime: BrowserRuntimeContext,
   threadId: string,
-  ref: HistoryWorkReference & { revision?: string; contentRevision?: string },
+  ref: ThreadWorkDetailRef,
   opts?: { signal?: AbortSignal; after?: string },
-): Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }> {
+): Promise<ThreadWorkDetailsResult> {
   if (runtime.isFollowerProxy()) {
     return runtime.runOrProxy(
       'loadThreadWorkDetails',

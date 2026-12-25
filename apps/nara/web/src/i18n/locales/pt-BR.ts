@@ -510,6 +510,7 @@ const ptBR: MessageCatalog = {
   'thread.error.attachmentPeerUnavailable': 'A origem do anexo está temporariamente indisponível. A mensagem não foi enviada. Verifique a conexão do dispositivo. Se falhar novamente, remova o anexo e adicione-o de novo.',
   'thread.error.attachmentLocalStorageFailed': 'O computador que processa o anexo teve um erro de armazenamento. A mensagem não foi enviada. Primeiro, verifique o espaço e o estado do disco desse computador.',
   'thread.error.attachmentSourceUnavailable': 'O arquivo do anexo não foi encontrado. A mensagem não foi enviada. Remova o anexo e adicione-o de novo.',
+  'thread.error.attachmentAccessDenied': 'O Cindy não consegue ler o anexo original; a mensagem não foi enviada. Salve uma cópia em Downloads ou em outra pasta acessível, remova o anexo original e adicione a cópia usando o botão de anexos antes de enviar novamente.',
   'thread.error.acpImagePromptTooLarge': 'Sua mensagem não foi enviada. Envie menos imagens de cada vez ou reduza o tamanho delas e tente novamente.',
   'thread.error.sharedTurnBusy': 'A mensagem não foi enviada. O computador que executa o Agent ainda está processando a mensagem anterior. Tente novamente em instantes.',
   'thread.error.sharedTurnStopped': 'A mensagem não foi enviada. O computador que executa o Agent a interrompeu antes do envio.',

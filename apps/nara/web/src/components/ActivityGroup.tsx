@@ -8,7 +8,8 @@ import type { FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
 import { useDocumentVisible } from '../useDocumentVisible';
 import { WorkDetailsReadError, warnWorkDetailsRefreshFailure } from '../workDetailsDiagnostics';
-import { historyDetailRevision, type HistoryWorkReference, type HistoryWorkSummary } from '../historyView';
+import { historyDetailRevision, type HistoryWorkSummary } from '../historyView';
+import type { ThreadWorkDetailRef, ThreadWorkDetailsResult } from '../net/runtimeContract';
 import { pluginNamesSignature, type PluginNames } from '../pluginCalls';
 import type { RawMessage } from '../types';
 import { groupMediaBySteps, withoutInlineStepMedia, type StepMediaGroup } from '../stepMedia';
@@ -460,9 +461,9 @@ function mergeDetailMessages(
 }
 
 type LoadWorkDetails = (
-  ref: HistoryWorkReference & { revision?: string; contentRevision?: string },
+  ref: ThreadWorkDetailRef,
   opts?: { signal?: AbortSignal; after?: string },
-) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
+) => Promise<ThreadWorkDetailsResult>;
 
 async function readWholeWorkDetails(
   load: LoadWorkDetails,
@@ -868,10 +869,12 @@ export function ActivityGroup({
   const previewInFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const connectionRef = useRef(0);
+  const refreshFailuresRef = useRef(0);
   const wasOnlineRef = useRef(online);
   useEffect(() => {
     if (online && !wasOnlineRef.current) {
       connectionRef.current += 1;
+      refreshFailuresRef.current = 0;
       setDetailsErrorKey(null);
       setPreviewErrorKey(null);
     }
@@ -903,7 +906,6 @@ export function ActivityGroup({
   const deferredRevision = deferredWork ? historyDetailRevision(deferredWork.summary) : null;
   const latestContentRevisionRef = useRef(deferredWork?.summary.contentRevision);
   latestContentRevisionRef.current = deferredWork?.summary.contentRevision;
-  const refreshFailuresRef = useRef(0);
   const effectiveExpandedFlag = !runningToolsOnly && expanded && !(headless && running);
   const showRunningToolsPreview =
     !running && effectiveHasRunningTools && (runningToolsOnly || !effectiveExpandedFlag);
@@ -1342,6 +1344,7 @@ export function ActivityGroup({
     abortPreviewFetch();
     detailsReqSeqRef.current += 1;
     previewReqSeqRef.current += 1;
+    refreshFailuresRef.current = 0;
     setLoadingDetails(false);
     setDetailsErrorKey(null);
     setLoadingPreview(false);

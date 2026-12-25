@@ -61,10 +61,21 @@ const whole = (...files: string[]): Page => ({
   nextCursor: null,
 });
 
-function render(revision: string, contentRevision?: string, opts?: { running?: boolean; online?: boolean; refreshVisible?: boolean }) {
+function render(
+  revision: string,
+  contentRevision?: string,
+  opts?: {
+    running?: boolean;
+    online?: boolean;
+    refreshVisible?: boolean;
+    key?: string;
+    detailsInvalidationRev?: number;
+  },
+) {
   const running = opts?.running ?? false;
+  const workKey = opts?.key ?? 'work-1';
   const summary: HistoryWorkSummary = {
-    key: 'work-1',
+    key: workKey,
     firstMessageId: 'm-1',
     lastMessageId: 'm-9',
     startedAtMs: 1_000,
@@ -83,7 +94,8 @@ function render(revision: string, contentRevision?: string, opts?: { running?: b
           running={running}
           online={opts?.online ?? true}
           refreshVisible={opts?.refreshVisible}
-          deferredWork={{ key: 'work-1', summary }}
+          detailsInvalidationRev={opts?.detailsInvalidationRev}
+          deferredWork={{ key: workKey, summary }}
           onLoadWorkDetails={load}
         />
       </I18nProvider>,
@@ -335,5 +347,54 @@ describe('ActivityGroup refresh of an open group', () => {
     expect(reads).toHaveLength(4);
     await settle(() => reads[3]!.resolve(whole('a.ts', 'b.ts')));
     expect(rows()).toHaveLength(2);
+  });
+
+  it('resets silent refresh backoff after reconnecting, invalidation, or switching work groups', async () => {
+    vi.useFakeTimers();
+    render('r:s1', 'c1');
+    open();
+    await settle(() => reads[0]!.resolve(whole('a.ts')));
+
+    render('r:s2', 'c2');
+    await settle(() => reads[1]!.reject(new Error('timeout')));
+    await settle(() => vi.advanceTimersByTime(3_000));
+    expect(reads).toHaveLength(3);
+    await settle(() => reads[2]!.reject(new Error('timeout')));
+    await settle(() => vi.advanceTimersByTime(6_000));
+    expect(reads).toHaveLength(4);
+    await settle(() => reads[3]!.reject(new Error('timeout')));
+
+    render('r:s2', 'c2', { online: false });
+    render('r:s2', 'c2', { online: true });
+    expect(reads).toHaveLength(5);
+    await settle(() => reads[4]!.reject(new Error('timeout')));
+    await settle(() => vi.advanceTimersByTime(3_000));
+    expect(reads).toHaveLength(6);
+    await settle(() => reads[5]!.reject(new Error('timeout')));
+    await settle(() => vi.advanceTimersByTime(6_000));
+    expect(reads).toHaveLength(7);
+    await settle(() => reads[6]!.reject(new Error('timeout')));
+
+    render('r:s2', 'c2', { detailsInvalidationRev: 1 });
+    expect(reads).toHaveLength(8);
+    await settle(() => reads[7]!.resolve(whole('a.ts')));
+    render('r:s3', 'c3', { detailsInvalidationRev: 1 });
+    expect(reads).toHaveLength(9);
+    await settle(() => reads[8]!.reject(new Error('timeout')));
+    await settle(() => vi.advanceTimersByTime(3_000));
+    expect(reads).toHaveLength(10);
+    await settle(() => reads[9]!.reject(new Error('timeout')));
+    await settle(() => vi.advanceTimersByTime(6_000));
+    expect(reads).toHaveLength(11);
+    await settle(() => reads[10]!.reject(new Error('timeout')));
+
+    render('r:k2:1', 'c1', { key: 'work-2', detailsInvalidationRev: 1 });
+    expect(reads).toHaveLength(12);
+    await settle(() => reads[11]!.resolve(whole('a.ts')));
+    render('r:k2:2', 'c2', { key: 'work-2', detailsInvalidationRev: 1 });
+    expect(reads).toHaveLength(13);
+    await settle(() => reads[12]!.reject(new Error('timeout')));
+    await settle(() => vi.advanceTimersByTime(3_000));
+    expect(reads).toHaveLength(14);
   });
 });

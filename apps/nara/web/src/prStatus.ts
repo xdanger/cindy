@@ -281,7 +281,7 @@ function countActivityPrCommands(item: Extract<TranscriptItem, { kind: 'activity
   if (cached !== undefined) return cached;
   let count = 0;
   for (const step of item.steps) {
-    if (step.outputText === undefined || step.category === 'thinking') continue;
+    if ((step.outputText === undefined && step.backgroundFailure === undefined) || step.category === 'thinking') continue;
     if (PR_COMMAND_RE.test(step.inputText ?? step.target) || PR_COMMAND_RE.test(step.target)) count += 1;
   }
   activityPrCommandCountCache.set(item, count);

@@ -510,6 +510,7 @@ const zhCN: MessageCatalog = {
   'thread.error.attachmentPeerUnavailable': '附件来源暂时不可用，消息未发送。请检查设备连接。若再次失败，请移除附件后重新添加。',
   'thread.error.attachmentLocalStorageFailed': '处理附件的电脑出现存储错误，消息未发送。请先检查那台电脑的磁盘空间和状态。',
   'thread.error.attachmentSourceUnavailable': '找不到附件文件，消息未发送。请移除附件后重新添加。',
+  'thread.error.attachmentAccessDenied': 'Cindy 无法读取源附件，消息未发送。请将文件另存到“下载”或其他可访问的文件夹，移除原附件，再用附件按钮添加副本后发送。',
   'thread.error.acpImagePromptTooLarge': '消息未发送。请减少本次发送的图片数量，或缩小图片后重试。',
   'thread.error.sharedTurnBusy': '本次消息未发送：运行 Agent 的电脑还在处理上一条消息。请稍后重试。',
   'thread.error.sharedTurnStopped': '本次消息未发送：运行 Agent 的电脑在发出前停止了它。',

@@ -114,4 +114,17 @@ describe('automation time zones', () => {
     expect(cadence({ cronExpr: '0  */2 * * *' })).toBe('Every 2h');
     expect(cadence({ cronExpr: '0  9 * * *' })).toBe('Daily 09:00 (China Time)');
   });
+
+  it('keys shared-clock scans by day bucket so results do not leak across days', () => {
+    expect(zonesShareClock('America/Los_Angeles', 'America/New_York', Date.UTC(2026, 0, 1))).toBe(false);
+    const formatSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
+    try {
+      expect(zonesShareClock('America/Los_Angeles', 'America/New_York', Date.UTC(2026, 0, 1, 12))).toBe(false);
+      expect(formatSpy).not.toHaveBeenCalled();
+      expect(zonesShareClock('America/Los_Angeles', 'America/New_York', Date.UTC(2026, 0, 2))).toBe(false);
+      expect(formatSpy).toHaveBeenCalled();
+    } finally {
+      formatSpy.mockRestore();
+    }
+  });
 });

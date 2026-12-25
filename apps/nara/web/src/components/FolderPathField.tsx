@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowUp, FolderClosed, FolderPlus, HardDrive } from 'lucide-react';
+import { matchesSearchText, normalizeSearchText } from '@cindy/maker-shared/search-text';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { api } from '../api';
 import { useI18n } from '../i18n';
 import type { RunnerDirectoryListing } from '../types';
 import { formatWorkdirDisplay } from './ComposerPickers';
 import { isImeComposing } from '../ime';
-import { nameMatchKey } from '../nameMatch';
 import { ProjectError } from './ProjectError';
 
 function separatorOf(path: string): '/' | '\\' {
@@ -136,14 +136,24 @@ export function useFolderPathBrowser({
 
   const rows = useMemo<Row[]>(() => {
     if (!current) return [];
-    const needle = nameMatchKey(filter);
-    const named = current.entries.filter((entry) => nameMatchKey(entry.name).includes(needle));
+    const rawNeedle = filter.toLowerCase();
+    const needle = normalizeSearchText(rawNeedle);
+    const named = needle
+      ? current.entries.filter(
+          (entry) =>
+            matchesSearchText(entry.name, needle) ||
+            (rawNeedle !== needle && entry.name.toLowerCase().includes(rawNeedle)),
+        )
+      : current.entries;
     const sameName = (a: string, b: string) =>
-      caseSensitive ? a.normalize('NFC') === b.normalize('NFC') : nameMatchKey(a) === nameMatchKey(b);
+      caseSensitive ? a.normalize('NFC') === b.normalize('NFC') : normalizeSearchText(a) === normalizeSearchText(b);
     const rank = (entryName: string) => {
       if (filter && entryName === filter) return -2;
       if (filter && sameName(entryName, filter)) return -1;
-      return (nameMatchKey(entryName).startsWith(needle) ? 0 : 2) + (entryName.startsWith('.') && !needle.startsWith('.') ? 1 : 0);
+      const starts =
+        normalizeSearchText(entryName).startsWith(needle) ||
+        entryName.toLowerCase().startsWith(rawNeedle);
+      return (starts ? 0 : 2) + (entryName.startsWith('.') && !needle.startsWith('.') ? 1 : 0);
     };
     const folders = named
       .map((entry, index) => ({ entry, index }))

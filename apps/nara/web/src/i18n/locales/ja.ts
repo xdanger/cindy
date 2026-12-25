@@ -510,6 +510,7 @@ const ja: MessageCatalog = {
   'thread.error.attachmentPeerUnavailable': '添付ファイルの取得元を一時的に利用できません。メッセージは送信されていません。デバイスの接続を確認し、再び失敗する場合は添付ファイルを削除して追加し直してください。',
   'thread.error.attachmentLocalStorageFailed': '添付ファイルを処理するパソコンでストレージエラーが発生しました。メッセージは送信されていません。まずそのパソコンのディスクの空き容量と状態を確認してください。',
   'thread.error.attachmentSourceUnavailable': '添付ファイルが見つかりません。メッセージは送信されていません。添付ファイルを削除して追加し直してください。',
+  'thread.error.attachmentAccessDenied': 'Cindy が元の添付ファイルを読み取れないため、メッセージは送信されていません。「ダウンロード」などアクセス可能なフォルダーにコピーを保存し、元の添付ファイルを削除してから、添付ボタンでコピーを追加し、再送信してください。',
   'thread.error.acpImagePromptTooLarge': 'メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。',
   'thread.error.sharedTurnBusy': 'メッセージは送信されませんでした。Agent を実行しているパソコンが前のメッセージをまだ処理しています。しばらくしてから再試行してください。',
   'thread.error.sharedTurnStopped': 'メッセージは送信されませんでした。Agent を実行しているパソコンで、送信前に処理が中止されました。',

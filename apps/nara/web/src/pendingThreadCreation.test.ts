@@ -194,7 +194,55 @@ describe('pendingThreadCreation helpers', () => {
       settled,
       call({ agentTaskStatus: 'failed', backgroundBashResult: { taskId: 'b1' } }),
     );
+    expect(replayed).toBe(settled);
     expect(replayed[0]!.agentMeta).toEqual(settled[0]!.agentMeta);
+    expect(
+      upsertPushedMessage(
+        settled,
+        call({ agentTaskStatus: 'failed', backgroundBashResult: { taskId: 'b1', summary: undefined } }),
+      ),
+    ).toBe(settled);
+    expect(
+      upsertPushedMessage(
+        settled,
+        call({ agentTaskStatus: 'failed', backgroundBashResult: { taskId: 'b1', summary: '' } }),
+      ),
+    ).toBe(settled);
+
+    const updated = upsertPushedMessage(
+      settled,
+      call({ agentTaskStatus: 'failed', backgroundBashResult: { taskId: 'b1', summary: 'exit code 2' } }),
+    );
+    expect(updated[0]!.agentMeta).toEqual({
+      model: 'm',
+      agentTaskStatus: 'failed',
+      backgroundBashResult: { taskId: 'b1', summary: 'exit code 2' },
+    });
+
+    const noTaskIdHeld = [
+      call({ agentTaskStatus: 'failed', backgroundBashResult: { summary: 'exit code 1' } }),
+    ];
+    const noTaskIdIncoming = upsertPushedMessage(
+      noTaskIdHeld,
+      call({ agentTaskStatus: 'failed', backgroundBashResult: { exitCode: 2 } }),
+    );
+    expect(noTaskIdIncoming[0]!.agentMeta).toEqual({
+      agentTaskStatus: 'failed',
+      backgroundBashResult: { exitCode: 2 },
+    });
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        noTaskIdIncoming[0]!.agentMeta!.backgroundBashResult as Record<string, unknown>,
+        'summary',
+      ),
+    ).toBe(false);
+
+    expect(
+      upsertPushedMessage(
+        settled,
+        call({ agentTaskStatus: 'failed', backgroundBashResult: 'not-a-record' }),
+      ),
+    ).toBe(settled);
   });
 
   // Basis: the host re-sends a Codex plan row under its existing id when the turn ends. Dropping

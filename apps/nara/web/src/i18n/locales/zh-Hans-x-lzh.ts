@@ -510,6 +510,7 @@ const zhHansLzh: MessageCatalog = {
   'thread.error.attachmentPeerUnavailable': '附件来源暂不可用，讯未遣出。请察器之连接。若复不成，请移除附件而重纳之。',
   'thread.error.attachmentLocalStorageFailed': '处理附件之机存储有误，讯未遣出。请先察其磁盘空间与状态。',
   'thread.error.attachmentSourceUnavailable': '附件之卷未见，讯未遣出。请移除附件而重纳之。',
+  'thread.error.attachmentAccessDenied': 'Cindy 不能读来源附件，讯未遣。请将文件另存至「下载」或他可访问之卷匣，移除原附件，再以附件按钮纳其副本而后遣之。',
   'thread.error.acpImagePromptTooLarge': '信未发。请分次传图，或缩图再试。',
   'thread.error.sharedTurnBusy': '此信未发：行 Agent 之机尚理前信。请稍候再试。',
   'thread.error.sharedTurnStopped': '此信未发：行 Agent 之机于发前止之。',

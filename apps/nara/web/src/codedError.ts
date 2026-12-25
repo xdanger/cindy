@@ -79,7 +79,11 @@ const AGENT_ERROR_CODE_KEYS: ReadonlyMap<string, MessageKey> = new Map([
   ['SUBSCRIPTION_ACCOUNTS_FULL', 'thread.error.subscriptionAccountsFull'],
   ['MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN', 'thread.error.modelWindowTargetContextUnknown'],
   ['DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'thread.error.attachmentTransferFailed'],
+  ['DEVICE_LINK_MEDIA_ACCESS_DENIED', 'thread.error.attachmentAccessDenied'],
 ]);
+
+const ATTACHMENT_SOURCE_UNAVAILABLE_RE =
+  /^(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?\[ATTACHMENT_SOURCE_UNAVAILABLE\](?:\s|$)/;
 
 const ATTACHMENT_TRANSFER_REASON_RE = /^Attachment transfer failed \(([a-z0-9_]+)\)$/;
 const ATTACHMENT_TRANSFER_REASON_KEYS: ReadonlyMap<string, MessageKey> = new Map([
@@ -338,6 +342,9 @@ export function localizeCodedError(
     );
     if (subscription) {
       return subscription;
+    }
+    if (ATTACHMENT_SOURCE_UNAVAILABLE_RE.test(unwrapped)) {
+      return t('thread.error.attachmentSourceUnavailable');
     }
     const parsed = parseAgentErrorCode(unwrapped);
     const transferReason =

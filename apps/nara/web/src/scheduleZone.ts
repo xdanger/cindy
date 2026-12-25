@@ -44,7 +44,7 @@ function keepsOneOffset(zone: string, now: number): boolean {
 export function zonesShareClock(first: string, second: string, now = Date.now()): boolean {
   if (first === second) return true;
   if (!isTimezone(first) || !isTimezone(second)) return false;
-  const key = `${first}\0${second}`;
+  const key = `${dayBucketOf(now)}\0${first}\0${second}`;
   let shared = sharedClocks.get(key);
   if (shared === undefined) {
     const agree = (at: number) => zoneOffsetAt(first, at) === zoneOffsetAt(second, at);
@@ -55,7 +55,7 @@ export function zonesShareClock(first: string, second: string, now = Date.now())
         agree(at) &&
         (!changesBefore(at) || Array.from({ length: 24 }, (_, hour) => at - hour * HOUR_MS).every(agree)),
     );
-    sharedClocks.set(key, shared);
+    setBoundedCache(sharedClocks, key, shared);
   }
   return shared;
 }

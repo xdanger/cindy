@@ -15,7 +15,7 @@ import {
   filterGhostCardToolMedia,
   useGhostCardDisplayRecords,
 } from '../../ghostCards/ghostCardRegistry';
-import type { HistoryWorkReference } from '../../historyView';
+import type { ThreadWorkDetailRef, ThreadWorkDetailsResult } from '../../net/runtimeContract';
 import { useI18n } from '../../i18n';
 import type { MessageSenderHome } from '../../orca';
 import { pluginNamesSignature } from '../../pluginCalls';
@@ -140,9 +140,9 @@ export interface TranscriptItemRowProps {
   orcaTeamActive?: boolean;
   onEnableOrcaTeam?: () => void;
   onLoadWorkDetails?: (
-    ref: HistoryWorkReference & { revision?: string; contentRevision?: string },
+    ref: ThreadWorkDetailRef,
     opts?: { signal?: AbortSignal; after?: string },
-  ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
+  ) => Promise<ThreadWorkDetailsResult>;
   workDetailsInvalidationRev?: number;
   onChooseAnotherModel?: () => void;
   switchingModel?: boolean;

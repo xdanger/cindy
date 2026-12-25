@@ -854,4 +854,27 @@ describe('automatic runs in the background', () => {
     ]);
     expect(getThreadRecencyTimestamp(lead)).toBe(NOW - 1_000);
   });
+
+  it('matches macOS NFD project paths with NFC, NFD, literal NFD prefix, and ASCII queries', () => {
+    const nfdDir = '/Users/dev/café'.normalize('NFD');
+    const nfdResume = 'résumé'.normalize('NFD');
+    const nfdThread = makeThread({
+      id: 'dev-a::nfd',
+      title: `Notes ${nfdResume}`,
+      workingDir: nfdDir,
+      projectDir: nfdDir,
+      projectName: 'café'.normalize('NFD'),
+    });
+    const search = (searchQuery: string) =>
+      filterThreads([nfdThread, recent], {
+        statusFilter: 'all',
+        filters: DEFAULT_THREAD_FILTERS,
+        searchQuery,
+        now: NOW,
+      }).map((t) => t.id);
+    expect(search('café'.normalize('NFC'))).toEqual(['dev-a::nfd']);
+    expect(search('cafe')).toEqual(['dev-a::nfd']);
+    expect(search('café'.normalize('NFD'))).toEqual(['dev-a::nfd']);
+    expect(search(nfdResume.slice(0, -1))).toEqual(['dev-a::nfd']);
+  });
 });
