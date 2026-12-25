@@ -1,5 +1,6 @@
 import type { EditorState } from '@tiptap/pm/state';
 import { serializeAtResource } from '@cindy/maker-shared/composer-palette';
+import { normalizeSearchText } from '@cindy/maker-shared/search-text';
 import type { AtResource } from './sessionControl';
 import { readTriggerTextBeforeCaret } from './slashCommandEditor';
 
@@ -32,10 +33,22 @@ function subsequenceMatches(value: string, query: string): boolean {
   return query.length === 0;
 }
 
-function rankAtResource(item: AtResource, query: string): number {
+const OTHER_SPELLING_PENALTY = 0.5;
+
+function rankAtResource(item: AtResource, typed: string): number {
+  const query = normalizeSearchText(typed);
   if (!query) return 0;
-  const name = item.name.toLowerCase();
-  const path = item.relPath.toLowerCase();
+  const rank = rankResourceText(
+    normalizeSearchText(item.name),
+    normalizeSearchText(item.relPath),
+    query,
+  );
+  const storedRank = rankResourceText(item.name.toLowerCase(), item.relPath.toLowerCase(), typed);
+  if (storedRank >= 0 && (rank < 0 || storedRank <= rank)) return storedRank;
+  return rank < 0 ? rank : rank + OTHER_SPELLING_PENALTY;
+}
+
+function rankResourceText(name: string, path: string, query: string): number {
   if (name === query) return 0;
   if (name.startsWith(query)) return 1;
   if (name.includes(query)) return 2;
