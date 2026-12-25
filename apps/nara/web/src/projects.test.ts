@@ -264,6 +264,28 @@ describe('projects', () => {
     expect(projects[0]?.activity.slice(-6)).toEqual([1, 0, 1, 1, 1, 1]);
   });
 
+  it('keeps project order and age during a background automatic run while marking today as active', () => {
+    const [project] = buildProjects({
+      now: NOW,
+      runners: [runner('dev-mac')],
+      catalogs: new Map(),
+      threads: [
+        thread('t-auto', {
+          projectDir: '/work/app',
+          running: true,
+          createdAt: NOW - 5 * DAY,
+          updatedAt: NOW - 3 * DAY,
+          runningActivityAt: NOW - 1_000,
+          autoRunStartedAtMs: NOW - 60_000,
+        }),
+        thread('t-idle', { projectDir: '/work/app', createdAt: NOW - 2 * DAY, updatedAt: NOW - DAY }),
+      ],
+    });
+    expect(project?.threads.map((item) => item.sessionId)).toEqual(['t-idle', 't-auto']);
+    expect(project).toMatchObject({ lastActiveAt: NOW - DAY, runningCount: 1 });
+    expect(project?.activity.slice(-6)).toEqual([1, 0, 1, 1, 1, 1]);
+  });
+
   it('includes bound online Orca worker running progress in buildProjects while preserving counts and worker exclusion', () => {
     const projects = buildProjects({
       now: NOW,

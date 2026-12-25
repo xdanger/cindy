@@ -984,4 +984,35 @@ describe('createBuddyOwnerResolver', () => {
     expect(resolver.resolveBuddy(unknownBot)).toBeNull();
     expect(createBuddyOwnerResolver([]).resolveBuddy(plain)).toBeNull();
   });
+
+  it('keeps a task in place and running while an automatic run works in the background', () => {
+    const created = { createdBySession: { sessionId: 's-clara-main', botId: 'bot-clara' } };
+    const HOUR = 3_600_000;
+    const older = makeThread({ ...created, updatedAt: NOW - 3 * HOUR });
+    const newer = makeThread({ ...created, id: 'dev-a::s-task-2', sessionId: 's-task-2', updatedAt: NOW - HOUR });
+    const running = { ...older, running: true, runningActivityAt: NOW };
+    const rows = (thread: UnifiedThread) =>
+      buildDispatchedTasksByBuddy([makeBuddy()], [thread, newer], NOW)
+        .get('dev-a::bot-clara')
+        ?.map((item) => [item.thread.sessionId, item.isRunning]);
+    expect(rows(older)).toEqual([['s-task-2', false], ['s-task-1', false]]);
+    expect(rows({ ...running, autoRunStartedAtMs: NOW - 60_000 })).toEqual([
+      ['s-task-2', false],
+      ['s-task-1', true],
+    ]);
+    expect(rows(running)).toEqual([['s-task-1', true], ['s-task-2', false]]);
+    expect(rows({ ...running, executorOnline: false, autoRunStartedAtMs: NOW - 60_000 })).toEqual([
+      ['s-task-2', false],
+      ['s-task-1', false],
+    ]);
+  });
+
+  it('dates a deep-linked silent task by its creation instead of later record updates', () => {
+    const iso = (at: number) => new Date(at).toISOString();
+    const row = { id: 's-1', title: 'Silent', status: 'active', createdAt: iso(NOW - 7_200_000), updatedAt: iso(NOW) };
+    expect(synthesizeDeepLinkThread('dev-a::s-1', { ...row, lastActivityAt: null }, [])?.updatedAt).toBe(
+      NOW - 7_200_000,
+    );
+    expect(synthesizeDeepLinkThread('dev-a::s-1', row, [])?.updatedAt).toBe(NOW);
+  });
 });

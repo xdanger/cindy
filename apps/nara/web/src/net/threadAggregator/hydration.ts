@@ -69,6 +69,7 @@ export function hydrateFromCache(
     if (ctx.liveTouchedThreads.has(thread.id) || ctx.cache.has(thread.id)) continue;
     const {
       runningActivityAt: _runningActivityAt,
+      autoRunStartedAtMs: _autoRunStartedAtMs,
       activityCompletionToken: _activityCompletionToken,
       hasError: _hasError,
       autoContinuePending: _autoContinuePending,
@@ -273,7 +274,7 @@ export function markExecutorOnline(
   for (const [key, thread] of ctx.cache.entries()) {
     if (thread.executorId !== deviceId) continue;
     if (!online) {
-      const { runningActivityAt: _runningActivityAt, ...rest } =
+      const { runningActivityAt: _runningActivityAt, autoRunStartedAtMs: _autoRunStartedAtMs, ...rest } =
         withoutRunningPluginPagePhase(thread);
       ctx.cache.set(key, {
         ...rest,
@@ -462,6 +463,7 @@ export function applyLocalThreadPatch(
     }
     if (patch.status === 'archived') {
       delete thread.runningActivityAt;
+      delete thread.autoRunStartedAtMs;
       ctx.lastRunningProgressFingerprint.delete(threadId);
       ctx.confirmedManualUnreadByThread.delete(threadId);
     }

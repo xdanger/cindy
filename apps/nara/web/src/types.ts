@@ -345,6 +345,7 @@ export interface UnifiedThread {
   createdAt: number;
   updatedAt: number;
   runningActivityAt?: number;
+  autoRunStartedAtMs?: number;
 }
 
 export type WorktreeRemovalPreflight =

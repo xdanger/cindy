@@ -1395,7 +1395,7 @@ describe('NaraLocalCache (IndexedDB SWR cache)', () => {
     const orderAB: ThreadsResponse = {
       ...baseA,
       threads: [
-        { ...threadA, runningActivityAt: 12_000 },
+        { ...threadA, runningActivityAt: 12_000, autoRunStartedAtMs: 11_000 },
         { ...threadB, runningActivityAt: 9_000 },
       ],
     };
@@ -1414,6 +1414,7 @@ describe('NaraLocalCache (IndexedDB SWR cache)', () => {
     const restored = await cache.getThreadsSnapshot('cn:u1', 'active');
     expect(restored?.data.threads[0]?.runningActivityAt).toBeUndefined();
     expect(restored?.data.threads[1]?.runningActivityAt).toBeUndefined();
+    expect(restored?.data.threads[0]).not.toHaveProperty('autoRunStartedAtMs');
     expect(restored?.data.threads[0]?.updatedAt).toBe(1_000);
     cache.dispose();
   });

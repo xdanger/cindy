@@ -4,6 +4,7 @@
 // Tier: unit
 import { describe, expect, it } from 'vitest';
 import { resolveWaitingOn } from './net/threadAggregator/normalize';
+import { buildHomeDesk } from './homeDesk';
 import { attachOrcaWorkers } from './orca';
 import type { UnifiedThread } from './types';
 import {
@@ -16,6 +17,7 @@ import {
   diffThreadFilters,
   filterThreads,
   getActiveFilterBadge,
+  getThreadLatestActivityAt,
   getThreadRecencyTimestamp,
   GROUP_BY_PROJECT_STORAGE_KEY,
   groupThreadsByProject,
@@ -785,5 +787,71 @@ describe('groupThreadsByProject with a hand-set project order', () => {
       [activeWorker],
     );
     expect(getThreadRecencyTimestamp(archivedLeadWithRunningWorker)).toBe(NOW - 10 * HOUR);
+  });
+});
+
+describe('automatic runs in the background', () => {
+  const autoRun = makeThread({
+    id: 'dev-a::auto',
+    title: 'Auto',
+    workingDir: '/w/auto',
+    projectDir: '/w/auto',
+    updatedAt: NOW - 80 * HOUR,
+    running: true,
+    runningActivityAt: NOW - 1_000,
+    autoRunStartedAtMs: NOW - 60_000,
+  });
+  const recent = makeThread({
+    id: 'dev-a::recent',
+    title: 'Recent',
+    workingDir: '/w/recent',
+    projectDir: '/w/recent',
+    updatedAt: NOW - HOUR,
+  });
+  const idle = { ...autoRun, running: false };
+  const list = (thread: UnifiedThread, statusFilter: 'all' | 'running' = 'all', timeRange: '6h' | 'all' = 'all') =>
+    filterThreads([thread, recent], {
+      statusFilter,
+      filters: { ...DEFAULT_THREAD_FILTERS, timeRange },
+      searchQuery: '',
+      now: NOW,
+    }).map((t) => t.id);
+
+  it('keeps the row, its age and its project group in place while still listing it as running', () => {
+    expect(getThreadRecencyTimestamp(autoRun)).toBe(getThreadRecencyTimestamp(idle));
+    expect(list(autoRun)).toEqual(list(idle));
+    expect(groupThreadsByProject([autoRun, recent]).map((g) => g.label)).toEqual(['recent', 'auto']);
+    expect(list(autoRun, 'running')).toEqual(['dev-a::auto']);
+    expect(buildHomeDesk([autoRun, recent]).running).toEqual([autoRun]);
+  });
+
+  it('keeps a running task inside a time range without moving it up', () => {
+    expect(list(autoRun, 'all', '6h')).toEqual(['dev-a::recent', 'dev-a::auto']);
+    expect(list(autoRun, 'running', '6h')).toEqual(['dev-a::auto']);
+    expect(list(idle, 'all', '6h')).toEqual(['dev-a::recent']);
+    expect(list({ ...autoRun, runningActivityAt: undefined }, 'running', '6h')).toEqual(['dev-a::auto']);
+    expect(getThreadLatestActivityAt(autoRun)).toBe(NOW - 1_000);
+  });
+
+  it('floats user turns, older hosts, runs right after a delivery, and follow-ups sent during the run', () => {
+    const floated = ['dev-a::auto', 'dev-a::recent'];
+    expect(list({ ...autoRun, autoRunStartedAtMs: undefined })).toEqual(floated);
+    expect(list({ ...autoRun, userSendAt: new Date(NOW - 30_000).toISOString() })).toEqual(floated);
+    expect(list({ ...autoRun, updatedAt: NOW - 30_000 })).toEqual(floated);
+    const minute = 60_000;
+    const delivered = NOW - 2 * HOUR;
+    expect(list({ ...autoRun, updatedAt: delivered, autoRunStartedAtMs: delivered + 11 * minute })).toEqual(floated);
+    expect(list({ ...autoRun, updatedAt: delivered, autoRunStartedAtMs: delivered + 11 * minute + 1 })).toEqual([
+      'dev-a::recent',
+      'dev-a::auto',
+    ]);
+  });
+
+  it('keeps an Orca lead up while it or one of its workers runs', () => {
+    expect(list({ ...autoRun, orcaRole: 'lead' })).toEqual(['dev-a::auto', 'dev-a::recent']);
+    const lead = attachOrcaWorkers({ ...idle, orcaRole: 'lead' }, [
+      { ...autoRun, id: 'dev-a::worker', orcaRole: 'worker' },
+    ]);
+    expect(getThreadRecencyTimestamp(lead)).toBe(NOW - 1_000);
   });
 });

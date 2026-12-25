@@ -324,6 +324,7 @@ function applySessionActivityPush(
       inFlight.clearedRunningSeq = seq;
     }
     inFlight.running = running;
+    inFlight.autoRunStartedAtMs = push.autoRunStartedAtMs;
     inFlight.runningSeq = seq;
     if (errorDeadline) {
       inFlight.ordinaryErrorSeq = seq;
@@ -408,7 +409,7 @@ function applySessionActivityPush(
     ) {
       return false;
     }
-    const { runningActivityAt: _runningActivityAt, hasError: _hasError, ...rest } = thread;
+    const { runningActivityAt: _runningActivityAt, autoRunStartedAtMs: _autoRunStartedAtMs, hasError: _hasError, ...rest } = thread;
     ctx.cache.set(key, {
       ...rest,
       running: false,
@@ -427,6 +428,8 @@ function applySessionActivityPush(
     explicitPushRunningAt,
     fallbackRunningAt,
   );
+  const nextAutoRunStartedAtMs =
+    running && thread.status !== 'archived' ? push.autoRunStartedAtMs : undefined;
   const nextUnread = hasPendingInteraction
     ? false
     : nextUnreadAttention(thread.unreadAttention, push.phase, push.attention);
@@ -482,6 +485,7 @@ function applySessionActivityPush(
   if (
     thread.running === running &&
     thread.runningActivityAt === nextRunningActivityAt &&
+    thread.autoRunStartedAtMs === nextAutoRunStartedAtMs &&
     Boolean(thread.unreadAttention) === Boolean(nextUnread) &&
     (thread.activityCompletionToken ?? null) === (resolvedCompletionToken ?? null) &&
     thread.needsYou === resolvedNeedsYou &&
@@ -491,11 +495,14 @@ function applySessionActivityPush(
   ) {
     return false;
   }
-  const { runningActivityAt: _runningActivityAt, hasError: _hasError, ...rest } = thread;
+  const { runningActivityAt: _runningActivityAt, autoRunStartedAtMs: _autoRunStartedAtMs, hasError: _hasError, ...rest } = thread;
   const nextThread: UnifiedThread = {
     ...rest,
     running,
     ...(nextRunningActivityAt !== undefined ? { runningActivityAt: nextRunningActivityAt } : {}),
+    ...(nextAutoRunStartedAtMs !== undefined
+      ? { autoRunStartedAtMs: nextAutoRunStartedAtMs }
+      : {}),
     unreadAttention: nextUnread,
     ...(nextCompletionToken !== undefined ? { activityCompletionToken: nextCompletionToken } : {}),
     needsYou: resolvedNeedsYou,
@@ -983,6 +990,7 @@ function applySessionPatchedPush(
   if (patchStatus === 'archived' && thread && thread.status !== 'archived') {
     thread.status = 'archived';
     delete thread.runningActivityAt;
+    delete thread.autoRunStartedAtMs;
     ctx.lastRunningProgressFingerprint.delete(key);
     ctx.confirmedManualUnreadByThread.delete(key);
     ctx.liveTouchedThreads.add(key);

@@ -21,6 +21,7 @@ import {
   asIsoTimestampOrNull,
   asNonBlankStringOrNull,
   asTrimmedStringOrNull,
+  extractSessionActivityTimestamp,
   isRecord,
   parseCreatedBySession,
   readPositiveTimeMs,
@@ -317,6 +318,6 @@ export function synthesizeDeepLinkThread(
     waitingOn: needsYou ? 'user' : 'none',
     pendingInteractionCount,
     createdAt: parseMessageTimestamp(session?.createdAt) ?? now,
-    updatedAt: parseMessageTimestamp(session?.updatedAt) ?? now,
+    updatedAt: extractSessionActivityTimestamp(session, now),
   };
 }

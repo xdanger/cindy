@@ -1601,14 +1601,15 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
       fastMode: true,
       status: 'active',
       pinned: false,
-      running: false,
+      running: !allOffline,
       needsYou: false,
       waitingOn: 'schedule',
       pendingInteractionCount: 0,
       createdAt: now - 10 * HOUR,
       updatedAt: now - 3 * HOUR,
+      ...(allOffline ? {} : { runningActivityAt: now - 10_000, autoRunStartedAtMs: now - 20_000 }),
     },
-    inTurn: false,
+    inTurn: !allOffline,
     pendingInteractions: [],
     messages: [
       {

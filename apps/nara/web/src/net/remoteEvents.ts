@@ -11,6 +11,7 @@ import {
   type HostTurnObservation,
   type TaskTag,
 } from '@cindy/maker-shared';
+import { parseAutoRunStartedAt } from '@cindy/maker-shared/live-task-priority';
 import {
   normalizeUsageCostMoney,
   type UsageCostMoney,
@@ -80,7 +81,7 @@ export type DecodedRemotePush =
   | ThreadPush<'message-created', { readonly message: RawMessage; readonly preview: string | null }>
   | ThreadPush<'messages-deleted', { readonly deletedIds: ReadonlySet<string> }>
   | PushBase<'session-patched', { readonly patch: Record<string, unknown> | null; readonly status: SessionPatchStatus | null; readonly hasClearedAt: boolean; readonly clearedAt: number | null }>
-  | ThreadPush<'session-activity', { readonly phase: string; readonly classified: ClassifiedActivityPhase; readonly attention: boolean | undefined; readonly workingPhase: string; readonly compactDetail: string; readonly completionNotification: string | undefined; readonly completionToken: string | undefined; readonly lastActivityAtMs: number | undefined; readonly orcaWorkerActivityHost: boolean }>
+  | ThreadPush<'session-activity', { readonly phase: string; readonly classified: ClassifiedActivityPhase; readonly attention: boolean | undefined; readonly workingPhase: string; readonly compactDetail: string; readonly completionNotification: string | undefined; readonly completionToken: string | undefined; readonly lastActivityAtMs: number | undefined; readonly autoRunStartedAtMs: number | undefined; readonly orcaWorkerActivityHost: boolean }>
   | ThreadPush<'interaction-request', { readonly request: InteractionRequest; readonly requestId: string | null }>
   | PushBase<'interaction-dismissed', { readonly requestId: string }>
   | ThreadPush<'input-projection', { readonly projection: ThreadInputProjection | null; readonly rawPayload: Record<string, unknown> }>
@@ -280,6 +281,7 @@ export function decodeRemotePush(
           typeof p.lastActivityAtMs === 'number' && Number.isFinite(p.lastActivityAtMs)
             ? p.lastActivityAtMs
             : undefined,
+        autoRunStartedAtMs: phase === 'running' ? parseAutoRunStartedAt(p.autoRunStartedAtMs) : undefined,
         orcaWorkerActivityHost,
       });
     }

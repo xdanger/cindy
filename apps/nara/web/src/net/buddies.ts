@@ -6,7 +6,11 @@ import {
   comparePartnerActiveTasks,
   type PartnerTaskStatus,
 } from '@cindy/maker-shared/partner-workspace-tasks';
-import { compareThreadsByRecency, getThreadRecencyTimestamp } from '../threadFilters';
+import {
+  compareThreadsByRecency,
+  getThreadRecencyTimestamp,
+  isThreadAutoRunInBackground,
+} from '../threadFilters';
 import { makeThreadKey, parseThreadKey } from '../threadKey';
 import type { BuddyProfile, BuddyReadMark, RunnerDevice, UnifiedThread } from '../types';
 import { isTeammateTaskRole } from './threadAggregator/normalize';
@@ -582,7 +586,7 @@ export function pickDefaultBuddy(
 function toPartnerActiveTaskSortItem(thread: UnifiedThread) {
   const status: PartnerTaskStatus = thread.needsYou
     ? 'awaiting'
-    : thread.running
+    : thread.running && !isThreadAutoRunInBackground(thread)
       ? 'running'
       : null;
   return {

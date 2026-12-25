@@ -459,6 +459,47 @@ describe('running activity live events and hover timestamp', () => {
     });
     expect(threadsRef.current.find((t) => t.sessionId === 's-long')?.runningActivityAt).toBeUndefined();
 
+    const order = () =>
+      filterThreads(threadsRef.current, {
+        statusFilter: 'all',
+        filters: DEFAULT_THREAD_FILTERS,
+        searchQuery: '',
+        now: NOW,
+      }).map((t) => t.sessionId);
+    const push = (channel: string, payload: Record<string, unknown>) =>
+      act(() => {
+        controllerListener?.({
+          type: 'remote-push',
+          data: { deviceId: 'dev-1', channel, payload: { sessionId: 's-long', ...payload } },
+        });
+      });
+    const autoRun = { phase: 'running', lastActivityAtMs: NOW + 90_000, autoRunStartedAtMs: NOW };
+    push('local-db:sessions:activity', autoRun);
+    expect(threadsRef.current.find((t) => t.sessionId === 's-long')).toMatchObject({
+      running: true,
+      autoRunStartedAtMs: NOW,
+    });
+    expect(order()).toEqual(['s-idle', 's-long']);
+
+    push('local-db:sessions:patched', { patch: { userSendAt: new Date(NOW + 95_000).toISOString() } });
+    expect(order()).toEqual(['s-long', 's-idle']);
+
+    push('local-db:sessions:activity', { phase: 'completed', attention: false });
+    expect(threadsRef.current.find((t) => t.sessionId === 's-long')).not.toHaveProperty(
+      'autoRunStartedAtMs',
+    );
+
+    push('local-db:sessions:activity', autoRun);
+    act(() => {
+      controllerListener?.({
+        type: 'presence',
+        data: { deviceId: 'dev-1', online: false, remoteControlEnabled: true },
+      });
+    });
+    expect(threadsRef.current.find((t) => t.sessionId === 's-long')).not.toHaveProperty(
+      'autoRunStartedAtMs',
+    );
+
     act(() => {
       root?.unmount();
       root = null;

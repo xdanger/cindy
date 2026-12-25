@@ -687,6 +687,18 @@ describe('buddies', () => {
     ]);
   });
 
+  it('leaves a buddy task in place while an automatic run works in the background', () => {
+    const buddy = makeBuddy({ sessionIds: ['s-older', 's-newer'], canonicalSessionId: null, canonicalThreadId: null });
+    const at = 1_750_000_000_000;
+    const executorId = buddy.executorId;
+    const older = makeThread({ id: `${executorId}::s-older`, sessionId: 's-older', executorId, updatedAt: at });
+    const newer = makeThread({ id: `${executorId}::s-newer`, sessionId: 's-newer', executorId, updatedAt: at + 1_000 });
+    const running = { ...older, running: true, runningActivityAt: at + 3_600_000 };
+    const order = (thread: UnifiedThread) => listThreadsForBuddy([thread, newer], buddy).map((t) => t.sessionId);
+    expect(order({ ...running, autoRunStartedAtMs: at + 3_600_000 })).toEqual(['s-newer', 's-older']);
+    expect(order(running)).toEqual(['s-older', 's-newer']);
+  });
+
   it('orders running buddy tasks by runningActivityAt ahead of older running progress', () => {
     const buddy = makeBuddy({
       id: 'dev-a::clara',
