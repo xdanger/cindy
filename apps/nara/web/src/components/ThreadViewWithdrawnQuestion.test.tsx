@@ -280,6 +280,17 @@ describe('ThreadView withdrawn questions', () => {
     expect(textarea().value).toBe('CSV');
   });
 
+  it('looks a vanished question up once, not on every new message', async () => {
+    const entry = question('q-1', 'Which format?');
+    const lookup = vi.spyOn(api, 'getMessagesAroundClientId').mockResolvedValue([
+      { role: 'ask_user', clientId: 'row-q-1', content: { requestId: 'q-1', status: 'expired' } },
+    ]);
+    await renderView([{ request: { ...entry.request!, persistId: 'row-q-1' } }]);
+    type('CSV');
+    for (let i = 0; i < 4; i += 1) await renderView([]);
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
   it('does not carry text between tasks that share a question id', async () => {
     const other = 'dev-1::s-other';
     for (const [threadId, text] of [[THREAD, 'one'], [other, 'two']] as const) {

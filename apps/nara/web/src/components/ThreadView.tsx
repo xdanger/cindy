@@ -1656,6 +1656,7 @@ export function ThreadView({
   useEffect(() => {
     const threadId = activeThread.id;
     withdrawnQuestionStore.syncFromMessages(threadId, messages);
+    if (!activeThread.executorOnline) questionLookupsRef.current.clear();
     if (!pendingInteractionsKnown || loadingMessages || !activeThread.executorOnline) return;
     for (const { requestId, persistId } of withdrawnQuestionStore.missingSources(
       threadId,
@@ -1667,8 +1668,7 @@ export function ThreadView({
       void api
         .getMessagesAroundClientId(threadId, persistId, 0)
         .then((rows) => withdrawnQuestionStore.syncFromMessages(threadId, rows))
-        .catch(() => undefined)
-        .finally(() => questionLookupsRef.current.delete(key));
+        .catch(() => undefined);
     }
   }, [
     activeThread.executorOnline,
