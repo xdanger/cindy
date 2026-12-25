@@ -618,9 +618,12 @@ function buildUnifiedThread(
         : inFlightRunningAt
       : baseRunningAt
     : undefined;
-  const autoRunStartedAtMs = runningRecencyAllowed
-    ? (hasNewerRunning ? inFlight : activeMeta)?.autoRunStartedAtMs
-    : undefined;
+  const autoRunStartedAtMs = !runningRecencyAllowed
+    ? undefined
+    : hasNewerRunning
+      ? inFlight.autoRunStartedAtMs
+      : (activeMeta?.autoRunStartedAtMs ??
+        (prev?.running && !clearedRunningMidFlight ? prev.autoRunStartedAtMs : undefined));
 
   const modelGroupRouteName = asTrimmedStringOrNull(row.modelGroupRouteName);
   let effectiveCompletionToken =

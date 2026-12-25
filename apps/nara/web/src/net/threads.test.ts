@@ -5315,6 +5315,13 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
     await syncDuring(() => push({ phase: 'running', lastActivityAtMs: NOW, autoRunStartedAtMs: started }));
     expect(thread()).toMatchObject({ running: true, autoRunStartedAtMs: started });
 
+    await agg.syncAll({ status: 'active', force: true });
+    expect(thread()).toMatchObject({ running: true, autoRunStartedAtMs: started });
+    expect(getThreadRecencyTimestamp(thread())).toBe(NOW - 10 * HOUR);
+    push({ phase: 'completed', attention: false });
+    await agg.syncAll({ status: 'active', force: true });
+    expect(thread()).not.toHaveProperty('autoRunStartedAtMs');
+
     activeRows = [active('s-auto', { activityAutoRunStartedAtMs: started })];
     await syncDuring(() => push({ phase: 'running', lastActivityAtMs: NOW }));
     expect(thread().running).toBe(true);
