@@ -567,6 +567,7 @@ export interface InteractionRequest {
   questions?: InteractionQuestion[];
   delivery?: 'async' | string;
   withdrawalReason?: string;
+  persistId?: string;
   remoteConfirmSupported?: boolean;
   ghostId?: string;
   ghostName?: string;

@@ -1649,10 +1649,33 @@ export function ThreadView({
     ],
   );
 
+  const questionLookupsRef = useRef(new Set<string>());
   const shownInteractionIdRef = useRef<string | null>(null);
   useEffect(() => {
-    withdrawnQuestionStore.syncFromMessages(activeThread.id, messages);
-  }, [activeThread.id, messages]);
+    const threadId = activeThread.id;
+    withdrawnQuestionStore.syncFromMessages(threadId, messages);
+    if (!pendingInteractionsKnown || loadingMessages || !activeThread.executorOnline) return;
+    for (const { requestId, persistId } of withdrawnQuestionStore.missingSources(
+      threadId,
+      pendingInteractionsProp,
+    )) {
+      const key = `${threadId}::${requestId}`;
+      if (questionLookupsRef.current.has(key)) continue;
+      questionLookupsRef.current.add(key);
+      void api
+        .getMessagesAroundClientId(threadId, persistId, 0)
+        .then((rows) => withdrawnQuestionStore.syncFromMessages(threadId, rows))
+        .catch(() => undefined)
+        .finally(() => questionLookupsRef.current.delete(key));
+    }
+  }, [
+    activeThread.executorOnline,
+    activeThread.id,
+    loadingMessages,
+    messages,
+    pendingInteractionsKnown,
+    pendingInteractionsProp,
+  ]);
   const interactionEntries = useMemo(
     () =>
       withdrawnQuestions.length > 0

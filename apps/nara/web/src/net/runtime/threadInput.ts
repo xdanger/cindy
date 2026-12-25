@@ -269,6 +269,29 @@ export async function getThreadInputProjection(runtime: BrowserRuntimeContext, t
   );
 }
 
+function pendingFormDelivery(threadId: string): Promise<boolean> | null {
+  const parsed = parseThreadKey(threadId);
+  if (!parsed) return null;
+  return (
+    pendingGhostCardFormDelivery(JSON.stringify([parsed.executorId, parsed.sessionId])) ?? null
+  );
+}
+
+async function assertFormDelivered(
+  runtime: BrowserRuntimeContext,
+  threadId: string,
+  formDelivery: Promise<boolean>,
+  stopGen: number,
+): Promise<void> {
+  const ok = await formDelivery;
+  if ((runtime.threadStopGeneration?.get(threadId) ?? 0) !== stopGen) {
+    throw createRuntimeError('Message cancelled by Stop', { code: 'CANCELLED_BY_STOP' });
+  }
+  if (!ok) {
+    throw new Error(translateRuntime('ghostCard.formSyncFailed'));
+  }
+}
+
 export async function sendMessage(
   runtime: BrowserRuntimeContext,
   threadId: string,
@@ -283,21 +306,8 @@ export async function sendMessage(
       },
 ): Promise<ThreadInputProjection | null> {
   const stopGenBeforeBarrier = runtime.threadStopGeneration?.get(threadId) ?? 0;
-  const parsedThread = parseThreadKey(threadId);
-  if (parsedThread) {
-    const formDelivery = pendingGhostCardFormDelivery(
-      JSON.stringify([parsedThread.executorId, parsedThread.sessionId]),
-    );
-    if (formDelivery) {
-      const ok = await formDelivery;
-      if ((runtime.threadStopGeneration?.get(threadId) ?? 0) !== stopGenBeforeBarrier) {
-        throw createRuntimeError('Message cancelled by Stop', { code: 'CANCELLED_BY_STOP' });
-      }
-      if (!ok) {
-        throw new Error(translateRuntime('ghostCard.formSyncFailed'));
-      }
-    }
-  }
+  const formDelivery = pendingFormDelivery(threadId);
+  if (formDelivery) await assertFormDelivered(runtime, threadId, formDelivery, stopGenBeforeBarrier);
   const sendOpts = {
     ...opts,
     uiLanguage: opts?.uiLanguage !== undefined ? opts.uiLanguage : readRuntimeLocale(),
@@ -338,6 +348,7 @@ async function sendMessageLocal(
         uiLanguage?: string | null;
         planMode?: boolean;
         displayText?: string;
+        assertCurrent?: () => void;
       },
   initialStopGen?: number,
 ): Promise<ThreadInputProjection | null> {
@@ -348,6 +359,7 @@ async function sendMessageLocal(
 
   const stopGen = initialStopGen ?? (runtime.threadStopGeneration.get(threadId) ?? 0);
   const assertNotStopped = () => {
+    opts?.assertCurrent?.();
     if ((runtime.threadStopGeneration.get(threadId) ?? 0) !== stopGen) {
       throw createRuntimeError('Message cancelled by Stop', { code: 'CANCELLED_BY_STOP' });
     }
@@ -514,7 +526,9 @@ export async function sendQuestionSupplement(
   threadId: string,
   supplement: QuestionSupplement,
 ): Promise<void> {
-  const stopGenBeforeSend = runtime.threadStopGeneration.get(threadId) ?? 0;
+  const stopGenBeforeSend = runtime.threadStopGeneration?.get(threadId) ?? 0;
+  const formDelivery = pendingFormDelivery(threadId);
+  if (formDelivery) await assertFormDelivered(runtime, threadId, formDelivery, stopGenBeforeSend);
   return runtime.runOrProxy(
     'sendQuestionSupplement',
     [threadId, supplement],
@@ -568,6 +582,7 @@ export async function sendQuestionSupplement(
             clientId: `${ASYNC_QUESTION_REPLY_CLIENT_ID_PREFIX}${requestId}:${answerId}`,
             planMode: false,
             displayText: formatAsyncQuestionReplyDisplay(questions, answers),
+            assertCurrent: assertSameAccount,
           },
           stopGenBeforeSend,
         );
@@ -576,13 +591,23 @@ export async function sendQuestionSupplement(
         throw err;
       }
       if (runtime.scopeGeneration !== scopeGeneration) return;
+      const stoppedSince = () =>
+        (runtime.threadStopGeneration.get(threadId) ?? 0) !== stopGenBeforeSend;
       if (
         wasPaused &&
+        !stoppedSince() &&
         projection?.queuePaused &&
         !isExecutionPausedLocks(projection.queueInteractionLocks)
       ) {
         const resumed = await runtime.controller
-          .invoke<unknown>(executorId, 'maker:input:resume', [sessionId, { resumeExecution: false }])
+          .invoke<unknown>(executorId, 'maker:input:resume', [sessionId, { resumeExecution: false }], {
+            beforeDispatch: () => {
+              assertSameAccount();
+              if (stoppedSince()) {
+                throw createRuntimeError('Resume cancelled by Stop', { code: 'CANCELLED_BY_STOP' });
+              }
+            },
+          })
           .catch(() => null);
         if (runtime.scopeGeneration !== scopeGeneration) return;
         projection = normalizeInputProjection(resumed) ?? projection;

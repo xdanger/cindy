@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as cardForm from '@cindy/maker-shared/ghost-card-form';
 import {
   INPUT_RETAINED_UNSENT_ERROR_CODE,
   INTERACTION_NOT_ACCEPTED_ERROR_CODE,
@@ -13,6 +14,8 @@ const supplement = {
   questions: [{ id: 'q-1', question: 'Which format?' }],
   answers: { 'q-1': 'CSV' },
 };
+
+vi.mock('@cindy/maker-shared/ghost-card-form', { spy: true });
 
 describe('question answers the computer no longer waits for', () => {
   let runtime: BrowserNaraRuntime;
@@ -124,6 +127,41 @@ describe('question answers the computer no longer waits for', () => {
       code: 'ACCOUNT_SCOPE_CHANGED',
     });
     expect(sent('maker:input:enqueue')).toHaveLength(0);
+  });
+
+  it('does not dispatch when the account changes while the task details load', async () => {
+    vi.mocked(runtime.controller.invoke).mockImplementation(async (_device, channel, args, opts) => {
+      (opts as { beforeDispatch?: () => void } | undefined)?.beforeDispatch?.();
+      calls.push({ channel, args: args ?? [] });
+      if (channel === 'local-db:sessions:get') runtime.state.scopeGeneration += 1;
+      return replies[channel] as never;
+    });
+    await expect(runtime.sendQuestionSupplement(THREAD, supplement)).rejects.toMatchObject({
+      code: 'ACCOUNT_SCOPE_CHANGED',
+    });
+    expect(sent('maker:input:enqueue')).toHaveLength(0);
+  });
+
+  it('leaves the queue paused when Stop is pressed while sending', async () => {
+    setLive({ inTurn: false, queuePaused: true });
+    vi.mocked(runtime.controller.invoke).mockImplementation(async (_device, channel, args) => {
+      calls.push({ channel, args: args ?? [] });
+      if (channel === 'maker:input:enqueue') {
+        runtime.state.threadStopGeneration.set(THREAD, 1);
+        return { ...emptyQueue, queuePaused: true } as never;
+      }
+      return replies[channel] as never;
+    });
+    await runtime.sendQuestionSupplement(THREAD, supplement);
+    expect(sent('maker:input:enqueue')).toHaveLength(1);
+    expect(sent('maker:input:resume')).toHaveLength(0);
+  });
+
+  it('keeps the draft unsent when a plugin form cannot be saved', async () => {
+    const delivery = vi.spyOn(cardForm, 'pendingGhostCardFormDelivery').mockReturnValue(Promise.resolve(false));
+    await expect(runtime.sendQuestionSupplement(THREAD, supplement)).rejects.toThrow();
+    delivery.mockRestore();
+    expect(calls).toEqual([]);
   });
 
   it('counts text the computer holds as unsent as handed over', async () => {

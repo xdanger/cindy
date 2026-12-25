@@ -126,7 +126,7 @@ export function InteractionCard({
     return (
       <AskUserInteractionCard
         req={req}
-        persistId={entry.persistId}
+        persistId={entry.persistId ?? req.persistId}
         threadId={threadId}
         submitting={submitting}
         error={error}

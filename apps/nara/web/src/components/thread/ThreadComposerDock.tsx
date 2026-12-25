@@ -266,7 +266,7 @@ export function ThreadInteractionDock({
         />
       ) : (
         <InteractionCard
-          key={activeInteractionReqId ?? `inter-${resolvedInteractionIndex}`}
+          key={`${threadId}::${activeInteractionReqId ?? `inter-${resolvedInteractionIndex}`}`}
           entry={activeInteractionEntry}
           threadId={threadId}
           executorId={executorId}

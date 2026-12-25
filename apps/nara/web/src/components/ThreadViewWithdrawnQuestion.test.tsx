@@ -148,6 +148,7 @@ describe('ThreadView withdrawn questions', () => {
     pendingInteractions: PendingInteractionEntry[],
     inputProjection?: ThreadInputProjection,
     onResolveInteraction: () => Promise<void> = async () => undefined,
+    threadId = 'dev-1::s-withdrawn',
   ) {
     await act(async () => {
       root.render(
@@ -156,7 +157,7 @@ describe('ThreadView withdrawn questions', () => {
             accountScope="user-1"
             featureTabs={[]}
             activeTabId="chat"
-            activeThread={makeThread({ pendingInteractionCount: pendingInteractions.length })}
+            activeThread={makeThread({ id: threadId, pendingInteractionCount: pendingInteractions.length })}
             messages={[]}
             streaming={EMPTY_STREAMING}
             pendingInteractions={pendingInteractions}
@@ -260,6 +261,40 @@ describe('ThreadView withdrawn questions', () => {
     await renderView([question('q-1', 'Which format?')]);
     expect(container.querySelector('.nara-icard')).toBeNull();
     expect(composer().hidden).toBe(false);
+  });
+
+  it('reads the row id a host nests in the request and finds an old withdrawal', async () => {
+    const entry = question('q-1', 'Which format?');
+    const lookup = vi.spyOn(api, 'getMessagesAroundClientId').mockResolvedValue([
+      {
+        role: 'ask_user',
+        clientId: 'row-q-1',
+        content: { requestId: 'q-1', status: 'cancelled', withdrawalReason: 'Found in the logs' },
+      },
+    ]);
+    await renderView([{ request: { ...entry.request!, persistId: 'row-q-1' } }]);
+    type('CSV');
+    await renderView([]);
+    expect(lookup).toHaveBeenCalledWith(THREAD, 'row-q-1', 0);
+    expect(container.textContent).toContain('Found in the logs');
+    expect(textarea().value).toBe('CSV');
+  });
+
+  it('does not carry text between tasks that share a question id', async () => {
+    const other = 'dev-1::s-other';
+    for (const [threadId, text] of [[THREAD, 'one'], [other, 'two']] as const) {
+      askUserDraftStore.set(
+        threadId,
+        'q-1',
+        { currentIndex: 0, selectedOptions: {}, customTexts: { 'q-1': text }, skippedKeys: [] },
+        question('q-1', 'Which format?'),
+      );
+      withdrawnQuestionStore.retain(threadId, 'q-1', 'x');
+    }
+    await renderView([]);
+    expect(textarea().value).toBe('one');
+    await renderView([], undefined, undefined, other);
+    expect(textarea().value).toBe('two');
   });
 
   it('sends answers to questions with prototype-like ids', async () => {

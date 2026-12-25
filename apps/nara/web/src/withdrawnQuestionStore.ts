@@ -118,9 +118,24 @@ class WithdrawnQuestionStore {
       if (!content || typeof content !== 'object' || Array.isArray(content)) continue;
       const row = content as Record<string, unknown>;
       if (typeof row.requestId !== 'string' || !waiting.has(row.requestId)) continue;
+      if (row.status === 'answered') {
+        askUserDraftStore.delete(threadId, row.requestId);
+        continue;
+      }
       if (row.status !== 'cancelled' || typeof row.withdrawalReason !== 'string') continue;
       this.retain(threadId, row.requestId, row.withdrawalReason, message.clientId ?? undefined);
     }
+  }
+
+  missingSources(
+    threadId: string,
+    pending: readonly PendingInteractionEntry[],
+  ): { requestId: string; persistId: string }[] {
+    const pendingIds = new Set(pending.map(entryRequestId));
+    return askUserDraftStore.startedRequestIds(threadId).flatMap((requestId) => {
+      const persistId = askUserDraftStore.getSource(threadId, requestId)?.persistId;
+      return persistId && !pendingIds.has(requestId) ? [{ requestId, persistId }] : [];
+    });
   }
 
   getTexts(threadId: string, requestId: string): Record<string, string> {
