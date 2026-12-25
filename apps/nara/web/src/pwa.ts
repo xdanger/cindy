@@ -78,8 +78,8 @@ export interface ActivityNotificationOutcome {
 export const LIGHT_THEME_COLOR = '#f3f3ed';
 export const DARK_THEME_COLOR = '#090e14';
 export const NOTIFICATIONS_ENABLED_KEY = 'nara_notifications_enabled_v1';
-export const NOTIFICATION_ICON_URL = '/app-icon-192.png?v=4';
-export const NOTIFICATION_BADGE_URL = '/app-icon-monochrome-512.png?v=2';
+export const NOTIFICATION_ICON_URL = '/app-icon-192.png?v=5';
+export const NOTIFICATION_BADGE_URL = '/app-icon-monochrome-512.png?v=3';
 
 const INTERACTION_DEDUPE_WINDOW_MS = 10_000;
 const COMPLETION_DEDUPE_WINDOW_MS = 5_000;
