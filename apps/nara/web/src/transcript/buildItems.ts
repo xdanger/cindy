@@ -885,7 +885,11 @@ function handleToolResultEvent(
   }
   const targetEntry =
     pairedById ??
-    (state.lastToolStep && state.lastToolStep.step.outputText === undefined ? state.lastToolStep : undefined);
+    (state.lastToolStep &&
+    (state.lastToolStep.step.outputText === undefined ||
+      (state.lastToolStep.step.backgroundFailure && state.lastToolStep.step.outputText === ''))
+      ? state.lastToolStep
+      : undefined);
   const mismatchedToolUseId = Boolean(
     !pairedById && ev.toolUseId && targetEntry?.step.toolUseId && ev.toolUseId !== targetEntry.step.toolUseId,
   );

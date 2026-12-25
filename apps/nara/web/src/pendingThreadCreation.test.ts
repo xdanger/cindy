@@ -190,6 +190,11 @@ describe('pendingThreadCreation helpers', () => {
     expect(settled[0]!.agentMeta).toEqual({ model: 'm', ...ended.agentMeta });
     expect(upsertPushedMessage(settled, ended)).toBe(settled);
     expect(upsertPushedMessage(settled, call())).toBe(settled);
+    const replayed = upsertPushedMessage(
+      settled,
+      call({ agentTaskStatus: 'failed', backgroundBashResult: { taskId: 'b1' } }),
+    );
+    expect(replayed[0]!.agentMeta).toEqual(settled[0]!.agentMeta);
   });
 
   // Basis: the host re-sends a Codex plan row under its existing id when the turn ends. Dropping

@@ -1,3 +1,4 @@
+import { asRecord } from './record';
 import { normalizeAgentTaskTerminalStatus } from '@cindy/maker-shared/agent-task';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import { parseMcpAppHistory, parseMcpAppRecord } from '@cindy/maker-shared/mcp-apps';
@@ -371,7 +372,17 @@ function replaceWithBackgroundTaskEndRow(
   const held = prev[heldIdx];
   if (held?.role !== 'tool_use' || backgroundTaskEnd(held) === end) return null;
   const next = [...prev];
-  next[heldIdx] = { ...held, agentMeta: { ...(held.agentMeta ?? {}), ...(incoming.agentMeta ?? {}) } };
+  const known = asRecord(asRecord(held.agentMeta)?.backgroundBashResult);
+  const latest = asRecord(asRecord(incoming.agentMeta)?.backgroundBashResult);
+  const summary = known?.taskId === latest?.taskId ? { summary: known?.summary } : {};
+  next[heldIdx] = {
+    ...held,
+    agentMeta: {
+      ...(held.agentMeta ?? {}),
+      ...(incoming.agentMeta ?? {}),
+      backgroundBashResult: { ...summary, ...latest },
+    },
+  };
   return next;
 }
 

@@ -200,6 +200,19 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     }
     expect(step(ended('failed', 'exit code 1'), {})!.backgroundFailure).toBeUndefined();
 
+    const receiptOnly = buildTranscriptItems([
+      {
+        id: 'tu1',
+        toolUseId: 'c1',
+        role: 'tool_use',
+        content: { toolName: 'Bash', input: { command: 'make', run_in_background: true } },
+        agentMeta: ended('failed', 'exit code 2'),
+      },
+      { id: 'tr1', role: 'tool_result', content: 'Command running in background with ID: b1' },
+      { id: 'a1', role: 'assistant', content: 'Done.' },
+    ])[0]!;
+    expect(receiptOnly.kind === 'activity' && receiptOnly.steps).toHaveLength(1);
+
     const [unpaired] = buildTranscriptItems(
       [
         {

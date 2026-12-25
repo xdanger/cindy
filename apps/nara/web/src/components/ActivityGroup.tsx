@@ -422,6 +422,7 @@ export function enrichWorkLineStep(step: ActivityStep, hydrated: ActivityStep): 
     ...(hydrated.backgroundFailure ? { backgroundFailure: hydrated.backgroundFailure } : {}),
     ...(hydrated.startedTask ? { startedTask: hydrated.startedTask } : {}),
   };
+  if (hydrated.backgroundFailure) delete next.running;
   if (hydrated.inputText !== undefined) {
     next.inputText = hydrated.inputText;
     if (hydrated.toolInput !== undefined) next.toolInput = hydrated.toolInput;
