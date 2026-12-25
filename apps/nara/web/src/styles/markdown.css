@@ -1101,6 +1101,7 @@
 }
 
 .nara-table-frame {
+  container: nara-table / inline-size;
   display: flex;
   min-width: 0;
   margin: 1em 0;
@@ -1286,11 +1287,20 @@
   min-width: 20em;
 }
 
-@container (max-width: 600px) {
+@container nara-table (max-width: 600px) {
   .nara-prose :is(th, td).is-phrase {
     min-width: 10em;
     white-space: normal;
   }
+}
+
+.nara-bg-other-bubble .nara-table-frame {
+  container-type: normal;
+}
+
+.nara-bg-other-bubble .nara-prose :is(th, td).is-phrase {
+  min-width: 10em;
+  white-space: normal;
 }
 
 .nara-prose tbody tr:last-child td {

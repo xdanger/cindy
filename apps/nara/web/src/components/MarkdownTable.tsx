@@ -59,6 +59,7 @@ export function MarkdownTable({ node, children }: { node?: unknown; children?: R
   const scrollable = edges.left || edges.right;
   const page = (direction: -1 | 1) => {
     const box = ref.current;
+    box?.focus({ preventScroll: true });
     box?.scrollBy({
       left: direction * box.clientWidth * 0.7,
       behavior: prefersReducedMotion() ? 'auto' : 'smooth',
@@ -97,7 +98,12 @@ export function MarkdownTable({ node, children }: { node?: unknown; children?: R
           <table>{children}</table>
         </div>
         {scrollable && (
-          <div ref={pagersRef} className="nara-table-pagers" aria-hidden="true">
+          <div
+            ref={pagersRef}
+            className="nara-table-pagers"
+            aria-hidden="true"
+            onMouseDown={(event) => event.preventDefault()}
+          >
             <button
               type="button"
               tabIndex={-1}

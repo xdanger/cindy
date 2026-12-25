@@ -97,12 +97,16 @@ describe('Tables in a reply', () => {
     expect(state()).toEqual([true, false, true, false]);
   });
 
-  it('pages with the arrows', () => {
+  it('pages with the arrows and leaves the focus on the table for the keyboard', () => {
     layOut(400, 1000);
     draw(TABLE);
     const scrollBy = vi.fn();
     wrap().scrollBy = scrollBy;
+    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    act(() => void arrows()[1]!.dispatchEvent(press));
+    expect(press.defaultPrevented).toBe(true);
     act(() => arrows()[1]!.click());
+    expect(document.activeElement).toBe(wrap());
     expect(scrollBy).toHaveBeenLastCalledWith(expect.objectContaining({ left: 280 }));
   });
 
