@@ -547,6 +547,15 @@ export function BotGroupMessageRow({
   }
 
   if (message.kind === 'notice') {
+    if (message.deleted) {
+      return (
+        <div className="nara-bg-divider" data-bot-group-msg-id={message.id}>
+          <span className="nara-bg-divider-line" />
+          <span className="nara-bg-divider-label is-notice">{t('botGroup.timeline.deleted')}</span>
+          <span className="nara-bg-divider-line" />
+        </div>
+      );
+    }
     const noticeText = botGroupNoticeText(message, group.members, t);
     if (message.capabilityNoticeCode) {
       return (

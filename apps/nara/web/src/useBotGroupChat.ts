@@ -44,6 +44,7 @@ import type { RunnerDevice } from './types';
 import { useDocumentVisible } from './useDocumentVisible';
 
 const DETAIL_REFRESH_COALESCE_MS = 150;
+const EMPTY_FAILED_HOSTS: ReadonlySet<string> = new Set();
 
 const latestSelfMessage = (messages: readonly BotGroupMessageView[]) =>
   [...messages].reverse().find((msg) => msg.authorKind === 'user' && msg.isSelf !== false);
@@ -129,10 +130,12 @@ export function useBotGroupChat({
 }): UseBotGroupChatResult {
   const { locale } = useI18n();
   const documentVisible = useDocumentVisible();
+  const targetKey =
+    authenticated && accountScope && groupId ? `${accountScope}\0${groupId}` : '';
   const [group, setGroup] = useState<BotGroupRemoteChatData | null>(() =>
     authenticated && accountScope && groupId ? peekCachedBotGroupDetail(accountScope, groupId) : null,
   );
-  const [groupScope, setGroupScope] = useState(accountScope);
+  const [stateTargetKey, setStateTargetKey] = useState(targetKey);
   const [loaded, setLoaded] = useState<{ group: BotGroupRemoteChatData; readAt?: number } | null>(
     null,
   );
@@ -140,14 +143,18 @@ export function useBotGroupChat({
   const [errorKey, setErrorKey] = useState<BotGroupUserErrorKey | null>(null);
   const [actionErrorKey, setActionErrorKey] = useState<BotGroupUserErrorKey | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [{ pendingSends: sentSends, messageKeys }, setOutbox] = useState(EMPTY_GROUP_OUTBOX);
-  const ownGroup = groupScope === accountScope ? group : null;
+  const [outbox, setOutbox] = useState(EMPTY_GROUP_OUTBOX);
+  const [failedHosts, setFailedHosts] = useState<ReadonlySet<string>>(EMPTY_FAILED_HOSTS);
+  const sameTarget = stateTargetKey === targetKey;
+  const ownGroup = sameTarget && group?.id === groupId ? group : null;
   const verified = ownGroup !== null && loaded?.group === ownGroup;
+  const ownOutbox = sameTarget ? outbox : EMPTY_GROUP_OUTBOX;
+  const { pendingSends: sentSends, messageKeys } = ownOutbox;
+  const activeFailedHosts = sameTarget ? failedHosts : EMPTY_FAILED_HOSTS;
   const outboxScope = accountScope ?? '';
   const conversation = groupId ? groupConversationId(groupId) : '';
   const entries = useOutbox(outboxScope, conversation);
   const sendingKey = useOutboxSending(entries);
-  const [failedHosts, setFailedHosts] = useState<ReadonlySet<string>>(() => new Set());
 
   const localeRef = useRef(locale);
   localeRef.current = locale;
@@ -195,7 +202,7 @@ export function useBotGroupChat({
 
   const activeDeviceId = useMemo(() => {
     for (const id of orderedCandidateDeviceIds) {
-      if (!failedHosts.has(id) && isRunnerConnectable(runnerById.get(id))) {
+      if (!activeFailedHosts.has(id) && isRunnerConnectable(runnerById.get(id))) {
         return id;
       }
     }
@@ -203,7 +210,7 @@ export function useBotGroupChat({
       if (isRunnerConnectable(runnerById.get(id))) return id;
     }
     return orderedCandidateDeviceIds[0] ?? null;
-  }, [orderedCandidateDeviceIds, failedHosts, runnerById]);
+  }, [orderedCandidateDeviceIds, activeFailedHosts, runnerById]);
 
   activeDeviceIdRef.current = activeDeviceId;
 
@@ -218,9 +225,9 @@ export function useBotGroupChat({
       retryTimerRef.current = null;
     }
     lastReadMarkerRef.current = '';
-    setFailedHosts(new Set());
+    setFailedHosts(EMPTY_FAILED_HOSTS);
     setLoaded(null);
-    setGroupScope(accountScope);
+    setStateTargetKey(targetKey);
     setOutbox(EMPTY_GROUP_OUTBOX);
     setActionErrorKey(null);
     setErrorKey(null);
@@ -230,7 +237,7 @@ export function useBotGroupChat({
       return;
     }
     setGroup(peekCachedBotGroupDetail(accountScope, groupId));
-  }, [authenticated, accountScope, groupId]);
+  }, [authenticated, accountScope, groupId, targetKey]);
 
   const loadFromHost = useCallback(
     async (targetDeviceId: string | null, allowFailover: boolean) => {
@@ -273,7 +280,7 @@ export function useBotGroupChat({
           const fallbackId = orderedCandidateDeviceIds.find(
             (id) =>
               id !== targetDeviceId &&
-              !failedHosts.has(id) &&
+              !activeFailedHosts.has(id) &&
               isRunnerConnectable(runnerById.get(id)),
           );
           if (fallbackId) {
@@ -288,7 +295,7 @@ export function useBotGroupChat({
         }
       }
     },
-    [authenticated, groupId, runnerById, orderedCandidateDeviceIds, failedHosts],
+    [authenticated, groupId, runnerById, orderedCandidateDeviceIds, activeFailedHosts],
   );
 
   const reload = useCallback(async () => {
@@ -298,7 +305,7 @@ export function useBotGroupChat({
   useEffect(() => {
     if (!authenticated || !groupId || !activeDeviceId || !hostOnline) return;
     void loadFromHost(activeDeviceId, true);
-  }, [authenticated, groupId, activeDeviceId, hostOnline, loadFromHost]);
+  }, [authenticated, accountScope, groupId, activeDeviceId, hostOnline, loadFromHost]);
 
   useEffect(() => {
     const wasVisible = wasDocumentVisibleRef.current;
@@ -422,8 +429,8 @@ export function useBotGroupChat({
   const canHost = (deviceId: string) =>
     Boolean(unifiedGroup?.hostDeviceIds.includes(deviceId)) &&
     isRunnerConnectable(runnerById.get(deviceId));
-  const routeRef = useRef({ loadFromHost, canHost, messages: group?.messages ?? [] });
-  routeRef.current = { loadFromHost, canHost, messages: group?.messages ?? [] };
+  const routeRef = useRef({ loadFromHost, canHost, messages: ownGroup?.messages ?? [] });
+  routeRef.current = { loadFromHost, canHost, messages: ownGroup?.messages ?? [] };
   const sendDeviceId = authenticated && hostOnline ? activeDeviceId : null;
   useEffect(() => {
     if (!outboxScope || !groupId || !sendDeviceId) return undefined;
@@ -485,7 +492,7 @@ export function useBotGroupChat({
         uploaded ?? stageLocalAttachment(outboxScope, file!, upload),
       );
       if (!authenticated || !groupId || (!text && attachments.length === 0)) return false;
-      const placedAfter = lastSequence(group?.messages ?? []);
+      const placedAfter = lastSequence(ownGroup?.messages ?? []);
       const saved = putOutboxEntry(outboxScope, conversation, {
         clientId: randomUuid(),
         state: 'waiting',
@@ -505,11 +512,11 @@ export function useBotGroupChat({
       if (saved) kickOutbox(outboxScope, conversation);
       return saved;
     },
-    [authenticated, groupId, group, activeDeviceId, outboxScope, conversation],
+    [authenticated, groupId, ownGroup, activeDeviceId, outboxScope, conversation],
   );
 
   const pendingSends = useMemo<readonly PendingBotGroupSend[]>(() => {
-    const messages = group?.messages ?? [];
+    const messages = ownGroup?.messages ?? [];
     const self = latestSelfMessage(messages);
     const sending = new Set(sendingKey.split('\u0000'));
     const echoed = new Set(messageKeys.values());
@@ -528,10 +535,10 @@ export function useBotGroupChat({
         inFlight: sending.has(entry.clientId),
       })),
     ];
-  }, [entries, group, messageKeys, outboxScope, sendingKey, sentSends]);
+  }, [entries, ownGroup, messageKeys, outboxScope, sendingKey, sentSends]);
 
   const failedSends = useMemo<FailedBotGroupSend[]>(() => {
-    const self = latestSelfMessage(group?.messages ?? []);
+    const self = latestSelfMessage(ownGroup?.messages ?? []);
     return entries.flatMap((entry) => {
       if (entry.state !== 'failed' || !entry.group) return [];
       const { mentions, quote, placedAfter } = entry.group;
@@ -550,7 +557,7 @@ export function useBotGroupChat({
         },
       ];
     });
-  }, [entries, group, outboxScope]);
+  }, [entries, ownGroup, outboxScope]);
 
   const resendEntry = useCallback(
     (entry: OutboxEntry) => {
@@ -562,7 +569,7 @@ export function useBotGroupChat({
 
   const markRead = useCallback(
     async (detailOverride?: BotGroupRemoteChatData | null) => {
-      const target = detailOverride ?? group;
+      const target = detailOverride ?? ownGroup;
       if (!authenticated || !groupId || !activeDeviceId || !hostOnline || !target) return;
       const startEpoch = groupEpochRef.current;
       if (target.supportsReadReceipts) {
@@ -608,7 +615,7 @@ export function useBotGroupChat({
         }
       }
     },
-    [authenticated, groupId, activeDeviceId, hostOnline, group],
+    [authenticated, groupId, activeDeviceId, hostOnline, ownGroup],
   );
 
   const stopRound = useCallback(() => invokeAction('stop'), [invokeAction]);
@@ -653,10 +660,10 @@ export function useBotGroupChat({
     hostReadAt: verified ? loaded?.readAt : undefined,
     activeDeviceId,
     hostOnline,
-    loading,
-    errorKey,
-    actionErrorKey,
-    busyAction,
+    loading: sameTarget ? loading : false,
+    errorKey: sameTarget ? errorKey : null,
+    actionErrorKey: sameTarget ? actionErrorKey : null,
+    busyAction: sameTarget ? busyAction : null,
     pendingSends,
     failedSends,
     messageKeys,

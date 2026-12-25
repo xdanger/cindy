@@ -33,6 +33,7 @@ import {
   bumpInvalidationGeneration,
   endAccountStoreSignOut,
   invalidateAccountStores,
+  invalidateAllAccountStores,
 } from '../../scopedStorage';
 import type { BuddyProfile, RunnerDevice } from '../../types';
 import { BuddyStrip } from '../BuddyStrip';
@@ -96,10 +97,15 @@ async function flushUi(ticks = 4): Promise<void> {
 describe('BuddyStrip and BotGroupChatView', () => {
   let container: HTMLDivElement;
   let root: Root;
+  let origScrollTo: PropertyDescriptor | undefined;
+  let origScrollIntoView: PropertyDescriptor | undefined;
 
   beforeEach(() => {
     (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     localStorage.clear();
+    invalidateAllAccountStores();
+    origScrollTo = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTo');
+    origScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
     Element.prototype.scrollTo = vi.fn();
     Element.prototype.scrollIntoView = vi.fn();
     container = document.createElement('div');
@@ -112,6 +118,14 @@ describe('BuddyStrip and BotGroupChatView', () => {
       root.unmount();
     });
     container.remove();
+    if (origScrollTo) Object.defineProperty(Element.prototype, 'scrollTo', origScrollTo);
+    else delete (Element.prototype as Partial<Element>).scrollTo;
+    if (origScrollIntoView) {
+      Object.defineProperty(Element.prototype, 'scrollIntoView', origScrollIntoView);
+    } else {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+    invalidateAllAccountStores();
     vi.restoreAllMocks();
   });
 
@@ -964,7 +978,9 @@ describe('BuddyStrip and BotGroupChatView', () => {
     const clara = data.members.find((member) => member.botId === 'bot-clara')!;
     const cindy = data.members.find((member) => member.assistant)!;
     const sam = (botId: string) => ({ ...clara, botId, name: 'Sam' });
-    const members = [...data.members, sam('bot-sam-1'), sam('bot-sam-2')];
+    const alexBot = { ...clara, botId: 'bot-alex', name: 'Alex' };
+    const pausedBot = { ...clara, botId: 'bot-paused', name: 'PausedBot', status: 'paused' as const };
+    const members = [...data.members, sam('bot-sam-1'), sam('bot-sam-2'), alexBot, pausedBot];
     const base = data.messages[0]!;
     const option = (id: string, send: string, from: Partial<typeof base>) => ({
       ...base,
@@ -983,6 +999,8 @@ describe('BuddyStrip and BotGroupChatView', () => {
       option('plain', 'Option B', fromClara),
       option('named', `@${cindy.name} please check`, fromClara),
       option('departed', '@Dash please check', fromClara),
+      option('paused', '@PausedBot please check', fromClara),
+      option('self-mention', '@Alex Chen please check', fromClara),
       option('address', 'Mail home@example.com about @types/node', fromClara),
       option('ambiguous', '@Sam please check', fromClara),
       option('everyone', '@all dinner is ready', fromClara),
@@ -1031,6 +1049,8 @@ describe('BuddyStrip and BotGroupChatView', () => {
     expect(await mentionsAfter('plain')).toEqual({ all: false, botIds: [clara.botId] });
     expect(await mentionsAfter('named')).toEqual({ all: false, botIds: [cindy.botId] });
     expect(await mentionsAfter('departed')).toEqual({ all: false, botIds: [] });
+    expect(await mentionsAfter('paused')).toEqual({ all: false, botIds: [] });
+    expect(await mentionsAfter('self-mention')).toEqual({ all: false, botIds: [] });
     expect(await mentionsAfter('address')).toEqual({ all: false, botIds: [clara.botId] });
     expect(await mentionsAfter('ambiguous')).toEqual({ all: false, botIds: [] });
     expect(await mentionsAfter('everyone')).toEqual({ all: true, botIds: [] });
@@ -1676,15 +1696,24 @@ describe('BuddyStrip and BotGroupChatView', () => {
 
     it('loads avatars of a long list only once their rows come into view', async () => {
       const seen = new Map<Element, () => void>();
+      let observerInstances = 0;
       vi.stubGlobal(
         'IntersectionObserver',
         class {
-          constructor(private readonly notify: (entries: Array<{ isIntersecting: boolean }>) => void) {}
-          observe(target: Element) {
-            seen.set(target, () => this.notify([{ isIntersecting: true }]));
+          constructor(
+            private readonly notify: (entries: Array<{ isIntersecting: boolean; target: Element }>) => void,
+          ) {
+            observerInstances += 1;
           }
-          unobserve() {}
-          disconnect() {}
+          observe(target: Element) {
+            seen.set(target, () => this.notify([{ isIntersecting: true, target }]));
+          }
+          unobserve(target: Element) {
+            seen.delete(target);
+          }
+          disconnect() {
+            seen.clear();
+          }
         },
       );
       onTestFinished(() => {
@@ -1700,11 +1729,193 @@ describe('BuddyStrip and BotGroupChatView', () => {
       const images = () => container.querySelectorAll('.nara-bg-mention-popover img').length;
       expect(rows().length).toBeGreaterThan(28);
       expect(images()).toBeLessThanOrEqual(16);
+      expect(observerInstances).toBe(1);
       const before = images();
       act(() => seen.get(row('Guest 19').querySelector('.nara-bg-list-avatar')!)!());
       expect(images()).toBe(before + 1);
       expect(row('Guest 19').querySelector('img')).not.toBeNull();
+
+      expect(row('Guest 18').querySelector('img')).toBeNull();
+      await type('@Guest 18');
+      expect(row('Guest 18').querySelector('img')).not.toBeNull();
     });
+
+    it('reuses shared member-mention insertion for org suffixes, deduplication, and selection replacement', async () => {
+      const { sent } = await open();
+      const openMembersAndClick = (title: string) => {
+        act(() => container.querySelector<HTMLButtonElement>('.nara-bg-members-trigger')!.click());
+        const target = [...container.querySelectorAll<HTMLButtonElement>('.nara-bg-member-row')].find(
+          (el) => el.getAttribute('title') === title,
+        )!;
+        act(() => target.click());
+      };
+
+      openMembersAndClick('@Sam · Acme');
+      expect(textarea().value).toBe('@Sam · Acme ');
+
+      openMembersAndClick('@Sam · Acme');
+      expect(textarea().value).toBe('@Sam · Acme ');
+
+      press('Enter');
+      await flushUi(4);
+      expect(sent.at(-1)).toMatchObject({ text: '@Sam · Acme', mentions: { botIds: ['acme'] } });
+
+      await type('hello target world');
+      act(() => {
+        textarea().setSelectionRange(6, 12);
+        textarea().dispatchEvent(new Event('select', { bubbles: true }));
+      });
+      openMembersAndClick('@Sam · Acme');
+      expect(textarea().value).toBe('hello @Sam · Acme world');
+
+      await type('@Sam');
+      expect(rows().length).toBeGreaterThan(0);
+      act(() => container.querySelector<HTMLButtonElement>('.nara-bg-members-trigger')!.click());
+      const sameNamedSams = [
+        ...container.querySelectorAll<HTMLButtonElement>('.nara-bg-member-row'),
+      ].filter((el) => el.getAttribute('title') === '@Sam');
+      expect(sameNamedSams).toHaveLength(2);
+      act(() => sameNamedSams[1]!.click());
+      expect(textarea().value).toBe('@Sam');
+      expect(rows()).toHaveLength(0);
+      await type('@Sa');
+      expect(rows().length).toBeGreaterThan(0);
+      await type('@Sam');
+      act(() => container.querySelector<HTMLButtonElement>('.nara-bg-members-trigger')!.click());
+      const sameNamedSamsAgain = [
+        ...container.querySelectorAll<HTMLButtonElement>('.nara-bg-member-row'),
+      ].filter((el) => el.getAttribute('title') === '@Sam');
+      act(() => sameNamedSamsAgain[1]!.click());
+      expect(rows()).toHaveLength(0);
+      press('Enter');
+      await flushUi(4);
+      expect(sent.at(-1)).toMatchObject({ text: '@Sam', mentions: { botIds: ['sam-3'] } });
+    });
+
+    it('does not fold deleted member-joined notices and keeps single join dividers unnumbered', async () => {
+      const { message } = await open((data) => {
+        const join = (
+          id: string,
+          sequence: number,
+          authorName: string,
+          extra: Partial<typeof data.messages[number]> = {},
+        ) => ({
+          ...data.messages[0]!,
+          id,
+          sequence,
+          kind: 'notice' as const,
+          authorKind: 'system' as const,
+          authorBotId: null,
+          authorName,
+          content: '',
+          noticeCode: 'member-joined' as const,
+          threadPreview: undefined,
+          quote: undefined,
+          ...extra,
+        });
+        return {
+          messages: [
+            join('j1', 1, 'Alice'),
+            join('j2', 2, 'Bob'),
+            join('j3', 3, 'Carol'),
+            join('j-del', 4, 'DeletedUser', { deleted: true }),
+            join('j4', 5, 'Dave'),
+            join('j-empty', 6, '', { content: 'External guest arrived' }),
+          ],
+        };
+      });
+      expect(message).toBeDefined();
+      const dividers = [...container.querySelectorAll<HTMLElement>('.nara-bg-divider')];
+      const labels = dividers.map((el) => el.textContent?.trim());
+      expect(labels).toContain('Alice, Bob and 1 more joined');
+      expect(labels).toContain('Dave joined');
+      expect(labels).toContain('External guest arrived');
+      expect(labels.join(' ')).not.toContain('DeletedUser');
+      const deletedRow = container.querySelector('[data-bot-group-msg-id="j-del"]');
+      expect(deletedRow?.textContent).toContain('deleted');
+      const unnumberedJoinDividers = dividers.filter(
+        (el) => !el.dataset.botGroupMsgId && (el.textContent?.includes('joined') || el.textContent?.includes('External guest arrived')),
+      );
+      expect(unnumberedJoinDividers).toHaveLength(3);
+    });
+  });
+
+  it('clears quote, draft text, and slowmode cooldown when switching accounts on the same group', async () => {
+    const demo = createDemoBotGroups('default', () => undefined);
+    onTestFinished(() => demo.dispose());
+    vi.spyOn(api, 'retainBotGroupView').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('offline-test'));
+    const baseRes = demo.handleGet('runner-studio', {
+      client: { protocolVersion: 1, primitives: [BOT_GROUP_CHAT_PRIMITIVE], locale: 'en' },
+      ref: botGroupResourceRef(DEMO_HOUSEHOLD_GROUP_ID),
+    })!;
+    const baseData = baseRes.blocks[0]!.data as unknown as BotGroupRemoteChatData;
+    const slowData: BotGroupRemoteChatData = {
+      ...baseData,
+      supportsSlowmode: true,
+      slowmodeSeconds: 30,
+      members: baseData.members.map((m) => (m.isSelf ? { ...m, role: 'member' as const } : m)),
+      messages: baseData.messages.map((m) => ({ ...m, isSelf: false })),
+    };
+    vi.spyOn(api, 'remoteResourceGet').mockResolvedValue({
+      ...baseRes,
+      blocks: [{ ...baseRes.blocks[0]!, data: slowData }],
+    } as unknown as typeof baseRes);
+    vi.spyOn(api, 'remoteResourceInvoke').mockResolvedValue({ effects: [] });
+
+    const renderScope = async (scope: string) => {
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <BotGroupChatView
+              authenticated
+              accountScope={scope}
+              groupId={DEMO_HOUSEHOLD_GROUP_ID}
+              unifiedGroup={null}
+              buddies={[]}
+              runners={[makeRunner()]}
+              sendMode="enter"
+              isMobile={false}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushUi(6);
+    };
+
+    await renderScope('account-a');
+    const textarea = () => container.querySelector<HTMLTextAreaElement>('textarea.nara-bg-textarea')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+        textarea(),
+        'First send',
+      );
+      textarea().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flushUi(2);
+    act(() => {
+      textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    await flushUi(4);
+    expect(container.querySelector('.nara-bg-slowmode-pill')).not.toBeNull();
+
+    act(() => container.querySelector<HTMLButtonElement>('button.nara-bg-msg-action-btn')!.click());
+    expect(container.querySelector('.nara-bg-composer-quote')).not.toBeNull();
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+        textarea(),
+        'Unsent draft for A',
+      );
+      textarea().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flushUi(2);
+    expect(textarea().value).toBe('Unsent draft for A');
+
+    await renderScope('account-b');
+    expect(textarea().value).toBe('');
+    expect(container.querySelector('.nara-bg-composer-quote')).toBeNull();
+    expect(container.querySelector('.nara-bg-slowmode-pill')).toBeNull();
   });
 });
 

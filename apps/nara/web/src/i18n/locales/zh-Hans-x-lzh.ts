@@ -2370,7 +2370,7 @@ const zhHansLzh: MessageCatalog = {
   'botGroup.timeline.newMessages': '以下乃新简',
   'botGroup.timeline.jumpLatest': '赴最新处',
   'botGroup.timeline.joined': '{names} 入席',
-  'botGroup.timeline.joinedMore': '{names} 等 {count} 人入席',
+  'botGroup.timeline.joinedMore': '{names} 及余 {count} 人入席',
   'botGroup.timeline.continueRound': '续之',
   'botGroup.timeline.deleted': '此简已删',
   'botGroup.thread.replyOne': '{count} 答',

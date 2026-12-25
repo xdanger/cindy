@@ -40,6 +40,7 @@ import {
   BOT_GROUP_BOT_BROADCAST_LABELS,
   BOT_GROUP_BROADCAST_MENTION_LABELS,
   findBotGroupMentionQuery,
+  insertBotGroupMemberMention,
   insertBotGroupMention,
   resolveBotGroupMentions,
   retainBotGroupTrackedMentions,
@@ -120,6 +121,8 @@ function defaultMentionIndex(options: readonly BotGroupMentionOption[], query: s
 export const BotGroupComposer = forwardRef<
   BotGroupComposerHandle,
   {
+    accountScope: string | null;
+    groupId: string;
     group: BotGroupRemoteChatData | null;
     executorId: string | null;
     hostOnline: boolean;
@@ -135,6 +138,8 @@ export const BotGroupComposer = forwardRef<
   }
 >(function BotGroupComposer(
   {
+    accountScope,
+    groupId: targetGroupId,
     group,
     executorId,
     hostOnline,
@@ -156,6 +161,7 @@ export const BotGroupComposer = forwardRef<
   const [trackedMentions, setTrackedMentions] = useState<BotGroupTrackedMention[]>([]);
   const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
   const [mentionHighlight, setMentionHighlight] = useState<{
+    at: string;
     key: string;
     byPointer: boolean;
   } | null>(null);
@@ -178,8 +184,13 @@ export const BotGroupComposer = forwardRef<
   textRef.current = text;
   const caretRef = useRef(caret);
   caretRef.current = caret;
+  const trackedMentionsRef = useRef(trackedMentions);
+  trackedMentionsRef.current = trackedMentions;
+  const selectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
+  const pendingSelectionRef = useRef<{ start: number; end: number } | null>(null);
 
-  const groupId = group?.id ?? '';
+  const scopeKey = accountScope ?? '';
+  const groupId = targetGroupId || group?.id || '';
   const activeGroupIdRef = useRef(groupId);
   activeGroupIdRef.current = groupId;
 
@@ -199,15 +210,26 @@ export const BotGroupComposer = forwardRef<
   }, []);
 
   useEffect(() => {
+    textRef.current = '';
+    caretRef.current = 0;
+    trackedMentionsRef.current = [];
+    selectionRef.current = { start: 0, end: 0 };
+    pendingSelectionRef.current = null;
     setTrackedMentions([]);
     setMentionDismissedAt(null);
+    setMentionHighlight(null);
+    setRoomNeeded(0);
     setText('');
     setCaret(0);
     setAttachments((prev) => {
       disposeAttachmentItems(prev, true);
       return [];
     });
-  }, [groupId, disposeAttachmentItems]);
+  }, [scopeKey, groupId, disposeAttachmentItems]);
+
+  useEffect(() => {
+    setLastSelfSendByGroup({});
+  }, [scopeKey]);
 
   useEffect(() => {
     return () => {
@@ -315,8 +337,15 @@ export const BotGroupComposer = forwardRef<
     const found = findBotGroupMentionQuery(text, caret, mentionNames);
     if (!found) return null;
     if (mentionDismissedAt === found.start) return null;
+    if (
+      trackedMentions.some(
+        (pick) => pick.start === found.start && pick.label.trim() === found.query,
+      )
+    ) {
+      return null;
+    }
     return found;
-  }, [canSend, group, text, caret, mentionNames, mentionDismissedAt]);
+  }, [canSend, group, text, caret, mentionNames, mentionDismissedAt, trackedMentions]);
 
   const mentionContextIds = useMemo(
     () =>
@@ -351,31 +380,34 @@ export const BotGroupComposer = forwardRef<
   }, [mentionQuery, group, searchMentions, mentionContextIds, allowAll, allowAllBots, t]);
 
   const mentionAt = mentionQuery ? `${mentionQuery.start}:${mentionQuery.query}` : '';
-  const highlightedIndex = mentionHighlight
-    ? mentionOptions.findIndex((option) => mentionOptionKey(option) === mentionHighlight.key)
+  const matchingHighlight =
+    mentionAt && mentionHighlight?.at === mentionAt ? mentionHighlight : null;
+  const highlightedIndex = matchingHighlight
+    ? mentionOptions.findIndex((option) => mentionOptionKey(option) === matchingHighlight.key)
     : -1;
   const mentionIndex =
     highlightedIndex >= 0
       ? highlightedIndex
       : defaultMentionIndex(mentionOptions, mentionQuery?.query ?? '');
+  const activeOption = mentionOptions[mentionIndex] ?? null;
+  const activeMentionKey = activeOption ? mentionOptionKey(activeOption) : '';
+  const mentionHighlightedByPointer =
+    highlightedIndex >= 0 && Boolean(matchingHighlight?.byPointer);
   const highlightMention = (option: BotGroupMentionOption, byPointer: boolean) =>
-    setMentionHighlight({ key: mentionOptionKey(option), byPointer });
+    setMentionHighlight({ at: mentionAt, key: mentionOptionKey(option), byPointer });
 
-  useLayoutEffect(() => {
-    setMentionHighlight(null);
-  }, [mentionAt]);
-
-  useLayoutEffect(() => {
-    const option = mentionOptions[mentionIndex];
-    if (option && highlightedIndex < 0) highlightMention(option, false);
-  }, [highlightedIndex, mentionIndex, mentionOptions]);
+  if (!mentionAt || !activeMentionKey) {
+    if (mentionHighlight !== null) setMentionHighlight(null);
+  } else if (highlightedIndex < 0) {
+    setMentionHighlight({ at: mentionAt, key: activeMentionKey, byPointer: false });
+  }
 
   useLayoutEffect(() => {
     const list = mentionListRef.current;
-    if (!list || mentionHighlight?.byPointer) return;
+    if (!list || !mentionAt || !activeMentionKey || mentionHighlightedByPointer) return;
     if (mentionIndex === 0) list.scrollTop = 0;
     else list.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
-  }, [mentionAt, mentionHighlight, mentionIndex]);
+  }, [mentionAt, mentionIndex, activeMentionKey, mentionHighlightedByPointer]);
 
   const slowmodeSeconds = useMemo(
     () =>
@@ -392,8 +424,10 @@ export const BotGroupComposer = forwardRef<
     [group, selfMember],
   );
 
+  const sendThrottleKey = groupId ? `${scopeKey}\0${groupId}` : '';
+
   const latestSelfMessageAt = useMemo(() => {
-    const localSentAt = groupId ? (lastSelfSendByGroup[groupId] ?? 0) : 0;
+    const localSentAt = sendThrottleKey ? (lastSelfSendByGroup[sendThrottleKey] ?? 0) : 0;
     if (!group) return localSentAt;
     let latest = localSentAt;
     for (let i = group.messages.length - 1; i >= 0; i -= 1) {
@@ -404,7 +438,7 @@ export const BotGroupComposer = forwardRef<
       }
     }
     return latest;
-  }, [group, groupId, lastSelfSendByGroup]);
+  }, [group, sendThrottleKey, lastSelfSendByGroup]);
 
   const cooldownMs =
     slowmodeSeconds > 0 && latestSelfMessageAt > 0
@@ -457,11 +491,18 @@ export const BotGroupComposer = forwardRef<
           start: mentionQuery.start,
         });
       }
+      textRef.current = inserted.text;
+      caretRef.current = inserted.caret;
+      trackedMentionsRef.current = nextTracked;
+      selectionRef.current = { start: inserted.caret, end: inserted.caret };
+      pendingSelectionRef.current = { start: inserted.caret, end: inserted.caret };
       setText(inserted.text);
       setCaret(inserted.caret);
       setTrackedMentions(nextTracked);
       setMentionDismissedAt(null);
+      setMentionHighlight(null);
       requestAnimationFrame(() => {
+        pendingSelectionRef.current = null;
         const el = textareaRef.current;
         if (el) {
           el.focus();
@@ -479,12 +520,18 @@ export const BotGroupComposer = forwardRef<
       const nextText = [body, current].filter(Boolean).join('\n');
       const shift = nextText.length - current.length;
       const quote = entry.group?.quote ?? null;
+      const nextTracked = [
+        ...(entry.group?.trackedMentions ?? []),
+        ...trackedMentionsRef.current.map((item) => ({ ...item, start: item.start + shift })),
+      ];
+      textRef.current = nextText;
+      caretRef.current = body.length;
+      trackedMentionsRef.current = nextTracked;
+      selectionRef.current = { start: body.length, end: body.length };
+      pendingSelectionRef.current = { start: body.length, end: body.length };
       setText(nextText);
       setCaret(body.length);
-      setTrackedMentions([
-        ...(entry.group?.trackedMentions ?? []),
-        ...trackedMentions.map((item) => ({ ...item, start: item.start + shift })),
-      ]);
+      setTrackedMentions(nextTracked);
       setMentionDismissedAt(null);
       setAttachments((prev) => [
         ...files.map(({ file, uploaded }, index) => ({
@@ -503,11 +550,12 @@ export const BotGroupComposer = forwardRef<
       if (quote) onRestoreQuote(quote);
       if (quotes.length > 0) onSelectionQuotesChange((present) => [...quotes, ...present]);
       requestAnimationFrame(() => {
+        pendingSelectionRef.current = null;
         textareaRef.current?.focus();
         textareaRef.current?.setSelectionRange(body.length, body.length);
       });
     },
-    [executorId, trackedMentions, onRestoreQuote, onSelectionQuotesChange],
+    [executorId, onRestoreQuote, onSelectionQuotesChange],
   );
 
   const enqueueFiles = useCallback(
@@ -583,37 +631,40 @@ export const BotGroupComposer = forwardRef<
       insertMemberMention(member: BotGroupMemberView) {
         if (!canSend) return;
         const label = chatGroupHumanDisplayName(member);
-        const currentText = textRef.current;
-        const pos = Math.max(0, Math.min(caretRef.current, currentText.length));
-        const needsSpaceBefore = pos > 0 && !/\s/.test(currentText[pos - 1] ?? '');
-        const prefix = needsSpaceBefore ? ' ' : '';
-        const inserted = insertBotGroupMention(
-          `${currentText.slice(0, pos)}${prefix}${currentText.slice(pos)}`,
-          { start: pos + prefix.length, end: pos + prefix.length },
-          label,
+        const target = label === member.name ? member : { ...member, name: label };
+        const el = textareaRef.current;
+        const selection =
+          pendingSelectionRef.current ??
+          (el
+            ? {
+                start: el.selectionStart ?? caretRef.current,
+                end: el.selectionEnd ?? caretRef.current,
+              }
+            : selectionRef.current);
+        const next = insertBotGroupMemberMention(
+          textRef.current,
+          trackedMentionsRef.current,
+          selection,
+          target,
         );
-        const nextTracked = retainBotGroupTrackedMentions(currentText, inserted.text, {
-          members: mentionRoster,
-          allLabels,
-          allBotLabels,
-          tracked: trackedMentions,
-          editStart: pos,
-          editEnd: pos,
-        });
-        nextTracked.push({
-          botId: member.botId,
-          label,
-          start: pos + prefix.length,
-        });
-        setText(inserted.text);
-        setCaret(inserted.caret);
-        setTrackedMentions(nextTracked);
-        setMentionDismissedAt(null);
+        if (!next) return;
+        if (!next.duplicated) {
+          textRef.current = next.text;
+          caretRef.current = next.caret;
+          trackedMentionsRef.current = next.tracked;
+          selectionRef.current = { start: next.caret, end: next.caret };
+          pendingSelectionRef.current = { start: next.caret, end: next.caret };
+          setText(next.text);
+          setCaret(next.caret);
+          setTrackedMentions(next.tracked);
+          setMentionDismissedAt(null);
+        }
         requestAnimationFrame(() => {
-          const el = textareaRef.current;
-          if (el) {
-            el.focus();
-            el.setSelectionRange(inserted.caret, inserted.caret);
+          pendingSelectionRef.current = null;
+          const input = textareaRef.current;
+          if (input) {
+            input.focus();
+            input.setSelectionRange(next.caret, next.caret);
           }
         });
       },
@@ -621,7 +672,7 @@ export const BotGroupComposer = forwardRef<
         textareaRef.current?.focus();
       },
     }),
-    [canSend, canAttach, mentionRoster, allLabels, allBotLabels, trackedMentions, restore, enqueueFiles, groupId],
+    [canSend, canAttach, restore, enqueueFiles, groupId],
   );
 
   const removeAttachment = useCallback(
@@ -677,20 +728,28 @@ export const BotGroupComposer = forwardRef<
       if (uploadsRef.current.has(localId)) handedOffRef.current.add(localId);
       uploadAbortsRef.current.delete(localId);
     }
+    textRef.current = '';
+    caretRef.current = 0;
+    trackedMentionsRef.current = [];
+    selectionRef.current = { start: 0, end: 0 };
+    pendingSelectionRef.current = null;
     setText('');
     setCaret(0);
     setTrackedMentions([]);
     setMentionDismissedAt(null);
+    setMentionHighlight(null);
     setAttachments([]);
     if (quoteTarget) onClearQuote();
     if (selectionQuotes.length > 0) onSelectionQuotesChange(() => []);
     disposeAttachmentItems(items, false);
     const now = Date.now();
-    setLastSelfSendByGroup((prev) => ({ ...prev, [group.id]: now }));
+    const key = `${scopeKey}\0${group.id}`;
+    setLastSelfSendByGroup((prev) => ({ ...prev, [key]: now }));
     setNowMs(now);
   }, [
     submitDisabled,
     group,
+    scopeKey,
     text,
     outgoingText,
     mentionRoster,
@@ -779,10 +838,15 @@ export const BotGroupComposer = forwardRef<
     const insert = needsSpace ? ' @' : '@';
     const next = `${current.slice(0, pos)}${insert}${current.slice(pos)}`;
     const nextCaret = pos + insert.length;
+    textRef.current = next;
+    caretRef.current = nextCaret;
+    selectionRef.current = { start: nextCaret, end: nextCaret };
+    pendingSelectionRef.current = { start: nextCaret, end: nextCaret };
     setText(next);
     setCaret(nextCaret);
     setMentionDismissedAt(null);
     requestAnimationFrame(() => {
+      pendingSelectionRef.current = null;
       const el = textareaRef.current;
       if (el) {
         el.focus();
@@ -955,22 +1019,34 @@ export const BotGroupComposer = forwardRef<
                 const prevText = textRef.current;
                 const nextText = e.target.value;
                 const nextCaret = e.target.selectionStart ?? nextText.length;
+                const nextEnd = e.target.selectionEnd ?? nextCaret;
+                pendingSelectionRef.current = null;
+                textRef.current = nextText;
+                caretRef.current = nextCaret;
+                selectionRef.current = { start: nextCaret, end: nextEnd };
                 setText(nextText);
                 setCaret(nextCaret);
-                setTrackedMentions((prev) =>
-                  retainBotGroupTrackedMentions(prevText, nextText, {
+                setTrackedMentions((prev) => {
+                  const next = retainBotGroupTrackedMentions(prevText, nextText, {
                     members: mentionRoster,
                     allLabels,
                     allBotLabels,
                     tracked: prev,
-                  }),
-                );
+                  });
+                  trackedMentionsRef.current = next;
+                  return next;
+                });
                 if (mentionDismissedAt !== null && nextCaret <= mentionDismissedAt) {
                   setMentionDismissedAt(null);
                 }
               }}
               onSelect={(e) => {
-                setCaret(e.currentTarget.selectionStart ?? text.length);
+                pendingSelectionRef.current = null;
+                const start = e.currentTarget.selectionStart ?? text.length;
+                const end = e.currentTarget.selectionEnd ?? start;
+                caretRef.current = start;
+                selectionRef.current = { start, end };
+                setCaret(start);
               }}
               onFocus={preloadBotGroupMentionSearch}
               onKeyDown={handleKeyDown}
