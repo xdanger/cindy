@@ -55,7 +55,7 @@ export function AssistantBody({ text, streaming, messageKey, mediaContext }: {
     <ComponentFallback fallback={readable}>
       <Suspense fallback={readable}>
         <div className="rich-answer-body">
-          {parts.map((part) =>
+          {parts.map((part, index) =>
             part.kind === 'rich' ? (
               <RichAnswer
                 key={part.key}
@@ -65,7 +65,12 @@ export function AssistantBody({ text, streaming, messageKey, mediaContext }: {
                 mediaContext={mediaContext}
               />
             ) : part.source.trim() ? (
-              <MarkdownProse key={part.key} text={part.source} streaming={streaming} mediaContext={mediaContext} />
+              <MarkdownProse
+                key={part.key}
+                text={part.source}
+                streaming={streaming && index === parts.length - 1}
+                mediaContext={mediaContext}
+              />
             ) : null,
           )}
         </div>

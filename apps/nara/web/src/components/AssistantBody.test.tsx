@@ -237,6 +237,15 @@ describe('Answer components in assistant replies', () => {
     expect(sendButton().disabled).toBe(true);
   });
 
+  it('settles a table once a block follows it, while the reply is still being written', () => {
+    const table = '| a | b |\n| --- | --- |\n| 1 | 2 |\n\n';
+    const growing = () => container.querySelector('.nara-table-frame')?.classList.contains('is-growing');
+    renderRow({ kind: 'assistant', key: 'm-live', text: table }, { streaming: true });
+    expect(growing()).toBe(true);
+    renderRow({ kind: 'assistant', key: 'm-live', text: `${table}${fence(SEND_FORM)}` }, { streaming: true });
+    expect(growing()).toBe(false);
+  });
+
   it('sends the button text literally through the thread, once, without touching the draft', async () => {
     threadDraftSync.updateDraft('user-1', 'dev-1::s-1', { text: 'half-written', attachments: [], stashedDrafts: [] }, { immediatePersist: true });
     const onSend = vi.fn(async (..._args: unknown[]) => undefined);
