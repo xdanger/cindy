@@ -183,6 +183,21 @@ describe('BuddyAvatar', () => {
     );
   });
 
+  it('fetches a GIF avatar like any other managed picture', async () => {
+    const gif = `cindy-media://blobs/${'c'.repeat(64)}.gif`;
+    vi.spyOn(api, 'fetchRemoteMedia').mockResolvedValue({
+      url: 'blob:gif-lise',
+      mimeType: 'image/gif',
+      size: 64,
+    });
+    await act(async () => {
+      root.render(<BuddyAvatar buddy={makeBuddy({ avatar: gif })} />);
+    });
+    expect(container.querySelector('img.nara-buddy-avatar-img')?.getAttribute('src')).toBe(
+      'blob:gif-lise',
+    );
+  });
+
   it('falls back to the initial when managed fetch rejects or the image fails to decode', async () => {
     const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValueOnce(new Error('offline'));
     await act(async () => {

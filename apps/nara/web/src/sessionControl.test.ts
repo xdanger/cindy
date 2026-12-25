@@ -246,4 +246,27 @@ describe('files offered from the device file list', () => {
       relPath: 'src/app/view.ts',
     });
   });
+
+  it('prefers the spelling that was typed when two names look the same', () => {
+    const [composed, stored] = ['café.md', 'café.md'.normalize('NFD')];
+    const names = (files: string[], query: string) =>
+      filterAtResources(atResourcesFromFiles(files), query, 5).map((item) => item.name);
+    expect(names([composed, stored], stored)).toEqual([stored, composed]);
+    expect(names([stored, composed], composed)).toEqual([composed, stored]);
+    const partial = '각.md'.normalize('NFD');
+    expect(names([partial], partial.slice(0, 2))).toEqual([partial]);
+  });
+
+  it.each(['보고서.pdf', 'ガイド.md', 'Résumé.md'])('matches %s however the name is stored or typed', (name) => {
+    const [composed, stored] = [name.normalize('NFC'), name.normalize('NFD')];
+    for (const file of [composed, stored]) {
+      const items = atResourcesFromFiles([`docs/x${file}`, `docs/${file}`, 'docs/other.txt']);
+      for (const query of [composed.slice(0, 2), name.slice(0, 2).normalize('NFD'), composed.toUpperCase()]) {
+        expect(filterAtResources(items, query, 5).map((item) => item.relPath)).toEqual([
+          `docs/${file}`,
+          `docs/x${file}`,
+        ]);
+      }
+    }
+  });
 });
