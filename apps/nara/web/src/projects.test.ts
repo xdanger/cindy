@@ -207,6 +207,13 @@ describe('projects', () => {
     expect(
       filterProjects([{ ...projects[0]!, dir: stored.normalize('NFC') }], 'résumé'.normalize('NFD')),
     ).toHaveLength(1);
+    const cafeNfd = '/work/café'.normalize('NFD');
+    expect(
+      filterProjects([{ ...projects[0]!, name: 'app', dir: cafeNfd }], 'cafe').map((project) => project.dir),
+    ).toEqual([cafeNfd]);
+    expect(
+      filterProjects(decomposed, stored.slice(0, -1)).map((project) => project.dir),
+    ).toEqual([stored]);
   });
 
   it('gives a project a link that names its device but not its directory', () => {

@@ -15,6 +15,7 @@
 //   a call read while pending and reported failed on a later line stayed drawn as fine.
 // Tier: unit (pure functions over saved messages, through the real transcript builder)
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearAccountCaches } from './accountCacheReset';
 import { buildTranscriptItems } from './transcriptModel';
 import { HISTORY_WORK_ROLE, historyWorkLinesToActivitySteps } from './historyView';
 import {
@@ -504,12 +505,18 @@ describe('work phases', () => {
     const unsubscribe = subscribeWorkMemory(heard);
     observeWorkSteps(workMemoryKey('', 'act-h1'), shown);
     observeWorkSteps(workMemoryKey('', 'act-h1'), shown);
-    unsubscribe();
     expect(heard).toHaveBeenCalledTimes(1);
     const fold = folds(
       rowsOf([user('u1', 0), say('a', 1), historyWork('h1', 2, 2), say('b', 40), historyWork('h2', 41, 1), say('answer', 90)]),
     )[0]!;
     expect(buildWorkBeats(fold.children, 40).map(drawn)).toEqual(['22e', '0']);
+
+    clearAccountCaches();
+    expect(heard).toHaveBeenCalledTimes(2);
+    expect(buildWorkBeats(fold.children, 40).map(drawn)).toEqual(['00', '0']);
+    resetWorkMemory();
+    expect(heard).toHaveBeenCalledTimes(3);
+    unsubscribe();
   });
 
   it('counts calls, not lines: one call drawn as several steps still leaves the unseen calls as dots', () => {

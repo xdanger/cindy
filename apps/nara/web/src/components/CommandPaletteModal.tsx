@@ -42,6 +42,7 @@ import {
   X,
   Activity,
 } from 'lucide-react';
+import { normalizeSearchText } from '@cindy/maker-shared/search-text';
 import { api } from '../api';
 import type { DisplayShortcuts } from '../app/types';
 import { listNumberTargets, subscribeNumberTargets } from '../numberShortcutTargets';
@@ -138,17 +139,46 @@ export interface CommandPaletteModalProps {
 const MAX_LISTED_ENTRIES = 50;
 const PALETTE_STATUS_TABS: readonly PaletteStatusTab[] = ['active', 'archived', 'all'];
 
-function matchesQuery(entry: PaletteEntry, terms: readonly string[]): boolean {
-  if (terms.length === 0) return true;
-  const haystack =
-    `${entry.label} ${entry.subtitle ?? ''} ${entry.keywords ?? ''} ${entry.shortcut ?? ''}`.toLowerCase();
-  return terms.every((term) => haystack.includes(term));
+interface PaletteQueryTerm {
+  rawLower: string;
+  normalized: string;
 }
 
-function projectMatchRank(entry: PaletteEntry, terms: readonly string[]): number {
-  const name = entry.label.toLowerCase();
-  if (!terms.every((term) => name.includes(term))) return 2;
-  return name.startsWith(terms[0] ?? '') ? 0 : 1;
+function matchesQuery(entry: PaletteEntry, terms: readonly PaletteQueryTerm[]): boolean {
+  if (terms.length === 0) return true;
+  const lower = `${entry.label} ${entry.subtitle ?? ''} ${entry.keywords ?? ''} ${entry.shortcut ?? ''}`.toLowerCase();
+  if (terms.every((term) => lower.includes(term.rawLower))) return true;
+  const normalized = normalizeSearchText(lower);
+  const sameText = normalized === lower;
+  return terms.every(
+    (term) =>
+      normalized.includes(term.normalized) ||
+      (!sameText && lower.includes(term.normalized)) ||
+      (term.rawLower !== term.normalized && lower.includes(term.rawLower)),
+  );
+}
+
+function projectMatchRank(entry: PaletteEntry, terms: readonly PaletteQueryTerm[]): number {
+  const lower = entry.label.toLowerCase();
+  const first = terms[0];
+  if (terms.every((term) => lower.includes(term.rawLower))) {
+    return !first || lower.startsWith(first.rawLower) ? 0 : 1;
+  }
+  const normalized = normalizeSearchText(lower);
+  const sameText = normalized === lower;
+  if (
+    terms.every(
+      (term) =>
+        normalized.includes(term.normalized) ||
+        (!sameText && lower.includes(term.normalized)) ||
+        (term.rawLower !== term.normalized && lower.includes(term.rawLower)),
+    )
+  ) {
+    return !first || normalized.startsWith(first.normalized) || lower.startsWith(first.rawLower)
+      ? 2
+      : 3;
+  }
+  return 4;
 }
 
 function renderHighlightedText(text: string, terms: readonly string[]): ReactNode {
@@ -321,18 +351,24 @@ function CommandPaletteContent({
 
   const commandsOnly = !projectScope && query.trimStart().startsWith('>');
   const projectsOnly = !projectScope && !commandsOnly && query.trimStart().startsWith('@');
-  const normalizedQuery = (
+  const rawQueryText = (
     commandsOnly
       ? query.replace(/^\s*>\s*/, '')
       : projectsOnly
         ? query.replace(/^\s*@\s*/, '')
         : query
-  )
-    .trim()
-    .toLowerCase();
-  const queryTerms = useMemo(
-    () => (normalizedQuery ? normalizedQuery.split(/\s+/).filter(Boolean) : []),
-    [normalizedQuery],
+  ).trim();
+  const highlightTerms = useMemo(
+    () => (rawQueryText ? rawQueryText.split(/\s+/).filter(Boolean) : []),
+    [rawQueryText],
+  );
+  const queryTerms = useMemo<PaletteQueryTerm[]>(
+    () =>
+      highlightTerms.map((term) => {
+        const rawLower = term.toLowerCase();
+        return { rawLower, normalized: normalizeSearchText(rawLower) };
+      }),
+    [highlightTerms],
   );
 
   const allThreads = useMemo(() => {
@@ -1194,7 +1230,7 @@ function CommandPaletteContent({
                     </span>
                     <span className="nara-palette-row-body">
                       <span className="nara-palette-row-label">
-                        {renderHighlightedText(item.label, queryTerms)}
+                        {renderHighlightedText(item.label, highlightTerms)}
                       </span>
                       {(item.subtitle || item.meta) && (
                         <span className="nara-palette-row-meta">

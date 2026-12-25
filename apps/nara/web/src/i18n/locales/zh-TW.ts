@@ -510,6 +510,7 @@ const zhTW: MessageCatalog = {
   'thread.error.attachmentPeerUnavailable': '附件來源暫時無法使用，訊息未傳送。請檢查裝置連線。若再次失敗，請移除附件後重新加入。',
   'thread.error.attachmentLocalStorageFailed': '處理附件的電腦發生儲存錯誤，訊息未傳送。請先檢查那台電腦的磁碟空間和狀態。',
   'thread.error.attachmentSourceUnavailable': '找不到附件檔案，訊息未傳送。請移除附件後重新加入。',
+  'thread.error.attachmentAccessDenied': 'Cindy 無法讀取來源附件，訊息未傳送。請將檔案另存到「下載」或其他可存取的資料夾，移除原附件，再用附件按鈕加入副本後傳送。',
   'thread.error.acpImagePromptTooLarge': '訊息未送出。請減少一次傳送的圖片數量，或縮小圖片後重試。',
   'thread.error.sharedTurnBusy': '這則訊息未送出：執行 Agent 的電腦還在處理上一則訊息。請稍後重試。',
   'thread.error.sharedTurnStopped': '這則訊息未送出：執行 Agent 的電腦在送出前停止了它。',

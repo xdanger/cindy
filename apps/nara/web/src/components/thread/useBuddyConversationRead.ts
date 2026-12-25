@@ -101,10 +101,6 @@ function firstCountedReplyExceeds(
   return !first || first.at > readAt;
 }
 
-export function unreadMayPrecedeLoaded(messages: readonly RawMessage[], readAt: number): boolean {
-  return firstCountedReplyExceeds(countedReplies(messages), readAt);
-}
-
 interface CountedReply {
   key: string;
   at: number;

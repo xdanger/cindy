@@ -281,20 +281,27 @@ function recordGroupTimestamp(
   recordClockTimestamp(clock === 'local' ? group.local : group.host, ts, isEnd);
 }
 
+function isUnresolvedToolStep(
+  step: ActivityStep,
+  snapshotSteps?: WeakSet<ActivityStep>,
+  ephemeralSteps?: WeakSet<ActivityStep>,
+  includeRunning = false,
+): boolean {
+  return (
+    step.category !== 'thinking' &&
+    !ephemeralSteps?.has(step) &&
+    !snapshotSteps?.has(step) &&
+    step.backgroundFailure === undefined &&
+    (step.outputText === undefined || (includeRunning && step.running === true))
+  );
+}
+
 function groupHasUnresolvedTool(
   group: PendingActivityGroup,
   ephemeralSteps: WeakSet<ActivityStep>,
   snapshotSteps: WeakSet<ActivityStep>,
 ): boolean {
-  if (
-    group.steps.some(
-      (step) =>
-        step.category !== 'thinking' &&
-        !ephemeralSteps.has(step) &&
-        !snapshotSteps.has(step) &&
-        (step.running === true || step.outputText === undefined),
-    )
-  ) {
+  if (group.steps.some((step) => isUnresolvedToolStep(step, snapshotSteps, ephemeralSteps, true))) {
     return true;
   }
   return Boolean(group.deferredWork?.summary.hasRunningTools);
@@ -321,12 +328,7 @@ function settleGroup(
       }
       continue;
     }
-    if (
-      keepUnresolvedTools &&
-      !ephemeralSteps?.has(step) &&
-      !snapshotSteps?.has(step) &&
-      (step.running === true || step.outputText === undefined)
-    ) {
+    if (keepUnresolvedTools && isUnresolvedToolStep(step, snapshotSteps, ephemeralSteps, true)) {
       step.running = true;
       hasRunningTools = true;
     } else if (step.running) {
@@ -653,12 +655,7 @@ function settleUnsettledProseGroups(
       keepRunning && groupHasUnresolvedTool(group, state.ephemeralSteps, state.snapshotSteps);
     if (stillRunning) {
       for (const step of group.steps) {
-        if (
-          step.category !== 'thinking' &&
-          !state.ephemeralSteps.has(step) &&
-          !state.snapshotSteps.has(step) &&
-          step.outputText === undefined
-        ) {
+        if (isUnresolvedToolStep(step, state.snapshotSteps, state.ephemeralSteps)) {
           step.running = true;
         }
       }
@@ -715,11 +712,8 @@ function settleUnsettledInlineGroups(
   for (const group of state.unsettledInlineGroups) {
     const item = group.emittedItem;
     if (!item) continue;
-    const hasUnresolved = group.steps.some(
-      (step) =>
-        step.outputText === undefined &&
-        step.category !== 'thinking' &&
-        !state.snapshotSteps.has(step),
+    const hasUnresolved = group.steps.some((step) =>
+      isUnresolvedToolStep(step, state.snapshotSteps),
     );
     if (keepUnresolvedRunning && hasUnresolved) {
       markTrailingGroupRunning(group, state.snapshotSteps);
@@ -828,12 +822,7 @@ function registerGhostCardsFromToolResult(
     flushGroup(state, { settle: false });
     if (
       groupBeforeFlush?.emittedItem &&
-      groupBeforeFlush.steps.some(
-        (step) =>
-          step.outputText === undefined &&
-          step.category !== 'thinking' &&
-          !state.snapshotSteps.has(step),
-      )
+      groupBeforeFlush.steps.some((step) => isUnresolvedToolStep(step, state.snapshotSteps))
     ) {
       state.unsettledInlineGroups.push(groupBeforeFlush);
     }
@@ -885,9 +874,7 @@ function handleToolResultEvent(
   }
   const targetEntry =
     pairedById ??
-    (state.lastToolStep &&
-    (state.lastToolStep.step.outputText === undefined ||
-      (state.lastToolStep.step.backgroundFailure && state.lastToolStep.step.outputText === ''))
+    (state.lastToolStep && state.lastToolStep.step.outputText === undefined
       ? state.lastToolStep
       : undefined);
   const mismatchedToolUseId = Boolean(
@@ -1146,7 +1133,7 @@ function markTrailingGroupRunning(
     last.verbKey = 'thinking';
   }
   for (const step of group.steps) {
-    if (step.category !== 'thinking' && !snapshotSteps?.has(step) && step.outputText === undefined) {
+    if (isUnresolvedToolStep(step, snapshotSteps)) {
       step.running = true;
     }
   }

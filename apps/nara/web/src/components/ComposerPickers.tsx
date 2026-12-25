@@ -15,9 +15,9 @@ import {
   Monitor,
   X,
 } from 'lucide-react';
+import { matchesSearchText, normalizeSearchText } from '@cindy/maker-shared/search-text';
 import { useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from '../ime';
-import { nameMatchKey } from '../nameMatch';
 import { MOBILE_BREAKPOINT_PX } from '../responsive';
 import { selectableRunners } from '../runnerSelection';
 import type { RunnerDevice } from '../types';
@@ -241,18 +241,21 @@ export function filterWorkdirDirs(
   resolveDirName?: (dir: string) => string | null | undefined,
 ): string[] {
   const trimmedQuery = query.trim();
-  const q = nameMatchKey(trimmedQuery);
+  const rawQ = trimmedQuery.toLowerCase();
+  const q = normalizeSearchText(rawQ);
   if (!q) return [...dirs];
+  const fieldMatches = (field: string) =>
+    matchesSearchText(field, q) || (rawQ !== q && field.toLowerCase().includes(rawQ));
   const getDisplayName = (dir: string) =>
     resolveDirName?.(dir)?.trim() || formatWorkdirDisplay(dir).basename;
   const matches = dirs.filter((dir) => {
     const { basename, shortPath } = formatWorkdirDisplay(dir);
     const displayName = getDisplayName(dir);
     return (
-      nameMatchKey(dir).includes(q) ||
-      nameMatchKey(displayName).includes(q) ||
-      nameMatchKey(basename).includes(q) ||
-      nameMatchKey(shortPath).includes(q)
+      fieldMatches(dir) ||
+      fieldMatches(displayName) ||
+      fieldMatches(basename) ||
+      fieldMatches(shortPath)
     );
   });
   // Keep an exact path match at the top, then (for non-explicit paths) a unique exact
@@ -264,7 +267,7 @@ export function filterWorkdirDirs(
   } else if (exactPathIndex < 0 && !isExplicitPathWorkdirQuery(trimmedQuery)) {
     const exactLabelIndices: number[] = [];
     for (let i = 0; i < matches.length; i += 1) {
-      if (nameMatchKey(getDisplayName(matches[i]!)) === q) {
+      if (normalizeSearchText(getDisplayName(matches[i]!)) === q) {
         exactLabelIndices.push(i);
       }
     }
@@ -304,10 +307,10 @@ export function resolveWorkdirEnterSelection(opts: {
     return trimmedQuery;
   }
 
-  const q = nameMatchKey(trimmedQuery);
+  const q = normalizeSearchText(trimmedQuery);
   const exactLabelMatches = opts.filteredDirs.filter((dir) => {
     const label = opts.resolveDirName?.(dir)?.trim() || formatWorkdirDisplay(dir).basename;
-    return nameMatchKey(label) === q;
+    return normalizeSearchText(label) === q;
   });
   if (exactLabelMatches.length === 1) {
     return exactLabelMatches[0]!;
@@ -364,13 +367,13 @@ export function DevicePicker({
   );
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const rawQ = query.trim().toLowerCase();
+    const q = normalizeSearchText(rawQ);
     if (!q) return runners;
+    const fieldMatches = (field: string) =>
+      matchesSearchText(field, q) || (rawQ !== q && field.toLowerCase().includes(rawQ));
     return runners.filter(
-      (r) =>
-        r.name.toLowerCase().includes(q) ||
-        r.platform.toLowerCase().includes(q) ||
-        r.deviceId.toLowerCase().includes(q),
+      (r) => fieldMatches(r.name) || fieldMatches(r.platform) || fieldMatches(r.deviceId),
     );
   }, [runners, query]);
 
@@ -561,8 +564,7 @@ export function WorkdirPicker({
   );
   const showCustomRow = Boolean(trimmedQuery && !exactMatch);
   const showNoDirRow =
-    !trimmedQuery ||
-    t('newThread.workdirNone').toLowerCase().includes(trimmedQuery.toLowerCase());
+    !trimmedQuery || matchesSearchText(t('newThread.workdirNone'), normalizeSearchText(trimmedQuery));
 
   const { openUpward, style: popoverStyle } = usePopoverViewportLayout(
     open,

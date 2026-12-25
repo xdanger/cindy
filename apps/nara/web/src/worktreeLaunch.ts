@@ -1,3 +1,5 @@
+import { matchesSearchText, normalizeSearchText } from '@cindy/maker-shared/search-text';
+
 export interface WorktreeRepo {
   repoRoot: string;
   currentBranch: string | null;
@@ -66,12 +68,22 @@ export function parseWorktreeBranches(raw: unknown): WorktreeBranches {
 }
 
 export function filterBranches(branches: readonly string[], query: string): string[] {
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return [...branches];
-  return branches.filter((name) => {
+  const rawWords = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (rawWords.length === 0) return [...branches];
+  const words = rawWords.map((raw) => ({ raw, normalized: normalizeSearchText(raw) }));
+  const literal: string[] = [];
+  const canonical: string[] = [];
+  for (const name of branches) {
     const lower = name.toLowerCase();
-    return words.every((word) => lower.includes(word));
-  });
+    if (words.every((word) => lower.includes(word.raw))) {
+      literal.push(name);
+    } else if (
+      words.every((word) => lower.includes(word.raw) || matchesSearchText(name, word.normalized))
+    ) {
+      canonical.push(name);
+    }
+  }
+  return [...literal, ...canonical];
 }
 
 export function isWorktreeUnavailableError(err: unknown): boolean {

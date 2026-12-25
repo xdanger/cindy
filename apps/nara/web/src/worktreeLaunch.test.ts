@@ -33,6 +33,14 @@ describe('worktree launch options', () => {
     expect(filterBranches(['feat/voice-input', 'fix/voice'], 'voice feat')).toEqual([
       'feat/voice-input',
     ]);
+    const nfdBranch = 'feat/café-menu'.normalize('NFD');
+    const nfcBranch = 'feat/café-menu'.normalize('NFC');
+    expect(filterBranches([nfdBranch, 'main'], 'café'.normalize('NFC'))).toEqual([nfdBranch]);
+    expect(filterBranches([nfdBranch, 'main'], 'cafe')).toEqual([nfdBranch]);
+    expect(filterBranches([nfdBranch, nfcBranch], nfcBranch)).toEqual([nfcBranch, nfdBranch]);
+    expect(filterBranches([nfcBranch, nfdBranch], nfdBranch)).toEqual([nfdBranch, nfcBranch]);
+    const nfdResume = 'résumé'.normalize('NFD');
+    expect(filterBranches([nfdResume, 'main'], nfdResume.slice(0, -1))).toEqual([nfdResume]);
   });
 
   it('leaves out plugin agents, borrowed agents and folders without a model', () => {

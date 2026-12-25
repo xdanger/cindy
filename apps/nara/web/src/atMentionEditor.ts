@@ -33,17 +33,20 @@ function subsequenceMatches(value: string, query: string): boolean {
   return query.length === 0;
 }
 
+const HAS_NON_ASCII = /[\u0080-\uffff]/;
 const OTHER_SPELLING_PENALTY = 0.5;
 
-function rankAtResource(item: AtResource, typed: string): number {
-  const query = normalizeSearchText(typed);
+function rankAtResource(item: AtResource, typed: string, query: string): number {
   if (!query) return 0;
-  const rank = rankResourceText(
-    normalizeSearchText(item.name),
-    normalizeSearchText(item.relPath),
-    query,
-  );
-  const storedRank = rankResourceText(item.name.toLowerCase(), item.relPath.toLowerCase(), typed);
+  const storedName = item.name.toLowerCase();
+  const storedPath = item.relPath.toLowerCase();
+  const storedRank = rankResourceText(storedName, storedPath, typed);
+  const normalizedName = HAS_NON_ASCII.test(storedName) ? normalizeSearchText(storedName) : storedName;
+  const normalizedPath = HAS_NON_ASCII.test(storedPath) ? normalizeSearchText(storedPath) : storedPath;
+  if (storedName === normalizedName && storedPath === normalizedPath && typed === query) {
+    return storedRank;
+  }
+  const rank = rankResourceText(normalizedName, normalizedPath, query);
   if (storedRank >= 0 && (rank < 0 || storedRank <= rank)) return storedRank;
   return rank < 0 ? rank : rank + OTHER_SPELLING_PENALTY;
 }
@@ -77,9 +80,10 @@ export function filterAtResources(
   rawQuery: string,
   limit: number,
 ): AtResource[] {
-  const query = rawQuery.toLowerCase().replace(/[\\/]+$/, '');
+  const typed = rawQuery.toLowerCase().replace(/[\\/]+$/, '');
+  const query = HAS_NON_ASCII.test(typed) ? normalizeSearchText(typed) : typed;
   return items
-    .map((item, index) => ({ item, index, rank: rankAtResource(item, query) }))
+    .map((item, index) => ({ item, index, rank: rankAtResource(item, typed, query) }))
     .filter((entry) => entry.rank >= 0)
     .sort(
       (a, b) =>

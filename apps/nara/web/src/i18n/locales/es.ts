@@ -510,6 +510,7 @@ const es: MessageCatalog = {
   'thread.error.attachmentPeerUnavailable': 'El origen del archivo adjunto no está disponible temporalmente. El mensaje no se envió. Comprueba la conexión del dispositivo. Si vuelve a fallar, quita el archivo adjunto y agrégalo de nuevo.',
   'thread.error.attachmentLocalStorageFailed': 'La computadora que procesa el archivo adjunto tuvo un error de almacenamiento. El mensaje no se envió. Comprueba primero el espacio y el estado del disco de esa computadora.',
   'thread.error.attachmentSourceUnavailable': 'No se encontró el archivo adjunto. El mensaje no se envió. Quita el archivo adjunto y agrégalo de nuevo.',
+  'thread.error.attachmentAccessDenied': 'Cindy no puede leer el archivo adjunto de origen; el mensaje no se envió. Guarda una copia en Descargas u otra carpeta accesible, quita el archivo adjunto original y agrega la copia con el botón de adjuntar antes de volver a enviarlo.',
   'thread.error.acpImagePromptTooLarge': 'No se ha enviado tu mensaje. Envía menos imágenes a la vez o reduce su tamaño y vuelve a intentarlo.',
   'thread.error.sharedTurnBusy': 'Tu mensaje no se envió. La computadora que ejecuta el Agent todavía está procesando el mensaje anterior. Vuelve a intentarlo en un momento.',
   'thread.error.sharedTurnStopped': 'Tu mensaje no se envió. La computadora que ejecuta el Agent lo detuvo antes de enviarlo.',

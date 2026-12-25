@@ -15,7 +15,7 @@ import {
   sideChatCreatedAtOf,
   sideChatHistoryBoundary,
 } from '../sideChatHistory';
-import type { HistoryWorkReference } from '../historyView';
+import type { ThreadWorkDetailRef, ThreadWorkDetailsResult } from '../net/runtimeContract';
 import type { MessageKey } from '../i18n';
 import {
   extractSessionClearedAt,
@@ -980,9 +980,9 @@ export function useActiveThreadSession({
 
   const handleLoadWorkDetails = useCallback(
     async (
-      ref: HistoryWorkReference & { revision?: string; contentRevision?: string },
+      ref: ThreadWorkDetailRef,
       opts?: { signal?: AbortSignal; after?: string },
-    ): Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }> => {
+    ): Promise<ThreadWorkDetailsResult> => {
       const targetThreadId = store.getTargetThreadId();
       if (!targetThreadId) return { messages: [], complete: true, nextCursor: null };
       const page = await api.loadThreadWorkDetails(targetThreadId, ref, opts);

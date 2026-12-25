@@ -354,34 +354,60 @@ function replaceWithToolProcessMediaRow(prev: readonly RawMessage[], incoming: R
   return next;
 }
 
-function backgroundTaskEnd(message: RawMessage | undefined): string | null {
-  const meta = message?.role === 'tool_use' ? message.agentMeta : null;
-  if (!meta || typeof meta !== 'object') return null;
-  const { agentTaskStatus, backgroundBashResult } = meta as Record<string, unknown>;
-  if (!backgroundBashResult || !normalizeAgentTaskTerminalStatus(agentTaskStatus)) return null;
-  return JSON.stringify([agentTaskStatus, backgroundBashResult]);
+function backgroundTaskEnd(message: RawMessage | undefined): Record<string, unknown> | null {
+  const meta = message?.role === 'tool_use' ? asRecord(message.agentMeta) : null;
+  if (!meta || !normalizeAgentTaskTerminalStatus(meta.agentTaskStatus)) return null;
+  return asRecord(meta.backgroundBashResult);
+}
+
+function hasNonEmptySummary(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function samePlainValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, i) => samePlainValue(item, b[i]));
+  }
+  const recA = asRecord(a);
+  const recB = asRecord(b);
+  if (!recA || !recB) return false;
+  const keysA = Object.keys(recA).filter((k) => recA[k] !== undefined);
+  const keysB = Object.keys(recB).filter((k) => recB[k] !== undefined);
+  return keysA.length === keysB.length && keysA.every((k) => samePlainValue(recA[k], recB[k]));
 }
 
 function replaceWithBackgroundTaskEndRow(
   prev: readonly RawMessage[],
   incoming: RawMessage,
 ): RawMessage[] | null {
-  const end = backgroundTaskEnd(incoming);
-  if (!incoming.id || end === null) return null;
+  const latest = backgroundTaskEnd(incoming);
+  if (!incoming.id || !latest) return null;
   const heldIdx = prev.findIndex((m) => m.id === incoming.id);
   const held = prev[heldIdx];
-  if (held?.role !== 'tool_use' || backgroundTaskEnd(held) === end) return null;
+  if (held?.role !== 'tool_use') return null;
+  const heldMeta = asRecord(held.agentMeta);
+  const incomingMeta = asRecord(incoming.agentMeta)!;
+  const known = asRecord(heldMeta?.backgroundBashResult);
+  const sameTaskId =
+    typeof known?.taskId === 'string' &&
+    known.taskId.length > 0 &&
+    known.taskId === latest.taskId;
+  const mergedResult: Record<string, unknown> = { ...latest };
+  if (mergedResult.summary === undefined) delete mergedResult.summary;
+  if (sameTaskId && !hasNonEmptySummary(mergedResult.summary) && hasNonEmptySummary(known.summary)) {
+    mergedResult.summary = known.summary;
+  }
+  const nextAgentMeta: Record<string, unknown> = {
+    ...(heldMeta ?? {}),
+    ...incomingMeta,
+    backgroundBashResult: mergedResult,
+  };
+  if (samePlainValue(heldMeta, nextAgentMeta)) return null;
   const next = [...prev];
-  const known = asRecord(asRecord(held.agentMeta)?.backgroundBashResult);
-  const latest = asRecord(asRecord(incoming.agentMeta)?.backgroundBashResult);
-  const summary = known?.taskId === latest?.taskId ? { summary: known?.summary } : {};
   next[heldIdx] = {
     ...held,
-    agentMeta: {
-      ...(held.agentMeta ?? {}),
-      ...(incoming.agentMeta ?? {}),
-      backgroundBashResult: { ...summary, ...latest },
-    },
+    agentMeta: nextAgentMeta,
   };
   return next;
 }

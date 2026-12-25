@@ -8,6 +8,7 @@ import {
 } from '@cindy/maker-shared/interaction';
 import { ActivityGroup } from './components/ActivityGroup';
 import { I18nProvider, loadLocaleCatalog } from './i18n';
+import { derivePrSignal } from './prStatus';
 import {
   applyStreamingText,
   applyStreamingThinking,
@@ -227,7 +228,40 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       true,
     );
     expect(unpaired!.kind === 'activity' && unpaired.steps[0]).toMatchObject({ isError: true });
+    expect(unpaired!.kind === 'activity' && unpaired.steps[0]!.outputText).toBeUndefined();
     expect(unpaired!.kind === 'activity' && unpaired.steps[0]!.running === true).toBe(false);
+
+    const [withEmptyAndOrphan] = buildTranscriptItems([
+      {
+        id: 'tu1',
+        toolUseId: 'c1',
+        role: 'tool_use',
+        content: { toolName: 'Bash', input: { command: 'make', run_in_background: true } },
+        agentMeta: ended('failed', 'exit code 2'),
+      },
+      { id: 'tr1', toolUseId: 'c1', role: 'tool_result', content: '' },
+      { id: 'tr-orphan', role: 'tool_result', content: 'unrelated orphan output' },
+    ]);
+    expect(withEmptyAndOrphan!.kind === 'activity' && withEmptyAndOrphan.steps).toHaveLength(2);
+    expect(withEmptyAndOrphan!.kind === 'activity' && withEmptyAndOrphan.steps[0]!.outputText).toBe('');
+    expect(withEmptyAndOrphan!.kind === 'activity' && withEmptyAndOrphan.steps[1]!.outputText).toBe(
+      'unrelated orphan output',
+    );
+
+    const failedPrItems = buildTranscriptItems(
+      [
+        {
+          id: 'tu-pr',
+          toolUseId: 'c-pr',
+          role: 'tool_use',
+          content: { toolName: 'Bash', input: { command: 'gh pr create --fill && pnpm test', run_in_background: true } },
+          agentMeta: ended('failed', 'exit code 2'),
+        },
+      ],
+      null,
+      true,
+    );
+    expect(derivePrSignal(failedPrItems)).toBe('#1');
   });
 
   it('produces Amp-style multi-category summaries like "Ran 3 commands, ran 1 search, read 2 files"', () => {

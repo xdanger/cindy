@@ -19,6 +19,7 @@ import {
   type ConversationSearchSortBy,
   type ConversationSearchStatusFilter,
 } from '@cindy/maker-shared/conversation-search';
+import { normalizeSearchText } from '@cindy/maker-shared/search-text';
 import { collapseWorktreeDir, extractProjectBasename } from './net/projectNaming';
 import { isOrcaWorkerThread } from './orca';
 import { createScopedStore } from './scopedStorage';
@@ -291,7 +292,25 @@ export function searchCachedThreadsAsConversationResults(
   if (!query) return emptyConversationSearchResponse('');
   const parsed = parseConversationSearchQuery(query);
   if (parsed.terms.length === 0) return emptyConversationSearchResponse(query);
-  const terms = parsed.terms.map((term) => term.text.toLowerCase());
+  const terms = parsed.terms.map((term) => {
+    const rawLower = term.text.toLowerCase();
+    return {
+      raw: term.text,
+      rawLower,
+      normalized: normalizeSearchText(rawLower),
+    };
+  });
+  const matchTermsInText = (text: string) => {
+    const lower = text.toLowerCase();
+    const normalized = normalizeSearchText(lower);
+    const sameText = normalized === lower;
+    return terms.filter(
+      (term) =>
+        normalized.includes(term.normalized) ||
+        (!sameText && lower.includes(term.normalized)) ||
+        (term.rawLower !== term.normalized && lower.includes(term.rawLower)),
+    );
+  };
   const results: ConversationSearchResultItem[] = [];
 
   for (const th of threads) {
@@ -300,28 +319,32 @@ export function searchCachedThreadsAsConversationResults(
     if (projectFilter && projectFilter !== 'all' && project.key !== projectFilter) continue;
     const title = conversationSearchTitle(th.title ?? '', request.unnamedLabel);
     const preview = th.preview ?? '';
-    const titleMatch = parsed.explicit
+    const explicitTitleMatch = parsed.explicit
       ? matchExplicitConversationSearchText(title, parsed)
-      : (() => {
-          const lowerTitle = title.toLowerCase();
-          const matchedTerms = terms.filter((term) => lowerTitle.includes(term));
-          if (matchedTerms.length === 0 || (parsed.all && matchedTerms.length !== terms.length)) {
-            return null;
+      : null;
+    const matchedTitleTerms = matchTermsInText(title);
+    const unicodeTitleMatch =
+      matchedTitleTerms.length > 0 && (!parsed.all || matchedTitleTerms.length === terms.length)
+        ? {
+            score: matchedTitleTerms.length,
+            indices: findTermMatchIndices(
+              title,
+              matchedTitleTerms.map((term) => term.raw),
+            ),
           }
-          return {
-            score: matchedTerms.length,
-            indices: findTermMatchIndices(title, matchedTerms),
-          };
-        })();
+        : null;
+    const titleMatch =
+      explicitTitleMatch && (!unicodeTitleMatch || explicitTitleMatch.score >= unicodeTitleMatch.score)
+        ? explicitTitleMatch
+        : unicodeTitleMatch;
 
     const secondaryHaystack = `${preview} ${project.hasProject ? project.label : ''} ${th.workingDir ?? ''}`;
-    const secondaryMatched = parsed.explicit
-      ? Boolean(matchExplicitConversationSearchText(secondaryHaystack, parsed))
-      : (() => {
-          const lower = secondaryHaystack.toLowerCase();
-          const matched = terms.filter((term) => lower.includes(term));
-          return parsed.all ? matched.length === terms.length : matched.length > 0;
-        })();
+    const secondaryMatched =
+      (parsed.explicit && Boolean(matchExplicitConversationSearchText(secondaryHaystack, parsed))) ||
+      (() => {
+        const matched = matchTermsInText(secondaryHaystack);
+        return parsed.all ? matched.length === terms.length : matched.length > 0;
+      })();
 
     if (!titleMatch && !secondaryMatched) continue;
 

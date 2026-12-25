@@ -381,10 +381,14 @@ describe('tool steps', () => {
   it('stops showing a command as running once its details say how it failed', () => {
     const line = describeToolCall({ id: 'bg', toolName: 'Bash', input: { command: 'make' } });
     const step = enrichWorkLineStep(
-      { ...line, running: true },
+      { ...line, running: true, outputText: 'Command running in background with ID: b1' },
       { ...line, isError: true, backgroundFailure: { exitCode: '1' } },
     );
-    expect(step).toMatchObject({ isError: true, backgroundFailure: { exitCode: '1' } });
+    expect(step).toMatchObject({
+      isError: true,
+      backgroundFailure: { exitCode: '1' },
+      outputText: 'Command running in background with ID: b1',
+    });
     expect(step.running).toBeUndefined();
   });
 

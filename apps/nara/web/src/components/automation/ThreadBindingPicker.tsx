@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, MessageSquare } from 'lucide-react';
+import { matchesSearchText, normalizeSearchText } from '@cindy/maker-shared/search-text';
 import { formatThreadDisplayTitle, useI18n } from '../../i18n';
 import { isImeComposing } from '../../ime';
-import { nameMatchKey } from '../../nameMatch';
 import type { UnifiedThread } from '../../types';
 import { usePopoverViewportLayout } from '../ComposerPickers';
 import { useDismissableLayer } from '../useDismissableLayer';
@@ -55,9 +55,17 @@ export function ThreadBindingPicker({
   }, [open]);
   const { openUpward, style } = usePopoverViewportLayout(open, anchorRef, popoverRef);
   const matches = useMemo(() => {
-    const wanted = nameMatchKey(query.trim());
+    const rawWanted = query.trim().toLowerCase();
+    const wanted = normalizeSearchText(rawWanted);
+    if (!wanted) return threads.slice(0, MAX_ROWS);
     return threads
-      .filter((thread) => nameMatchKey(`${thread.title} ${thread.projectName ?? ''}`).includes(wanted))
+      .filter((thread) => {
+        const hay = `${thread.title} ${thread.projectName ?? ''}`;
+        return (
+          matchesSearchText(hay, wanted) ||
+          (rawWanted !== wanted && hay.toLowerCase().includes(rawWanted))
+        );
+      })
       .slice(0, MAX_ROWS);
   }, [threads, query]);
   const selected = threads.find((thread) => thread.sessionId === value);

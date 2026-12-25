@@ -510,6 +510,7 @@ const ko: MessageCatalog = {
   'thread.error.attachmentPeerUnavailable': '첨부 파일 원본을 일시적으로 사용할 수 없어 메시지가 전송되지 않았습니다. 기기 연결을 확인하고, 다시 실패하면 첨부 파일을 제거한 뒤 다시 추가하세요.',
   'thread.error.attachmentLocalStorageFailed': '첨부 파일을 처리하는 컴퓨터에 저장소 오류가 발생해 메시지가 전송되지 않았습니다. 먼저 해당 컴퓨터의 디스크 공간과 상태를 확인하세요.',
   'thread.error.attachmentSourceUnavailable': '첨부 파일을 찾을 수 없어 메시지가 전송되지 않았습니다. 첨부 파일을 제거한 뒤 다시 추가하세요.',
+  'thread.error.attachmentAccessDenied': 'Cindy가 원본 첨부 파일을 읽을 수 없어 메시지가 전송되지 않았습니다. 다운로드 등 접근 가능한 폴더에 사본을 저장하고, 원본 첨부 파일을 제거한 뒤 첨부 버튼으로 사본을 추가하여 다시 전송하세요.',
   'thread.error.acpImagePromptTooLarge': '메시지를 보내지 못했습니다. 한 번에 보내는 이미지 수를 줄이거나 이미지 크기를 줄인 후 다시 보내세요.',
   'thread.error.sharedTurnBusy': '메시지를 보내지 못했습니다. Agent를 실행하는 컴퓨터가 아직 이전 메시지를 처리하고 있습니다. 잠시 후 다시 시도하세요.',
   'thread.error.sharedTurnStopped': '메시지를 보내지 못했습니다. Agent를 실행하는 컴퓨터에서 보내기 전에 처리가 취소되었습니다.',

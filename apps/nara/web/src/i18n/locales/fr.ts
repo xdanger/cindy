@@ -510,6 +510,7 @@ const fr: MessageCatalog = {
   'thread.error.attachmentPeerUnavailable': 'La source de la pièce jointe est temporairement indisponible. Le message n\'a pas été envoyé. Vérifiez la connexion de l\'appareil. En cas de nouvel échec, retirez la pièce jointe et ajoutez-la de nouveau.',
   'thread.error.attachmentLocalStorageFailed': 'L\'ordinateur qui traite la pièce jointe a rencontré une erreur de stockage. Le message n\'a pas été envoyé. Vérifiez d\'abord l\'espace et l\'état du disque de cet ordinateur.',
   'thread.error.attachmentSourceUnavailable': 'Le fichier de la pièce jointe est introuvable. Le message n\'a pas été envoyé. Retirez la pièce jointe et ajoutez-la de nouveau.',
+  'thread.error.attachmentAccessDenied': 'Cindy ne peut pas lire la pièce jointe d\'origine ; le message n\'a pas été envoyé. Enregistrez-en une copie dans Téléchargements ou un autre dossier accessible, retirez la pièce jointe d\'origine et ajoutez la copie avec le bouton de pièce jointe avant de renvoyer le message.',
   'thread.error.acpImagePromptTooLarge': 'Votre message n’a pas été envoyé. Envoyez moins d’images à la fois ou réduisez leur taille, puis réessayez.',
   'thread.error.sharedTurnBusy': 'Message non envoyé. L\'ordinateur qui exécute l\'Agent traite encore le message précédent. Réessayez dans un instant.',
   'thread.error.sharedTurnStopped': 'Message non envoyé. L\'ordinateur qui exécute l\'Agent l\'a arrêté avant l\'envoi.',

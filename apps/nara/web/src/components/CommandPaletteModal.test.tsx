@@ -451,4 +451,41 @@ describe('CommandPaletteModal', () => {
     expect(optionLabels(host)).toContain('Delete');
     expect(optionLabels(host)).toContain('Pin');
   });
+
+  it('matches macOS NFD project and thread labels for NFC and ASCII queries without corrupting highlights', () => {
+    const nfdName = 'café'.normalize('NFD');
+    const nfcName = 'café'.normalize('NFC');
+    const nfdTitle = 'Fix café deploy'.normalize('NFD');
+    renderPalette({
+      threads: [
+        makeThread({
+          id: 'dev-1::s-nfd',
+          title: nfdTitle,
+          workingDir: `/workspace/${nfdName}`,
+          projectDir: `/workspace/${nfdName}`,
+          projectName: nfdName,
+          updatedAt: Date.parse('2026-12-14T12:00:00.000Z'),
+        }),
+        makeThread({
+          id: 'dev-1::s-nfc',
+          title: 'Older NFC thread',
+          workingDir: `/workspace/${nfcName}`,
+          projectDir: `/workspace/${nfcName}`,
+          projectName: nfcName,
+          updatedAt: Date.parse('2026-12-14T08:00:00.000Z'),
+        }),
+      ],
+    });
+    const input = host.querySelector<HTMLInputElement>('.nara-palette-input')!;
+    act(() => setInputValue(input, `@${nfcName}`));
+    expect(optionLabels(host)).toEqual([nfcName, nfdName]);
+    act(() => setInputValue(input, `@${nfdName}`));
+    expect(optionLabels(host)).toEqual([nfdName, nfcName]);
+    for (const query of [nfcName, 'cafe']) {
+      act(() => setInputValue(input, query));
+      const labels = optionLabels(host);
+      expect(labels).toContain(nfdName);
+      expect(labels).toContain(nfdTitle);
+    }
+  });
 });

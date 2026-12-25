@@ -10,7 +10,7 @@ import {
   useGhostCardDisplayRecords,
 } from '../../ghostCards/ghostCardRegistry';
 import { localizeCodedError } from '../../codedError';
-import type { HistoryWorkReference } from '../../historyView';
+import type { ThreadWorkDetailRef, ThreadWorkDetailsResult } from '../../net/runtimeContract';
 import { useI18n } from '../../i18n';
 import type { TurnChangeSetSummary } from '../../net/gitReview';
 import type { MessageSenderHome } from '../../orca';
@@ -94,9 +94,9 @@ export interface ThreadTranscriptPaneProps {
     sender: MessageSender,
   ) => MessageSenderHome | undefined;
   onLoadWorkDetails?: (
-    ref: HistoryWorkReference & { revision?: string; contentRevision?: string },
+    ref: ThreadWorkDetailRef,
     opts?: { signal?: AbortSignal; after?: string },
-  ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
+  ) => Promise<ThreadWorkDetailsResult>;
   workDetailsInvalidationRev?: number;
   trailingTurnRow: 'retrying' | 'waiting' | 'pulse' | null;
   recoveryLabel: string | null;

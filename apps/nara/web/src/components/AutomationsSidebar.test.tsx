@@ -179,4 +179,62 @@ describe('AutomationsSidebar', () => {
     const failedBtn = filterButtons.find((btn) => btn.textContent?.includes(en['automations.filter.failed']));
     expect(failedBtn).toBeUndefined();
   });
+
+  it('matches macOS NFD automation project names with NFC and ASCII search queries', async () => {
+    const nfdProject = 'café'.normalize('NFD');
+    const schedules = [
+      makeSchedule({ scheduleId: 's-nfd', name: 'Menu sync', projectName: nfdProject }),
+      makeSchedule({ scheduleId: 's-other', name: 'Other sync', projectName: 'other' }),
+    ];
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <AutomationsSidebar
+            schedules={schedules}
+            selectedScheduleId={null}
+            desktopChrome={{
+              section: 'automations',
+              atHome: false,
+              working: false,
+              canCreateThread: false,
+              newThreadShortcut: '⌘⇧O',
+              toggleSidebarShortcut: '⌘B',
+              signals: { threads: null, automations: null },
+              navTitles: { threads: 'Tasks', automations: 'Automations' },
+              initials: 'U',
+              accountDisplayName: 'User',
+              accountOpen: false,
+              accountTriggerRef: { current: null },
+              serverConnectionState: 'connected',
+              onlineRunnerCount: 1,
+              partialSyncWarning: false,
+              updateNotice: null,
+              onHome: () => {},
+              onNewThread: () => {},
+              onNavigate: () => {},
+              onToggleSidebar: () => {},
+              onToggleAccount: () => {},
+            }}
+            onSelectSchedule={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    const searchBtn = container.querySelector<HTMLButtonElement>(`button[aria-label="${en['threads.searchShort']}"]`)!;
+    await act(async () => {
+      searchBtn.click();
+    });
+    const input = container.querySelector<HTMLInputElement>('.nara-search-input')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    for (const searchQuery of ['café'.normalize('NFC'), 'cafe']) {
+      await act(async () => {
+        setter?.call(input, searchQuery);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const visibleNames = [...container.querySelectorAll('.nara-auto-row .nara-thread-title')].map(
+        (el) => el.textContent,
+      );
+      expect(visibleNames).toEqual(['Menu sync']);
+    }
+  });
 });

@@ -1,11 +1,10 @@
 import { isAutoRunInBackground, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { foldProjectOrderKey, hostLocalProjectKeysOnly } from '@cindy/maker-shared/project-order-sync';
+import { matchesSearchText, normalizeSearchText } from '@cindy/maker-shared/search-text';
 import { collapseWorktreeDir } from './net/projectNaming';
 import { isArchivedOrcaWorkerThread, isOrcaWorkerThread } from './orca';
 import {
-  beginAccountStoreSignOut,
   createScopedStore,
-  endAccountStoreSignOut,
   extractCacheScope,
   getDefaultLocalStorage as getDefaultStorage,
   readInvalidationGenerations,
@@ -39,7 +38,7 @@ export const DEFAULT_THREAD_FILTERS: ThreadFiltersState = {
 
 export const TIME_RANGE_STORAGE_KEY = 'nara_thread_time_range';
 export const WAITING_ON_STORAGE_KEY = 'nara_thread_waiting_on';
-export const THREAD_PROJECT_FILTER_STORAGE_PREFIX = 'nara_thread_project_filter_v1:';
+const THREAD_PROJECT_FILTER_STORAGE_PREFIX = 'nara_thread_project_filter_v1:';
 export const GROUP_BY_PROJECT_STORAGE_KEY = 'nara_group_by_project';
 
 const VALID_TIME_RANGES: ReadonlySet<TimeRangeFilter> = new Set([
@@ -57,11 +56,11 @@ const VALID_WAITING_ON: ReadonlySet<WaitingOnFilter> = new Set([
   'schedule',
 ]);
 
-export function isTimeRangeFilter(value: unknown): value is TimeRangeFilter {
+function isTimeRangeFilter(value: unknown): value is TimeRangeFilter {
   return typeof value === 'string' && VALID_TIME_RANGES.has(value as TimeRangeFilter);
 }
 
-export function isWaitingOnFilter(value: unknown): value is WaitingOnFilter {
+function isWaitingOnFilter(value: unknown): value is WaitingOnFilter {
   return typeof value === 'string' && VALID_WAITING_ON.has(value as WaitingOnFilter);
 }
 
@@ -164,9 +163,6 @@ export function readThreadFilterInvalidationGenerations(
   return readInvalidationGenerations(extractCacheScope(accountScope), storage);
 }
 
-export const beginThreadProjectFilterSignOut = beginAccountStoreSignOut;
-export const endThreadProjectFilterSignOut = endAccountStoreSignOut;
-
 export function loadThreadFilters(
   accountScope?: string | null,
   storage: StorageReader | null = getDefaultStorage(),
@@ -219,13 +215,6 @@ export function clearScopedThreadProjectFilters(
   opts?: { onlyIfStale?: boolean },
 ): void {
   projectFilterStore.clearScope(accountScope, { storage, onlyIfStale: opts?.onlyIfStale });
-}
-
-export function clearAllScopedThreadProjectFilters(
-  storage: StorageClearer | null = getDefaultStorage(),
-  opts?: { onlyIfStale?: boolean },
-): void {
-  projectFilterStore.clearAll({ storage, onlyIfStale: opts?.onlyIfStale });
 }
 
 export function saveThreadFiltersPatch(
@@ -337,10 +326,6 @@ export function hasActiveFilters(filters: ThreadFiltersState): boolean {
     filters.project !== 'all' ||
     filters.waitingOn !== 'all'
   );
-}
-
-export function getTimeRangeLabel(value: TimeRangeFilter): string {
-  return TIME_RANGE_OPTIONS.find((opt) => opt.value === value)?.label ?? 'All Time';
 }
 
 export function getActiveFilterBadge(filters: ThreadFiltersState): {
@@ -557,7 +542,8 @@ export function filterThreads(
   const now = opts.now ?? Date.now();
   const rangeMs = TIME_RANGE_OPTIONS.find((o) => o.value === opts.filters.timeRange)?.ms ?? null;
   const cutoff = rangeMs == null ? null : now - rangeMs;
-  const q = opts.searchQuery.trim().toLowerCase();
+  const rawQ = opts.searchQuery.trim().toLowerCase();
+  const q = normalizeSearchText(rawQ);
 
   return threads
     .filter((t) => {
@@ -584,8 +570,8 @@ export function filterThreads(
         const workersText = (t.orcaWorkers ?? [])
           .map((w, _index, team) => `${opts.resolveWorkerName?.(w, team) ?? ''} ${w.title} ${w.preview ?? ''}`)
           .join(' ');
-        const hay = `${displayTitle} ${t.title} ${t.preview ?? ''} ${proj.label} ${t.workingDir ?? ''} ${workersText}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        const hay = `${displayTitle} ${t.title} ${t.preview ?? ''} ${proj.label} ${t.workingDir ?? ''} ${workersText}`;
+        if (!matchesSearchText(hay, q) && !(rawQ !== q && hay.toLowerCase().includes(rawQ))) return false;
       }
 
       return true;
