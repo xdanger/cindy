@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
+  Ban,
   Check,
   ChevronRight,
   CircleAlert,
@@ -7,9 +8,17 @@ import {
   CircleDashed,
   Copy,
   Minus,
+  TimerOff,
   X,
+  type LucideIcon,
 } from 'lucide-react';
-import type { PrCheckItem, PrCheckState, PrDetails, PrReviewer } from '@cindy/maker-shared';
+import {
+  prCheckNotPassed,
+  type PrCheckItem,
+  type PrCheckState,
+  type PrDetails,
+  type PrReviewer,
+} from '@cindy/maker-shared';
 import { useI18n, type MessageKey } from '../i18n';
 import { resolvePrSignal, type PrSignalTone } from '../prSignal';
 import { prCommentCount, type OkPrStatus, type ThreadPrEntry } from '../prStatus';
@@ -28,10 +37,21 @@ const SKELETON_WIDTHS = [62, 44, 71, 38, 55, 48];
 
 const CHECK_LABELS: Readonly<Record<PrCheckState, MessageKey>> = {
   failed: 'thread.pr.checks.failed',
+  cancelled: 'thread.pr.checks.cancelled',
+  timedOut: 'thread.pr.checks.timedOut',
   running: 'thread.pr.checks.running',
   queued: 'thread.pr.checks.queued',
   passed: 'thread.pr.checks.passed',
   skipped: 'thread.pr.checks.skipped',
+};
+
+const CHECK_ICONS: Readonly<Record<Exclude<PrCheckState, 'running'>, LucideIcon>> = {
+  failed: X,
+  cancelled: Ban,
+  timedOut: TimerOff,
+  queued: CircleDashed,
+  passed: Check,
+  skipped: Minus,
 };
 
 function useNow(running: boolean): number {
@@ -42,14 +62,7 @@ function CheckIcon({ state }: { state: PrCheckState }) {
   if (state === 'running') {
     return <span className="nara-pr-detail-running-dot" aria-hidden="true" />;
   }
-  const Icon =
-    state === 'failed'
-      ? X
-      : state === 'passed'
-        ? Check
-        : state === 'skipped'
-          ? Minus
-          : CircleDashed;
+  const Icon = CHECK_ICONS[state];
   return <Icon size={13} strokeWidth={2.4} aria-hidden="true" />;
 }
 
@@ -133,7 +146,7 @@ function mergeState(status: OkPrStatus): { key: MessageKey; tone: PrSignalTone }
 }
 
 const isOpenCheck = (check: PrCheckItem) =>
-  check.state === 'failed' || check.state === 'running' || check.state === 'queued';
+  prCheckNotPassed(check.state) || check.state === 'running' || check.state === 'queued';
 
 function CheckRows({ checks, now }: { checks: readonly PrCheckItem[]; now: number }) {
   const { t } = useI18n();

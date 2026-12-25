@@ -815,6 +815,37 @@ describe('ThreadPrSection inline details', () => {
     expect(getPrDetails.mock.calls[1]![3]).toBe(false);
   });
 
+  it('keeps cancelled and timed-out checks in view with their own labels when a long list folds', async () => {
+    const passed = Array.from({ length: 8 }, (_, index) => ({
+      id: `p${index}`,
+      name: `passed ${index}`,
+      state: 'passed' as const,
+    }));
+    getPrDetails.mockResolvedValue({
+      checks: [
+        { id: 'c', name: 'deploy', state: 'cancelled' },
+        { id: 't', name: 'e2e', state: 'timedOut' },
+        ...passed,
+      ],
+      reviewers: null,
+    });
+    render([open({ checks: { total: 10, failed: 2, passed: 8, pending: 0, skipped: 0 } })]);
+    clickToggle();
+    await advance(0);
+    const shown = detailBody()!.querySelector('.nara-pr-detail-checks')!;
+    expect(
+      [...shown.querySelectorAll<HTMLElement>('.nara-pr-detail-check')].map((row) => [
+        row.dataset.state,
+        row.querySelector('.nara-pr-detail-check-name')!.textContent,
+        row.querySelector('.nara-pr-detail-check-icon')!.getAttribute('aria-label'),
+      ]),
+    ).toEqual([
+      ['cancelled', 'deploy', 'Cancelled'],
+      ['timedOut', 'e2e', 'Timed out'],
+    ]);
+    expect(detailBody()!.querySelector('.nara-pr-fold')!.textContent).not.toContain('Skipped');
+  });
+
   it('shows only the counts when the checks are more than the panel lists or than the card counts', async () => {
     render([open({ checks: { total: 301, failed: 0, passed: 300, pending: 1, skipped: 0 } })]);
     clickToggle();

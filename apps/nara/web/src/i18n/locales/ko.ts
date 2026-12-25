@@ -764,6 +764,8 @@ const ko: MessageCatalog = {
   'thread.pr.panelLabel': '풀 리퀘스트',
   'thread.pr.threads': '해결되지 않은 리뷰 댓글',
   'thread.pr.checks.failed': '실패',
+  'thread.pr.checks.cancelled': '취소됨',
+  'thread.pr.checks.timedOut': '시간 초과',
   'thread.pr.checks.running': '실행 중',
   'thread.pr.checks.passed': '통과',
   'thread.pr.checks.skipped': '건너뜀',

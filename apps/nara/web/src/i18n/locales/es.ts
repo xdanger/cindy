@@ -764,6 +764,8 @@ const es: MessageCatalog = {
   'thread.pr.panelLabel': 'Pull requests',
   'thread.pr.threads': 'Comentarios de revisión sin resolver',
   'thread.pr.checks.failed': 'Fallidas',
+  'thread.pr.checks.cancelled': 'Cancelada',
+  'thread.pr.checks.timedOut': 'Tiempo agotado',
   'thread.pr.checks.running': 'En ejecución',
   'thread.pr.checks.passed': 'Superadas',
   'thread.pr.checks.skipped': 'Omitidas',

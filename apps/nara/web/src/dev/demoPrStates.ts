@@ -232,7 +232,7 @@ export function demoPrGithubRead(
   if (kind === 'checks') {
     const counts = status.checks ?? checks(0, 0, 0);
     const states = [
-      ...Array<string>(counts.failed).fill('FAILURE'),
+      ...Array.from({ length: counts.failed }, (_, index) => ['FAILURE', 'CANCELLED', 'TIMED_OUT'][index % 3]!),
       ...Array.from({ length: counts.pending }, (_, index) => (index * 2 < counts.pending ? 'IN_PROGRESS' : 'QUEUED')),
       ...Array<string>(counts.passed).fill('SUCCESS'),
       ...Array<string>(counts.skipped).fill('SKIPPED'),

@@ -764,6 +764,8 @@ const de: MessageCatalog = {
   'thread.pr.panelLabel': 'Pull Requests',
   'thread.pr.threads': 'Offene Review-Kommentare',
   'thread.pr.checks.failed': 'Fehlgeschlagen',
+  'thread.pr.checks.cancelled': 'Abgebrochen',
+  'thread.pr.checks.timedOut': 'Zeitüberschreitung',
   'thread.pr.checks.running': 'Läuft',
   'thread.pr.checks.passed': 'Bestanden',
   'thread.pr.checks.skipped': 'Übersprungen',

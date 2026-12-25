@@ -764,6 +764,8 @@ const ja: MessageCatalog = {
   'thread.pr.panelLabel': 'プルリクエスト',
   'thread.pr.threads': '未解決のレビューコメント',
   'thread.pr.checks.failed': '失敗',
+  'thread.pr.checks.cancelled': 'キャンセル済み',
+  'thread.pr.checks.timedOut': 'タイムアウト',
   'thread.pr.checks.running': '実行中',
   'thread.pr.checks.passed': '成功',
   'thread.pr.checks.skipped': 'スキップ',

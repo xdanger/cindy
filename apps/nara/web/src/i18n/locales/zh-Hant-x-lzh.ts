@@ -761,6 +761,8 @@ const zhHantLzh: MessageCatalog = {
   'thread.pr.panelLabel': 'PR 之狀',
   'thread.pr.threads': '未決之評',
   'thread.pr.checks.failed': '敗',
+  'thread.pr.checks.cancelled': '已撤',
+  'thread.pr.checks.timedOut': '逾時',
   'thread.pr.checks.running': '方行',
   'thread.pr.checks.passed': '過',
   'thread.pr.checks.skipped': '略',

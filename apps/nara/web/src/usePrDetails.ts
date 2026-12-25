@@ -68,7 +68,7 @@ function readPrDetails(
         if (!token.isCurrent()) return;
         const held = cache.get(key);
         const before = held && sameCommit(held, signature, headSha) ? held.details : EMPTY_PR_DETAILS;
-        const keep = <K extends keyof PrDetails>(kind: PrDetailKind, field: K): PrDetails[K] =>
+        const keep = <K extends 'checks' | 'reviewers'>(kind: PrDetailKind, field: K): PrDetails[K] =>
           kinds.includes(kind) ? (next[field] ?? before[field]) : null;
         const overCount = exceedsCheckCount(next.checks, entry);
         cache.delete(key);

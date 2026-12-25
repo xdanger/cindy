@@ -761,6 +761,8 @@ const zhTW: MessageCatalog = {
   'thread.pr.panelLabel': 'PR 狀態',
   'thread.pr.threads': '未解決的 review 留言',
   'thread.pr.checks.failed': '失敗',
+  'thread.pr.checks.cancelled': '已取消',
+  'thread.pr.checks.timedOut': '逾時',
   'thread.pr.checks.running': '執行中',
   'thread.pr.checks.passed': '通過',
   'thread.pr.checks.skipped': '略過',

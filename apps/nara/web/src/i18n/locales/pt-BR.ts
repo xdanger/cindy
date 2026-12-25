@@ -764,6 +764,8 @@ const ptBR: MessageCatalog = {
   'thread.pr.panelLabel': 'Pull requests',
   'thread.pr.threads': 'Comentários de revisão não resolvidos',
   'thread.pr.checks.failed': 'Com falha',
+  'thread.pr.checks.cancelled': 'Cancelada',
+  'thread.pr.checks.timedOut': 'Tempo esgotado',
   'thread.pr.checks.running': 'Em execução',
   'thread.pr.checks.passed': 'Aprovadas',
   'thread.pr.checks.skipped': 'Ignoradas',
