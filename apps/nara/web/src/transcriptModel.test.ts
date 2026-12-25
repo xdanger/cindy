@@ -199,6 +199,22 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(step(meta)!.backgroundFailure).toBeUndefined();
     }
     expect(step(ended('failed', 'exit code 1'), {})!.backgroundFailure).toBeUndefined();
+
+    const [unpaired] = buildTranscriptItems(
+      [
+        {
+          id: 'tu1',
+          toolUseId: 'c1',
+          role: 'tool_use',
+          content: { toolName: 'Bash', input: { command: 'make', run_in_background: true } },
+          agentMeta: ended('failed', 'exit code 2'),
+        },
+      ],
+      null,
+      true,
+    );
+    expect(unpaired!.kind === 'activity' && unpaired.steps[0]).toMatchObject({ isError: true });
+    expect(unpaired!.kind === 'activity' && unpaired.steps[0]!.running === true).toBe(false);
   });
 
   it('produces Amp-style multi-category summaries like "Ran 3 commands, ran 1 search, read 2 files"', () => {

@@ -389,7 +389,7 @@ function flattenToolUseMessage(
       step: {
         ...describeToolCall({ id: key, toolName, input, acpKind, toolUseId, mcpToolName }),
         ...(clientId ? { sourceKey: clientId } : {}),
-        ...(backgroundFailure ? { isError: true, backgroundFailure } : {}),
+        ...(backgroundFailure ? { isError: true, outputText: '', backgroundFailure } : {}),
       },
       rawToolName: toolName,
       ...(acpKind ? { acpKind } : {}),
