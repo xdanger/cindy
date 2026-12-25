@@ -90,6 +90,22 @@ function normalizeQueuedFileRef(raw: unknown, idx: number): NaraSerializedAttach
   };
 }
 
+function senderBody(item: Record<string, unknown>): string | undefined {
+  const origin = asRecord(item.origin);
+  const displayText = nonBlankText(origin?.displayText);
+  if (displayText || origin?.kind !== 'orca') return displayText;
+  if (typeof item.persistedContent !== 'string' || !item.persistedContent.startsWith('{')) return undefined;
+  try {
+    return nonBlankText(asRecord(JSON.parse(item.persistedContent))?.content);
+  } catch {
+    return undefined;
+  }
+}
+
+function nonBlankText(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
 export function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedInputItem[] {
   return rawQueue
     .map((entry) => {
@@ -165,10 +181,7 @@ export function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedI
       const nonSteerable = synthetic || answeredQuestion || autoSent;
       const sharedAuthor = readSharedAuthor(item);
       const sender = readMessageSender(item.persistedContent, item);
-      const senderText = asRecord(item.origin)?.displayText;
-      const senderDisplay = sender
-        ? messageSenderDisplay(sender, typeof senderText === 'string' && senderText.trim() ? senderText : visible)
-        : null;
+      const senderDisplay = sender ? messageSenderDisplay(sender, senderBody(item) ?? visible) : null;
       const automation = extractMessageAutomationOrigin(item);
       return {
         clientId,

@@ -145,6 +145,26 @@ describe('another member in a shared task', () => {
     expect(host.querySelectorAll('button').length).toBe(plainButtons);
   });
 
+  it('reads a Worker report from its saved body when the origin carries no display text', () => {
+    const report = (persistedContent: string) =>
+      normalizeInputProjection({
+        pendingQueue: [
+          {
+            ...queued('report'),
+            text: '[From Orca Worker tester] summary',
+            persistedContent,
+            origin: { kind: 'orca', senderLabel: 'tester', autoBridge: true },
+          },
+        ],
+      })!.pendingQueue[0]!;
+    const content = `${ORCA_AUTO_BRIDGE_FAILURE_MARKER}\n\nBuild broke`;
+    expect(report(JSON.stringify({ orcaSource: 'worker', content }))).toMatchObject({
+      text: 'Build broke',
+      reportFailed: true,
+    });
+    expect(report('{broken').text).toBe('[From Orca Worker tester] summary');
+  });
+
   it('names the sender on queued and unsent rows', () => {
     const projection = normalizeInputProjection({
       pendingQueue: [
