@@ -2,7 +2,7 @@ import { getOrCreateShellSingleton } from '../shellHost';
 import { base64ToUint8Array, uint8ArrayToBase64 } from './browserCrypto';
 import { MAX_SINGLE_AVATAR_BYTES } from './localCache';
 
-export const MANAGED_BLOB_AVATAR_RE = /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.(?:png|jpe?g|webp)$/;
+export const MANAGED_BLOB_AVATAR_RE = /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.(?:png|jpe?g|webp|gif)$/;
 
 const IMAGE_MIME_RE = /^image\/[a-z0-9.+-]+$/i;
 const MAX_MEMORY_AVATARS = 256;

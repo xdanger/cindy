@@ -246,4 +246,17 @@ describe('files offered from the device file list', () => {
       relPath: 'src/app/view.ts',
     });
   });
+
+  it.each(['보고서.pdf', 'ガイド.md', 'Résumé.md'])('matches %s however the name is stored or typed', (name) => {
+    const [composed, stored] = [name.normalize('NFC'), name.normalize('NFD')];
+    for (const file of [composed, stored]) {
+      const items = atResourcesFromFiles([`docs/x${file}`, `docs/${file}`, 'docs/other.txt']);
+      for (const query of [composed.slice(0, 2), name.slice(0, 2).normalize('NFD'), composed.toUpperCase()]) {
+        expect(filterAtResources(items, query, 5).map((item) => item.relPath)).toEqual([
+          `docs/${file}`,
+          `docs/x${file}`,
+        ]);
+      }
+    }
+  });
 });

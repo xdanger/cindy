@@ -115,6 +115,21 @@ describe('files', () => {
     expect(rankFiles(files, 'side css')).toEqual(['src/side.css']);
   });
 
+  it('keeps a plain query matching an accented file name above a folder', () => {
+    const accented = 'café.md'.normalize('NFD');
+    expect(rankFiles(['cafe/x', accented], 'cafe')).toEqual([accented, 'cafe/x']);
+  });
+
+  it.each(['보고서.pdf', 'ガイド.md', 'Résumé.md'])('finds %s however the name is stored or typed', (name) => {
+    const [composed, stored] = [name.normalize('NFC'), name.normalize('NFD')];
+    expect(stored).not.toBe(composed);
+    for (const file of [composed, stored]) {
+      for (const query of [composed.slice(0, 2), name.slice(0, 2).normalize('NFD'), composed.toUpperCase()]) {
+        expect(rankFiles([`docs/${file}`, 'docs/other.txt'], query)).toEqual([`docs/${file}`]);
+      }
+    }
+  });
+
   it('groups content matches per file and joins paths for each platform', () => {
     const result = parseContentSearch({
       matches: Array.from({ length: 9 }, (_, index) => ({

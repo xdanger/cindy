@@ -1,3 +1,4 @@
+import { normalizeSearchText } from '@cindy/maker-shared/search-text';
 import { api } from '../api';
 import { isExplicitUnsupportedChannelError } from '../net/channelErrors';
 import { asRecord } from '../record';
@@ -116,18 +117,22 @@ export function parseContentSearch(raw: unknown): ContentSearchResult {
   };
 }
 
+function rankFileName(path: string, term: string): number {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  return name === term ? 0 : name.startsWith(term) ? 1 : name.includes(term) ? 2 : 3;
+}
+
 export function rankFiles(files: readonly string[], query: string, limit = FILE_RESULT_LIMIT): string[] {
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const terms = normalizeSearchText(query).split(/\s+/).filter(Boolean);
   if (terms.length === 0) return [];
   const scored: Array<{ path: string; score: number }> = [];
   for (const path of files) {
-    const lower = path.toLowerCase();
-    if (!terms.every((term) => lower.includes(term))) continue;
-    const name = lower.slice(lower.lastIndexOf('/') + 1);
+    const lower = normalizeSearchText(path);
+    const stored = path.toLowerCase();
+    if (!terms.every((term) => lower.includes(term) || stored.includes(term))) continue;
     const first = terms[0]!;
-    const score =
-      (name === first ? 0 : name.startsWith(first) ? 1 : name.includes(first) ? 2 : 3) * 1_000 +
-      Math.min(path.length, 999);
+    const rank = Math.min(rankFileName(lower, first), rankFileName(stored, first));
+    const score = rank * 1_000 + Math.min(path.length, 999);
     scored.push({ path, score });
   }
   scored.sort((a, b) => a.score - b.score || a.path.localeCompare(b.path));
