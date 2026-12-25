@@ -35,6 +35,7 @@ import {
 import { DEMO_PR_THREADS, buildDemoPrMessages } from './demoPrStates';
 import { buildDemoAgentsRecord } from './demoAgents';
 import { buildDemoCommandImagesRecord } from './demoCommandImages';
+import { buildDemoTablesRecord } from './demoTables';
 import {
   DEMO_WORK_DETAILS_SESSION_ID,
   DEMO_WORK_FOLD_SESSION_ID,
@@ -1037,6 +1038,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
 
   addRecord(buildDemoAgentsRecord(now, !allOffline));
   addRecord(buildDemoCommandImagesRecord(now, !allOffline));
+  addRecord(buildDemoTablesRecord(now, !allOffline));
 
   addRecord({
     thread: {

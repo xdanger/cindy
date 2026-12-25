@@ -67,6 +67,7 @@ import { RAW_NARA_SVG_OPEN_PROP, remarkMarkOpenSvgFences } from '../svgDiagram';
 import { MarkdownCarouselBlock } from './MarkdownCarouselBlock';
 import { MarkdownMath } from './MarkdownMath';
 import { MarkdownSvgBlock } from './MarkdownSvgBlock';
+import { MarkdownTable, MarkdownTableGrowingContext, tableCellClass } from './MarkdownTable';
 import { MermaidLightbox } from './MermaidLightbox';
 import {
   DesktopFileDownloadButton,
@@ -624,11 +625,13 @@ const BASE_MARKDOWN_COMPONENTS: Components = {
     );
   },
   table({ children }) {
-    return (
-      <div className="nara-table-wrap">
-        <table>{children}</table>
-      </div>
-    );
+    return <MarkdownTable>{children}</MarkdownTable>;
+  },
+  th({ children, node, style }) {
+    return <th className={tableCellClass(node)} style={style}>{children}</th>;
+  },
+  td({ children, node, style }) {
+    return <td className={tableCellClass(node)} style={style}>{children}</td>;
   },
   a({ href, children, node }) {
     return hasEmbeddedImage(node) ? (
@@ -1204,12 +1207,14 @@ export function MarkdownProse({
                   {blocks.map((block, index) => (
                     <Fragment key={block.start}>
                       {index > 0 ? '\n' : null}
-                      <MarkdownBlockView
-                        text={block.text}
-                        desktop={desktop}
-                        allowPrivilegedLinks={allowPrivilegedLinks}
-                        components={components}
-                      />
+                      <MarkdownTableGrowingContext.Provider value={streaming && index === blocks.length - 1}>
+                        <MarkdownBlockView
+                          text={block.text}
+                          desktop={desktop}
+                          allowPrivilegedLinks={allowPrivilegedLinks}
+                          components={components}
+                        />
+                      </MarkdownTableGrowingContext.Provider>
                     </Fragment>
                   ))}
                 </MarkdownSlideRenderContext.Provider>

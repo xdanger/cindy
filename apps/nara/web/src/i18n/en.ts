@@ -303,6 +303,7 @@ export const en = {
   'thread.archive': 'Archive task',
   'thread.unarchive': 'Restore to active tasks',
   'thread.loadingMessages': 'Loading conversation…',
+  'thread.table': 'Table',
   'thread.loadingOlder': 'Loading earlier messages…',
   'thread.loadOlder': 'Load earlier messages',
   'thread.emptyMessages': 'Send a message to start this conversation.',

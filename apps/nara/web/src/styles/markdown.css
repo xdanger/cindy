@@ -1100,16 +1100,163 @@
   }
 }
 
-/* Rounded GFM Tables (matching amp_thread.png!) */
-.nara-table-wrap {
+/* Rounded GFM Tables. The card is as wide as its content asks for, from the full text column up to
+   whatever its container has; past that it scrolls sideways inside itself. */
+.nara-table-frame {
+  display: flex;
+  min-width: 0;
   margin: 1em 0;
+}
+
+.nara-table-card {
+  position: relative;
+  box-sizing: border-box;
+  min-width: 100%;
   max-width: 100%;
+}
+
+/* A table sitting directly in a reply may use the blank page beside the text column. It keeps its
+   left edge on the text and grows to the right first; the spacer on its left gives way only once
+   the right side is used up. cqi is the transcript's own width, without its padding, so docked
+   panels, the sidebar and the scrollbar are already taken off. */
+:is(.nara-thread-column > .nara-msg-assistant, .nara-thread-column > .nara-msg-assistant > .rich-answer-body) > .nara-prose > .nara-table-frame {
+  --nara-table-gutter: 0px;
+  --nara-table-indent: max(0px, calc((100% - var(--thread-max-width)) / 2));
+  width: calc(100cqi - 2 * var(--nara-table-gutter));
+  margin-inline: calc((100% - 100cqi) / 2 + var(--nara-table-gutter));
+}
+
+:is(.nara-thread-column > .nara-msg-assistant, .nara-thread-column > .nara-msg-assistant > .rich-answer-body) > .nara-prose > .nara-table-frame::before {
+  content: '';
+  flex: 0 99999 var(--nara-table-indent);
+  min-width: 0;
+  transition: min-width var(--nara-t-enter) var(--nara-ease-out);
+}
+
+/* While it is being written the left edge stays put, and moves once when the table is complete. */
+:is(.nara-thread-column > .nara-msg-assistant, .nara-thread-column > .nara-msg-assistant > .rich-answer-body) > .nara-prose > .nara-table-frame.is-growing::before {
+  min-width: var(--nara-table-indent);
+}
+
+:is(.nara-thread-column > .nara-msg-assistant, .nara-thread-column > .nara-msg-assistant > .rich-answer-body) > .nara-prose > .nara-table-frame > .nara-table-card {
+  min-width: min(100%, var(--thread-max-width));
+}
+
+/* The rail of prompts (RAIL_MIN_WIDTH in ThreadNavLayer) stands in the right margin. */
+@media (hover: hover) and (pointer: fine) {
+  @container nara-transcript (min-width: 808px) {
+    :is(.nara-thread-column > .nara-msg-assistant, .nara-thread-column > .nara-msg-assistant > .rich-answer-body) > .nara-prose > .nara-table-frame {
+      --nara-table-gutter: 24px;
+    }
+  }
+}
+
+@property --nara-table-fade-left {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --nara-table-fade-right {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+.nara-table-wrap {
   min-width: 0;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
   border: 1px solid var(--nara-border);
   border-radius: 10px;
+  outline: none;
+  transition:
+    --nara-table-fade-left var(--nara-t-state) linear,
+    --nara-table-fade-right var(--nara-t-state) linear;
+}
+
+.nara-table-wrap::-webkit-scrollbar {
+  display: none;
+}
+
+/* A side with more columns behind it has no border and no corners: the rows run out into the page.
+   The card closes again when that side is scrolled to its end. */
+.nara-table-wrap.can-scroll-left,
+.nara-table-wrap.can-scroll-right {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--nara-table-fade-left, 0px),
+    #000 calc(100% - var(--nara-table-fade-right, 0px)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--nara-table-fade-left, 0px),
+    #000 calc(100% - var(--nara-table-fade-right, 0px)),
+    transparent
+  );
+}
+
+.nara-table-wrap.can-scroll-left {
+  --nara-table-fade-left: 56px;
+}
+
+.nara-table-wrap.can-scroll-right {
+  --nara-table-fade-right: 56px;
+}
+
+.nara-table-card:has(> .nara-table-wrap:focus-visible) {
+  border-radius: 10px;
+  outline: 2px solid var(--nara-ring);
+  outline-offset: 2px;
+}
+
+.nara-table-pagers {
+  position: absolute;
+  inset: 0 4px;
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Centred on a short table; on a tall one it stays with the part being read. */
+.nara-table-pagers > button {
+  position: sticky;
+  top: 30vh;
+  bottom: 30vh;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-block: auto;
+  border-radius: 999px;
+  background: var(--nara-elevated);
+  box-shadow: var(--nara-shadow-control);
+  color: var(--nara-fg-muted);
+  transition:
+    opacity var(--nara-t-state) linear,
+    color var(--nara-t-state) linear;
+}
+
+.nara-table-pagers > button:disabled {
+  opacity: 0;
+}
+
+/* Under a finger the swipe has to reach the table. */
+@media (hover: hover) and (pointer: fine) {
+  .nara-table-pagers > button:enabled {
+    pointer-events: auto;
+  }
+
+  .nara-table-pagers > button:enabled:hover {
+    box-shadow: var(--nara-shadow-control-hover);
+    color: var(--nara-fg);
+  }
 }
 
 .nara-prose table {
@@ -1134,6 +1281,30 @@
 .nara-prose td {
   padding: 9px 13px;
   border-bottom: 1px solid var(--nara-border);
+}
+
+/* Words never break, and phrases only where space is tight. Longer text wraps between a readable
+   minimum and a comfortable line, so it neither gets crushed nor pushes the other columns away. */
+.nara-prose :is(th, td) {
+  white-space: nowrap;
+}
+
+.nara-prose :is(th, td):is(.is-sentence, .is-paragraph) {
+  min-width: 10em;
+  max-width: 36em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.nara-prose :is(th, td).is-paragraph {
+  min-width: 20em;
+}
+
+@container (max-width: 600px) {
+  .nara-prose :is(th, td).is-phrase {
+    min-width: 10em;
+    white-space: normal;
+  }
 }
 
 .nara-prose tbody tr:last-child td {

@@ -305,6 +305,7 @@ const ptPT: MessageCatalog = {
   'thread.archive': 'Arquivar tarefa',
   'thread.unarchive': 'Restaurar para tarefas ativas',
   'thread.loadingMessages': 'A carregar conversa…',
+  'thread.table': 'Tabela',
   'thread.loadingOlder': 'A carregar mensagens anteriores…',
   'thread.loadOlder': 'Carregar mensagens anteriores',
   'thread.emptyMessages': 'Envie uma mensagem para iniciar esta conversa.',

@@ -84,6 +84,7 @@
 }
 
 .nara-thread-scroll {
+  container: nara-transcript / inline-size;
   flex: 1;
   min-height: 0;
   min-width: 0;

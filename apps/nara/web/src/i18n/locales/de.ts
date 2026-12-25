@@ -305,6 +305,7 @@ const de: MessageCatalog = {
   'thread.archive': 'Aufgabe archivieren',
   'thread.unarchive': 'In aktive Aufgaben wiederherstellen',
   'thread.loadingMessages': 'Unterhaltung wird geladen…',
+  'thread.table': 'Tabelle',
   'thread.loadingOlder': 'Ältere Nachrichten werden geladen…',
   'thread.loadOlder': 'Ältere Nachrichten laden',
   'thread.emptyMessages': 'Sende eine Nachricht, um diese Unterhaltung zu starten.',

@@ -305,6 +305,7 @@ const zhCN: MessageCatalog = {
   'thread.archive': '归档此任务',
   'thread.unarchive': '恢复到活跃列表',
   'thread.loadingMessages': '正在加载对话…',
+  'thread.table': '表格',
   'thread.loadingOlder': '正在加载更早消息…',
   'thread.loadOlder': '加载更早消息',
   'thread.emptyMessages': '发送第一条消息开始对话。',

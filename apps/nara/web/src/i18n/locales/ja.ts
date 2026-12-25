@@ -305,6 +305,7 @@ const ja: MessageCatalog = {
   'thread.archive': 'タスクをアーカイブ',
   'thread.unarchive': 'アクティブなタスクに戻す',
   'thread.loadingMessages': '会話を読み込み中…',
+  'thread.table': '表',
   'thread.loadingOlder': '以前のメッセージを読み込み中…',
   'thread.loadOlder': '以前のメッセージを読み込む',
   'thread.emptyMessages': 'メッセージを送信して会話を始めましょう。',

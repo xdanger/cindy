@@ -305,6 +305,7 @@ const zhTW: MessageCatalog = {
   'thread.archive': '歸檔此任務',
   'thread.unarchive': '恢復至活躍任務',
   'thread.loadingMessages': '正在載入對話…',
+  'thread.table': '表格',
   'thread.loadingOlder': '正在載入更早訊息…',
   'thread.loadOlder': '載入更早訊息',
   'thread.emptyMessages': '傳送第一則訊息以開始對話。',
