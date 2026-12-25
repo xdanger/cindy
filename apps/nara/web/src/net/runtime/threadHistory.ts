@@ -11,6 +11,7 @@ import { DEFAULT_MAX_MESSAGES_PER_THREAD, boundThreadMessagesResponse } from '..
 import { applyTurnCostPatchToMessages } from '../../transcriptModel';
 import {
   applyHistoryWorkPatchToMessages,
+  historyDetailRevision,
   flattenHistoryViewPage,
   isBufferedPushCoveredByHistoryWork,
   isHistoryDetailPage,
@@ -796,7 +797,7 @@ async function fetchLatestHistoryPage(
 export async function loadThreadWorkDetails(
   runtime: BrowserRuntimeContext,
   threadId: string,
-  ref: HistoryWorkReference & { revision?: string },
+  ref: HistoryWorkReference & { revision?: string; contentRevision?: string },
   opts?: { signal?: AbortSignal; after?: string },
 ): Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }> {
   if (runtime.isFollowerProxy()) {
@@ -827,7 +828,10 @@ export async function loadThreadWorkDetails(
 
   assertActive();
   const resumeAfter = opts?.after?.trim() || undefined;
-  const cacheKey = `${threadId}\0${ref.key}\0${ref.firstMessageId}\0${ref.lastMessageId}\0${ref.revision ?? ''}`;
+  const detailRevision = ref.revision
+    ? historyDetailRevision({ revision: ref.revision, contentRevision: ref.contentRevision })
+    : undefined;
+  const cacheKey = `${threadId}\0${ref.key}\0${ref.firstMessageId}\0${ref.lastMessageId}\0${detailRevision ?? ''}`;
   if (!resumeAfter) {
     const cached = runtime.workDetailsCache.get(cacheKey);
     if (cached) {
@@ -911,7 +915,7 @@ export async function loadThreadWorkDetails(
   });
 
   assertActive();
-  if (!resumeAfter && result.complete && ref.revision) {
+  if (!resumeAfter && result.complete && detailRevision) {
     if (runtime.workDetailsCache.size >= 40) {
       const oldestKey = runtime.workDetailsCache.keys().next().value;
       if (oldestKey) runtime.workDetailsCache.delete(oldestKey);

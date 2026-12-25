@@ -35,7 +35,12 @@ import {
 import { DEMO_PR_THREADS, buildDemoPrMessages } from './demoPrStates';
 import { buildDemoAgentsRecord } from './demoAgents';
 import { buildDemoCommandImagesRecord } from './demoCommandImages';
-import { DEMO_WORK_FOLD_SESSION_ID, buildDemoWorkFoldMessages } from './demoWorkFold';
+import {
+  DEMO_WORK_DETAILS_SESSION_ID,
+  DEMO_WORK_FOLD_SESSION_ID,
+  buildDemoWorkDetailsMessages,
+  buildDemoWorkFoldMessages,
+} from './demoWorkFold';
 
 export type DemoScenario = 'default' | 'empty' | 'offline' | 'login' | 'legacy';
 
@@ -965,6 +970,36 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
       claudeRoute: 'subscription',
     },
     messages: buildDemoWorkFoldMessages(now),
+  });
+
+  addRecord({
+    thread: {
+      id: `runner-studio::${DEMO_WORK_DETAILS_SESSION_ID}`,
+      sessionId: DEMO_WORK_DETAILS_SESSION_ID,
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Settings structure review',
+      preview: '两项检查都通过，继续看 CI。',
+      pinned: false,
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'cc',
+      model: 'claude-fable-5-2',
+      providerId: 'anthropic',
+      effort: 'high',
+      status: 'active',
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 6 * 60 * 1000,
+      updatedAt: now - 50_000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: buildDemoWorkDetailsMessages(now),
   });
 
   for (const item of DEMO_PR_THREADS) {

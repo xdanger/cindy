@@ -1,5 +1,6 @@
 import type { AuthRegion, ProviderConfig } from '@cindy/auth-client';
 import {
+  DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   MODEL_FAVORITES_GET,
   ORCA_EXECUTION_DEVICES_CHANNEL,
@@ -168,7 +169,9 @@ import {
 import { demoCommandImage } from './demoCommandImages';
 import { createDemoAgents, DEMO_AGENTS_THREAD_ID, DEMO_WORKFLOW_TASK_ID } from './demoAgents';
 import {
+  DEMO_WORK_DETAILS_SESSION_ID,
   DEMO_WORK_FOLD_SESSION_ID,
+  buildDemoHistoryView,
   buildDemoWorkScript,
   demoPrDetailAnswer,
   demoThreadPrEntries,
@@ -1184,6 +1187,9 @@ function createDemoController(
         const message: RawMessage = { ...step.message, createdAt: Date.now() };
         rec.messages.push(message);
         pushRemote(executorId, 'local-db:messages:created', { sessionId, message });
+        if (sessionId === DEMO_WORK_DETAILS_SESSION_ID) {
+          pushRemote(executorId, 'maker:history-view-changed', { sessionId });
+        }
       }, step.afterMs),
     );
     timers.push(
@@ -1315,7 +1321,7 @@ function createDemoController(
     pushRemote(deviceId, 'local-db:sessions:activity', { sessionId, phase: 'running' });
 
     clearThreadTimers(threadId);
-    if (sessionId === DEMO_WORK_FOLD_SESSION_ID) {
+    if (sessionId === DEMO_WORK_FOLD_SESSION_ID || sessionId === DEMO_WORK_DETAILS_SESSION_ID) {
       playWorkScript(threadId, rec);
       return null;
     }
@@ -2097,6 +2103,16 @@ function createDemoController(
         }
         const limit = Math.min(Math.max(1, opts.limit ?? 80), 100);
         return all.slice(Math.max(0, endIdx - limit), endIdx).reverse();
+      }
+      case 'local-db:messages:view': {
+        const rec = recOf(args[0]);
+        const before = (args[1] as { before?: string } | undefined)?.before;
+        if (!rec || before || rec.thread.sessionId !== DEMO_WORK_DETAILS_SESSION_ID) {
+          throw demoError('[UNSUPPORTED_CAPABILITY] History view scan budget exceeded', {
+            code: 'UNSUPPORTED_CAPABILITY',
+          });
+        }
+        return buildDemoHistoryView(formatDemoMessages(rec), rec.inTurn);
       }
       case 'local-db:messages:around-client-id': {
         const rec = recOf(args[0]);
@@ -3264,7 +3280,7 @@ function createDemoController(
     isPeerUsingCompatibilityRelay: (deviceId) =>
       runners.find((r) => r.deviceId === deviceId)?.transport === 'device-link',
     peerSupportsCapability: (deviceId, capability) =>
-      capability === MCP_APP_VIEW_PACKAGE_CAPABILITY &&
+      (capability === MCP_APP_VIEW_PACKAGE_CAPABILITY || capability === DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1) &&
       Boolean(runners.find((r) => r.deviceId === deviceId)?.online),
     ensureLink: async (deviceId) => {
       const online = Boolean(runners.find((r) => r.deviceId === deviceId)?.online);

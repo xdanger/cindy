@@ -75,7 +75,7 @@ export interface ThreadViewProps {
     cancelled?: boolean;
   }>;
   onLoadWorkDetails?: (
-    ref: HistoryWorkReference & { revision?: string },
+    ref: HistoryWorkReference & { revision?: string; contentRevision?: string },
     opts?: { signal?: AbortSignal; after?: string },
   ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
   workDetailsInvalidationRev?: number;

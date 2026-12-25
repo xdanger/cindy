@@ -223,6 +223,30 @@ describe('historyView projection and patch handling', () => {
     });
     expect(stale.matched).toBe(false);
 
+    const settledMessages = flattenHistoryViewPage({
+      version: HISTORY_VIEW_VERSION,
+      hasMore: false,
+      nextCursor: null,
+      items: [
+        {
+          type: 'work',
+          key: 'work-live',
+          summary: { ...updatedSummary, revision: 'raw-1', contentRevision: 'c-1' },
+        },
+      ],
+    }).messages;
+    expect(parseHistoryWorkMessage(settledMessages[0]!)?.summary.contentRevision).toBe('c-1');
+    for (const [baseRevision, matched] of [['c-1', false], ['raw-1', true]] as const) {
+      expect(
+        applyHistoryWorkPatchToMessages(settledMessages, {
+          version: HISTORY_VIEW_VERSION,
+          sessionId: 's-1',
+          baseRevision,
+          item: { type: 'work', key: 'work-live', summary: updatedSummary },
+        }).matched,
+      ).toBe(matched);
+    }
+
     // Known member IDs (boundary IDs or liveMessageIds) are deduplicated.
     expect(
       isMessageCoveredByHistoryWork(

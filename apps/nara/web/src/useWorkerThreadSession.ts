@@ -241,7 +241,7 @@ export interface UseWorkerThreadSessionResult {
     failed?: boolean;
   }>;
   onLoadWorkDetails: (
-    ref: HistoryWorkReference & { revision?: string },
+    ref: HistoryWorkReference & { revision?: string; contentRevision?: string },
     opts?: { signal?: AbortSignal; after?: string },
   ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
   workDetailsInvalidationRev: number;
@@ -1502,7 +1502,7 @@ export function useWorkerThreadSession({
 
   const onLoadWorkDetails = useCallback(
     async (
-      ref: HistoryWorkReference & { revision?: string },
+      ref: HistoryWorkReference & { revision?: string; contentRevision?: string },
       opts?: { signal?: AbortSignal; after?: string },
     ): Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }> => {
       const activeId = store.getTargetThreadId();

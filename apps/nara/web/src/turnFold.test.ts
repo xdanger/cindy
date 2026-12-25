@@ -440,6 +440,22 @@ describe('work phases', () => {
     // Read again in full: nothing is left to a count.
     rememberWorkDetails(key, [...read, ...read.map((step) => ({ ...step, id: `${step.id}-b` })).slice(0, 1)], 'rev-3', true);
     expect(buildWorkBeats(fold(3, 'rev-3').children, 40).map(drawn)).toEqual(['333', '0']);
+    const settled = (revision: string, contentRevision: string) =>
+      folds(
+        rowsOf([
+          user('u1', 0),
+          say('a', 1),
+          historyWork('h1', 2, 3, { revision, contentRevision }),
+          say('b', 40),
+          historyWork('h2', 41, 1),
+          say('answer', 90),
+        ]),
+      )[0]!;
+    rememberWorkDetails(key, read, 'c-1', true);
+    expect(buildWorkBeats(settled('rev-4', 'c-1').children, 40).map(drawn)).toEqual(['33', '0']);
+    expect(buildWorkBeats(settled('rev-5', 'c-1').children, 40).map(drawn)).toEqual(['33', '0']);
+    expect(buildWorkBeats(settled('rev-5', 'c-2').children, 40).map(drawn)).toEqual(['033', '0']);
+    rememberWorkDetails(key, [...read, ...read.map((step) => ({ ...step, id: `${step.id}-b` })).slice(0, 1)], 'rev-3', true);
     // Saved again with every step still there (live rows stored): what was read still stands.
     expect(buildWorkBeats(fold(3, 'rev-3-stored').children, 40).map(drawn)).toEqual(['333', '0']);
     // A message of the task was deleted: nothing remembered of its steps can be vouched for.

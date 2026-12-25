@@ -45,7 +45,7 @@ function makeAssistant(id: string, text: string, createdAt: number): RawMessage 
 function makeDeferredWork(
   id: string,
   toolCount: number,
-  opts?: { revision?: string; running?: boolean },
+  opts?: { revision?: string; contentRevision?: string; running?: boolean },
 ): RawMessage {
   return {
     id,
@@ -65,6 +65,7 @@ function makeDeferredWork(
         messageCount: toolCount * 2,
         toolCount,
         revision: opts?.revision ?? `rev-${id}`,
+        ...(opts?.contentRevision ? { contentRevision: opts.contentRevision } : {}),
       },
     },
   };
@@ -293,6 +294,29 @@ describe('ThreadView older history recovery and lazy work-details expansion', ()
     expect(onLoadWorkDetails).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain('shell.ts');
     expect(headerBtn?.textContent).toContain('Read 1 file');
+  });
+
+  it('reaches an open group through the memoized row when only its contentRevision changes', async () => {
+    const seen: Array<string | undefined> = [];
+    const onLoadWorkDetails = async (ref: { contentRevision?: string }) => {
+      seen.push(ref.contentRevision);
+      return { messages: [], complete: true, nextCursor: null };
+    };
+    const page = (contentRevision: string) => ({
+      messages: [makeDeferredWork('m-memo', 3, { revision: 'rev-1', contentRevision })],
+      onLoadWorkDetails,
+    });
+    const { container, rerender } = mountThreadView(page('c-1'));
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.nara-activity-header')!.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      rerender(page('c-1'));
+      rerender(page('c-2'));
+      await Promise.resolve();
+    });
+    expect(seen).toEqual(['c-1', 'c-2']);
   });
 
   // Basis: Collapsing an expanding ActivityGroup or hiding the chat tab must abort in-flight work-details paging,

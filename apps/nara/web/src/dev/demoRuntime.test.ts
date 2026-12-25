@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { parseHistoryWorkMessage } from '../historyView';
+import { buildDemoHistoryView, buildDemoWorkDetailsMessages } from './demoWorkFold';
 import { unwrapMessages } from '../messageOrder';
 import { BrowserNaraRuntime } from '../net/browserRuntime';
 import { applyDemoQueueMove } from './demoQueue';
@@ -228,6 +230,38 @@ describe('demoRuntime', () => {
     } finally {
       rt.dispose();
     }
+  });
+
+  it('serves folded work whose contentRevision outlives writes elsewhere in the task', async () => {
+    const rt = createDemoRuntime('default');
+    try {
+      await rt.bootstrap();
+      const threadId = 'runner-studio::sess-work-details';
+      const firstGroup = async () => {
+        const page = await rt.getThreadMessages(threadId);
+        return unwrapMessages(page.messages).flatMap((message) => parseHistoryWorkMessage(message)?.summary ?? [])[0]!;
+      };
+      const before = await firstGroup();
+      expect(before.toolCount).toBe(8);
+      expect(before.contentRevision).toBeTruthy();
+      const details = await rt.loadThreadWorkDetails(threadId, before);
+      expect(details.messages).toHaveLength(before.messageCount);
+
+      await rt.sendMessage(threadId, 'continue');
+      const after = await firstGroup();
+      expect(after.revision).not.toBe(before.revision);
+      expect(after.contentRevision).toBe(before.contentRevision);
+    } finally {
+      rt.dispose();
+    }
+  });
+
+  it('names the running tools in folded work', () => {
+    const messages = buildDemoWorkDetailsMessages(Date.now()).slice(0, -1);
+    const work = buildDemoHistoryView(messages, true).items.flatMap((item) => (item.type === 'work' ? [item.summary] : []));
+    expect(work.at(-1)).toMatchObject({ isStreaming: true });
+    expect(work.at(-1)!.lines!.length).toBeGreaterThan(0);
+    expect(work[0]!.lines).toBeUndefined();
   });
 
   it('exposes legacy Device Link transport and login sign-in flow', async () => {

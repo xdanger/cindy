@@ -4,10 +4,13 @@
  * step on every read.
  */
 import type { PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
+import { projectHistoryWorkLines } from '@cindy/maker-shared/message-window';
 import type { ThreadPrEntry } from '../prStatus';
+import { HISTORY_VIEW_VERSION, type HistoryViewPage, type HistoryWorkSummary } from '../historyView';
 import type { RawMessage } from '../types';
 
 export const DEMO_WORK_FOLD_SESSION_ID = 'sess-work-fold';
+export const DEMO_WORK_DETAILS_SESSION_ID = 'sess-work-details';
 
 type Tool = [name: string, input: Record<string, unknown>, result: string, isError?: boolean];
 
@@ -214,6 +217,105 @@ export function buildDemoWorkFoldMessages(now: number): RawMessage[] {
       },
     },
   ];
+}
+
+const DETAILS_PHASES: Phase[] = [
+  {
+    say: '先通读设置页相关的文件。',
+    tools: [
+      'SettingsView.tsx',
+      'ProviderUsageView.tsx',
+      'ThreadView.tsx',
+      'TurnFold.tsx',
+      'ActivityGroup.tsx',
+      'MessageActionBar.tsx',
+      'Spinner.tsx',
+      'OrcaWorkerPane.tsx',
+    ].map((file) => read(`apps/nara/web/src/components/${file}`)),
+  },
+  {
+    say: '结构清楚了，下一步检查测试与类型。',
+    tools: [bash('pnpm --filter @cindy/nara typecheck'), bash('pnpm --filter @cindy/nara test', '624 passed')],
+  },
+];
+
+export function buildDemoWorkDetailsMessages(now: number): RawMessage[] {
+  const startedAt = now - 6 * 60 * 1000;
+  return [
+    {
+      id: 'm-wd-user',
+      clientId: 'm-wd-user',
+      role: 'user',
+      content: '梳理设置页的结构，检查通过后告诉我。',
+      createdAt: startedAt,
+    },
+    ...phaseMessages(DETAILS_PHASES, 'm-wd', startedAt, now - 60_000).messages,
+    {
+      id: 'm-wd-note',
+      clientId: 'm-wd-note',
+      role: 'assistant',
+      content: '两项检查都通过，继续看 CI。',
+      createdAt: now - 50_000,
+    },
+  ];
+}
+
+export function buildDemoHistoryView(
+  messages: readonly RawMessage[],
+  running: boolean,
+): HistoryViewPage<never> {
+  const items: unknown[] = [];
+  let work: RawMessage[] = [];
+  const flush = (isStreaming: boolean) => {
+    const first = work[0];
+    const last = work[work.length - 1];
+    if (!first?.id || !last?.id) return;
+    const content = JSON.stringify(work);
+    const base = `${first.id}:${last.id}:${work.length}:${content.length}`;
+    const summary: HistoryWorkSummary = {
+      key: `work:${first.id}`,
+      firstMessageId: first.id,
+      lastMessageId: last.id,
+      startedAtMs: Date.parse(String(first.createdAt)),
+      endedAtMs: Date.parse(String(last.createdAt)),
+      isStreaming,
+      messageCount: work.length,
+      toolCount: work.filter((message) => message.role === 'tool_use').length,
+      revision: `${base}:s${messages.length}`,
+      ...(isStreaming
+        ? {
+            lines: projectHistoryWorkLines(
+              work.map((message) => ({
+                id: String(message.id),
+                clientId: message.clientId ?? String(message.id),
+                role: String(message.role),
+                content: message.content,
+                createdAt: String(message.createdAt),
+                toolUseId: message.toolUseId,
+              })),
+              true,
+            ),
+          }
+        : { contentRevision: base }),
+    };
+    items.push({ type: 'work', key: summary.key, summary });
+    work = [];
+  };
+  for (const message of messages) {
+    if (message.role === 'tool_use' || message.role === 'tool_result') {
+      work.push(message);
+      continue;
+    }
+    flush(false);
+    items.push({ type: 'messages', key: `messages:${message.id}`, messages: [message] });
+  }
+  flush(running);
+  return {
+    version: HISTORY_VIEW_VERSION,
+    items: items as HistoryViewPage<never>['items'],
+    nextCursor: null,
+    hasMore: false,
+  };
 }
 
 const SCRIPT_PHASES: Phase[] = [
