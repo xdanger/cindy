@@ -1,6 +1,7 @@
 import { useContext, useState, useEffect, useMemo } from 'react';
 import type { ReactNode, RefObject } from 'react';
 import { Clock, MessageSquare, PanelLeftOpen, SquarePen } from 'lucide-react';
+import type { ListReadState } from '../listReadState';
 import { api } from '../api';
 import { AccountAvatarButton, type ServerConnectionState } from '../components/AccountAvatarButton';
 import type { BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
@@ -225,8 +226,7 @@ export interface AppSidebarSwitchProps {
   schedules: UnifiedSchedule[];
   scheduleIndex: ReturnType<typeof buildThreadScheduleIndex>;
   selectedAutomationId: string | null;
-  schedulesLoadFailed: boolean;
-  schedulesSyncedOnce: boolean;
+  scheduleListState: ListReadState;
   statusMode: 'active' | 'archived';
   filter: SidebarFilter;
   onSetFilter: (filter: SidebarFilter) => void;
@@ -292,8 +292,7 @@ export function AppSidebarSwitch({
   schedules,
   scheduleIndex,
   selectedAutomationId,
-  schedulesLoadFailed,
-  schedulesSyncedOnce,
+  scheduleListState,
   statusMode,
   filter,
   onSetFilter,
@@ -512,8 +511,7 @@ export function AppSidebarSwitch({
       <AutomationsSidebar
         schedules={schedules}
         selectedScheduleId={selectedAutomationId}
-        loading={!schedulesSyncedOnce && !schedulesLoadFailed}
-        loadFailed={!schedulesSyncedOnce && schedulesLoadFailed}
+        listState={scheduleListState}
         isMobile={isMobile}
         mobileChrome={isMobile ? mobileChrome : undefined}
         desktopChrome={desktopChrome}

@@ -88,6 +88,7 @@ export function useThreadsAndSchedulesSync({
       shared.setSchedulesLoading(false);
       if (clearSyncedOnce) {
         shared.setSchedulesSyncedOnce(false);
+        shared.setScheduleListState('loading');
       }
     },
     [shared],
@@ -143,6 +144,9 @@ export function useThreadsAndSchedulesSync({
         }
       } else if (isCurrentDirectoryEvidence) {
         shared.setRunnersDirectoryComplete(false);
+      }
+      if (!res.interruptedBySuspend) {
+        shared.setDeviceListState(isCompleteDirectorySnapshot(res) ? 'loaded' : 'failed');
       }
     },
     [shared],
@@ -455,6 +459,7 @@ export function useThreadsAndSchedulesSync({
         cleanSyncedStatusesRef.current.delete(targetMode);
         shared.setLoadingStatusSwitch(false);
         if (!isTargetedRetry) {
+          shared.setDeviceListState('failed');
           heartbeatBackoffRef.current = recordHeartbeatDirectoryOutcome(
             heartbeatBackoffRef.current,
             false,
@@ -655,8 +660,10 @@ export function useThreadsAndSchedulesSync({
         shared.setSchedules(res.schedules);
         if (res.errors.length > 0 || res.directoryComplete === false) {
           schedulesLiveSyncedRef.current = false;
+          shared.setScheduleListState('failed');
         } else if (!normalizedTargets) {
           schedulesLiveSyncedRef.current = true;
+          shared.setScheduleListState('loaded');
           shared.setSchedulesSyncedOnce(true);
         }
         if (res.schedules.length > 0) {
@@ -694,6 +701,7 @@ export function useThreadsAndSchedulesSync({
           return;
         }
         schedulesLiveSyncedRef.current = false;
+        shared.setScheduleListState('failed');
         shared.setSyncDiag((prev) =>
           pushTraceEvent(prev, {
             id: shared.diagSeqRef.current++,
@@ -844,6 +852,7 @@ export function useThreadsAndSchedulesSync({
               (r) => r.online && r.remoteControlEnabled,
             ).length;
             const hasReconciledRunners = reconciledRunners.length > 0;
+            shared.setDeviceListState(isCompleteDirectorySnapshot(res) ? 'loaded' : 'failed');
             if (res.directoryConfirmed !== false || reconciledOnlineCount > 0) {
               const canMergePartial = shared.runnersFreshRef.current;
               shared.setRunners((prev) =>

@@ -26,12 +26,13 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .nara-device-empty.is-loading {
-    animation: nara-device-empty-breathe 1.8s ease-in-out infinite;
+  .nara-device-empty.is-loading,
+  .nara-empty-muted.is-loading {
+    animation: nara-list-loading-breathe 1.8s ease-in-out infinite;
   }
 }
 
-@keyframes nara-device-empty-breathe {
+@keyframes nara-list-loading-breathe {
   50% {
     opacity: 0.55;
   }

@@ -23,18 +23,14 @@ import {
 } from 'lucide-react';
 import { OverlayPanelModal, type OverlayPanelNavItem } from './OverlayPanelModal';
 import { Spinner } from './Spinner';
-import { formatLocalizedClock, useI18n, type MessageKey } from '../i18n';
+import { formatLocalizedClock, useI18n } from '../i18n';
+import { DEVICE_LIST_EMPTY_KEYS, type ListReadState } from '../listReadState';
 import { canReadVitals, useDeviceVitals } from '../deviceVitals';
 import { canOpenAgentNetSettings, resolveAgentNetPromptMode } from '../agentNetPrompt';
 import { deviceRemovedNoticeKey, isAgentNetDegradedIssue } from '../controllerIssueDiagnostic';
 import type { StatusTab } from '../router';
 import type { AuthRegion } from '@cindy/auth-client';
-import {
-  getActiveSyncErrorCount,
-  resolveDeviceDirectoryState,
-  type DeviceDirectoryState,
-  type SyncDiagnosticsState,
-} from '../syncDiagnostics';
+import { getActiveSyncErrorCount, type SyncDiagnosticsState } from '../syncDiagnostics';
 import type { DiagnosticsReporterStatus } from '../diagnosticsReporter';
 import type { ControllerStatus, LogEntry, RunnerDevice } from '../types';
 import { DeviceActivity, DeviceUpdateNote, DeviceVitalsMeters } from './DeviceVitals';
@@ -105,12 +101,6 @@ function mapDeleteErrorKey(error: unknown): string {
   return 'status.devices.deleteFailed';
 }
 
-const DEVICE_EMPTY_KEYS: Record<DeviceDirectoryState, MessageKey> = {
-  loading: 'status.devices.loading',
-  failed: 'status.devices.loadFailed',
-  loaded: 'status.devices.empty',
-};
-
 export function StatusView({
   tab,
   onTabChange,
@@ -119,6 +109,7 @@ export function StatusView({
   credentialStorageMode,
   logs,
   diag,
+  deviceListState = 'loaded',
   diagnosticsStatus,
   canRename = true,
   legacyTransportConfirmed = false,
@@ -141,6 +132,7 @@ export function StatusView({
   credentialStorageMode: string;
   logs: LogEntry[];
   diag: SyncDiagnosticsState;
+  deviceListState?: ListReadState;
   diagnosticsStatus?: DiagnosticsReporterStatus;
   canRename?: boolean;
   legacyTransportConfirmed?: boolean;
@@ -386,7 +378,6 @@ export function StatusView({
   }, [tab, hasOfflineLastSeen]);
   const activeErrorCount = getActiveSyncErrorCount(diag);
   const isSyncing = diag.inFlightThreads || diag.inFlightMessages;
-  const directoryState = resolveDeviceDirectoryState(diag);
 
   const syncStateLabel = diag.inFlightThreads
     ? diag.queuedThreadsReason
@@ -632,10 +623,10 @@ export function StatusView({
           <div className="nara-device-groups">
             {runners.length === 0 ? (
               <div
-                className={`nara-device-empty${directoryState === 'loading' ? ' is-loading' : ''}`}
+                className={`nara-device-empty${deviceListState === 'loading' ? ' is-loading' : ''}`}
                 role="status"
               >
-                {t(DEVICE_EMPTY_KEYS[directoryState])}
+                {t(DEVICE_LIST_EMPTY_KEYS[deviceListState])}
               </div>
             ) : (
               [

@@ -15,6 +15,7 @@ import {
   SkipForward,
   Trash2,
 } from 'lucide-react';
+import type { ListReadState } from '../listReadState';
 import { api } from '../api';
 import type { RunnerDevice, RunScheduleNowResult, ScheduleRunEntry, UnifiedSchedule } from '../types';
 import { formatAutomationDisplayName, useI18n } from '../i18n';
@@ -112,6 +113,7 @@ export function AutomationDetailView({
   schedules = [],
   scheduleNotFound = false,
   loading = false,
+  listState,
   allowMarkRead = false,
   isMobile = false,
   leadingControl,
@@ -133,6 +135,7 @@ export function AutomationDetailView({
   schedules?: readonly UnifiedSchedule[];
   scheduleNotFound?: boolean;
   loading?: boolean;
+  listState?: ListReadState;
   allowMarkRead?: boolean;
   isMobile?: boolean;
   leadingControl?: ReactNode;
@@ -432,6 +435,7 @@ export function AutomationDetailView({
         runners={runners}
         isMobile={isMobile}
         leadingControl={leadingControl}
+        listState={listState}
         onSelect={onSelectSchedule}
         onCreate={onCreate}
       />

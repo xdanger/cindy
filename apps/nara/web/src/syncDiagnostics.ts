@@ -265,20 +265,6 @@ export function getActiveSyncErrorCount(state: SyncDiagnosticsState): number {
   return state.lastRunnerErrors.length + (state.lastThreadsError ? 1 : 0);
 }
 
-export type DeviceDirectoryState = 'loading' | 'failed' | 'loaded';
-
-export function resolveDeviceDirectoryState(
-  state: Pick<SyncDiagnosticsState, 'runs'>,
-): DeviceDirectoryState {
-  const latest = state.runs.find(
-    (run) =>
-      run.target === 'threads' &&
-      (run.outcome === 'ok' || run.outcome === 'degraded' || run.outcome === 'error'),
-  );
-  if (!latest) return 'loading';
-  return latest.outcome === 'ok' ? 'loaded' : 'failed';
-}
-
 const MAX_RUN_HISTORY = 60;
 const MAX_PUSH_HISTORY = 60;
 

@@ -21,11 +21,8 @@ vi.hoisted(() => {
 
 import { I18nProvider } from '../i18n';
 import { en } from '../i18n/en';
-import {
-  INITIAL_SYNC_DIAGNOSTICS,
-  pushSyncRun,
-  type SyncRunRecord,
-} from '../syncDiagnostics';
+import type { ListReadState } from '../listReadState';
+import { INITIAL_SYNC_DIAGNOSTICS } from '../syncDiagnostics';
 import type { ControllerStatus } from '../types';
 import { StatusView } from './StatusView';
 
@@ -55,7 +52,7 @@ afterEach(() => {
 function renderStatusView(
   controller: ControllerStatus,
   onRejoinDevice = vi.fn(),
-  diag = INITIAL_SYNC_DIAGNOSTICS,
+  deviceListState?: ListReadState,
 ): void {
   act(() => {
     root.render(
@@ -67,7 +64,8 @@ function renderStatusView(
           controller={controller}
           credentialStorageMode="browser"
           logs={[]}
-          diag={diag}
+          diag={INITIAL_SYNC_DIAGNOSTICS}
+          deviceListState={deviceListState}
           onRenameRunner={vi.fn(async () => undefined)}
           onDeleteRunner={vi.fn(async () => undefined)}
           onRejoinDevice={onRejoinDevice}
@@ -82,24 +80,14 @@ function renderStatusView(
 
 describe('StatusView empty device list', () => {
   it.each([
-    [null, 'status.devices.loading'],
-    ['degraded', 'status.devices.loadFailed'],
-    ['ok', 'status.devices.empty'],
-  ] as const)('after a %s read says %s', (outcome, key) => {
-    const diag = outcome
-      ? pushSyncRun(INITIAL_SYNC_DIAGNOSTICS, {
-          id: 1,
-          target: 'threads',
-          reason: 'test',
-          startedAt: 1,
-          finishedAt: 2,
-          outcome,
-        } as SyncRunRecord)
-      : INITIAL_SYNC_DIAGNOSTICS;
+    ['loading', 'status.devices.loading'],
+    ['failed', 'status.devices.loadFailed'],
+    ['loaded', 'status.devices.empty'],
+  ] as const)('says what is known while the list is %s', (state, key) => {
     renderStatusView(
       { status: 'online', primaryEncrypted: true, linkedDeviceIds: [], recentLogs: [] },
       undefined,
-      diag,
+      state,
     );
     expect(container.querySelector('.nara-device-empty')?.textContent).toBe(en[key]);
   });

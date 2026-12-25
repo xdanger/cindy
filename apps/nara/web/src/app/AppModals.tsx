@@ -13,6 +13,7 @@ import { formatPluginAuthScopeKey, syncPluginCleanupContext } from '../plugins/p
 import { projectDeviceId } from '../projects';
 import type { resolveInstallHintKind } from '../pwa';
 import { resolveBuddyFromRoute } from '../router';
+import type { ListReadState } from '../listReadState';
 import { INITIAL_SYNC_DIAGNOSTICS, type SyncDiagnosticsState } from '../syncDiagnostics';
 import { canMarkThreadRead, canMarkThreadUnread } from '../threadMarkRead';
 import type {
@@ -83,6 +84,7 @@ export interface AppModalsProps {
   credentialStorageMode: string;
   logs: LogEntry[];
   syncDiag: SyncDiagnosticsState;
+  deviceListState: ListReadState;
   diagnosticsStatus: DiagnosticsReporterStatus;
   legacyTransportConfirmed: boolean;
   rejoiningDevice: boolean;
@@ -241,6 +243,7 @@ export function AppModals(props: AppModalsProps) {
           credentialStorageMode={props.credentialStorageMode}
           logs={props.logs}
           diag={props.syncDiag}
+          deviceListState={props.deviceListState}
           diagnosticsStatus={props.diagnosticsStatus}
           canRename={true}
           legacyTransportConfirmed={props.legacyTransportConfirmed}
