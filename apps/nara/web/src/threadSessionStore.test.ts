@@ -683,6 +683,62 @@ describe('ThreadSessionStore', () => {
     expect(revisions.preparePatch(base.id, row, fresh)!(base).pluginPageActivityPhase).toBe('idle');
   });
 
+  it('clears session model revisions and plugin page phases by thread, device, or scope', () => {
+    const revisions = new SessionModelFieldRevisions();
+    const t1 = makeThread({ id: 'dev-1::s-1', sessionId: 's-1', executorId: 'dev-1', source: 'plugin-page' });
+    const t2 = makeThread({ id: 'dev-1::s-2', sessionId: 's-2', executorId: 'dev-1', source: 'plugin-page' });
+    const t3 = makeThread({ id: 'dev-2::s-3', sessionId: 's-3', executorId: 'dev-2', source: 'plugin-page' });
+    for (const thread of [t1, t2, t3]) {
+      revisions.preparePatch(
+        thread.id,
+        { model: 'gpt-5.4', pluginPageActivityPhase: 'running' },
+        { authoritative: true },
+      );
+    }
+
+    revisions.delete(t1.id);
+    expect(revisions.getPatchRev(t1.id)).toBe(0);
+    expect(revisions.getFieldRev(t1.id, 'model')).toBe(0);
+    expect(revisions.getFieldRev(t1.id, 'pluginPageActivityPhase')).toBe(0);
+    expect(
+      revisions.preparePatch(
+        t1.id,
+        { pluginPageActivityPhase: 'needs-interaction' },
+        { readStartedAtRev: 0, freshRead: true },
+      )!(t1).pluginPageActivityPhase,
+    ).toBe('needs-interaction');
+    const t2Rev = revisions.getPatchRev(t2.id);
+    const t3Rev = revisions.getPatchRev(t3.id);
+    expect(t2Rev).toBeGreaterThan(0);
+    expect(t3Rev).toBeGreaterThan(t2Rev);
+
+    revisions.deleteDevice('dev-1');
+    expect(revisions.getPatchRev(t2.id)).toBe(0);
+    expect(revisions.getFieldRev(t2.id, 'pluginPageActivityPhase')).toBe(0);
+    expect(revisions.getPatchRev(t3.id)).toBe(t3Rev);
+    expect(revisions.getFieldRev(t3.id, 'model')).toBe(t3Rev);
+
+    revisions.clear();
+    expect(revisions.getPatchRev(t3.id)).toBe(0);
+    expect(revisions.getFieldRev(t3.id, 'model')).toBe(0);
+    revisions.preparePatch(t3.id, { model: 'gpt-5.4-mini' }, { authoritative: true });
+    expect(revisions.getPatchRev(t3.id)).toBeGreaterThan(t3Rev);
+    expect(
+      revisions.preparePatch(
+        t3.id,
+        { model: 'stale-model' },
+        { readStartedAtRev: t3Rev, freshRead: true },
+      )!(t3).model,
+    ).toBe(t3.model);
+    expect(
+      revisions.preparePatch(
+        t3.id,
+        { pluginPageActivityPhase: 'idle' },
+        { readStartedAtRev: 0, freshRead: true },
+      )!(t3).pluginPageActivityPhase,
+    ).toBe('idle');
+  });
+
   it('observes read-receipt attention and completion tokens consistently', () => {
     const gate = new ReadReceiptGate();
     gate.next({

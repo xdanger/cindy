@@ -8,9 +8,10 @@ import { useThreadsAndSchedulesSync } from './useThreadsAndSchedulesSync';
 
 function mountSync() {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  const seen: { devices: ListReadState; schedules: ListReadState } = {
+  const seen: { devices: ListReadState; schedules: ListReadState; syncedOnce: boolean } = {
     devices: 'loading',
     schedules: 'loading',
+    syncedOnce: false,
   };
   const refs: Record<string, unknown> = {
     authRef: { current: { authenticated: true } },
@@ -25,6 +26,7 @@ function mountSync() {
     diagSeqRef: { current: 1 },
     setDeviceListState: (next: ListReadState) => void (seen.devices = next),
     setScheduleListState: (next: ListReadState) => void (seen.schedules = next),
+    setSchedulesSyncedOnce: (next: boolean) => void (seen.syncedOnce = next),
   };
   const shared = new Proxy(refs, {
     get: (target, key: string) => (target[key] ??= vi.fn()),
@@ -61,10 +63,19 @@ it('knows an unread or failed automation list from one that is really empty', as
     return seen.schedules;
   };
   expect(seen.schedules).toBe('loading');
+  expect(seen.syncedOnce).toBe(false);
   expect(await read(new Error('offline'))).toBe('failed');
+  expect(seen.syncedOnce).toBe(false);
+  expect(sync().schedulesLiveSyncedRef.current).toBe(false);
   expect(await read({})).toBe('loaded');
+  expect(seen.syncedOnce).toBe(true);
+  expect(sync().schedulesLiveSyncedRef.current).toBe(true);
   expect(await read({ noDeviceRead: true })).toBe('failed');
+  expect(seen.syncedOnce).toBe(false);
+  expect(sync().schedulesLiveSyncedRef.current).toBe(false);
   expect(await read({ noDeviceRead: false })).toBe('loaded');
+  expect(seen.syncedOnce).toBe(true);
+  expect(sync().schedulesLiveSyncedRef.current).toBe(true);
   expect(await read({ directoryComplete: false })).toBe('failed');
   expect(await read({ interruptedBySuspend: true })).toBe('failed');
 
@@ -76,6 +87,33 @@ it('knows an unread or failed automation list from one that is really empty', as
   });
   expect(list.mock.calls.map(([, targets]) => targets)).toEqual([['dev-1'], null]);
   expect(seen.schedules).toBe('loaded');
+});
+
+it('resets failed schedule list tracking across account reset', async () => {
+  const { seen, sync } = mountSync();
+  const list = vi.spyOn(api, 'listSchedules');
+  onTestFinished(() => list.mockRestore());
+
+  list.mockResolvedValueOnce({ schedules: [], errors: [], noDeviceRead: true });
+  await act(async () => {
+    await sync().refreshSchedulesNow(true);
+  });
+  expect(seen.schedules).toBe('failed');
+  expect(seen.syncedOnce).toBe(false);
+
+  act(() => {
+    sync().resetScheduleSyncState(true);
+  });
+  expect(seen.schedules).toBe('loading');
+  expect(seen.syncedOnce).toBe(false);
+
+  list.mockClear();
+  list.mockResolvedValue({ schedules: [], errors: [] });
+  await act(async () => {
+    await sync().refreshSchedulesNow(false, ['dev-1']);
+    await Promise.resolve();
+  });
+  expect(list.mock.calls.map(([, targets]) => targets)).toEqual([['dev-1']]);
 });
 
 it('knows an unread or failed device list from one that is really empty', async () => {

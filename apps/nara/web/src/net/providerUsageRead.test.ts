@@ -248,6 +248,37 @@ describe('readDeviceProviderUsage', () => {
     ]);
   });
 
+  it('formats Claude and Codex plan labels via shared helpers while hiding unknown Codex plans', async () => {
+    const { invoke } = recorder((channel, args) => {
+      const providerId = (args[0] as { providerId: string }).providerId;
+      if (providerId === 'anthropic') {
+        return claudePool([
+          claudeMember('max5', 'm5@acme.dev', { plan: 'max', planTier: 'max_5x' }),
+          claudeMember('pro', 'pro@acme.dev', { plan: 'PRO', planTier: undefined }),
+        ]);
+      }
+      return {
+        providerId: 'openai',
+        configured: true,
+        accounts: [
+          { id: 'ent', paused: false, running: 0, status: 'ready', identity: 'e@acme.dev', planType: 'enterprise_cbp_usage_based' },
+          { id: 'biz', paused: false, running: 0, status: 'ready', identity: 'b@acme.dev', planType: 'self_serve_business_usage_based' },
+          { id: 'unk', paused: false, running: 0, status: 'ready', identity: 'u@acme.dev', planType: 'unknown' },
+          { id: 'unkUpper', paused: false, running: 0, status: 'ready', identity: 'u2@acme.dev', planType: 'UNKNOWN' },
+        ],
+      };
+    });
+    const result = await read(invoke, [oauth('anthropic'), oauth('openai')]);
+    expect(result.accounts.map((a) => [a.identity, a.plan])).toEqual([
+      ['m5@acme.dev', 'Max 5×'],
+      ['pro@acme.dev', 'Pro'],
+      ['e@acme.dev', 'Enterprise CBP Usage Based'],
+      ['b@acme.dev', 'Self Serve Business Usage Based'],
+      ['u@acme.dev', null],
+      ['u2@acme.dev', null],
+    ]);
+  });
+
   it('reads API coding plans and drops readings the runner marks stale or already reset', async () => {
     const kimi = { id: 'kimi', name: 'Kimi Code', connected: true, models: {}, auth: { method: 'api-key' }, kimiCodingUsageAgents: ['pi'] };
     const glm = { id: 'glm', name: 'GLM', connected: true, models: {}, auth: { method: 'api-key' }, zhipuCodingPlanUsage: true };

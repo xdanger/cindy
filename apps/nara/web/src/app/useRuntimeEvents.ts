@@ -46,6 +46,7 @@ import {
   parsePluginPageActivityPhase,
   pluginPageAttentionPhase,
   withoutRunningPluginPagePhase,
+  type PluginPageActivityPhase,
   type PluginPageAttentionPhase,
 } from '../pluginPageActivity';
 import {
@@ -332,7 +333,6 @@ function applySessionMetadataPatchToThreads(
       'autoContinuePending' in patch
         ? patch.autoContinuePending === true
         : th.autoContinuePending;
-    const nextPluginPagePhase = parsePluginPageActivityPhase(patch.pluginPageActivityPhase);
     const {
       archivedAt: _archivedAt,
       inboxHandledAt: _inboxHandledAt,
@@ -361,11 +361,38 @@ function applySessionMetadataPatchToThreads(
       ...(nextAutoContinuePending !== undefined
         ? { autoContinuePending: nextAutoContinuePending }
         : {}),
-      ...(nextPluginPagePhase ? { pluginPageActivityPhase: nextPluginPagePhase } : {}),
       ...('tags' in patch ? { tags: normalizeTaskTags(patch.tags) } : {}),
     };
   });
   return changed ? next : prev;
+}
+
+function clearThreadRunningForOffline(t: UnifiedThread): UnifiedThread {
+  if (
+    !t.executorOnline &&
+    !t.running &&
+    t.runningActivityAt === undefined &&
+    t.autoRunStartedAtMs === undefined &&
+    t.pluginPageActivityPhase !== 'running'
+  ) {
+    return t;
+  }
+  const {
+    runningActivityAt: _runningActivityAt,
+    autoRunStartedAtMs: _autoRunStartedAtMs,
+    ...rest
+  } = withoutRunningPluginPagePhase(t);
+  return { ...rest, executorOnline: false, running: false };
+}
+
+function markThreadOnlineIdle(t: UnifiedThread): UnifiedThread {
+  if (t.executorOnline) return t;
+  const {
+    runningActivityAt: _runningActivityAt,
+    autoRunStartedAtMs: _autoRunStartedAtMs,
+    ...rest
+  } = withoutRunningPluginPagePhase(t);
+  return { ...rest, executorOnline: true, running: false };
 }
 
 export interface UseRuntimeEventsParams {
@@ -390,6 +417,9 @@ export interface UseRuntimeEventsParams {
     resetOlderMessagesState: (nextHasMore?: boolean, nextClearedAt?: number | null) => void;
     resetInputProjection: () => void;
     clearActiveThreadView: () => void;
+    forgetThreadSessionState?: (threadId: string) => void;
+    forgetDeviceSessionState?: (deviceId: string) => void;
+    clearThreadSessionState?: (resetKey?: string, opts?: { force?: boolean }) => void;
     applySessionModelFieldsToThread: (
       targetThreadId: string,
       rawPatch: Record<string, unknown> | null | undefined,
@@ -489,21 +519,74 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
       lastTerminalActivityAt = Number.NEGATIVE_INFINITY;
     };
 
-    const activeRowLookups = new Map<string, symbol>();
+    let nextLookupSeq = 0;
+    const inFlightLookupTokens = new Map<
+      symbol,
+      { deviceId: string; dropRowRunningPhase: boolean }
+    >();
+    const unreadRowLookups = new Map<
+      string,
+      {
+        token: symbol;
+        seq: number;
+        skipRowPhaseSeq?: number;
+        fallbackPhase?: 'running' | 'needs-interaction';
+        fallbackPhaseSeq?: number;
+      }
+    >();
+    const pluginPageRowLookups = new Map<
+      string,
+      {
+        token: symbol;
+        seq: number;
+        phase: 'needs-interaction' | 'running';
+      }
+    >();
+    const verifiedRunningUnlistedPages = new Set<string>();
+
+    const isLookupDisconnected = (token: symbol) =>
+      Boolean(inFlightLookupTokens.get(token)?.dropRowRunningPhase);
+
+    const deleteActiveRowLookup = (threadKey: string) => {
+      unreadRowLookups.delete(threadKey);
+      pluginPageRowLookups.delete(threadKey);
+      verifiedRunningUnlistedPages.delete(threadKey);
+    };
+
+    const clearActiveRowLookups = () => {
+      unreadRowLookups.clear();
+      pluginPageRowLookups.clear();
+      verifiedRunningUnlistedPages.clear();
+    };
 
     const countFromActiveRows = async (
       deviceId: string,
       threadKeys: ReadonlySet<string>,
-      options?: { pluginPages?: boolean },
+      options?: { pluginPages?: boolean; pluginPagePhase?: 'needs-interaction' | 'running' },
     ) => {
       const { shared } = paramsRef.current;
       const authScope = shared.authScopeKeyRef.current;
       const sessionGen = shared.authSessionGenRef?.current ?? 0;
-      const lookup = Symbol(deviceId);
-      for (const threadKey of threadKeys) activeRowLookups.set(threadKey, lookup);
+      const token = Symbol(deviceId);
+      const seq = ++nextLookupSeq;
+      const pluginPages = Boolean(options?.pluginPages);
+      const lookupMeta = { deviceId, dropRowRunningPhase: false };
+      inFlightLookupTokens.set(token, lookupMeta);
+      for (const threadKey of threadKeys) {
+        if (pluginPages) {
+          pluginPageRowLookups.set(threadKey, {
+            token,
+            seq,
+            phase: options?.pluginPagePhase ?? 'needs-interaction',
+          });
+        } else {
+          unreadRowLookups.set(threadKey, { token, seq });
+        }
+      }
       const res = await api
         .listThreads('active', shared.limitPerRunnerRef.current, null, false, [deviceId])
         .catch(() => null);
+      inFlightLookupTokens.delete(token);
       const current = paramsRef.current;
       const superseded =
         disposed ||
@@ -514,16 +597,28 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         Boolean(res.cancelled || res.interruptedBySuspend || res.runnersUnresolved) ||
         res.errors.some((error) => error.executorId === deviceId) ||
         Boolean(res.unhealthyRunners?.some((runner) => runner.executorId === deviceId));
-      for (const threadKey of threadKeys) {
-        if (activeRowLookups.get(threadKey) !== lookup) continue;
-        activeRowLookups.delete(threadKey);
-        if (superseded) continue;
+      const authoritative = !incomplete && res?.authoritative !== false;
+      const applyLookupRow = (
+        threadKey: string,
+        opts: {
+          isPluginPageLookup: boolean;
+          skipRowPhase?: boolean;
+          fallbackPhase?: 'running' | 'needs-interaction';
+        },
+      ) => {
+        const deep = current.shared.deepLinkThreadRef?.current;
+        const knownNow =
+          current.shared.threadsRef.current.find((thread) => thread.id === threadKey) ??
+          (deep?.id === threadKey ? deep : undefined);
         const row = res?.threads.find((thread) => thread.id === threadKey);
-        if (options?.pluginPages && !row) {
-          if (!incomplete) {
-            current.notifications.setThreadActiveAttention(threadKey, false, { removed: true });
-          }
-          continue;
+        if (opts.isPluginPageLookup && !row) {
+          verifiedRunningUnlistedPages.delete(threadKey);
+          current.notifications.setThreadActiveAttention(
+            threadKey,
+            false,
+            knownNow?.pluginPageActivityPhase !== undefined ? undefined : { removed: true },
+          );
+          return;
         }
         const counts = row
           ? countsTowardAppBadge(row, current.shared.orcaRosterWorkerThreadIdsRef.current)
@@ -533,12 +628,85 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           counts,
           counts && row ? { openQuestion: hasBlockingPendingInteraction(row) } : undefined,
         );
-        if (row) {
-          current.notifications.setPluginPageAttentionPhase?.(
-            threadKey,
-            pluginPageAttentionPhase(row),
-          );
+        if (row && !opts.skipRowPhase && knownNow?.pluginPageActivityPhase === undefined) {
+          const phaseRow: UnifiedThread = opts.fallbackPhase
+            ? { ...row, pluginPageActivityPhase: opts.fallbackPhase }
+            : row;
+          const nextPhase = pluginPageAttentionPhase(phaseRow);
+          if (!lookupMeta.dropRowRunningPhase || nextPhase === 'needs-interaction') {
+            if (nextPhase === 'running') verifiedRunningUnlistedPages.add(threadKey);
+            else verifiedRunningUnlistedPages.delete(threadKey);
+            current.notifications.setPluginPageAttentionPhase?.(threadKey, nextPhase);
+          }
         }
+      };
+      const canReconcileSiblings = authoritative && !superseded;
+      const keysToProcess = new Set<string>(threadKeys);
+      if (canReconcileSiblings) {
+        for (const [key, entry] of pluginPageRowLookups) {
+          if (entry.seq <= seq && isThreadOnDevice(key, deviceId)) {
+            keysToProcess.add(key);
+          }
+        }
+        for (const [key, entry] of unreadRowLookups) {
+          if (
+            entry.seq <= seq &&
+            isThreadOnDevice(key, deviceId) &&
+            (!pluginPages || !threadKeys.has(key) || pluginPageRowLookups.get(key)?.token === token)
+          ) {
+            keysToProcess.add(key);
+          }
+        }
+      }
+      for (const threadKey of keysToProcess) {
+        const pluginEntry = pluginPageRowLookups.get(threadKey);
+        const handlePluginEntry =
+          pluginEntry !== undefined &&
+          (pluginEntry.token === token || (canReconcileSiblings && pluginEntry.seq <= seq));
+        if (handlePluginEntry) {
+          pluginPageRowLookups.delete(threadKey);
+          if (superseded) continue;
+          if (!authoritative) {
+            if (!incomplete && pluginEntry.phase === 'needs-interaction') {
+              const row = res?.threads.find((thread) => thread.id === threadKey);
+              if (row && pluginPageAttentionPhase(row) === 'needs-interaction') {
+                const deep = current.shared.deepLinkThreadRef?.current;
+                const knownNow =
+                  current.shared.threadsRef.current.find((thread) => thread.id === threadKey) ??
+                  (deep?.id === threadKey ? deep : undefined);
+                if (knownNow?.pluginPageActivityPhase === undefined) {
+                  current.notifications.setPluginPageAttentionPhase?.(
+                    threadKey,
+                    'needs-interaction',
+                  );
+                }
+              }
+            }
+            continue;
+          }
+          const olderUnread = unreadRowLookups.get(threadKey);
+          if (olderUnread && olderUnread.seq <= seq) {
+            unreadRowLookups.delete(threadKey);
+          }
+          applyLookupRow(threadKey, { isPluginPageLookup: true });
+          continue;
+        }
+        const unreadEntry = unreadRowLookups.get(threadKey);
+        const handleUnreadEntry =
+          unreadEntry !== undefined &&
+          (unreadEntry.token === token ||
+            (canReconcileSiblings &&
+              unreadEntry.seq <= seq &&
+              (!pluginPages || !threadKeys.has(threadKey))));
+        if (!handleUnreadEntry) continue;
+        unreadRowLookups.delete(threadKey);
+        if (superseded) continue;
+        applyLookupRow(threadKey, {
+          isPluginPageLookup: false,
+          skipRowPhase: (unreadEntry.skipRowPhaseSeq ?? 0) > seq,
+          fallbackPhase:
+            (unreadEntry.fallbackPhaseSeq ?? 0) > seq ? unreadEntry.fallbackPhase : undefined,
+        });
       }
     };
 
@@ -553,19 +721,83 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         shared.threadsRef.current.find((thread) => thread.id === threadKey) ??
         (deep?.id === threadKey ? deep : undefined) ??
         findCached(shared.statusModeRef.current === 'active' ? 'archived' : 'active');
-      notifications.setPluginPageAttentionPhase?.(
-        threadKey,
-        known
-          ? pluginPageAttentionPhase({ ...known, pluginPageActivityPhase: phase })
-          : undefined,
-      );
-      if (!known && phase === 'needs-interaction') {
-        void countFromActiveRows(deviceId, new Set([threadKey]), { pluginPages: true });
+      const pendingPluginLookup = pluginPageRowLookups.get(threadKey);
+      const shouldReuseRunningLookup =
+        !known &&
+        phase === 'running' &&
+        pendingPluginLookup?.phase === 'running' &&
+        !isLookupDisconnected(pendingPluginLookup.token);
+      if (!shouldReuseRunningLookup) {
+        pluginPageRowLookups.delete(threadKey);
+      }
+      const pendingUnread = unreadRowLookups.get(threadKey);
+      if (pendingUnread) {
+        const phaseSeq = ++nextLookupSeq;
+        if (!known && phase === 'needs-interaction') {
+          pendingUnread.fallbackPhase = 'needs-interaction';
+          pendingUnread.fallbackPhaseSeq = phaseSeq;
+          delete pendingUnread.skipRowPhaseSeq;
+        } else if (!known && phase === 'running' && !isLookupDisconnected(pendingUnread.token)) {
+          pendingUnread.fallbackPhase = 'running';
+          pendingUnread.fallbackPhaseSeq = phaseSeq;
+          delete pendingUnread.skipRowPhaseSeq;
+        } else {
+          pendingUnread.skipRowPhaseSeq = phaseSeq;
+          delete pendingUnread.fallbackPhase;
+          delete pendingUnread.fallbackPhaseSeq;
+        }
+      }
+      const keepVerifiedRunning =
+        !known && phase === 'running' && verifiedRunningUnlistedPages.has(threadKey);
+      if (known || phase !== 'running') {
+        verifiedRunningUnlistedPages.delete(threadKey);
+      }
+      if (!shouldReuseRunningLookup && !keepVerifiedRunning) {
+        notifications.setPluginPageAttentionPhase?.(
+          threadKey,
+          known
+            ? pluginPageAttentionPhase({ ...known, pluginPageActivityPhase: phase })
+            : undefined,
+        );
+      }
+      if (
+        !known &&
+        (phase === 'needs-interaction' ||
+          (phase === 'running' && pendingUnread && !shouldReuseRunningLookup))
+      ) {
+        void countFromActiveRows(deviceId, new Set([threadKey]), {
+          pluginPages: true,
+          pluginPagePhase: phase,
+        });
       }
     };
 
     const forgetOfflinePluginPagePhases = (isOffline: (executorId: string) => boolean) => {
       const { shared, notifications } = paramsRef.current;
+      for (const meta of inFlightLookupTokens.values()) {
+        if (isOffline(meta.deviceId)) {
+          meta.dropRowRunningPhase = true;
+        }
+      }
+      for (const threadKey of [...verifiedRunningUnlistedPages]) {
+        const executorId = parseThreadKey(threadKey)?.executorId;
+        if (executorId !== undefined && isOffline(executorId)) {
+          verifiedRunningUnlistedPages.delete(threadKey);
+        }
+      }
+      const offlineSeq = ++nextLookupSeq;
+      for (const [threadKey, pendingLookup] of unreadRowLookups) {
+        const executorId = parseThreadKey(threadKey)?.executorId;
+        if (
+          executorId !== undefined &&
+          isOffline(executorId) &&
+          pendingLookup.fallbackPhase === 'running'
+        ) {
+          delete pendingLookup.fallbackPhase;
+          delete pendingLookup.fallbackPhaseSeq;
+          pendingLookup.skipRowPhaseSeq = offlineSeq;
+        }
+      }
       notifications.forgetRunningPluginPages?.((threadKey) => {
         const executorId = parseThreadKey(threadKey)?.executorId;
         return executorId !== undefined && isOffline(executorId);
@@ -768,7 +1000,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           knownBuddy: isKnownBuddy,
           openQuestion: curNotifications.questionAttentionThreadIdsRef?.current.has(threadKey) ?? false,
         });
-        activeRowLookups.delete(threadKey);
+        deleteActiveRowLookup(threadKey);
         unlistedKeysByDevice.get(item.deviceId)?.delete(threadKey);
         if (decision === 'count') {
           if (needsInteraction || hasKnownPendingInteraction || (reportsUnread && !unreadOnly)) {
@@ -1068,7 +1300,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             (b) => b.canonicalThreadId === threadKey || b.memberThreadIds?.includes(threadKey),
           );
           if (!isBuddyKey && (!match || !match.needsYou)) {
-            activeRowLookups.delete(threadKey);
+            deleteActiveRowLookup(threadKey);
             notifications.setThreadActiveAttention(threadKey, false);
             notifications.notificationTrackerRef.current.recordInteractionDismissed(threadKey, 0);
           }
@@ -1114,7 +1346,8 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           const filtered = prev.filter((t) => t.id !== threadKey);
           return filtered.length === prev.length ? prev : filtered;
         });
-        activeRowLookups.delete(threadKey);
+        deleteActiveRowLookup(threadKey);
+        session.forgetThreadSessionState?.(threadKey);
         withdrawnQuestionStore.releaseThread(threadKey);
         notifications.setThreadActiveAttention(threadKey, false, { removed: true });
         void closeThreadNotifications(threadKey);
@@ -1313,11 +1546,22 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         });
         shared.setBuddies((prev) => prev.filter((b) => b.executorId !== targetId));
         shared.setSchedules((prev) => prev.filter((s) => s.executorId !== targetId));
-        for (const key of activeRowLookups.keys()) {
+        for (const key of unreadRowLookups.keys()) {
           if (isThreadOnDevice(key, targetId)) {
-            activeRowLookups.delete(key);
+            unreadRowLookups.delete(key);
           }
         }
+        for (const key of pluginPageRowLookups.keys()) {
+          if (isThreadOnDevice(key, targetId)) {
+            pluginPageRowLookups.delete(key);
+          }
+        }
+        for (const key of verifiedRunningUnlistedPages) {
+          if (isThreadOnDevice(key, targetId)) {
+            verifiedRunningUnlistedPages.delete(key);
+          }
+        }
+        session.forgetDeviceSessionState?.(targetId);
         notifications.syncActiveAttentionSnapshot(nextThreads, nextBuddies);
         sync.scheduleThreadsSync('runner-removed', true);
         return;
@@ -1389,7 +1633,11 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         shared.setAuth(next);
         if (!next.authenticated || authScopeSwitched || prevScope !== nextScope) {
           discardPendingTerminalActivities();
-          activeRowLookups.clear();
+          clearActiveRowLookups();
+          const resetKey = nextScope ? `${nextScope}\0${formatUserCacheScope(next)}` : '';
+          session.clearThreadSessionState?.(resetKey, {
+            force: !next.authenticated || authScopeSwitched,
+          });
           if (!next.authenticated || authScopeSwitched || prevScope !== '') {
             notifications.clearActiveAttention?.();
           }
@@ -1575,16 +1823,14 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               const next = prev.map((t) => {
                 const listedOnline = runnerOnlineById.get(t.executorId);
                 if (listedOnline === false || (listedOnline === undefined && completeDir)) {
-                  if (!t.executorOnline && !t.running && t.runningActivityAt === undefined) return t;
+                  const updated = clearThreadRunningForOffline(t);
+                  if (updated === t) return t;
                   hasAffected = true;
-                  const { runningActivityAt: _runningActivityAt, autoRunStartedAtMs: _autoRunStartedAtMs, ...rest } =
-                    withoutRunningPluginPagePhase(t);
-                  return { ...rest, executorOnline: false, running: false };
+                  return updated;
                 }
                 if (listedOnline === true && !t.executorOnline) {
                   hasAffected = true;
-                  const { runningActivityAt: _runningActivityAt, autoRunStartedAtMs: _autoRunStartedAtMs, ...rest } = t;
-                  return { ...rest, executorOnline: true, running: false };
+                  return markThreadOnlineIdle(t);
                 }
                 return t;
               });
@@ -1700,11 +1946,10 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               let hasAffected = false;
               const next = prev.map((t) => {
                 if (t.executorId !== snap.deviceId) return t;
-                if (!t.executorOnline && !t.running && t.runningActivityAt === undefined) return t;
+                const updated = clearThreadRunningForOffline(t);
+                if (updated === t) return t;
                 hasAffected = true;
-                const { runningActivityAt: _runningActivityAt, autoRunStartedAtMs: _autoRunStartedAtMs, ...rest } =
-                  withoutRunningPluginPagePhase(t);
-                return { ...rest, executorOnline: false, running: false };
+                return updated;
               });
               return hasAffected ? next : prev;
             });
@@ -1720,8 +1965,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               const next = prev.map((t) => {
                 if (t.executorId !== snap.deviceId || t.executorOnline) return t;
                 hasAffected = true;
-                const { runningActivityAt: _runningActivityAt, autoRunStartedAtMs: _autoRunStartedAtMs, ...rest } = t;
-                return { ...rest, executorOnline: true, running: false };
+                return markThreadOnlineIdle(t);
               });
               return hasAffected ? next : prev;
             });
@@ -1938,8 +2182,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             'inboxHandledAt' in patch ||
             'imInboxBound' in patch ||
             'interruptedTurnStartedAt' in patch ||
-            'autoContinuePending' in patch ||
-            'pluginPageActivityPhase' in patch
+            'autoContinuePending' in patch
           ) {
             updateThreads((prev) => applySessionMetadataPatchToThreads(prev, threadKey, patch));
             const curDeep = shared.deepLinkThreadRef?.current;
@@ -1950,6 +2193,8 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
                 shared.setDeepLinkThread?.(nextDeep);
               }
             }
+          }
+          if ('pluginPageActivityPhase' in patch) {
             applyPluginPagePhase(deviceId, threadKey, patch.pluginPageActivityPhase);
           }
           if (push.status === 'archived' || push.status === 'active') {
@@ -1989,7 +2234,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
                 return filtered.length === prev.length ? prev : filtered;
               });
             }
-            activeRowLookups.delete(threadKey);
+            deleteActiveRowLookup(threadKey);
             notifications.setThreadActiveAttention(threadKey, false, { removed: true });
             void closeThreadNotifications(threadKey);
             const activeThreadsById = new Map<string, UnifiedThread>(
@@ -2044,7 +2289,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               notifications.notificationsEnabledRef.current,
           );
         }
-        activeRowLookups.delete(threadKey);
+        deleteActiveRowLookup(threadKey);
         notifications.setThreadActiveAttention(threadKey, true, { openQuestion: true });
         liveInteractionIds.add(threadKey, requestId);
         const nextThreads = updateThreads((prev) => {
@@ -2136,7 +2381,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             remainingCount,
           );
           if (remainingCount === 0) {
-            activeRowLookups.delete(dismissedThreadId);
+            deleteActiveRowLookup(dismissedThreadId);
             notifications.setThreadActiveAttention(dismissedThreadId, false);
             void closeThreadNotifications(dismissedThreadId);
           } else {
@@ -2193,6 +2438,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
     });
     return () => {
       disposed = true;
+      clearActiveRowLookups();
       discardPendingTerminalActivities();
       unsubscribe();
     };

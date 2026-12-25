@@ -13,8 +13,6 @@ import { makeThreadKey } from '../threadKey';
 import type { BuddyProfile, UnifiedThread } from '../types';
 import { isTeammateTaskRole } from './threadAggregator/normalize';
 
-export const BUDDY_DISPATCHED_TASKS_COLLAPSED_LIMIT = 3;
-
 export interface BuddyDispatchedTaskItem {
   thread: UnifiedThread;
   status: PartnerTaskStatus;

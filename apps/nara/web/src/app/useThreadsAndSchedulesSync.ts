@@ -81,6 +81,7 @@ export function useThreadsAndSchedulesSync({
       schedulesActiveRunIdRef.current = null;
       schedulesInFlightRef.current = false;
       pendingScheduleSyncAllRef.current = false;
+      scheduleListFailedRef.current = false;
       pendingScheduleSyncDevicesRef.current.clear();
       if (scheduleSyncTimerRef.current !== null) {
         window.clearTimeout(scheduleSyncTimerRef.current);
@@ -661,14 +662,17 @@ export function useThreadsAndSchedulesSync({
           return;
         }
         shared.setSchedules(res.schedules);
-        if (res.errors.length > 0 || res.directoryComplete === false) {
+        if (res.errors.length > 0 || res.directoryComplete === false || res.noDeviceRead === true) {
           schedulesLiveSyncedRef.current = false;
           scheduleListFailedRef.current = true;
           shared.setScheduleListState('failed');
+          if (res.noDeviceRead === true) {
+            shared.setSchedulesSyncedOnce(false);
+          }
         } else if (!normalizedTargets) {
           schedulesLiveSyncedRef.current = true;
-          scheduleListFailedRef.current = res.noDeviceRead === true;
-          shared.setScheduleListState(res.noDeviceRead ? 'failed' : 'loaded');
+          scheduleListFailedRef.current = false;
+          shared.setScheduleListState('loaded');
           shared.setSchedulesSyncedOnce(true);
         } else if (scheduleListFailedRef.current) {
           pendingScheduleSyncAllRef.current = true;
