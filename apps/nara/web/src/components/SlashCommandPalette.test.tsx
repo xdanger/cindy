@@ -223,10 +223,10 @@ describe('SlashCommandPalette in NewThreadModal', () => {
     // Pill decoration highlights `/learn`
     expect(editorEl!.querySelector('.slash-cmd-pill')?.textContent).toBe('/learn');
 
-    // Add args and submit with Enter
+    // Add args and submit with Cmd+Enter
     editorEl!.editor.commands.insertContent('this workflow');
     await flushUi();
-    editorEl!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    editorEl!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
     await flushUi();
 
     expect(onSubmitDraft).toHaveBeenCalledTimes(1);
@@ -349,7 +349,7 @@ describe('SlashCommandPalette in NewThreadModal', () => {
     const editorEl2 = container.querySelector('.ProseMirror') as (HTMLElement & { editor?: any }) | null;
     editorEl2!.editor.commands.insertContent('/learn cold submit');
     await flushUi();
-    editorEl2!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    editorEl2!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
     await flushUi();
     expect(onSubmitDraft).not.toHaveBeenCalled();
 
@@ -405,7 +405,7 @@ describe('SlashCommandPalette in NewThreadModal', () => {
     await flushUi();
     editorEl!.editor.commands.insertContent('fast send');
     await flushUi();
-    editorEl!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    editorEl!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
     await flushUi();
 
     expect(onSubmitDraft).toHaveBeenCalledTimes(1);
@@ -442,7 +442,7 @@ describe('SlashCommandPalette in NewThreadModal', () => {
     const editorEl = container.querySelector('.ProseMirror') as (HTMLElement & { editor?: any }) | null;
     editorEl!.editor.commands.insertContent('/learn stale submit');
     await flushUi();
-    editorEl!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    editorEl!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
     await flushUi();
 
     // Switch account while the cold catalog lookup is still pending

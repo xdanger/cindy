@@ -161,7 +161,7 @@ describe('ThreadView session controls', () => {
     expect(onSend.mock.calls[0]?.slice(0, 2)).toEqual(['look here first', 'steer']);
 
     await type('then this');
-    await press({ key: 'Enter' });
+    await press({ key: 'Enter', metaKey: true });
     expect(onSend.mock.calls[1]?.slice(0, 2)).toEqual(['then this', 'enqueue']);
   });
 
@@ -180,7 +180,7 @@ describe('ThreadView session controls', () => {
     const clear = vi.spyOn(api, 'clearThreadContext').mockResolvedValue(null);
     await render();
     await type('/clear ');
-    await press({ key: 'Enter' });
+    await press({ key: 'Enter', metaKey: true });
     expect(onSend).not.toHaveBeenCalled();
     expect(clear).not.toHaveBeenCalled();
     const confirm = document.querySelector<HTMLButtonElement>('.nara-confirm-pill-primary');
@@ -192,7 +192,7 @@ describe('ThreadView session controls', () => {
   it('refuses to clear during a turn and keeps the text', async () => {
     await render({ inTurn: true });
     await type('/clear ');
-    await press({ key: 'Enter' });
+    await press({ key: 'Enter', metaKey: true });
     expect(onSend).not.toHaveBeenCalled();
     expect(onToast).toHaveBeenCalled();
     expect(editorElement().textContent).toBe('/clear ');
@@ -201,7 +201,7 @@ describe('ThreadView session controls', () => {
   it('sends the command when the agent has one with the same name', async () => {
     await render({ roster: [{ kind: 'agent-builtin', name: 'clear', description: '' }] });
     await type('/clear ');
-    await press({ key: 'Enter' });
+    await press({ key: 'Enter', metaKey: true });
     expect(onSend.mock.calls[0]?.[0]).toBe('/clear');
   });
 
@@ -210,7 +210,7 @@ describe('ThreadView session controls', () => {
     await act(async () => button('Plan mode')!.click());
     expect(button('Plan mode')?.getAttribute('aria-pressed')).toBe('true');
     await type('outline it');
-    await press({ key: 'Enter' });
+    await press({ key: 'Enter', metaKey: true });
     expect(onSend.mock.calls[0]?.[3]).toMatchObject({ planMode: true });
     expect(button('Plan mode')?.getAttribute('aria-pressed')).toBe('false');
   });

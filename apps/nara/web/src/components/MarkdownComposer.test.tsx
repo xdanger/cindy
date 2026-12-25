@@ -1481,6 +1481,7 @@ describe('MarkdownComposer IME draft sync guard', () => {
               accountScope={scope}
               runners={makeTestRunners()}
               sendShortcut="⌘Enter"
+              sendMode="multiline-mod-enter"
               onClose={() => undefined}
             />
           </I18nProvider>,
