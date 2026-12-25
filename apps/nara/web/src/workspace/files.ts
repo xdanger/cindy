@@ -1,3 +1,4 @@
+import { normalizeSearchText } from '@cindy/maker-shared/search-text';
 import { api } from '../api';
 import { isExplicitUnsupportedChannelError } from '../net/channelErrors';
 import { asRecord } from '../record';
@@ -116,19 +117,30 @@ export function parseContentSearch(raw: unknown): ContentSearchResult {
   };
 }
 
+function rankFileName(path: string, term: string): number {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  return name === term ? 0 : name.startsWith(term) ? 1 : name.includes(term) ? 2 : 3;
+}
+
+const OTHER_SPELLING_PENALTY = 0.5;
+
 export function rankFiles(files: readonly string[], query: string, limit = FILE_RESULT_LIMIT): string[] {
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (terms.length === 0) return [];
+  const typed = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (typed.length === 0) return [];
+  const terms = typed.map((term) => ({ typed: term, normalized: normalizeSearchText(term) }));
+  const first = terms[0]!;
   const scored: Array<{ path: string; score: number }> = [];
   for (const path of files) {
-    const lower = path.toLowerCase();
-    if (!terms.every((term) => lower.includes(term))) continue;
-    const name = lower.slice(lower.lastIndexOf('/') + 1);
-    const first = terms[0]!;
-    const score =
-      (name === first ? 0 : name.startsWith(first) ? 1 : name.includes(first) ? 2 : 3) * 1_000 +
-      Math.min(path.length, 999);
-    scored.push({ path, score });
+    const normalized = normalizeSearchText(path);
+    const stored = path.toLowerCase();
+    if (!terms.every((term) => normalized.includes(term.normalized) || stored.includes(term.typed))) {
+      continue;
+    }
+    const rank = Math.min(
+      rankFileName(stored, first.typed),
+      rankFileName(normalized, first.normalized) + OTHER_SPELLING_PENALTY,
+    );
+    scored.push({ path, score: rank * 1_000 + Math.min(path.length, 499) });
   }
   scored.sort((a, b) => a.score - b.score || a.path.localeCompare(b.path));
   return scored.slice(0, limit).map((item) => item.path);
