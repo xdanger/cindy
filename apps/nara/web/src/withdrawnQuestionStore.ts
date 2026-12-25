@@ -21,6 +21,7 @@ export function withdrawnAnswerKey(question: InteractionQuestion, index: number)
 class WithdrawnQuestionStore {
   private byThread = new Map<string, readonly PendingInteractionEntry[]>();
   private texts = new Map<string, Record<string, string>>();
+  private readonly withdrawnKeys = new Set<string>();
   private focusRequestId: string | null = null;
   private readonly listeners = new Set<() => void>();
 
@@ -33,6 +34,10 @@ class WithdrawnQuestionStore {
 
   list(threadId: string): readonly PendingInteractionEntry[] {
     return this.byThread.get(threadId) ?? NO_ENTRIES;
+  }
+
+  isWithdrawn(threadId: string, requestId: string | undefined): boolean {
+    return requestId !== undefined && this.withdrawnKeys.has(draftKey(threadId, requestId));
   }
 
   hasAny(): boolean {
@@ -77,6 +82,7 @@ class WithdrawnQuestionStore {
     if (Object.keys(texts).length === 0) return false;
     const entryPersistId = source?.persistId ?? persistId;
     this.texts.set(draftKey(threadId, requestId), texts);
+    this.withdrawnKeys.add(draftKey(threadId, requestId));
     askUserDraftStore.delete(threadId, requestId);
     this.write(threadId, [
       ...current,
@@ -153,6 +159,7 @@ class WithdrawnQuestionStore {
 
   clear(): void {
     this.texts.clear();
+    this.withdrawnKeys.clear();
     this.focusRequestId = null;
     if (this.byThread.size === 0) return;
     this.byThread.clear();

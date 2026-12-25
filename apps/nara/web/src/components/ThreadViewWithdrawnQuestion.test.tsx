@@ -250,11 +250,26 @@ describe('ThreadView withdrawn questions', () => {
     type('CSV');
     await withdraw('q-1', [question('q-1', 'Which format?')]);
     expect(container.textContent).toContain('No longer needs an answer');
+    expect(composer().hidden).toBe(false);
     type('CSV and PDF');
     act(() => root.unmount());
     root = createRoot(container);
     await renderView([]);
     expect(textarea().value).toBe('CSV and PDF');
+    act(() => button('Discard draft').click());
+    await renderView([question('q-1', 'Which format?')]);
+    expect(container.querySelector('.nara-icard')).toBeNull();
+    expect(composer().hidden).toBe(false);
+  });
+
+  it('sends answers to questions with prototype-like ids', async () => {
+    const send = vi.spyOn(api, 'sendQuestionSupplement').mockResolvedValue(undefined);
+    await renderView([question('__proto__', 'Which format?')]);
+    type('CSV');
+    await withdraw('__proto__');
+    expect(textarea().value).toBe('CSV');
+    await act(async () => button('Send additional information').click());
+    expect(Object.entries(send.mock.calls[0]![1].answers)).toEqual([['__proto__', 'CSV']]);
   });
 
   it('stays on the kept answer while other questions wait, and lets the user switch', async () => {

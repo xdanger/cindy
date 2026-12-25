@@ -64,7 +64,7 @@ export function WithdrawnQuestionCard({
 
   const send = () => {
     if (!canSend) return;
-    const answers: Record<string, string> = {};
+    const answers = Object.create(null) as Record<string, string>;
     for (const { key } of drafted) {
       const text = texts[key]?.trim();
       if (text) answers[key] = text;

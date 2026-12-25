@@ -401,7 +401,20 @@ export function ThreadView({
   );
   const executorPresence =
     activeThread.orcaWorkerState === 'unreachable' ? 'offline' : resolvedPresence;
-  const pendingInteractions = taskMoveFence ? NO_PENDING_INTERACTIONS : pendingInteractionsProp;
+  const withdrawnQuestions = useSyncExternalStore(withdrawnQuestionStore.subscribe, () =>
+    taskMoveFence ? NO_PENDING_INTERACTIONS : withdrawnQuestionStore.list(activeThread.id),
+  );
+  const pendingInteractions = useMemo(() => {
+    if (taskMoveFence) return NO_PENDING_INTERACTIONS;
+    const live = pendingInteractionsProp.filter(
+      (entry) =>
+        !withdrawnQuestionStore.isWithdrawn(
+          activeThread.id,
+          entry.request?.requestId ?? entry.requestId,
+        ),
+    );
+    return live.length === pendingInteractionsProp.length ? pendingInteractionsProp : live;
+  }, [activeThread.id, pendingInteractionsProp, taskMoveFence, withdrawnQuestions]);
   const sendToThread: typeof onSendProp = taskMoveFence
     ? async () => {
         throw new Error(
@@ -1640,19 +1653,13 @@ export function ThreadView({
   useEffect(() => {
     withdrawnQuestionStore.syncFromMessages(activeThread.id, messages);
   }, [activeThread.id, messages]);
-  const withdrawnQuestions = useSyncExternalStore(withdrawnQuestionStore.subscribe, () =>
-    taskMoveFence ? NO_PENDING_INTERACTIONS : withdrawnQuestionStore.list(activeThread.id),
+  const interactionEntries = useMemo(
+    () =>
+      withdrawnQuestions.length > 0
+        ? [...pendingInteractions, ...withdrawnQuestions]
+        : pendingInteractions,
+    [pendingInteractions, withdrawnQuestions],
   );
-  const interactionEntries = useMemo(() => {
-    if (withdrawnQuestions.length === 0) return pendingInteractions;
-    const keptIds = new Set(withdrawnQuestions.map((entry) => entry.request?.requestId));
-    return [
-      ...pendingInteractions.filter(
-        (entry) => !keptIds.has(entry.request?.requestId ?? entry.requestId),
-      ),
-      ...withdrawnQuestions,
-    ];
-  }, [pendingInteractions, withdrawnQuestions]);
 
   useEffect(() => {
     const currentBlockingIds = new Set<string>();

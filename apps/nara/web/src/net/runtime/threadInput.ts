@@ -554,7 +554,7 @@ export async function sendQuestionSupplement(
       const wasPaused = live?.inputProjection?.queuePaused === true;
       const running = live?.inTurn === true;
       const text = formatAsyncQuestionSupplement(questions, answers, { late: !running });
-      if (!text) return;
+      if (!text) throw new Error(translateRuntime('runtime.errEmptyMessage'));
       const answerId = bytesToHex(sha256(formatAsyncQuestionSupplement(questions, answers)));
       let projection: ThreadInputProjection | null;
       try {
