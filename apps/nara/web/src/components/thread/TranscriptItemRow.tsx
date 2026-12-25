@@ -983,6 +983,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
           onLoadWorkDetails={onLoadWorkDetails}
           detailsInvalidationRev={workDetailsInvalidationRev}
           online={executorOnline}
+          refreshVisible={interactiveVisible ?? visible}
           fileLinks={fileLinks}
         />
       );
@@ -1011,6 +1012,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
             onLoadWorkDetails={onLoadWorkDetails}
             detailsInvalidationRev={workDetailsInvalidationRev}
             online={executorOnline}
+            refreshVisible={interactiveVisible ?? visible}
             onWorkExpandedChange={!inFold ? setActivityWorkExpanded : undefined}
             media={visibleMedia}
             mediaScope={item.key}

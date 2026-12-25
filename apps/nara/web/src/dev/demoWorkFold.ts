@@ -4,6 +4,7 @@
  * step on every read.
  */
 import type { PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
+import { projectHistoryWorkLines } from '@cindy/maker-shared/message-window';
 import type { ThreadPrEntry } from '../prStatus';
 import { HISTORY_VIEW_VERSION, type HistoryViewPage, type HistoryWorkSummary } from '../historyView';
 import type { RawMessage } from '../types';
@@ -281,7 +282,21 @@ export function buildDemoHistoryView(
       messageCount: work.length,
       toolCount: work.filter((message) => message.role === 'tool_use').length,
       revision: `${base}:s${messages.length}`,
-      ...(isStreaming ? {} : { contentRevision: base }),
+      ...(isStreaming
+        ? {
+            lines: projectHistoryWorkLines(
+              work.map((message) => ({
+                id: String(message.id),
+                clientId: message.clientId ?? String(message.id),
+                role: String(message.role),
+                content: message.content,
+                createdAt: String(message.createdAt),
+                toolUseId: message.toolUseId,
+              })),
+              true,
+            ),
+          }
+        : { contentRevision: base }),
     };
     items.push({ type: 'work', key: summary.key, summary });
     work = [];

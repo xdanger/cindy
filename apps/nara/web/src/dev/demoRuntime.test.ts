@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { parseHistoryWorkMessage } from '../historyView';
+import { buildDemoHistoryView, buildDemoWorkDetailsMessages } from './demoWorkFold';
 import { unwrapMessages } from '../messageOrder';
 import { BrowserNaraRuntime } from '../net/browserRuntime';
 import { applyDemoQueueMove } from './demoQueue';
@@ -253,6 +254,14 @@ describe('demoRuntime', () => {
     } finally {
       rt.dispose();
     }
+  });
+
+  it('names the running tools in folded work', () => {
+    const messages = buildDemoWorkDetailsMessages(Date.now()).slice(0, -1);
+    const work = buildDemoHistoryView(messages, true).items.flatMap((item) => (item.type === 'work' ? [item.summary] : []));
+    expect(work.at(-1)).toMatchObject({ isStreaming: true });
+    expect(work.at(-1)!.lines!.length).toBeGreaterThan(0);
+    expect(work[0]!.lines).toBeUndefined();
   });
 
   it('exposes legacy Device Link transport and login sign-in flow', async () => {

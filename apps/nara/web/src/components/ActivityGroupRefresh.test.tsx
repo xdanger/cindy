@@ -58,7 +58,7 @@ const whole = (...files: string[]): Page => ({
   nextCursor: null,
 });
 
-function render(revision: string, contentRevision?: string, opts?: { running?: boolean; online?: boolean }) {
+function render(revision: string, contentRevision?: string, opts?: { running?: boolean; online?: boolean; refreshVisible?: boolean }) {
   const running = opts?.running ?? false;
   const summary: HistoryWorkSummary = {
     key: 'work-1',
@@ -79,6 +79,7 @@ function render(revision: string, contentRevision?: string, opts?: { running?: b
           steps={[]}
           running={running}
           online={opts?.online ?? true}
+          refreshVisible={opts?.refreshVisible}
           deferredWork={{ key: 'work-1', summary }}
           onLoadWorkDetails={load}
         />
@@ -177,6 +178,36 @@ describe('ActivityGroup refresh of an open group', () => {
     expect(rows()).toHaveLength(2);
     await settle(() => vi.advanceTimersByTime(120_000));
     expect(reads).toHaveLength(5);
+  });
+
+  it.each(['page', 'chat'])('waits to refresh while the %s is hidden and catches up when shown', async (hidden) => {
+    vi.useFakeTimers();
+    let state = 'visible';
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => state as DocumentVisibilityState);
+    const show = (revision: string, content: string, shown: boolean) => {
+      if (hidden === 'page') {
+        state = shown ? 'visible' : 'hidden';
+        act(() => void document.dispatchEvent(new Event('visibilitychange')));
+      }
+      render(revision, content, { refreshVisible: hidden === 'page' || shown });
+    };
+    show('r:s1', 'c1', true);
+    open();
+    await settle(() => reads[0]!.resolve(whole('a.ts')));
+    show('r:s2', 'c2', true);
+    await settle(() => reads[1]!.reject(new Error('timeout')));
+
+    show('r:s2', 'c2', false);
+    await settle(() => vi.advanceTimersByTime(120_000));
+    show('r:s3', 'c3', false);
+    await settle(() => vi.advanceTimersByTime(120_000));
+    expect(reads).toHaveLength(2);
+    expect(rows()).toHaveLength(1);
+
+    show('r:s3', 'c3', true);
+    expect(reads).toHaveLength(3);
+    await settle(() => reads[2]!.resolve(whole('a.ts', 'b.ts')));
+    expect(rows()).toHaveLength(2);
   });
 
   it('drops a long refresh for the newer content that replaced it', async () => {

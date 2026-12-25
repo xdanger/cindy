@@ -6,6 +6,7 @@ import { StepExtras } from '../subagents/StepExtras';
 import { ToolStepDetail, useToolStepView } from './workspace/ToolStepDetail';
 import type { FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
+import { useDocumentVisible } from '../useDocumentVisible';
 import { historyDetailRevision, type HistoryWorkReference, type HistoryWorkSummary } from '../historyView';
 import { pluginNamesSignature, type PluginNames } from '../pluginCalls';
 import type { RawMessage } from '../types';
@@ -739,6 +740,7 @@ export function ActivityGroup({
   onLoadWorkDetails,
   detailsInvalidationRev = 0,
   online = true,
+  refreshVisible = true,
   media,
   mediaScope = '',
   replyMediaUrls,
@@ -765,6 +767,7 @@ export function ActivityGroup({
   onLoadWorkDetails?: LoadWorkDetails;
   detailsInvalidationRev?: number;
   online?: boolean;
+  refreshVisible?: boolean;
   media?: readonly TranscriptToolMedia[];
   mediaScope?: string;
   replyMediaUrls?: readonly string[];
@@ -935,6 +938,8 @@ export function ActivityGroup({
       loadedPreview.complete,
   );
   const refreshesInPlace = Boolean(loadedDetails && loadedDetails.key === deferredKey && loadedDetails.complete);
+  const documentVisible = useDocumentVisible();
+  const refreshPaused = refreshesInPlace && !(documentVisible && refreshVisible);
   const canLoadDeferred = Boolean(deferredWork && onLoadWorkDetails);
   const hydratedPreviewSteps = useMemo(
     () =>
@@ -1395,6 +1400,7 @@ export function ActivityGroup({
     if (
       !fullDetailsWanted ||
       !visible ||
+      refreshPaused ||
       !canLoadDeferred ||
       hasCurrentLoadedDetails ||
       loadingDetails ||
@@ -1406,6 +1412,7 @@ export function ActivityGroup({
   }, [
     fullDetailsWanted,
     visible,
+    refreshPaused,
     canLoadDeferred,
     hasCurrentLoadedDetails,
     loadingDetails,
@@ -1414,14 +1421,14 @@ export function ActivityGroup({
   ]);
 
   useEffect(() => {
-    if (!refreshesInPlace || !detailsError || !fullDetailsWanted || !visible || !online) return;
+    if (!refreshesInPlace || !detailsError || !fullDetailsWanted || !visible || refreshPaused || !online) return;
     const delay = Math.min(REFRESH_RETRY_MAX_MS, REFRESH_RETRY_MS * 2 ** refreshFailuresRef.current);
     const timer = window.setTimeout(() => {
       refreshFailuresRef.current += 1;
       setDetailsErrorKey(null);
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [refreshesInPlace, detailsError, fullDetailsWanted, visible, online]);
+  }, [refreshesInPlace, detailsError, fullDetailsWanted, visible, refreshPaused, online]);
 
   // The steps read on opening are what the fold's rhythm strip was missing: the saved ones only,
   // since a call that is not saved yet reaches the strip on its own.
