@@ -85,7 +85,7 @@ export type AgentNetRtcRetryMemory = Map<
   {
     failures: number;
     negotiationFailures: number;
-    retryAt: number | null;
+    retryAt: number;
     relayTlsUntil?: number | null;
     relayTlsFailures?: number;
   }
@@ -472,16 +472,12 @@ export class AgentNetWebRtcOverlay {
     const saved = this.detachedRetries.get(deviceId);
     this.detachedRetries.delete(deviceId);
     const nowMs = this.now();
-    const hasRetry =
-      saved !== undefined &&
-      saved.failures > 0 &&
-      saved.retryAt !== null &&
-      nowMs - saved.retryAt < RETRY_MEMORY_MS;
+    const hasRetry = saved !== undefined && saved.failures > 0 && nowMs - saved.retryAt < RETRY_MEMORY_MS;
     const directPreferred = port.isDirectPreferred?.() === true;
     const hasRelayTls =
       !directPreferred &&
       saved !== undefined &&
-      saved.relayTlsUntil != null &&
+      typeof saved.relayTlsUntil === 'number' &&
       saved.relayTlsUntil > nowMs;
     const peer: PeerRtcState = {
       deviceId,
@@ -497,7 +493,7 @@ export class AgentNetWebRtcOverlay {
       negotiationFailures: hasRetry ? saved.negotiationFailures : 0,
       retryAt: hasRetry ? saved.retryAt : null,
       icePolicyMode: hasRelayTls ? 'relay-tls' : 'all',
-      relayTlsUntil: hasRelayTls ? (saved.relayTlsUntil ?? null) : null,
+      relayTlsUntil: hasRelayTls ? saved.relayTlsUntil! : null,
       relayTlsFailures: hasRelayTls ? (saved.relayTlsFailures ?? 0) : 0,
       relayTlsFastRetryUsed: hasRelayTls,
       responderCooldownUntil: 0,
@@ -521,16 +517,15 @@ export class AgentNetWebRtcOverlay {
   }
 
   private rememberRetry(peer: PeerRtcState): void {
-    const nowMs = this.now();
     const { deviceId, failures, negotiationFailures, icePolicyMode, relayTlsUntil, relayTlsFailures } = peer;
     this.detachedRetries.delete(deviceId);
     if (this.options.role !== 'initiator') return;
+    const nowMs = this.now();
     const hasRetry = failures > 0;
     const hasRelayTls = icePolicyMode === 'relay-tls' && relayTlsUntil !== null && relayTlsUntil > nowMs;
     if (!hasRetry && !hasRelayTls) return;
-    const retryAt = hasRetry
-      ? peer.retryAt ?? (peer.attempt ? nowMs + this.computeFailureRetryDelayMs(failures, '') : nowMs)
-      : null;
+    const retryAt = peer.retryAt
+      ?? (hasRetry && peer.attempt ? nowMs + this.computeFailureRetryDelayMs(failures, '') : nowMs);
     if (this.detachedRetries.size >= 128) {
       const oldest = this.detachedRetries.keys().next().value;
       if (oldest !== undefined) this.detachedRetries.delete(oldest);
@@ -539,8 +534,7 @@ export class AgentNetWebRtcOverlay {
       failures: hasRetry ? failures : 0,
       negotiationFailures: hasRetry ? negotiationFailures : 0,
       retryAt,
-      relayTlsUntil: hasRelayTls ? relayTlsUntil : null,
-      relayTlsFailures: hasRelayTls ? relayTlsFailures : 0,
+      ...(hasRelayTls ? { relayTlsUntil, relayTlsFailures } : {}),
     });
   }
 
@@ -1606,7 +1600,8 @@ export class AgentNetWebRtcOverlay {
           const isBlackholeLikeReason =
             reason === 'negotiation-timeout' ||
             reason === 'network-failed' ||
-            reason === 'peer-closed';
+            reason === 'peer-closed' ||
+            reason === 'channel-closed';
           if (
             this.options.runtime.supportsIceTransportPolicy === true &&
             attempt.hasRelayTlsServers &&

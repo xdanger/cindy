@@ -199,6 +199,7 @@ export const desktopDirectRuntime: DirectRuntime & { confirmExecutorStopped(): P
 };
 
 export const desktopAgentNetRtcRuntime: AgentNetRtcRuntime = {
+  supportsIceTransportPolicy: true,
   create(id: string, events: AgentNetRtcSessionEvents): AgentNetRtcSession {
     if (retiring) throw new Error('DIRECT_RUNTIME_CLOSED');
     const generation = epoch;
