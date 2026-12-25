@@ -2372,7 +2372,7 @@ const zhCN: MessageCatalog = {
   'botGroup.timeline.newMessages': '以下为新消息',
   'botGroup.timeline.jumpLatest': '跳到最新',
   'botGroup.timeline.joined': '{names} 加入了群聊',
-  'botGroup.timeline.joinedMore': '{names} 等 {count} 人加入了群聊',
+  'botGroup.timeline.joinedMore': '{names} 及另外 {count} 人加入了群聊',
   'botGroup.timeline.continueRound': '继续',
   'botGroup.timeline.deleted': '消息已删除',
   'botGroup.thread.replyOne': '{count} 条回复',

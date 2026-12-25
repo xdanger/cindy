@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { Profiler, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -19,6 +19,8 @@ import {
   parseBotGroupChatData,
   writeCachedBotGroupDetail,
 } from '../../net/botGroups';
+import { groupConversationId, putOutboxEntry } from '../../outbox';
+import { invalidateAllAccountStores } from '../../scopedStorage';
 import type { RunnerDevice } from '../../types';
 import { BotGroupChatView } from './BotGroupChatView';
 
@@ -93,6 +95,8 @@ describe('opening a group with unread messages', () => {
   let extraTail: number;
   let listeners: Set<Parameters<typeof api.subscribeEvents>[0]>;
   let reads: Record<string, unknown>[];
+  let origScrollTo: PropertyDescriptor | undefined;
+  let origScrollIntoView: PropertyDescriptor | undefined;
 
   const scroller = () => container.querySelector<HTMLElement>('.nara-bg-scroll')!;
   const divider = () => container.querySelector('.nara-bg-unread-divider');
@@ -210,6 +214,9 @@ describe('opening a group with unread messages', () => {
     (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     vi.useFakeTimers();
     localStorage.clear();
+    invalidateAllAccountStores();
+    origScrollTo = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTo');
+    origScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
     served = {};
     hostReadAt = undefined;
     heldGet = null;
@@ -298,6 +305,14 @@ describe('opening a group with unread messages', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    if (origScrollTo) Object.defineProperty(Element.prototype, 'scrollTo', origScrollTo);
+    else delete (Element.prototype as Partial<Element>).scrollTo;
+    if (origScrollIntoView) {
+      Object.defineProperty(Element.prototype, 'scrollIntoView', origScrollIntoView);
+    } else {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+    invalidateAllAccountStores();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
@@ -598,8 +613,10 @@ describe('opening a group with unread messages', () => {
     served.g1 = unreadGroup();
     let release = () => {};
     heldGet = new Promise((resolve) => (release = resolve));
+    const getsBeforeSwitch = vi.mocked(api.remoteResourceGet).mock.calls.length;
     render('g1', { scope: 'other-scope' });
     await settle();
+    expect(vi.mocked(api.remoteResourceGet).mock.calls.length - getsBeforeSwitch).toBe(1);
     expect(reads).toHaveLength(1);
     release();
     await settle();
@@ -647,5 +664,262 @@ describe('opening a group with unread messages', () => {
     expect(divider()).toBeNull();
     expect(scroller().scrollTop).toBe(maxTop());
     expect(reads.at(-1)).toEqual({ messageId: 'm30' });
+  });
+
+  it('does not treat a column shrink clamp before host reply as a manual scroll', async () => {
+    writeCachedBotGroupDetail(
+      'unread-scope',
+      unreadGroup({ messages: range(1, 12), readSequence: '12', serverUnread: { count: 0, mentioned: false } }),
+    );
+    served.g1 = unreadGroup({ readSequence: '12' });
+    let release = () => {};
+    heldGet = new Promise((resolve) => (release = resolve));
+    extraAbove = 200;
+    render();
+    await settle();
+    resize();
+    expect(scroller().scrollTop).toBe(maxTop());
+
+    extraAbove = 0;
+    resize();
+    act(() => {
+      scroller().dispatchEvent(new Event('scroll'));
+    });
+
+    release();
+    await settle();
+    expect(afterDivider()).toBe('m13');
+    expect(scroller().scrollTop).toBe(12 * ROW - CONTEXT);
+    expect(reads).toEqual([]);
+  });
+
+  it('does not treat async smooth scroll animation frames as a manual scroll', async () => {
+    const smoothSteps: Array<() => void> = [];
+    Element.prototype.scrollTo = function (this: Element, options?: ScrollToOptions | number) {
+      const opts = typeof options === 'object' ? options : { top: options, behavior: 'auto' as const };
+      const target = Math.max(0, Math.min(opts?.top ?? 0, maxTop()));
+      if (opts?.behavior === 'smooth') {
+        const start = this.scrollTop;
+        const mid = Math.round((start + target) / 2);
+        smoothSteps.push(() => {
+          this.scrollTop = mid;
+        });
+        smoothSteps.push(() => {
+          this.scrollTop = target;
+        });
+      } else {
+        this.scrollTop = target;
+      }
+    } as typeof Element.prototype.scrollTo;
+
+    served.g1 = unreadGroup({ readSequence: '30', serverUnread: { count: 0, mentioned: false } });
+    render();
+    await settle();
+    reads = [];
+
+    extraTail = 200;
+    served.g1 = unreadGroup({
+      messages: range(1, 31),
+      readSequence: '30',
+      serverUnread: { count: 1, mentioned: false },
+    });
+    await refresh();
+    expect(smoothSteps.length).toBeGreaterThanOrEqual(2);
+    act(() => {
+      smoothSteps.shift()!();
+      vi.advanceTimersByTime(16);
+    });
+    expect(jumpPill()).toBeNull();
+    while (smoothSteps.length > 0) {
+      act(() => {
+        smoothSteps.shift()!();
+        vi.advanceTimersByTime(16);
+      });
+    }
+    await settle();
+    expect(jumpPill()).toBeNull();
+    expect(reads.at(-1)).toEqual({ messageId: 'm31' });
+
+    act(() => {
+      root.unmount();
+      root = createRoot(container);
+    });
+    invalidateAllAccountStores();
+    reads = [];
+    extraTail = 200;
+    writeCachedBotGroupDetail(
+      'unread-scope',
+      unreadGroup({ messages: range(1, 12), readSequence: '12', serverUnread: { count: 0, mentioned: false } }),
+    );
+    served.g1 = unreadGroup({ readSequence: '12' });
+    let release = () => {};
+    heldGet = new Promise((resolve) => (release = resolve));
+    render();
+    await settle();
+    expect(scroller().scrollTop).toBe(maxTop());
+
+    act(() => {
+      putOutboxEntry('unread-scope', groupConversationId('g1'), {
+        clientId: 'other-tab-send',
+        state: 'waiting',
+        createdAt: 1_000_050,
+        text: 'queued from another tab',
+        attachments: [],
+        deviceId: 'runner-studio',
+        reason: '',
+        group: {
+          mentions: { all: false, botIds: [] },
+          trackedMentions: [],
+          quote: null,
+          afterSequence: 12,
+          placedAfter: 12,
+        },
+      });
+    });
+    await settle(60);
+    expect(smoothSteps.length).toBeGreaterThanOrEqual(2);
+    while (smoothSteps.length > 0) {
+      act(() => {
+        smoothSteps.shift()!();
+        vi.advanceTimersByTime(16);
+      });
+    }
+    expect(jumpPill()).toBeNull();
+    extraTail = 0;
+    release();
+    await settle();
+    expect(afterDivider()).toBe('m13');
+    expect(scroller().scrollTop).toBe(12 * ROW - CONTEXT);
+    expect(reads).toEqual([]);
+
+    act(() => jumpPill()!.click());
+    expect(smoothSteps.length).toBeGreaterThanOrEqual(2);
+    act(() => {
+      smoothSteps.shift()!();
+      vi.advanceTimersByTime(16);
+    });
+    expect(jumpPill()).toBeNull();
+    scrollBy(Math.max(0, scroller().scrollTop - 300));
+    expect(jumpPill()).not.toBeNull();
+    expect(reads).toEqual([]);
+
+    act(() => {
+      root.unmount();
+      root = createRoot(container);
+    });
+    invalidateAllAccountStores();
+    reads = [];
+    smoothSteps.length = 0;
+    extraTail = 200;
+    writeCachedBotGroupDetail(
+      'unread-scope',
+      unreadGroup({ messages: range(1, 12), readSequence: '12', serverUnread: { count: 0, mentioned: false } }),
+    );
+    served.g1 = unreadGroup({ readSequence: '12' });
+    let releaseInterrupted = () => {};
+    heldGet = new Promise((resolve) => (releaseInterrupted = resolve));
+    render();
+    await settle();
+
+    act(() => {
+      putOutboxEntry('unread-scope', groupConversationId('g1'), {
+        clientId: 'other-tab-send-2',
+        state: 'waiting',
+        createdAt: 1_000_051,
+        text: 'queued before interrupt',
+        attachments: [],
+        deviceId: 'runner-studio',
+        reason: '',
+        group: {
+          mentions: { all: false, botIds: [] },
+          trackedMentions: [],
+          quote: null,
+          afterSequence: 12,
+          placedAfter: 12,
+        },
+      });
+    });
+    await settle(60);
+    expect(smoothSteps.length).toBeGreaterThanOrEqual(2);
+    act(() => {
+      smoothSteps.shift()!();
+      vi.advanceTimersByTime(16);
+    });
+    const interruptedTop = scroller().scrollTop;
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(jumpPill()).not.toBeNull();
+    extraTail = 0;
+    releaseInterrupted();
+    await settle();
+    expect(scroller().scrollTop).toBe(interruptedTop);
+    expect(reads).toEqual([]);
+  });
+
+  it('hides the previous group immediately on the first frame when switching groups', async () => {
+    served.g1 = unreadGroup({ id: 'g1', name: 'Group One', messages: range(1, 5), readSequence: '5', serverUnread: { count: 0, mentioned: false } });
+    served.g2 = unreadGroup({ id: 'g2', name: 'Group Two', messages: range(1, 5), readSequence: '5', serverUnread: { count: 0, mentioned: false } });
+    const frames: Array<{ title: string | null | undefined; rows: number }> = [];
+    const renderProfiled = (groupId: string) =>
+      act(() => {
+        root.render(
+          <Profiler
+            id="bot-group"
+            onRender={() => {
+              frames.push({
+                title: container.querySelector('.nara-bg-header-title')?.textContent,
+                rows: container.querySelectorAll('[data-bot-group-msg-id]').length,
+              });
+            }}
+          >
+            <I18nProvider>
+              <BotGroupChatView
+                authenticated
+                accountScope="unread-scope"
+                groupId={groupId}
+                unifiedGroup={null}
+                buddies={[]}
+                runners={[RUNNER]}
+                sendMode="enter"
+                isMobile={false}
+              />
+            </I18nProvider>
+          </Profiler>,
+        );
+      });
+
+    renderProfiled('g1');
+    await settle();
+    expect(container.querySelector('.nara-bg-header-title')?.textContent).toBe('Group One');
+    expect(container.querySelectorAll('[data-bot-group-msg-id]')).toHaveLength(5);
+
+    let release = () => {};
+    heldGet = new Promise((resolve) => (release = resolve));
+    frames.length = 0;
+    renderProfiled('g2');
+    expect(frames[0]).toEqual({ title: 'g2', rows: 0 });
+    expect(container.querySelector('.nara-bg-header-title')?.textContent).toBe('g2');
+    expect(container.querySelectorAll('[data-bot-group-msg-id]')).toHaveLength(0);
+
+    release();
+    await settle();
+    expect(container.querySelector('.nara-bg-header-title')?.textContent).toBe('Group Two');
+    expect(container.querySelectorAll('[data-bot-group-msg-id]')).toHaveLength(5);
+  });
+
+  it('resets ResizeObserver height when switching accounts on the same group', async () => {
+    served.g1 = unreadGroup({ readSequence: '30', serverUnread: { count: 0, mentioned: false } });
+    render('g1', { scope: 'acct-a' });
+    await settle();
+    resize();
+    expect(scroller().scrollTop).toBe(maxTop());
+
+    served.g1 = unreadGroup({ messages: range(1, 10), readSequence: '10', serverUnread: { count: 0, mentioned: false } });
+    render('g1', { scope: 'acct-b' });
+    await settle();
+    const scrollToSpy = vi.spyOn(Element.prototype, 'scrollTo');
+    resize();
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: contentHeight(), behavior: 'auto' });
   });
 });

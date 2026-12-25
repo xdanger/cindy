@@ -5,6 +5,56 @@ import { BotIdentityAvatar } from '../BuddyAvatar';
 
 const EAGER_AVATAR_ROWS = 16;
 
+type VisibilityCallback = () => void;
+
+let sharedObserver: IntersectionObserver | null = null;
+let sharedObserverCtor: typeof IntersectionObserver | null = null;
+const observedTargets = new Map<Element, VisibilityCallback>();
+
+function getSharedObserver(): IntersectionObserver | null {
+  if (typeof IntersectionObserver === 'undefined') return null;
+  if (sharedObserver && sharedObserverCtor === IntersectionObserver) return sharedObserver;
+  sharedObserver?.disconnect();
+  sharedObserverCtor = IntersectionObserver;
+  sharedObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const onVisible = observedTargets.get(entry.target);
+      if (!onVisible) continue;
+      observedTargets.delete(entry.target);
+      sharedObserver?.unobserve(entry.target);
+      onVisible();
+    }
+    if (observedTargets.size === 0 && sharedObserver) {
+      sharedObserver.disconnect();
+      sharedObserver = null;
+      sharedObserverCtor = null;
+    }
+  });
+  return sharedObserver;
+}
+
+function observeAvatarTarget(el: Element, onVisible: VisibilityCallback): () => void {
+  const observer = getSharedObserver();
+  if (!observer) {
+    onVisible();
+    return () => undefined;
+  }
+  observedTargets.set(el, onVisible);
+  observer.observe(el);
+  return () => {
+    if (observedTargets.get(el) === onVisible) {
+      observedTargets.delete(el);
+      observer.unobserve(el);
+      if (observedTargets.size === 0 && sharedObserver === observer) {
+        observer.disconnect();
+        sharedObserver = null;
+        sharedObserverCtor = null;
+      }
+    }
+  };
+}
+
 export function BotGroupListAvatar({
   member,
   index,
@@ -22,22 +72,19 @@ export function BotGroupListAvatar({
   const [seen, setSeen] = useState(
     () => index < EAGER_AVATAR_ROWS || typeof IntersectionObserver === 'undefined',
   );
+  const visible = seen || index < EAGER_AVATAR_ROWS || typeof IntersectionObserver === 'undefined';
 
   useEffect(() => {
-    if (seen || !ref.current) return undefined;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) setSeen(true);
-    });
-    observer.observe(ref.current);
-    return () => observer.disconnect();
-  }, [seen]);
+    if (visible || !ref.current) return undefined;
+    return observeAvatarTarget(ref.current, () => setSeen(true));
+  }, [visible]);
 
   return (
     <span ref={ref} className="nara-bg-list-avatar">
       <BotIdentityAvatar
         identity={{
           name: chatGroupHumanDisplayName(member),
-          ...(seen ? { avatar: member.avatar, avatarUrl: member.avatarUrl } : {}),
+          ...(visible ? { avatar: member.avatar, avatarUrl: member.avatarUrl } : {}),
           avatarColor: member.avatarColor,
           executorId: member.homeDeviceId || executorId,
           executorOnline: hostOnline,
