@@ -797,7 +797,7 @@ describe('service worker notifications', () => {
       'Done',
       expect.objectContaining({
         body: 'Build finished',
-        icon: '/app-icon-192.png?v=2',
+        icon: '/app-icon-192.png?v=3',
         badge: '/app-icon-monochrome-512.png?v=1',
         tag: 'nara-thread:thread-1',
         renotify: true,
