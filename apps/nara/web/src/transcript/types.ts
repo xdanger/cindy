@@ -390,6 +390,7 @@ export type FlatEvent =
       toolUseId?: string;
       outputText: string;
       isError: boolean;
+      explicitIsError?: boolean;
       rawResult?: unknown;
       resultPreview?: string;
       timestampMs?: number;

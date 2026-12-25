@@ -13,7 +13,11 @@ import {
   type AsyncQuestionPlacementRole,
 } from '@cindy/maker-shared/interaction';
 import { parseMcpAppHistory } from '@cindy/maker-shared/mcp-apps';
-import { messageContentToPreview } from '@cindy/maker-shared/message-normalize';
+import { normalizeAgentTaskTerminalStatus } from '@cindy/maker-shared/agent-task';
+import {
+  messageContentToPreview,
+  readExplicitToolResultIsError,
+} from '@cindy/maker-shared/message-normalize';
 import { readMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 import {
   cloneAutoResumeInfo,
@@ -342,6 +346,23 @@ function isSnapshotOnlyToolUse(
   );
 }
 
+const BACKGROUND_TASK_ID_RE = /^[\w-]{1,128}$/;
+const BACKGROUND_EXIT_CODE_RE = /^exit code (-?\d{1,4})$/;
+
+function readBackgroundFailure(
+  toolName: string,
+  input: unknown,
+  agentMeta: unknown,
+): ActivityStep['backgroundFailure'] {
+  const meta = asRecord(agentMeta);
+  if (toolName !== 'Bash' || asRecord(input)?.run_in_background !== true) return undefined;
+  if (normalizeAgentTaskTerminalStatus(meta?.agentTaskStatus) !== 'failed') return undefined;
+  const result = asRecord(meta?.backgroundBashResult);
+  if (!BACKGROUND_TASK_ID_RE.test(readString(result?.taskId) ?? '')) return undefined;
+  const exitCode = BACKGROUND_EXIT_CODE_RE.exec(readString(result?.summary) ?? '')?.[1];
+  return exitCode ? { exitCode } : {};
+}
+
 function flattenToolUseMessage(
   key: string,
   parsed: unknown,
@@ -360,6 +381,7 @@ function flattenToolUseMessage(
   const mcpToolName = readString(obj?.mcpToolName) ?? undefined;
   const input = obj ? (obj.input ?? obj.arguments ?? obj.args ?? null) : null;
   const snapshotOnly = isSnapshotOnlyToolUse(toolName, obj, agentMeta);
+  const backgroundFailure = readBackgroundFailure(toolName, input, agentMeta);
   return [
     {
       kind: 'tool_use',
@@ -367,6 +389,7 @@ function flattenToolUseMessage(
       step: {
         ...describeToolCall({ id: key, toolName, input, acpKind, toolUseId, mcpToolName }),
         ...(clientId ? { sourceKey: clientId } : {}),
+        ...(backgroundFailure ? { isError: true, backgroundFailure } : {}),
       },
       rawToolName: toolName,
       ...(acpKind ? { acpKind } : {}),
@@ -382,17 +405,20 @@ function flattenToolResultMessage(
   parsed: unknown,
   msgToolUseId: string | undefined,
   rawContent: unknown,
+  agentMeta: unknown,
 ): FlatEvent[] {
   const obj = asRecord(parsed);
   const toolUseId = msgToolUseId ?? readString(obj?.toolUseId) ?? readString(obj?.tool_use_id) ?? undefined;
   const { text, isError } = extractToolOutputText(parsed);
+  const explicitIsError = readExplicitToolResultIsError(agentMeta);
   return [
     {
       kind: 'tool_result',
       key,
       toolUseId,
       outputText: text,
-      isError,
+      isError: explicitIsError ?? isError,
+      ...(explicitIsError !== undefined ? { explicitIsError } : {}),
       rawResult: parsed,
       resultPreview: messageContentToPreview(rawContent),
     },
@@ -718,7 +744,7 @@ function flattenMessageUncached(
     case 'tool_use':
       return flattenToolUseMessage(key, parsed, msgToolUseId, msg.clientId, msg.agentMeta);
     case 'tool_result':
-      return flattenToolResultMessage(key, parsed, msgToolUseId, msg.content);
+      return flattenToolResultMessage(key, parsed, msgToolUseId, msg.content, msg.agentMeta);
     case 'ask_user':
       return flattenAskUserMessage(key, parsed, pendingInteractionIds);
     case 'plan_review':

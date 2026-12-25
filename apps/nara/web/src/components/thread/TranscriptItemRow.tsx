@@ -407,6 +407,7 @@ function areTranscriptItemRowPropsEqual(
         !sameToolStepInput(sa.toolInput, sb.toolInput) ||
         sa.outputText !== sb.outputText ||
         sa.isError !== sb.isError ||
+        sa.backgroundFailure?.exitCode !== sb.backgroundFailure?.exitCode ||
         sa.ghostCardIds?.join('\0') !== sb.ghostCardIds?.join('\0')
       ) {
         return false;
