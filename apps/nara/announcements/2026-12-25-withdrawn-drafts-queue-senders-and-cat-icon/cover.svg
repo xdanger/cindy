@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" width="640" height="240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7F5FC"/>
+      <stop offset="52%" stop-color="#F2F6FB"/>
+      <stop offset="100%" stop-color="#FDF8EA"/>
+    </linearGradient>
+    <radialGradient id="glowLeft" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(135 128) rotate(18) scale(170 120)">
+      <stop offset="0%" stop-color="#8A7AE6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#8A7AE6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowRight" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(535 162) rotate(-14) scale(155 115)">
+      <stop offset="0%" stop-color="#FFD54A" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#FFD54A" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="catTileClip">
+      <rect x="498" y="102" width="76" height="76" rx="18"/>
+    </clipPath>
+    <filter id="cardShadow" x="-8%" y="-8%" width="116%" height="122%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#222B42" flood-opacity="0.09"/>
+    </filter>
+    <filter id="pillShadow" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#222B42" flood-opacity="0.11"/>
+    </filter>
+  </defs>
+
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <ellipse cx="135" cy="128" rx="170" ry="120" fill="url(#glowLeft)"/>
+  <ellipse cx="535" cy="162" rx="155" ry="115" fill="url(#glowRight)"/>
+  <circle cx="52" cy="212" r="46" stroke="#D5CEEE" stroke-width="1.2" stroke-opacity="0.58"/>
+  <circle cx="348" cy="16" r="48" stroke="#CFE0F0" stroke-width="1.2" stroke-opacity="0.55"/>
+
+  <g filter="url(#cardShadow)">
+    <rect x="28" y="28" width="206" height="184" rx="16" fill="#FFFFFF" stroke="#E0DCF0" stroke-width="1.2"/>
+  </g>
+  <rect x="42" y="40" width="178" height="28" rx="9" fill="#F4F2FC" stroke="#E2DCF6" stroke-width="1"/>
+  <circle cx="57" cy="54" r="7" fill="#EAE4FB"/>
+  <path d="M55 52C55 50.8 55.9 50 57 50C58.1 50 59 50.8 59 52C59 53 57.9 53.4 57.3 54.1C57.1 54.4 57 54.7 57 55.2" stroke="#6E5BD6" stroke-width="1.5" stroke-linecap="round"/>
+  <circle cx="57" cy="57.8" r="0.9" fill="#6E5BD6"/>
+  <rect x="70" y="51.5" width="84" height="5" rx="2.5" fill="#4D457A"/>
+  <rect x="184" y="49" width="26" height="10" rx="5" fill="#FDECC8"/>
+  <rect x="190" y="52.5" width="14" height="3" rx="1.5" fill="#B5741A"/>
+
+  <rect x="42" y="76" width="132" height="4.5" rx="2.25" fill="#99A2B8"/>
+  <rect x="42" y="88" width="178" height="68" rx="11" fill="#FBFBFD" stroke="#D6DDF0" stroke-width="1.2"/>
+  <rect x="54" y="100" width="128" height="5" rx="2.5" fill="#3B4863"/>
+  <rect x="54" y="112" width="148" height="4.2" rx="2.1" fill="#8C97AE"/>
+  <rect x="54" y="123" width="106" height="4.2" rx="2.1" fill="#B2BBD0"/>
+  <rect x="164" y="121" width="2" height="10" rx="1" fill="#6E5BD6"/>
+  <rect x="54" y="138" width="44" height="8" rx="4" fill="#EEF1FA"/>
+
+  <rect x="42" y="168" width="32" height="28" rx="9" fill="#F5F6FA" stroke="#E2E5F0" stroke-width="1"/>
+  <path d="M53.5 178H62.5M55.5 178V186.5C55.5 187.1 56 187.5 56.5 187.5H59.5C60 187.5 60.5 187.1 60.5 186.5V178M56.5 178V176.5H59.5V178" stroke="#7E89A1" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="120" y="168" width="100" height="28" rx="9" fill="#5D6CD6"/>
+  <rect x="134" y="179.5" width="54" height="5" rx="2.5" fill="#FFFFFF"/>
+  <path d="M198 182H206M203 178.5L206.5 182L203 185.5" stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <g filter="url(#cardShadow)">
+    <rect x="250" y="28" width="194" height="184" rx="16" fill="#FFFFFF" stroke="#DCE3F2" stroke-width="1.2"/>
+  </g>
+  <rect x="264" y="42" width="68" height="6" rx="3" fill="#44546F"/>
+  <rect x="394" y="40" width="36" height="10" rx="5" fill="#EDF3FC"/>
+  <rect x="402" y="43.5" width="20" height="3" rx="1.5" fill="#4D78CC"/>
+
+  <rect x="264" y="60" width="166" height="34" rx="10" fill="#F5F8FE" stroke="#DCE5F7" stroke-width="1"/>
+  <rect x="273" y="70" width="44" height="14" rx="7" fill="#E3EDFD"/>
+  <circle cx="281" cy="77" r="3" fill="#4374D6"/>
+  <rect x="287" y="75.2" width="23" height="3.6" rx="1.8" fill="#3B62B3"/>
+  <rect x="324" y="74.5" width="92" height="5" rx="2.5" fill="#5E6E8A"/>
+
+  <rect x="264" y="102" width="166" height="34" rx="10" fill="#FFF7F2" stroke="#F4D3BF" stroke-width="1.1"/>
+  <rect x="273" y="112" width="40" height="14" rx="7" fill="#FDE6D8"/>
+  <circle cx="281" cy="119" r="3" fill="#D96E34"/>
+  <rect x="287" y="117.2" width="19" height="3.6" rx="1.8" fill="#B25624"/>
+  <path d="M324 114.2L329.2 123.4H318.8L324 114.2Z" stroke="#D96E34" stroke-width="1.5" stroke-linejoin="round"/>
+  <rect x="336" y="116.5" width="82" height="5" rx="2.5" fill="#7D5441"/>
+
+  <rect x="264" y="146" width="166" height="52" rx="11" fill="#F7F8FD" stroke="#DFE4F5" stroke-width="1.1"/>
+  <path d="M279 161.5A5.5 5.5 0 1 1 274.2 164.2" stroke="#5D6CD6" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M279 158.5V162H275.5" stroke="#5D6CD6" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="292" y="159.5" width="70" height="5" rx="2.5" fill="#4B5B7C"/>
+  <rect x="274" y="174" width="144" height="14" rx="7" fill="#EEF2FD"/>
+  <circle cx="284" cy="181" r="2.8" fill="#5D6CD6"/>
+  <rect x="292" y="179" width="114" height="4" rx="2" fill="#7B8AD1"/>
+
+  <g filter="url(#pillShadow)">
+    <rect x="460" y="28" width="62" height="44" rx="13" fill="#FFFFFF" stroke="#DFE5F2" stroke-width="1.2"/>
+  </g>
+  <circle cx="484" cy="50" r="9.5" fill="#EEF7F4" stroke="#28947C" stroke-width="1.6"/>
+  <path d="M484 45.5V50L487.5 52" stroke="#28947C" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="506" cy="44" r="2.5" fill="#28947C"/>
+  <circle cx="506" cy="54" r="2.5" fill="#C4CEDE"/>
+
+  <g filter="url(#cardShadow)">
+    <rect x="460" y="86" width="152" height="126" rx="16" fill="#FFFFFF" stroke="#ECE0BE" stroke-width="1.2"/>
+  </g>
+  <g filter="url(#pillShadow)">
+    <rect x="498" y="102" width="76" height="76" rx="18" fill="#FFD54A"/>
+  </g>
+  <g clip-path="url(#catTileClip)">
+    <g transform="translate(498 102) scale(0.1484375)">
+      <g transform="translate(256 358.6666666666665) scale(1.12) translate(-256 -358.6666666666665)">
+        <path fill="#141A2B" d="M114 146C112 121 134 110 154 123L214 160C241 153 271 153 298 160L358 123C378 110 400 121 398 146L406 216C430 247 438 272 432 300C418 384 340 430 256 430C172 430 94 384 80 300C74 272 82 247 106 216Z"/>
+        <path d="M158 242 L214 284 L158 326" fill="none" stroke="#FCFBF6" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M296 322H360" stroke="#FCFBF6" stroke-width="34" stroke-linecap="round"/>
+      </g>
+    </g>
+  </g>
+  <rect x="480" y="188" width="112" height="14" rx="7" fill="#FAF6E8" stroke="#EFE2B8" stroke-width="1"/>
+  <circle cx="493" cy="195" r="3.4" fill="#FFD54A" stroke="#141A2B" stroke-width="1.2"/>
+  <rect x="504" y="193" width="44" height="4" rx="2" fill="#5D5643"/>
+  <circle cx="578" cy="195" r="3.2" fill="#141A2B"/>
+</svg>
