@@ -304,6 +304,8 @@ export const en = {
   'thread.unarchive': 'Restore to active tasks',
   'thread.loadingMessages': 'Loading conversation…',
   'thread.table': 'Table',
+  'thread.tableEarlier': 'Show earlier columns',
+  'thread.tableMore': 'Show more columns',
   'thread.loadingOlder': 'Loading earlier messages…',
   'thread.loadOlder': 'Load earlier messages',
   'thread.emptyMessages': 'Send a message to start this conversation.',

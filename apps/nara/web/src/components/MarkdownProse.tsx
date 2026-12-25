@@ -67,7 +67,7 @@ import { RAW_NARA_SVG_OPEN_PROP, remarkMarkOpenSvgFences } from '../svgDiagram';
 import { MarkdownCarouselBlock } from './MarkdownCarouselBlock';
 import { MarkdownMath } from './MarkdownMath';
 import { MarkdownSvgBlock } from './MarkdownSvgBlock';
-import { MarkdownTable, MarkdownTableGrowingContext, tableCellClass } from './MarkdownTable';
+import { MarkdownTable, MarkdownWrittenLengthContext, tableCellClass } from './MarkdownTable';
 import { MermaidLightbox } from './MermaidLightbox';
 import {
   DesktopFileDownloadButton,
@@ -624,8 +624,8 @@ const BASE_MARKDOWN_COMPONENTS: Components = {
       </code>
     );
   },
-  table({ children }) {
-    return <MarkdownTable>{children}</MarkdownTable>;
+  table({ children, node }) {
+    return <MarkdownTable node={node}>{children}</MarkdownTable>;
   },
   th({ children, node, style }) {
     return <th className={tableCellClass(node)} style={style}>{children}</th>;
@@ -655,30 +655,34 @@ const BASE_MARKDOWN_COMPONENTS: Components = {
 
 const MarkdownBlockView = memo(function MarkdownBlockView({
   text,
+  writing = false,
   desktop,
   allowPrivilegedLinks = true,
   components,
 }: {
   text: string;
+  writing?: boolean;
   desktop: boolean;
   allowPrivilegedLinks?: boolean;
   components: Components;
 }) {
   const source = useMemo(() => normalizeMarkdownMath(text), [text]);
   return (
-    <ReactMarkdown
-      remarkPlugins={
-        desktop
-          ? allowPrivilegedLinks
-            ? DESKTOP_REMARK_PLUGINS
-            : DESKTOP_SAFE_REMARK_PLUGINS
-          : BASE_REMARK_PLUGINS
-      }
-      components={components}
-      urlTransform={desktop ? desktopMediaUrlTransform : undefined}
-    >
-      {source}
-    </ReactMarkdown>
+    <MarkdownWrittenLengthContext.Provider value={writing ? source.trimEnd().length : null}>
+      <ReactMarkdown
+        remarkPlugins={
+          desktop
+            ? allowPrivilegedLinks
+              ? DESKTOP_REMARK_PLUGINS
+              : DESKTOP_SAFE_REMARK_PLUGINS
+            : BASE_REMARK_PLUGINS
+        }
+        components={components}
+        urlTransform={desktop ? desktopMediaUrlTransform : undefined}
+      >
+        {source}
+      </ReactMarkdown>
+    </MarkdownWrittenLengthContext.Provider>
   );
 });
 
@@ -1207,14 +1211,13 @@ export function MarkdownProse({
                   {blocks.map((block, index) => (
                     <Fragment key={block.start}>
                       {index > 0 ? '\n' : null}
-                      <MarkdownTableGrowingContext.Provider value={streaming && index === blocks.length - 1}>
-                        <MarkdownBlockView
-                          text={block.text}
-                          desktop={desktop}
-                          allowPrivilegedLinks={allowPrivilegedLinks}
-                          components={components}
-                        />
-                      </MarkdownTableGrowingContext.Provider>
+                      <MarkdownBlockView
+                        text={block.text}
+                        writing={streaming && index === blocks.length - 1}
+                        desktop={desktop}
+                        allowPrivilegedLinks={allowPrivilegedLinks}
+                        components={components}
+                      />
                     </Fragment>
                   ))}
                 </MarkdownSlideRenderContext.Provider>

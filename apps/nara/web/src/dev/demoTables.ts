@@ -54,7 +54,6 @@ const NESTED = `1. 列表里的表格留在列表的宽度内：
 > | --- | ---: |
 > | 直连 | 38 ms |`;
 
-/** Tables of every width a reply holds: a few short columns, a full row of text, more than fits. */
 export function buildDemoTablesRecord(now: number, online: boolean): DemoThreadRecord {
   const at = now - 9 * 60 * MINUTE;
   let seq = 0;

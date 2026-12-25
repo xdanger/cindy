@@ -306,6 +306,8 @@ const fr: MessageCatalog = {
   'thread.unarchive': 'Restaurer dans les tâches actives',
   'thread.loadingMessages': 'Chargement de la conversation…',
   'thread.table': 'Tableau',
+  'thread.tableEarlier': 'Afficher les colonnes précédentes',
+  'thread.tableMore': 'Afficher plus de colonnes',
   'thread.loadingOlder': 'Chargement des messages précédents…',
   'thread.loadOlder': 'Charger les messages précédents',
   'thread.emptyMessages': 'Envoyez un message pour démarrer cette conversation.',

@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-// Basis: a table in a reply keeps short cells on one line, holds its left edge while it is written, and says by its edges, its focus stop and its arrows whether columns are out of view.
-// Coverage gap: only the table's Markdown was covered (selectionContent.test.ts), on hand-written markup without the scroll controls.
-// Minimal failing input: a「谁」column holding 同事, broken over two lines next to a long column; a 13-column table whose hidden columns had no sign.
-// Tier: unit
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -120,6 +116,30 @@ describe('Tables in a reply', () => {
 
     draw(TABLE);
     expect(growing()).toBe(false);
+  });
+
+  it('stays settled when a later definition makes the whole reply one block again', () => {
+    draw(`见[文档][docs]。\n\n${TABLE}\n之后的正文。\n\n[docs]: https://example.com\n\n继续`, true);
+    expect(container.querySelector('a[href="https://example.com"]')).not.toBeNull();
+    expect(growing()).toBe(false);
+  });
+
+  it('turns a tap on an arrow into a page, not a tap on the link beneath it', () => {
+    layOut(400, 1000);
+    draw('| 谁 | 链接 |\n| --- | --- |\n| 同事 | [文档](https://example.com) |');
+    const scrollBy = vi.fn();
+    wrap().scrollBy = scrollBy;
+    arrows()[1]!.getBoundingClientRect = () => new DOMRect(370, 40, 26, 26);
+    const link = container.querySelector('a')!;
+    const tap = (clientX: number) => {
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, clientX, clientY: 50 });
+      act(() => void link.dispatchEvent(event));
+      return event.defaultPrevented;
+    };
+    expect(tap(380)).toBe(true);
+    expect(scrollBy).toHaveBeenCalledTimes(1);
+    tap(200);
+    expect(scrollBy).toHaveBeenCalledTimes(1);
   });
 
   it('copies as Markdown without its scroll arrows', () => {

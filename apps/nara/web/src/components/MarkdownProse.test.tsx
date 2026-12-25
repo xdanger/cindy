@@ -543,7 +543,6 @@ describe('A long assistant reply while it streams', () => {
         readWhileStreaming += markdownRead.chars;
         readIfWhole += text.length;
         act(() => wholeRoot.render(assistantRow(text, false)));
-        // The one difference is the mark that holds a table's left edge while its rows arrive.
         expect(container.innerHTML.replace('nara-table-frame is-growing', 'nara-table-frame')).toBe(whole.innerHTML);
         // What was drawn stays in place while the reply grows; only the block being written and
         // the one before it may still be redrawn. A control in an earlier block is never reset.

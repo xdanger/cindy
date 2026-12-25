@@ -1,13 +1,16 @@
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, useRef, type MouseEvent, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { prefersReducedMotion } from '../frameClock';
 import { useI18n } from '../i18n';
 import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
 
-/** The table is still being written: more rows or cells may follow. */
-export const MarkdownTableGrowingContext = createContext(false);
+export const MarkdownWrittenLengthContext = createContext<number | null>(null);
 
-/** Content widths, in ems, up to which a cell counts as a word, a phrase and a sentence. */
+function endOffset(node: unknown): number {
+  const { position } = (node ?? {}) as { position?: { end?: { offset?: number } } };
+  return position?.end?.offset ?? 0;
+}
+
 const WORD_EM = 10;
 const PHRASE_EM = 14;
 const SENTENCE_EM = 60;
@@ -38,10 +41,6 @@ function contentEm(node: unknown, room: number): number {
   return width;
 }
 
-/**
- * How much a cell may wrap, for markdown.css. Judged from the source rather than measured, so a
- * column's floor is right from the first paint and only moves when the content does.
- */
 export function tableCellClass(node: unknown): string | undefined {
   const width = contentEm(node, SENTENCE_EM);
   if (width <= WORD_EM) return undefined;
@@ -49,9 +48,11 @@ export function tableCellClass(node: unknown): string | undefined {
   return width <= SENTENCE_EM || width === Infinity ? 'is-sentence' : 'is-paragraph';
 }
 
-export function MarkdownTable({ children }: { children?: ReactNode }) {
+export function MarkdownTable({ node, children }: { node?: unknown; children?: ReactNode }) {
   const { t } = useI18n();
-  const growing = useContext(MarkdownTableGrowingContext);
+  const writtenLength = useContext(MarkdownWrittenLengthContext);
+  const growing = writtenLength !== null && endOffset(node) >= writtenLength;
+  const pagersRef = useRef<HTMLDivElement | null>(null);
   const { ref, edges, edgeClassName, onScroll } = useHorizontalScrollStrip<HTMLDivElement>(undefined, {
     wheel: false,
   });
@@ -63,12 +64,31 @@ export function MarkdownTable({ children }: { children?: ReactNode }) {
       behavior: prefersReducedMotion() ? 'auto' : 'smooth',
     });
   };
+  const pageFromTapUnderArrow = (event: MouseEvent<HTMLDivElement>) => {
+    if (event.detail === 0) return;
+    const arrows = Array.from(pagersRef.current?.children ?? []) as HTMLButtonElement[];
+    const index = arrows.findIndex((arrow) => {
+      const box = arrow.getBoundingClientRect();
+      return (
+        !arrow.disabled &&
+        event.clientX >= box.left &&
+        event.clientX <= box.right &&
+        event.clientY >= box.top &&
+        event.clientY <= box.bottom
+      );
+    });
+    if (index < 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    page(index === 0 ? -1 : 1);
+  };
   return (
     <div className={`nara-table-frame ${growing ? 'is-growing' : ''}`.trimEnd()}>
       <div className="nara-table-card">
         <div
           ref={ref}
           onScroll={onScroll}
+          onClickCapture={scrollable ? pageFromTapUnderArrow : undefined}
           className={`nara-table-wrap ${edgeClassName}`.trimEnd()}
           role={scrollable ? 'group' : undefined}
           aria-label={scrollable ? t('thread.table') : undefined}
@@ -76,13 +96,24 @@ export function MarkdownTable({ children }: { children?: ReactNode }) {
         >
           <table>{children}</table>
         </div>
-        {/* Buttons for the mouse; to touch they are a hint only, and the keyboard scrolls the table itself. */}
         {scrollable && (
-          <div className="nara-table-pagers" aria-hidden="true">
-            <button type="button" tabIndex={-1} disabled={!edges.left} onClick={() => page(-1)}>
+          <div ref={pagersRef} className="nara-table-pagers" aria-hidden="true">
+            <button
+              type="button"
+              tabIndex={-1}
+              title={t('thread.tableEarlier')}
+              disabled={!edges.left}
+              onClick={() => page(-1)}
+            >
               <ChevronLeft size={14} />
             </button>
-            <button type="button" tabIndex={-1} disabled={!edges.right} onClick={() => page(1)}>
+            <button
+              type="button"
+              tabIndex={-1}
+              title={t('thread.tableMore')}
+              disabled={!edges.right}
+              onClick={() => page(1)}
+            >
               <ChevronRight size={14} />
             </button>
           </div>

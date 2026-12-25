@@ -306,6 +306,8 @@ const ptBR: MessageCatalog = {
   'thread.unarchive': 'Restaurar para tarefas ativas',
   'thread.loadingMessages': 'Carregando conversa…',
   'thread.table': 'Tabela',
+  'thread.tableEarlier': 'Mostrar colunas anteriores',
+  'thread.tableMore': 'Mostrar mais colunas',
   'thread.loadingOlder': 'Carregando mensagens anteriores…',
   'thread.loadOlder': 'Carregar mensagens anteriores',
   'thread.emptyMessages': 'Envie uma mensagem para iniciar esta conversa.',

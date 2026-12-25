@@ -306,6 +306,8 @@ const zhTW: MessageCatalog = {
   'thread.unarchive': '恢復至活躍任務',
   'thread.loadingMessages': '正在載入對話…',
   'thread.table': '表格',
+  'thread.tableEarlier': '檢視前面的欄',
+  'thread.tableMore': '檢視更多欄',
   'thread.loadingOlder': '正在載入更早訊息…',
   'thread.loadOlder': '載入更早訊息',
   'thread.emptyMessages': '傳送第一則訊息以開始對話。',

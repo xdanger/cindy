@@ -306,6 +306,8 @@ const ko: MessageCatalog = {
   'thread.unarchive': '활성 작업으로 복원',
   'thread.loadingMessages': '대화 불러오는 중…',
   'thread.table': '표',
+  'thread.tableEarlier': '이전 열 보기',
+  'thread.tableMore': '다음 열 보기',
   'thread.loadingOlder': '이전 메시지 불러오는 중…',
   'thread.loadOlder': '이전 메시지 불러오기',
   'thread.emptyMessages': '메시지를 보내 대화를 시작하세요.',

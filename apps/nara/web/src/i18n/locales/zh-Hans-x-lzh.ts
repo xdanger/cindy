@@ -306,6 +306,8 @@ const zhHansLzh: MessageCatalog = {
   'thread.unarchive': '复入活跃差事',
   'thread.loadingMessages': '方载言谈…',
   'thread.table': '表',
+  'thread.tableEarlier': '观前列',
+  'thread.tableMore': '观后列',
   'thread.loadingOlder': '方载前讯…',
   'thread.loadOlder': '溯观旧言',
   'thread.emptyMessages': '遣一讯以启言谈，吾静候差遣。',
