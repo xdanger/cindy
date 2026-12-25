@@ -5715,6 +5715,7 @@
         "manualAdd": "Add a model manually",
         "manualId": "Model ID",
         "saveProvider": "Save provider",
+        "piOnlyHint": "This connection starts with Pi only. After saving, use “{{edit}}” to set up Claude Code or Codex.",
         "removeModel": "Remove model",
         "manualContextWindow": "Context limit (optional)",
         "manualContextWindowHint": "Enter tokens, K, or M based on the model’s actual capacity. Leave blank if unknown.",
@@ -7676,6 +7677,7 @@
           "NOT_OWNER": "Only the computer that deployed or started this relay can manage it.",
           "BUSY": "A deployment is in progress. Wait for it to finish.",
           "INVALID_ADDRESS": "Enter a public IP or domain, without http:// or a port.",
+          "BOOTSTRAP_SAVE_FAILED": "Couldn’t save the bootstrap file. Choose a writable location and try again.",
           "NO_DEPLOYMENT": "Nothing has been deployed to a server yet.",
           "OWNER_MISMATCH": "The relay returned a certificate that the owner in the share link didn't issue. You may be connected to a fake relay, so joining stopped.",
           "OWNER_UNAVAILABLE": "“{{device}}” didn’t respond. Make sure Cindy is open and online there, or ask for a share link.",
@@ -7838,6 +7840,7 @@
           "version": "Relay version",
           "latest": "Up to date",
           "remove": "Remove This Relay",
+          "exportBootstrap": "Export Agent-Net bootstrap file",
           "protocolsBoth": "Supports Device Link and Agent-Net",
           "protocolsLegacy": "Supports Device Link only",
           "upgradeForSharing": "Upgrade to share with other accounts",
@@ -12040,6 +12043,12 @@
       "subtitle": "Connect your own remote MCP servers. HTTP/Streamable HTTP servers work with both Claude and Codex; SSE is Claude-only.",
       "cancel": "Cancel",
       "save": "Save",
+      "initialize": {
+        "oauth": "Bearer authorization required. Check the OAuth token.",
+        "unauthorized": "Unauthorized. Check credentials.",
+        "server": "Server error. Try again later.",
+        "network": "Connection failed. Check the network and URL."
+      },
       "editAria": "Edit",
       "deleteAria": "Delete",
       "addCustom": {
@@ -19762,7 +19771,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.",
-      "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing.",
+      "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing. If switching still fails, open buddy settings and choose “Restart buddy” to rebuild the context (conversation history and pending messages are kept, and the failed pending model choice is cleared), then choose an available model or one with a smaller context window and send again.",
       "companionRequestTooLarge": "This buddy conversation exceeded the local proxy request size limit. Compact or rebuild this conversation to keep text progress and queued messages, then continue.",
       "requestStillTooLarge": "The request still exceeds the size limit after compaction or rebuild. Shorten the message or remove large attachments before trying again; nothing was resent.",
       "compactAndRecoverCompanion": "Compact and resume buddy",
@@ -20017,6 +20026,7 @@
       "enablePlugin": "Turn on plugin",
       "dismissTitle": "Dismiss past failure notice"
     },
+    "worktreeCheckoutPending": "Checkout pending. The reserved branch {{branch}} will be created when the workspace is checked out. Until then, plugin calls and external access are limited. A missing tool in this state cannot diagnose plugin installation, authorization, or gateway health.",
     "worktreeRestoreBanner": {
       "text": "This session's worktree “{{name}}” has been cleaned up (directory missing).",
       "textAutoRestoreFailed": "Worktree “{{name}}” couldn't be restored automatically when your message was sent: {{message}}.",
@@ -25452,6 +25462,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "Role & label",
         "customRole": "Custom",
         "roleName": "Custom role name",
         "customRoleRequired": "Enter a custom role name",
