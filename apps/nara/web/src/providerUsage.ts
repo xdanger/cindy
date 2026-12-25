@@ -28,8 +28,12 @@ import {
   sanitizeSubscriptionCapacityEstimates,
   type SubscriptionCapacityEstimate,
 } from '@cindy/maker-shared/subscription-capacity';
-import { isXaiWeeklyUsageCurrent } from '@cindy/maker-shared/subscription-usage';
-import type { XaiSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
+import {
+  formatClaudeSubscriptionPlanLabel,
+  formatCodexPlanLabel,
+  isXaiWeeklyUsageCurrent,
+  type XaiSubscriptionUsageSnapshot,
+} from '@cindy/maker-shared/subscription-usage';
 
 /** `plugin`: an engine a plugin adds (Antigravity and the like), named by the engine itself. */
 export type UsageFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'zhipu' | 'opencode-go' | 'plugin';
@@ -225,39 +229,10 @@ function customProviderName(provider: ProviderView): string | null {
   return GENERATED_NAME_RE.test(name) ? null : name;
 }
 
-function formatClaudePlan(type: unknown, tier: unknown, displayName: unknown): string | null {
-  const display = text(displayName);
-  const plan = text(type);
-  const genericMax = display?.toLowerCase() === 'max' && plan?.toLowerCase() === 'max';
-  if (display && !genericMax) return display;
-  if (!plan) return null;
-  if (plan.toLowerCase() === 'max') {
-    if (tier === 'max_5x') return 'Max 5×';
-    if (tier === 'max_20x') return 'Max 20×';
-  }
-  if (display) return display;
-  return `${plan.charAt(0).toUpperCase()}${plan.slice(1)}`;
-}
-
-const CODEX_PLANS: Record<string, string> = {
-  free: 'Free',
-  go: 'Go',
-  plus: 'Plus',
-  pro: 'Pro',
-  prolite: 'Pro Lite',
-  team: 'Team',
-  business: 'Business',
-  enterprise: 'Enterprise',
-  edu: 'Edu',
-};
-
 function formatCodexPlan(planType: unknown): string | null {
   const plan = text(planType);
   if (!plan || plan.toLowerCase() === 'unknown') return null;
-  return (
-    CODEX_PLANS[plan.toLowerCase()] ??
-    plan.replace(/[_-]+/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase())
-  );
+  return formatCodexPlanLabel(plan);
 }
 
 type AccountCore = Omit<UsageAccount, 'id' | 'devices' | 'running' | 'pooled' | 'status'>;
@@ -303,7 +278,7 @@ export function claudeUsage(provider: ProviderView, snapshot: unknown, nowMs: nu
     brand: 'Claude',
     label: custom,
     identity: provider.id === 'anthropic' ? null : accountIdentity(provider),
-    plan: formatClaudePlan(snap?.subscriptionType, snap?.planTier, snap?.planDisplayName),
+    plan: formatClaudeSubscriptionPlanLabel(snap?.subscriptionType, snap?.planTier, snap?.planDisplayName),
     ...(capacityPlan ? { capacityPlan } : {}),
     windows,
     credits: null,
@@ -606,7 +581,7 @@ export function poolUsage(
     const label = text(account.label) ?? (active.length === 1 ? providerName : null);
     const plan =
       (core.family === 'claude'
-        ? formatClaudePlan(account.plan, account.planTier, account.planDisplayName)
+        ? formatClaudeSubscriptionPlanLabel(account.plan, account.planTier, account.planDisplayName)
         : formatCodexPlan(account.planType ?? account.plan)) ?? core.plan;
     const capacity = signedIn ? sanitizeSubscriptionCapacityEstimates(account.capacity) : undefined;
     const capacityPlan = capacityPlanLabel(core.family, account);

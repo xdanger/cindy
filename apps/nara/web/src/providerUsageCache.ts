@@ -617,14 +617,6 @@ const providerUsageScopedStore = createScopedStore<ProviderUsageCacheState | nul
   encode: (state) => (state && hasCacheData(state) ? state : null),
 });
 
-export function clearScopedProviderUsageCache(
-  accountScope: string | null | undefined,
-  storage: StorageClearer | null = getDefaultLocalStorage(),
-  opts?: { onlyIfStale?: boolean },
-): void {
-  void providerUsageScopedStore.clearScope(accountScope, { storage, onlyIfStale: opts?.onlyIfStale });
-}
-
 export function createProviderUsageCachePort(explicitStorage?: CacheStorage | null): ProviderUsageCachePort {
   const resolveStorage = (): CacheStorage | null =>
     explicitStorage !== undefined ? explicitStorage : getDefaultLocalStorage();

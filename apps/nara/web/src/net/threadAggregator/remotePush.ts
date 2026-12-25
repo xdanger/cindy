@@ -950,12 +950,6 @@ function applySessionFieldPatchToThread(
       changed = true;
     }
   }
-  const pluginPagePhase = parsePluginPageActivityPhase(patch.pluginPageActivityPhase);
-  if (pluginPagePhase && thread.pluginPageActivityPhase !== pluginPagePhase) {
-    thread.pluginPageActivityPhase = pluginPagePhase;
-    ctx.liveTouchedThreads.add(key);
-    changed = true;
-  }
   return changed;
 }
 
@@ -987,32 +981,50 @@ function applySessionPatchedPush(
     }
     return changed;
   }
-  if (patchStatus === 'archived' && thread && thread.status !== 'archived') {
-    thread.status = 'archived';
-    delete thread.runningActivityAt;
-    delete thread.autoRunStartedAtMs;
+  const pluginPagePhase = patch
+    ? parsePluginPageActivityPhase(patch.pluginPageActivityPhase)
+    : undefined;
+  let currentThread = thread;
+  if (
+    currentThread &&
+    pluginPagePhase &&
+    currentThread.pluginPageActivityPhase !== pluginPagePhase
+  ) {
+    currentThread = { ...currentThread, pluginPageActivityPhase: pluginPagePhase };
+    ctx.cache.set(key, currentThread);
+    ctx.liveTouchedThreads.add(key);
+    changed = true;
+  }
+  if (patchStatus === 'archived' && currentThread && currentThread.status !== 'archived') {
+    currentThread.status = 'archived';
+    delete currentThread.runningActivityAt;
+    delete currentThread.autoRunStartedAtMs;
     ctx.lastRunningProgressFingerprint.delete(key);
     ctx.confirmedManualUnreadByThread.delete(key);
     ctx.liveTouchedThreads.add(key);
     changed = true;
   } else if (patchStatus === 'archived') {
     ctx.confirmedManualUnreadByThread.delete(key);
-  } else if (patchStatus === 'active' && thread && thread.status !== 'active') {
-    thread.status = 'active';
+  } else if (patchStatus === 'active' && currentThread && currentThread.status !== 'active') {
+    currentThread.status = 'active';
     ctx.liveTouchedThreads.add(key);
     changed = true;
   }
-  if (thread && activityTs > 0) {
-    thread.updatedAt = Math.max(thread.updatedAt, activityTs);
+  if (currentThread && activityTs > 0) {
+    currentThread.updatedAt = Math.max(currentThread.updatedAt, activityTs);
     ctx.liveTouchedThreads.add(key);
     changed = true;
   }
-  if (thread && patch && applySessionFieldPatchToThread(ctx, deviceId, key, thread, patch)) {
+  if (
+    currentThread &&
+    patch &&
+    applySessionFieldPatchToThread(ctx, deviceId, key, currentThread, patch)
+  ) {
     changed = true;
   }
   if (
     patch &&
-    (thread || ctx.errorAttentionDeadlines.has(key)) &&
+    (currentThread || ctx.errorAttentionDeadlines.has(key)) &&
     ('activeTurnStartedAt' in patch || 'lastTurnEndedAt' in patch)
   ) {
     const prevTurnTimes = ctx.threadTurnTimes.get(key);
@@ -1047,19 +1059,19 @@ function applySessionPatchedPush(
         inFlight.ordinaryErrorDeadline = reconciled;
       }
       if (
-        thread &&
+        currentThread &&
         reconciled.expiresAtMs > now &&
-        thread.status === 'active' &&
-        !thread.running &&
-        !thread.needsYou &&
-        !isExemptErrorAttentionThread(thread) &&
+        currentThread.status === 'active' &&
+        !currentThread.running &&
+        !currentThread.needsYou &&
+        !isExemptErrorAttentionThread(currentThread) &&
         !ctx.failedWorktreeThreads.has(key) &&
         (ctx.liveInteractions.get(key)?.size ?? 0) === 0
       ) {
         setPendingCountKind(ctx, key, 'attention');
         ctx.cache.set(key, {
-          ...thread,
-          pendingInteractionCount: Math.max(1, thread.pendingInteractionCount),
+          ...currentThread,
+          pendingInteractionCount: Math.max(1, currentThread.pendingInteractionCount),
           needsYou: true,
           hasError: true,
           unreadAttention: true,

@@ -55,6 +55,7 @@ import { TRANSCRIPT_TRIM_KEEP_MESSAGES, TRANSCRIPT_TRIM_MIN_MESSAGES } from '../
 import type { NaraRoute } from '../router';
 import { EMPTY_STREAMING, reconcileStreamingWithMessages } from '../streamingReconcile';
 import { pushSyncRun } from '../syncDiagnostics';
+import { isThreadOnDevice } from '../threadKey';
 import {
   SessionModelFieldRevisions,
   type SessionModelField,
@@ -140,7 +141,10 @@ export function useActiveThreadSession({
     new Map(),
   );
   const modelIntentUpdateRevByThreadRef = useRef<Map<string, number>>(new Map());
+  const nextModelIntentUpdateSeqRef = useRef(0);
   const modelIntentRevisionRef = useRef(0);
+  const clearedSessionScopeRef = useRef<string | null>(null);
+  const deferredForgetThreadIdsRef = useRef<Set<string>>(new Set());
   const awaitingTurnStartTimerRef = useRef<number | null>(null);
   const sideChatCreatedAtByThreadRef = useRef(new Map<string, number>());
   const messageLoadSeqRef = useRef<number>(0);
@@ -300,7 +304,7 @@ export function useActiveThreadSession({
   );
 
   const bumpThreadModelIntentRev = useCallback((threadId: string) => {
-    const next = (modelIntentUpdateRevByThreadRef.current.get(threadId) ?? 0) + 1;
+    const next = ++nextModelIntentUpdateSeqRef.current;
     modelIntentUpdateRevByThreadRef.current.set(threadId, next);
     return next;
   }, []);
@@ -312,6 +316,112 @@ export function useActiveThreadSession({
 
   const getSessionModelFieldRev = useCallback(
     (threadId: string, field: SessionModelField) => modelFieldRevisions.getFieldRev(threadId, field),
+    [modelFieldRevisions],
+  );
+
+  const hasInFlightSessionRead = useCallback(
+    (threadId: string) =>
+      (store.historyLoadsInFlight.get(threadId) ?? 0) > 0 ||
+      Boolean(shared.deepLinkInFlightRef?.current.has(threadId)),
+    [shared.deepLinkInFlightRef, store],
+  );
+
+  const purgeThreadSessionState = useCallback(
+    (threadId: string) => {
+      deferredForgetThreadIdsRef.current.delete(threadId);
+      modelFieldRevisions.delete(threadId);
+      modelSwitchIntentsByThreadRef.current.delete(threadId);
+      modelIntentUpdateRevByThreadRef.current.delete(threadId);
+      sideChatCreatedAtByThreadRef.current.delete(threadId);
+    },
+    [modelFieldRevisions],
+  );
+
+  const flushDeferredThreadSessionForget = useCallback(
+    (threadId: string) => {
+      if (
+        deferredForgetThreadIdsRef.current.has(threadId) &&
+        !hasInFlightSessionRead(threadId)
+      ) {
+        purgeThreadSessionState(threadId);
+      }
+    },
+    [hasInFlightSessionRead, purgeThreadSessionState],
+  );
+
+  const forgetThreadSessionState = useCallback(
+    (threadId: string) => {
+      if (store.getTargetThreadId() === threadId) {
+        modelIntentRevisionRef.current += 1;
+      }
+      if (
+        (store.getTargetThreadId() === threadId &&
+          (store.historyLoadsInFlight.get(threadId) ?? 0) > 0) ||
+        Boolean(shared.deepLinkInFlightRef?.current.has(threadId))
+      ) {
+        deferredForgetThreadIdsRef.current.add(threadId);
+        return;
+      }
+      purgeThreadSessionState(threadId);
+    },
+    [purgeThreadSessionState, shared.deepLinkInFlightRef, store],
+  );
+
+  const forgetDeviceSessionState = useCallback(
+    (deviceId: string) => {
+      const protectedThreadIds = new Set<string>();
+      const targetId = store.getTargetThreadId();
+      if (targetId && isThreadOnDevice(targetId, deviceId)) {
+        modelIntentRevisionRef.current += 1;
+        if ((store.historyLoadsInFlight.get(targetId) ?? 0) > 0) {
+          protectedThreadIds.add(targetId);
+        }
+      }
+      for (const threadId of shared.deepLinkInFlightRef?.current ?? []) {
+        if (isThreadOnDevice(threadId, deviceId)) {
+          protectedThreadIds.add(threadId);
+        }
+      }
+      for (const threadId of protectedThreadIds) {
+        deferredForgetThreadIdsRef.current.add(threadId);
+      }
+      modelFieldRevisions.deleteDevice(deviceId, protectedThreadIds);
+      for (const key of modelSwitchIntentsByThreadRef.current.keys()) {
+        if (!protectedThreadIds.has(key) && isThreadOnDevice(key, deviceId)) {
+          modelSwitchIntentsByThreadRef.current.delete(key);
+        }
+      }
+      for (const key of modelIntentUpdateRevByThreadRef.current.keys()) {
+        if (!protectedThreadIds.has(key) && isThreadOnDevice(key, deviceId)) {
+          modelIntentUpdateRevByThreadRef.current.delete(key);
+        }
+      }
+      for (const key of sideChatCreatedAtByThreadRef.current.keys()) {
+        if (!protectedThreadIds.has(key) && isThreadOnDevice(key, deviceId)) {
+          sideChatCreatedAtByThreadRef.current.delete(key);
+        }
+      }
+    },
+    [modelFieldRevisions, shared.deepLinkInFlightRef, store],
+  );
+
+  const clearThreadSessionState = useCallback(
+    (resetKey?: string, opts?: { force?: boolean }) => {
+      if (
+        !opts?.force &&
+        resetKey !== undefined &&
+        clearedSessionScopeRef.current === resetKey
+      ) {
+        return;
+      }
+      clearedSessionScopeRef.current = resetKey ?? null;
+      deferredForgetThreadIdsRef.current.clear();
+      modelFieldRevisions.clear();
+      modelSwitchIntentsByThreadRef.current.clear();
+      modelIntentUpdateRevByThreadRef.current.clear();
+      modelIntentRevisionRef.current += 1;
+      sideChatCreatedAtByThreadRef.current.clear();
+    },
     [modelFieldRevisions],
   );
 
@@ -559,6 +669,7 @@ export function useActiveThreadSession({
           }
           shared.deepLinkFailedKeyRef.current.set(threadId, AUTHORITATIVE_DEEP_LINK_MISSING_KEY);
           shared.setDeepLinkUnavailableId(threadId);
+          purgeThreadSessionState(threadId);
           clearActiveThreadView();
           shared.setSyncDiag((prev) =>
             pushSyncRun(prev, {
@@ -757,6 +868,13 @@ export function useActiveThreadSession({
           }
         });
         if (loadsLeft <= 0) {
+          if (deferredForgetThreadIdsRef.current.has(threadId)) {
+            flushDeferredThreadSessionForget(threadId);
+            if (pendingHistoryRefreshRef.current?.threadId === threadId) {
+              pendingHistoryRefreshRef.current = null;
+            }
+            return;
+          }
           const pending = pendingHistoryRefreshRef.current;
           if (
             pending &&
@@ -782,9 +900,11 @@ export function useActiveThreadSession({
       cancelInFlightOlderLoad,
       clearAwaitingTurnStart,
       clearActiveThreadView,
+      flushDeferredThreadSessionForget,
       getViewedThreadId,
       modelFieldRevisions,
       pendingCreationsRef,
+      purgeThreadSessionState,
       readReceiptGateRef,
       setThreadActiveAttention,
       shared,
@@ -1481,6 +1601,10 @@ export function useActiveThreadSession({
     resetOlderMessagesState,
     resetInputProjection,
     clearActiveThreadView,
+    forgetThreadSessionState,
+    forgetDeviceSessionState,
+    flushDeferredThreadSessionForget,
+    clearThreadSessionState,
     getSessionModelPatchRev,
     getSessionModelFieldRev,
     applySessionModelFieldsToThread,

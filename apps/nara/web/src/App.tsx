@@ -615,7 +615,7 @@ export function App() {
       deepLinkInFlightRef.current.clear();
       deepLinkFailedKeyRef.current.clear();
       deepLinkCacheCheckedRef.current.clear();
-      session.sideChatCreatedAtByThreadRef.current.clear();
+      session.clearThreadSessionState(authScopeKey ? `${authScopeKey}\0${userCacheScope}` : '');
     }
     if (prevScope && prevScope !== authScopeKey) {
       void closeAllNotifications();
@@ -627,7 +627,7 @@ export function App() {
     notifications.clearActiveAttention,
     notifications.notificationTrackerRef,
     pendingState.restoreCreations,
-    session.sideChatCreatedAtByThreadRef,
+    session.clearThreadSessionState,
   ]);
 
   const bootstrap = useCallback(async () => {
@@ -1656,9 +1656,8 @@ export function App() {
     }
     sync.liveSyncedStatusesRef.current.clear();
     sync.cleanSyncedStatusesRef.current.clear();
-    sync.schedulesLiveSyncedRef.current = false;
-    setSchedulesSyncedOnce(false);
-    setScheduleListState('loading');
+    sync.resetScheduleSyncState(true);
+    session.clearThreadSessionState('', { force: true });
     setDeviceListState('loading');
     session.subscribedThreadIdRef.current = null;
     session.pendingSubscribeThreadIdRef.current = null;
@@ -1675,12 +1674,13 @@ export function App() {
     bootstrap,
     prefs.isMobile,
     prefs.setMobileDrawerOpen,
+    session.clearThreadSessionState,
     session.pendingSubscribeThreadIdRef,
     session.subscribedThreadIdRef,
     signingOut,
     sync.cleanSyncedStatusesRef,
     sync.liveSyncedStatusesRef,
-    sync.schedulesLiveSyncedRef,
+    sync.resetScheduleSyncState,
     t,
   ]);
 
@@ -2411,7 +2411,8 @@ export function App() {
                         listState={scheduleListState}
                         loading={
                           schedulesLoading &&
-                          (!schedulesSyncedOnce || (Boolean(requestedScheduleId) && !selectedAutomation))
+                          ((scheduleListState === 'loading' && !schedulesSyncedOnce) ||
+                            (Boolean(requestedScheduleId) && !selectedAutomation))
                         }
                         allowMarkRead={Boolean(requestedScheduleId) && !routing.isOverlayOpen}
                         isMobile={prefs.isMobile}

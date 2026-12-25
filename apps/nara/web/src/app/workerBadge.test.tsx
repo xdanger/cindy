@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NaraRuntimeEvent } from '../net/runtimeContract';
 import * as pwa from '../pwa';
 import { LiveInteractionIds } from '../threadMarkRead';
+import { SessionModelFieldRevisions } from '../threadSessionStore';
 import type { UnifiedThread } from '../types';
 
 const apiMocks = vi.hoisted(() => ({
@@ -63,7 +64,13 @@ describe('app badge and Orca Workers', () => {
   let emit: (event: NaraRuntimeEvent) => void = () => {};
   let notifications: ReturnType<typeof useAppNotifications>;
   let scheduleThreadsSync: ReturnType<typeof vi.fn>;
+  let setThreads: ReturnType<typeof vi.fn>;
+  let threadState: UnifiedThread[];
+  let forgetThreadSessionState: ReturnType<typeof vi.fn>;
+  let forgetDeviceSessionState: ReturnType<typeof vi.fn>;
+  let clearThreadSessionState: ReturnType<typeof vi.fn>;
   let threadsRef: { current: UnifiedThread[] };
+  let runnersRef: { current: Array<{ deviceId: string; online: boolean; remoteControlEnabled: boolean }> };
   let rosterRef: { current: ReadonlySet<string> };
   let scopeRef: { current: string };
   let deepLinkRef: { current: UnifiedThread | null };
@@ -71,6 +78,7 @@ describe('app badge and Orca Workers', () => {
 
   function Harness() {
     const liveInteractionIds = useRef(new LiveInteractionIds()).current;
+    const modelFieldRevisions = useRef(new SessionModelFieldRevisions()).current;
     const leaveDeletedThreadRef = useRef(vi.fn());
     notifications = useAppNotifications({
       authScopeKeyRef: { current: 'scope' },
@@ -90,11 +98,13 @@ describe('app badge and Orca Workers', () => {
     useRuntimeEvents({
       shared: {
         threadsRef,
-        setThreads: vi.fn(),
+        setThreads,
         buddiesRef: { current: [] },
         setBuddies: vi.fn(),
-        runnersRef: { current: [] },
-        setRunners: vi.fn(),
+        runnersRef,
+        setRunners: vi.fn((update) => {
+          runnersRef.current = typeof update === 'function' ? update(runnersRef.current) : update;
+        }),
         setSchedules: vi.fn(),
         setFailedScheduleRunnerIds: vi.fn(),
         setScheduleListState: vi.fn(),
@@ -116,6 +126,8 @@ describe('app badge and Orca Workers', () => {
         deepLinkCacheCheckedRef: { current: new Set<string>() },
         onlineEpochRef: { current: 1 },
         presenceEpochRef: { current: 1 },
+        directoryEvidenceEpochRef: { current: 0 },
+        runnersFreshRef: { current: true },
         recentPresenceByDeviceRef: { current: new Map() },
         setRunnersFreshTracked: vi.fn(),
         setLiveOnlineDeviceIds: vi.fn(),
@@ -144,7 +156,30 @@ describe('app badge and Orca Workers', () => {
         subscribedThreadIdRef: { current: null },
         threadOpenEpochRef: { current: 1 },
         clearActiveThreadView: vi.fn(),
-        applySessionModelFieldsToThread: vi.fn(),
+        forgetThreadSessionState,
+        forgetDeviceSessionState,
+        clearThreadSessionState,
+        applySessionModelFieldsToThread: (
+          targetThreadId: string,
+          rawPatch: Record<string, unknown> | null | undefined,
+          opts?: { authoritative?: boolean; readStartedAtRev?: number; freshRead?: true },
+        ) => {
+          const patchThread = modelFieldRevisions.preparePatch(targetThreadId, rawPatch, opts);
+          if (!patchThread) return;
+          threadsRef.current = threadsRef.current.map((item) => patchThread(item));
+          if (deepLinkRef.current?.id === targetThreadId) {
+            deepLinkRef.current = patchThread(deepLinkRef.current);
+          }
+          setThreads((prev: UnifiedThread[]) => {
+            let anyChanged = false;
+            const next = prev.map((item) => {
+              const updated = patchThread(item);
+              if (updated !== item) anyChanged = true;
+              return updated;
+            });
+            return anyChanged ? next : prev;
+          });
+        },
       } as never,
       sync: {
         threadsSyncSeqRef: { current: 1 },
@@ -163,6 +198,7 @@ describe('app badge and Orca Workers', () => {
   }
 
   const start = (threads: UnifiedThread[], roster: string[] = []) => {
+    threadState = threads;
     threadsRef = { current: threads };
     rosterRef = { current: new Set(roster) };
     act(() => root.render(<Harness />));
@@ -191,6 +227,16 @@ describe('app badge and Orca Workers', () => {
     });
     apiMocks.getCachedThreads.mockReturnValue(null);
     scheduleThreadsSync = vi.fn();
+    runnersRef = {
+      current: [{ deviceId: 'dev-1', online: true, remoteControlEnabled: true }],
+    };
+    threadState = [];
+    setThreads = vi.fn((update: UnifiedThread[] | ((prev: UnifiedThread[]) => UnifiedThread[])) => {
+      threadState = typeof update === 'function' ? update(threadState) : update;
+    });
+    forgetThreadSessionState = vi.fn();
+    forgetDeviceSessionState = vi.fn();
+    clearThreadSessionState = vi.fn();
     statusModeRef = { current: 'active' };
     scopeRef = { current: 'scope' };
     deepLinkRef = { current: null };
@@ -627,5 +673,706 @@ describe('app badge and Orca Workers', () => {
     start([]);
     push('new', QUESTION);
     expect(count()).toBe(1);
+  });
+
+  it('applies pluginPageActivityPhase patches once without duplicate setThreads updates', () => {
+    start([makeThread('page', { source: 'plugin-page' })]);
+    setThreads.mockClear();
+    const patchPhase = (pluginPageActivityPhase: string) =>
+      act(() =>
+        emit({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:sessions:patched',
+            payload: { sessionId: 'page', patch: { pluginPageActivityPhase } },
+          },
+        }),
+      );
+    patchPhase('running');
+    expect(setThreads).toHaveBeenCalledTimes(1);
+    const afterFirst = threadState;
+    expect(afterFirst[0]?.pluginPageActivityPhase).toBe('running');
+
+    patchPhase('running');
+    expect(setThreads).toHaveBeenCalledTimes(2);
+    expect(threadState).toBe(afterFirst);
+    expect(threadState[0]).toBe(afterFirst[0]);
+  });
+
+  it('cancels stale plugin page waiting lookups on idle without dropping in-flight unread lookups', async () => {
+    statusModeRef.current = 'archived';
+    start([]);
+    const resolvers: Array<(value: unknown) => void> = [];
+    apiMocks.listThreads.mockReset().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const patchPhase = (sessionId: string, pluginPageActivityPhase: string) =>
+      act(() =>
+        emit({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:sessions:patched',
+            payload: { sessionId, patch: { pluginPageActivityPhase } },
+          },
+        }),
+      );
+
+    patchPhase('page-stale', 'needs-interaction');
+    patchPhase('page-stale', 'idle');
+    await act(async () => {
+      resolvers[0]!({
+        threads: [
+          makeThread('page-stale', {
+            source: 'plugin-page',
+            pluginPageActivityPhase: 'needs-interaction',
+          }),
+        ],
+        errors: [],
+      });
+    });
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    push('page-unread', COMPLETED);
+    patchPhase('page-unread', 'needs-interaction');
+    patchPhase('page-unread', 'idle');
+    expect(resolvers).toHaveLength(2);
+    await act(async () => {
+      resolvers[1]!({
+        threads: [
+          makeThread('page-unread', {
+            source: 'plugin-page',
+            pluginPageActivityPhase: 'needs-interaction',
+          }),
+        ],
+        errors: [],
+      });
+    });
+    expect(count()).toBe(0);
+    await act(async () => {
+      resolvers[0]!({
+        threads: [
+          makeThread('page-unread', {
+            source: 'plugin-page',
+            needsYou: true,
+            unreadAttention: true,
+            pluginPageActivityPhase: 'needs-interaction',
+          }),
+        ],
+        errors: [],
+      });
+    });
+    expect(count()).toBe(1);
+    push('page-unread', { phase: 'completed', attention: false });
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    settle();
+    push('page-waiting', COMPLETED);
+    patchPhase('page-waiting', 'needs-interaction');
+    expect(resolvers).toHaveLength(2);
+    await act(async () => {
+      resolvers[0]!({ threads: [], errors: [] });
+    });
+    expect(count()).toBe(0);
+    await act(async () => {
+      resolvers[1]!({
+        threads: [
+          makeThread('page-waiting', {
+            source: 'plugin-page',
+            pluginPageActivityPhase: 'needs-interaction',
+          }),
+        ],
+        errors: [],
+      });
+    });
+    expect(count()).toBe(1);
+    patchPhase('page-waiting', 'idle');
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    settle();
+    push('page-external-fresh-read', COMPLETED);
+    patchPhase('page-external-fresh-read', 'idle');
+    act(() => {
+      notifications.setPluginPageAttentionPhase('dev-1::page-external-fresh-read', 'needs-interaction');
+    });
+    await act(async () => {
+      resolvers[0]!({
+        threads: [
+          makeThread('page-external-fresh-read', {
+            source: 'plugin-page',
+            pluginPageActivityPhase: 'idle',
+          }),
+        ],
+        errors: [],
+      });
+    });
+    expect(count()).toBe(1);
+    patchPhase('page-external-fresh-read', 'idle');
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    settle();
+    push('page-pre-disconnect-running', COMPLETED);
+    act(() =>
+      emit({
+        type: 'presence',
+        data: { deviceId: 'dev-1', online: false, remoteControlEnabled: true } as never,
+      }),
+    );
+    act(() =>
+      emit({
+        type: 'presence',
+        data: { deviceId: 'dev-1', online: true, remoteControlEnabled: true } as never,
+      }),
+    );
+    await act(async () => {
+      resolvers[0]!({
+        threads: [
+          makeThread('page-pre-disconnect-running', {
+            source: 'plugin-page',
+            needsYou: true,
+            unreadAttention: true,
+            executorOnline: true,
+            pluginPageActivityPhase: 'running',
+          }),
+        ],
+        errors: [],
+      });
+    });
+    expect(count()).toBe(1);
+    push('page-pre-disconnect-running', { phase: 'completed', attention: false });
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    settle();
+    push('page-running-replaces-unread', COMPLETED);
+    patchPhase('page-running-replaces-unread', 'running');
+    patchPhase('page-running-replaces-unread', 'running');
+    expect(resolvers).toHaveLength(2);
+    await act(async () => {
+      resolvers[1]!({
+        threads: [
+          makeThread('page-running-replaces-unread', {
+            source: 'plugin-page',
+            needsYou: true,
+            unreadAttention: true,
+            executorOnline: true,
+            pluginPageActivityPhase: 'running',
+          }),
+        ],
+        errors: [],
+      });
+    });
+    expect(count()).toBe(0);
+    await act(async () => {
+      resolvers[0]!({ threads: [], errors: [{ executorId: 'dev-1' }] });
+    });
+    expect(count()).toBe(0);
+    patchPhase('page-running-replaces-unread', 'idle');
+    push('page-running-replaces-unread', { phase: 'completed', attention: false });
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    settle();
+    push('page-post-reconnect-external-running', COMPLETED);
+    act(() =>
+      emit({
+        type: 'presence',
+        data: { deviceId: 'dev-1', online: false, remoteControlEnabled: true } as never,
+      }),
+    );
+    act(() =>
+      emit({
+        type: 'presence',
+        data: { deviceId: 'dev-1', online: true, remoteControlEnabled: true } as never,
+      }),
+    );
+    act(() => {
+      notifications.setPluginPageAttentionPhase('dev-1::page-post-reconnect-external-running', 'running');
+    });
+    await act(async () => {
+      resolvers[0]!({
+        threads: [
+          makeThread('page-post-reconnect-external-running', {
+            source: 'plugin-page',
+            needsYou: true,
+            unreadAttention: true,
+            executorOnline: true,
+          }),
+        ],
+        errors: [],
+      });
+    });
+    expect(count()).toBe(0);
+    patchPhase('page-post-reconnect-external-running', 'idle');
+    push('page-post-reconnect-external-running', { phase: 'completed', attention: false });
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    settle();
+    push('page-absent-supersedes-unread', COMPLETED);
+    patchPhase('page-absent-supersedes-unread', 'needs-interaction');
+    expect(resolvers).toHaveLength(2);
+    await act(async () => {
+      resolvers[1]!({ threads: [], errors: [] });
+    });
+    expect(count()).toBe(0);
+    await act(async () => {
+      resolvers[0]!({ threads: [], errors: [{ executorId: 'dev-1' }] });
+    });
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    settle();
+    push('page-running-fallback', COMPLETED);
+    patchPhase('page-running-fallback', 'running');
+    expect(resolvers).toHaveLength(2);
+    await act(async () => {
+      resolvers[1]!({ threads: [], errors: [{ executorId: 'dev-1' }] });
+    });
+    await act(async () => {
+      resolvers[0]!({
+        threads: [
+          makeThread('page-running-fallback', {
+            source: 'plugin-page',
+            needsYou: true,
+            unreadAttention: true,
+            executorOnline: true,
+            pluginPageActivityPhase: 'idle',
+          }),
+        ],
+        errors: [],
+      });
+    });
+    expect(count()).toBe(0);
+    patchPhase('page-running-fallback', 'idle');
+    push('page-running-fallback', { phase: 'completed', attention: false });
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    settle();
+    push('page-non-authoritative-plugin-lookup', COMPLETED);
+    patchPhase('page-non-authoritative-plugin-lookup', 'needs-interaction');
+    expect(resolvers).toHaveLength(2);
+    await act(async () => {
+      resolvers[1]!({ threads: [], errors: [], authoritative: false });
+    });
+    await act(async () => {
+      resolvers[0]!({ threads: [], errors: [{ executorId: 'dev-1' }] });
+    });
+    expect(count()).toBe(1);
+    push('page-non-authoritative-plugin-lookup', { phase: 'completed', attention: false });
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    settle();
+    push('page-non-authoritative-cached-row', COMPLETED);
+    patchPhase('page-non-authoritative-cached-row', 'running');
+    expect(resolvers).toHaveLength(2);
+    await act(async () => {
+      resolvers[0]!({
+        threads: [
+          makeThread('page-non-authoritative-cached-row', {
+            source: 'plugin-page',
+            needsYou: true,
+            unreadAttention: true,
+            executorOnline: true,
+            pluginPageActivityPhase: 'running',
+          }),
+        ],
+        errors: [],
+      });
+    });
+    expect(count()).toBe(0);
+    await act(async () => {
+      resolvers[1]!({
+        threads: [
+          makeThread('page-non-authoritative-cached-row', {
+            source: 'plugin-page',
+            needsYou: false,
+            unreadAttention: false,
+            executorOnline: true,
+            pluginPageActivityPhase: 'running',
+          }),
+        ],
+        errors: [],
+        authoritative: false,
+      });
+    });
+    patchPhase('page-non-authoritative-cached-row', 'idle');
+    expect(count()).toBe(1);
+    push('page-non-authoritative-cached-row', { phase: 'completed', attention: false });
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    settle();
+    push('page-waiting-fallback', COMPLETED);
+    patchPhase('page-waiting-fallback', 'needs-interaction');
+    expect(resolvers).toHaveLength(2);
+    await act(async () => {
+      resolvers[1]!({ threads: [], errors: [], authoritative: false });
+    });
+    await act(async () => {
+      resolvers[0]!({
+        threads: [
+          makeThread('page-waiting-fallback', {
+            source: 'plugin-page',
+            pluginPageActivityPhase: 'idle',
+          }),
+        ],
+        errors: [],
+      });
+    });
+    expect(count()).toBe(1);
+    patchPhase('page-waiting-fallback', 'idle');
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    patchPhase('page-sibling-a', 'needs-interaction');
+    patchPhase('page-sibling-b', 'needs-interaction');
+    expect(resolvers).toHaveLength(2);
+    await act(async () => {
+      resolvers[1]!({
+        threads: [
+          makeThread('page-sibling-a', {
+            source: 'plugin-page',
+            pluginPageActivityPhase: 'needs-interaction',
+          }),
+          makeThread('page-sibling-b', {
+            source: 'plugin-page',
+            pluginPageActivityPhase: 'needs-interaction',
+          }),
+        ],
+        errors: [],
+      });
+    });
+    expect(count()).toBe(2);
+    await act(async () => {
+      resolvers[0]!({
+        threads: [
+          makeThread('page-sibling-a', {
+            source: 'plugin-page',
+            pluginPageActivityPhase: 'needs-interaction',
+          }),
+          makeThread('page-sibling-b', {
+            source: 'plugin-page',
+            pluginPageActivityPhase: 'needs-interaction',
+          }),
+        ],
+        errors: [],
+        authoritative: false,
+      });
+    });
+    expect(count()).toBe(2);
+    patchPhase('page-sibling-a', 'idle');
+    patchPhase('page-sibling-b', 'idle');
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    settle();
+    push('page-deeplink-fresh-waiting', COMPLETED);
+    patchPhase('page-deeplink-fresh-waiting', 'running');
+    expect(resolvers).toHaveLength(2);
+    deepLinkRef.current = makeThread('page-deeplink-fresh-waiting', {
+      source: 'plugin-page',
+      pluginPageActivityPhase: 'needs-interaction',
+    });
+    act(() => {
+      notifications.setPluginPageAttentionPhase(
+        'dev-1::page-deeplink-fresh-waiting',
+        'needs-interaction',
+      );
+    });
+    await act(async () => {
+      resolvers[1]!({ threads: [], errors: [], authoritative: false });
+    });
+    await act(async () => {
+      resolvers[0]!({
+        threads: [
+          makeThread('page-deeplink-fresh-waiting', {
+            source: 'plugin-page',
+            pluginPageActivityPhase: 'needs-interaction',
+          }),
+        ],
+        errors: [],
+      });
+    });
+    expect(count()).toBe(1);
+    deepLinkRef.current = null;
+    patchPhase('page-deeplink-fresh-waiting', 'idle');
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    patchPhase('page-sibling-cancelled-a', 'needs-interaction');
+    patchPhase('page-sibling-cancelled-b', 'needs-interaction');
+    patchPhase('page-sibling-cancelled-b', 'idle');
+    expect(resolvers).toHaveLength(2);
+    await act(async () => {
+      resolvers[1]!({
+        threads: [
+          makeThread('page-sibling-cancelled-a', {
+            source: 'plugin-page',
+            pluginPageActivityPhase: 'needs-interaction',
+          }),
+        ],
+        errors: [],
+      });
+    });
+    expect(count()).toBe(1);
+    await act(async () => {
+      resolvers[0]!({
+        threads: [
+          makeThread('page-sibling-cancelled-a', {
+            source: 'plugin-page',
+            pluginPageActivityPhase: 'needs-interaction',
+          }),
+        ],
+        errors: [],
+        authoritative: false,
+      });
+    });
+    expect(count()).toBe(1);
+    patchPhase('page-sibling-cancelled-a', 'idle');
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    settle();
+    push('page-deeplink-omitted', COMPLETED);
+    patchPhase('page-deeplink-omitted', 'running');
+    deepLinkRef.current = makeThread('page-deeplink-omitted', {
+      source: 'plugin-page',
+      pluginPageActivityPhase: 'needs-interaction',
+    });
+    act(() => {
+      notifications.setPluginPageAttentionPhase('dev-1::page-deeplink-omitted', 'needs-interaction');
+    });
+    await act(async () => {
+      resolvers[1]!({ threads: [], errors: [] });
+    });
+    expect(count()).toBe(1);
+    deepLinkRef.current = null;
+    patchPhase('page-deeplink-omitted', 'idle');
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    settle();
+    push('page-sibling-fallback-a', COMPLETED);
+    patchPhase('page-sibling-fallback-a', 'running');
+    patchPhase('page-sibling-fallback-b', 'needs-interaction');
+    expect(resolvers).toHaveLength(3);
+    await act(async () => {
+      resolvers[1]!({ threads: [], errors: [{ executorId: 'dev-1' }] });
+    });
+    await act(async () => {
+      resolvers[2]!({
+        threads: [
+          makeThread('page-sibling-fallback-a', {
+            source: 'plugin-page',
+            pluginPageActivityPhase: 'needs-interaction',
+          }),
+          makeThread('page-sibling-fallback-b', {
+            source: 'plugin-page',
+            pluginPageActivityPhase: 'needs-interaction',
+          }),
+        ],
+        errors: [],
+      });
+    });
+    expect(count()).toBe(2);
+    patchPhase('page-sibling-fallback-a', 'idle');
+    patchPhase('page-sibling-fallback-b', 'idle');
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    settle();
+    push('page-reuse-running-keep', COMPLETED);
+    patchPhase('page-reuse-running-keep', 'running');
+    await act(async () => {
+      resolvers[0]!({
+        threads: [
+          makeThread('page-reuse-running-keep', {
+            source: 'plugin-page',
+            needsYou: true,
+            unreadAttention: true,
+            executorOnline: true,
+            pluginPageActivityPhase: 'running',
+          }),
+        ],
+        errors: [],
+      });
+    });
+    expect(count()).toBe(0);
+    patchPhase('page-reuse-running-keep', 'running');
+    expect(resolvers).toHaveLength(2);
+    expect(count()).toBe(0);
+    await act(async () => {
+      resolvers[1]!({ threads: [], errors: [{ executorId: 'dev-1' }] });
+    });
+    expect(count()).toBe(0);
+    patchPhase('page-reuse-running-keep', 'running');
+    expect(count()).toBe(0);
+    patchPhase('page-reuse-running-keep', 'idle');
+    expect(count()).toBe(1);
+    push('page-reuse-running-keep', { phase: 'completed', attention: false });
+    expect(count()).toBe(0);
+
+    resolvers.length = 0;
+    patchPhase('page-superseded-waiting', 'needs-interaction');
+    await act(async () => {
+      resolvers[0]!({
+        threads: [
+          makeThread('page-superseded-waiting', {
+            source: 'plugin-page',
+            pluginPageActivityPhase: 'needs-interaction',
+          }),
+        ],
+        errors: [],
+        authoritative: false,
+      });
+    });
+    expect(count()).toBe(1);
+    patchPhase('page-superseded-waiting', 'idle');
+    expect(count()).toBe(0);
+  });
+
+  it('clears stale running plugin page phase and autoRunStartedAtMs across offline and online transitions', () => {
+    start([
+      makeThread('page', {
+        source: 'plugin-page',
+        executorOnline: false,
+        running: false,
+        pluginPageActivityPhase: 'running',
+        autoRunStartedAtMs: 1_000,
+      }),
+      makeThread('waiting', {
+        source: 'plugin-page',
+        executorOnline: false,
+        running: false,
+        pluginPageActivityPhase: 'needs-interaction',
+      }),
+    ]);
+
+    act(() =>
+      emit({
+        type: 'presence',
+        data: { deviceId: 'dev-1', online: false, remoteControlEnabled: true } as never,
+      }),
+    );
+    expect(threadsRef.current[0]?.pluginPageActivityPhase).toBeUndefined();
+    expect(threadsRef.current[0]?.autoRunStartedAtMs).toBeUndefined();
+    expect(threadsRef.current[1]?.pluginPageActivityPhase).toBe('needs-interaction');
+
+    threadsRef.current = [
+      makeThread('page', {
+        source: 'plugin-page',
+        executorOnline: false,
+        running: false,
+        pluginPageActivityPhase: 'running',
+        autoRunStartedAtMs: 2_000,
+      }),
+      makeThread('waiting', {
+        source: 'plugin-page',
+        executorOnline: false,
+        running: false,
+        pluginPageActivityPhase: 'needs-interaction',
+      }),
+    ];
+    act(() =>
+      emit({
+        type: 'presence',
+        data: { deviceId: 'dev-1', online: true, remoteControlEnabled: true } as never,
+      }),
+    );
+    expect(threadsRef.current[0]).toMatchObject({ executorOnline: true, running: false });
+    expect(threadsRef.current[0]?.pluginPageActivityPhase).toBeUndefined();
+    expect(threadsRef.current[0]?.autoRunStartedAtMs).toBeUndefined();
+    expect(threadsRef.current[1]?.pluginPageActivityPhase).toBe('needs-interaction');
+
+    threadsRef.current = [
+      makeThread('page', {
+        source: 'plugin-page',
+        executorOnline: false,
+        running: false,
+        pluginPageActivityPhase: 'running',
+        autoRunStartedAtMs: 3_000,
+      }),
+    ];
+    act(() =>
+      emit({
+        type: 'devices',
+        data: {
+          runners: [{ deviceId: 'dev-1', online: false, remoteControlEnabled: true }],
+          directoryConfirmed: true,
+          directoryComplete: true,
+        } as never,
+      }),
+    );
+    expect(threadsRef.current[0]?.pluginPageActivityPhase).toBeUndefined();
+    expect(threadsRef.current[0]?.autoRunStartedAtMs).toBeUndefined();
+
+    threadsRef.current = [
+      makeThread('page', {
+        source: 'plugin-page',
+        executorOnline: false,
+        running: false,
+        pluginPageActivityPhase: 'running',
+        autoRunStartedAtMs: 4_000,
+      }),
+    ];
+    act(() =>
+      emit({
+        type: 'devices',
+        data: {
+          runners: [{ deviceId: 'dev-1', online: true, remoteControlEnabled: true }],
+          directoryConfirmed: true,
+          directoryComplete: true,
+        } as never,
+      }),
+    );
+    expect(threadsRef.current[0]).toMatchObject({ executorOnline: true, running: false });
+    expect(threadsRef.current[0]?.pluginPageActivityPhase).toBeUndefined();
+    expect(threadsRef.current[0]?.autoRunStartedAtMs).toBeUndefined();
+  });
+
+  it('forgets per-thread and per-device session state on delete, runner removal, and auth reset', () => {
+    start([makeThread('t-1')]);
+
+    act(() =>
+      emit({
+        type: 'threads-changed',
+        data: { reason: 'delete', threadId: 'dev-1::t-1' },
+      }),
+    );
+    expect(forgetThreadSessionState).toHaveBeenCalledWith('dev-1::t-1');
+
+    act(() => emit({ type: 'runner-removed', data: { deviceId: 'dev-1' } }));
+    expect(forgetDeviceSessionState).toHaveBeenCalledWith('dev-1');
+
+    act(() =>
+      emit({
+        type: 'auth',
+        data: { authenticated: false, region: 'global', user: null } as never,
+      }),
+    );
+    expect(clearThreadSessionState).toHaveBeenCalledTimes(1);
+
+    act(() =>
+      emit({
+        type: 'auth',
+        data: { authenticated: true, region: 'global', user: { id: 'u2', orgId: '' } } as never,
+      }),
+    );
+    expect(clearThreadSessionState).toHaveBeenCalledTimes(2);
+    expect(clearThreadSessionState).toHaveBeenLastCalledWith(
+      'global:u2:\0["global","u2"]',
+      { force: false },
+    );
   });
 });

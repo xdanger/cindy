@@ -5,8 +5,9 @@ import { decodeRemotePush } from '../remoteEvents';
 import { hydrateFromCache, markExecutorOnline } from './hydration';
 import { applyRemotePush } from './remotePush';
 import { reconcileRunnerThreads } from './runnerProjection';
-import { createThreadAggregatorContext, syncCachedEntitiesOnlineState } from './state';
+import { createThreadAggregatorContext, getCachedSnapshot, syncCachedEntitiesOnlineState } from './state';
 import type { ThreadAggregatorContext, ThreadControllerPort } from './types';
+import { SessionModelFieldRevisions } from '../../threadSessionStore';
 
 const KEY = 'dev-a::page';
 const runner = {
@@ -129,5 +130,38 @@ describe('plugin page phase in the thread aggregator', () => {
     hydrateFromCache(ctx, { threads: [persisted] });
     expect(ctx.cache.get(KEY)).toMatchObject({ needsYou: false, running: false });
     expect(phaseOf(ctx)).toBeUndefined();
+  });
+
+  it('clones the cached thread on session-patched so React state keeps its old reference', () => {
+    const ctx = newContext();
+    sync(ctx, 'idle');
+    const [reactSnapshot] = getCachedSnapshot(ctx, 'active');
+    const prevTitle = reactSnapshot?.title;
+    const prevUpdatedAt = reactSnapshot?.updatedAt;
+    expect(reactSnapshot?.pluginPageActivityPhase).toBe('idle');
+
+    const nextUpdatedAt = (prevUpdatedAt ?? 0) + 5_000;
+    expect(
+      patch(ctx, {
+        title: 'Updated Page',
+        lastActivityAt: new Date(nextUpdatedAt).toISOString(),
+        pluginPageActivityPhase: 'running',
+      }),
+    ).toBe(true);
+    expect(phaseOf(ctx)).toBe('running');
+    expect(ctx.cache.get(KEY)?.title).toBe('Updated Page');
+    expect(ctx.cache.get(KEY)?.updatedAt).toBe(nextUpdatedAt);
+    expect(reactSnapshot?.title).toBe(prevTitle);
+    expect(reactSnapshot?.updatedAt).toBe(prevUpdatedAt);
+    expect(reactSnapshot?.pluginPageActivityPhase).toBe('idle');
+
+    const revisions = new SessionModelFieldRevisions();
+    const next = revisions.preparePatch(
+      KEY,
+      { pluginPageActivityPhase: 'running' },
+      { authoritative: true },
+    )!(reactSnapshot!);
+    expect(next).not.toBe(reactSnapshot);
+    expect(next.pluginPageActivityPhase).toBe('running');
   });
 });

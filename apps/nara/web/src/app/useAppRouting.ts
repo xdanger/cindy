@@ -446,6 +446,7 @@ export function useRouteThreadReconciliation({
   const { isMobile, setMobileDrawerOpen } = prefs;
   const {
     clearActiveThreadView,
+    flushDeferredThreadSessionForget,
     getSessionModelPatchRev,
     applySessionModelFieldsToThread,
     subscribedThreadIdRef,
@@ -629,6 +630,9 @@ export function useRouteThreadReconciliation({
                 tryHydrateDeepLink(targetId, navKind);
               }
             }
+          })
+          .finally(() => {
+            flushDeferredThreadSessionForget?.(targetId);
           });
         return;
       }
@@ -703,6 +707,9 @@ export function useRouteThreadReconciliation({
             setDeepLinkUnavailableId(targetId);
             setLoadingMessages(false);
           }
+        })
+        .finally(() => {
+          flushDeferredThreadSessionForget?.(targetId);
         });
     };
 
@@ -853,6 +860,7 @@ export function useRouteThreadReconciliation({
     getActiveThreadId,
     setActiveThreadIdDirect,
     clearActiveThreadView,
+    flushDeferredThreadSessionForget,
     setLoadingMessages,
     getSessionModelPatchRev,
     applySessionModelFieldsToThread,

@@ -185,6 +185,7 @@ export class SessionModelFieldRevisions {
   private readonly patchRevs = new Map<string, number>();
   private readonly fieldRevs = new Map<string, Map<string, number>>();
   private readonly pluginPagePhases = new Map<string, PluginPageActivityPhase>();
+  private nextRev = 0;
 
   getPatchRev(threadId: string): number {
     return this.patchRevs.get(threadId) ?? 0;
@@ -192,6 +193,36 @@ export class SessionModelFieldRevisions {
 
   getFieldRev(threadId: string, field: SessionModelField): number {
     return this.fieldRevs.get(threadId)?.get(field) ?? 0;
+  }
+
+  delete(threadId: string): void {
+    this.patchRevs.delete(threadId);
+    this.fieldRevs.delete(threadId);
+    this.pluginPagePhases.delete(threadId);
+  }
+
+  deleteDevice(deviceId: string, exceptThreadIds?: ReadonlySet<string>): void {
+    for (const threadId of this.patchRevs.keys()) {
+      if (!exceptThreadIds?.has(threadId) && isThreadOnDevice(threadId, deviceId)) {
+        this.patchRevs.delete(threadId);
+      }
+    }
+    for (const threadId of this.fieldRevs.keys()) {
+      if (!exceptThreadIds?.has(threadId) && isThreadOnDevice(threadId, deviceId)) {
+        this.fieldRevs.delete(threadId);
+      }
+    }
+    for (const threadId of this.pluginPagePhases.keys()) {
+      if (!exceptThreadIds?.has(threadId) && isThreadOnDevice(threadId, deviceId)) {
+        this.pluginPagePhases.delete(threadId);
+      }
+    }
+  }
+
+  clear(): void {
+    this.patchRevs.clear();
+    this.fieldRevs.clear();
+    this.pluginPagePhases.clear();
   }
 
   preparePatch(
@@ -214,7 +245,7 @@ export class SessionModelFieldRevisions {
 
     let perField = this.fieldRevs.get(targetThreadId);
     if (opts?.authoritative) {
-      const nextRev = (this.patchRevs.get(targetThreadId) ?? 0) + 1;
+      const nextRev = ++this.nextRev;
       this.patchRevs.set(targetThreadId, nextRev);
       if (!perField) {
         perField = new Map();

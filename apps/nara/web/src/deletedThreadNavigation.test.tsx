@@ -1752,6 +1752,222 @@ describe('useActiveThreadSession stale cache invalidation', () => {
     expect(setPluginPageAttentionPhase).toHaveBeenLastCalledWith(page.id, undefined);
   });
 
+  it('forgets per-thread model revisions, intents, and side-chat boundaries by thread, device, and scope', () => {
+    const t1 = makeThread('dev-1::s-1');
+    const t2 = makeThread('dev-1::s-2');
+    const t3 = makeThread('dev-2::s-3');
+    const { shared } = makeRoutingSharedState();
+    shared.threadsRef.current = [t1, t2, t3];
+    shared.activeThreadRef = { current: null };
+    shared.authRef = { current: { authenticated: true } } as AppSharedState['authRef'];
+    shared.controllerStatusRef = { current: 'online' };
+    const store = new ThreadSessionStore();
+    let latestSession!: ReturnType<typeof useActiveThreadSession>;
+    function Harness() {
+      latestSession = useActiveThreadSession({
+        store,
+        shared,
+        threads: [t1, t2, t3],
+        deepLinkThread: null,
+        route: { kind: 'threads', statusMode: 'active' },
+        routeRef: { current: { kind: 'threads', statusMode: 'active' } },
+        threadTabsByThread: {},
+        threadTabsRef: { current: {} },
+        navigate: vi.fn(),
+        getViewedThreadId: () => store.getTargetThreadId(),
+        setThreadActiveAttention: vi.fn(),
+        tRef: { current: (key: string) => key },
+        readReceiptGateRef: {
+          current: { resetRetries: vi.fn(), markViewed: vi.fn() } as unknown as ReadReceiptGate,
+        },
+        pendingCreationsRef: { current: {} },
+        updatePendingCreations: vi.fn(),
+      });
+      return null;
+    }
+    act(() => {
+      root!.render(<Harness />);
+    });
+
+    const intent = {
+      targetAgentKind: 'codex' as const,
+      model: 'gpt-5.4',
+      providerId: 'openai',
+    };
+    for (const thread of [t1, t2, t3]) {
+      act(() => {
+        latestSession.applySessionModelFieldsToThread(
+          thread.id,
+          { model: 'gpt-5.4', pluginPageActivityPhase: 'running' },
+          { authoritative: true },
+        );
+      });
+      latestSession.modelSwitchIntentsByThreadRef.current.set(thread.id, intent);
+      latestSession.bumpThreadModelIntentRev(thread.id);
+      latestSession.sideChatCreatedAtByThreadRef.current.set(thread.id, 1_000);
+    }
+
+    const t2PatchRev = latestSession.getSessionModelPatchRev(t2.id);
+    const t3PatchRev = latestSession.getSessionModelPatchRev(t3.id);
+    const t3IntentRev = latestSession.getThreadModelIntentRev(t3.id);
+
+    act(() => {
+      latestSession.forgetThreadSessionState(t1.id);
+    });
+    expect(latestSession.getSessionModelPatchRev(t1.id)).toBe(0);
+    expect(latestSession.modelSwitchIntentsByThreadRef.current.has(t1.id)).toBe(false);
+    expect(latestSession.getThreadModelIntentRev(t1.id)).toBe(0);
+    expect(latestSession.sideChatCreatedAtByThreadRef.current.has(t1.id)).toBe(false);
+    expect(latestSession.getSessionModelPatchRev(t2.id)).toBe(t2PatchRev);
+    expect(latestSession.modelSwitchIntentsByThreadRef.current.has(t2.id)).toBe(true);
+
+    act(() => {
+      latestSession.forgetDeviceSessionState('dev-1');
+    });
+    expect(latestSession.getSessionModelPatchRev(t2.id)).toBe(0);
+    expect(latestSession.modelSwitchIntentsByThreadRef.current.has(t2.id)).toBe(false);
+    expect(latestSession.getThreadModelIntentRev(t2.id)).toBe(0);
+    expect(latestSession.sideChatCreatedAtByThreadRef.current.has(t2.id)).toBe(false);
+    expect(latestSession.getSessionModelPatchRev(t3.id)).toBe(t3PatchRev);
+    expect(latestSession.modelSwitchIntentsByThreadRef.current.has(t3.id)).toBe(true);
+    expect(latestSession.getThreadModelIntentRev(t3.id)).toBe(t3IntentRev);
+    expect(latestSession.sideChatCreatedAtByThreadRef.current.has(t3.id)).toBe(true);
+
+    const prevRev = latestSession.modelIntentRevisionRef.current;
+    act(() => {
+      latestSession.clearThreadSessionState('global:u2:');
+    });
+    expect(latestSession.getSessionModelPatchRev(t3.id)).toBe(0);
+    expect(latestSession.modelSwitchIntentsByThreadRef.current.size).toBe(0);
+    expect(latestSession.getThreadModelIntentRev(t3.id)).toBe(0);
+    expect(latestSession.sideChatCreatedAtByThreadRef.current.size).toBe(0);
+    expect(latestSession.modelIntentRevisionRef.current).toBe(prevRev + 1);
+    expect(latestSession.bumpThreadModelIntentRev(t3.id)).toBeGreaterThan(t3IntentRev);
+
+    act(() => {
+      latestSession.applySessionModelFieldsToThread(t3.id, { model: 'gpt-5.4' }, { authoritative: true });
+      latestSession.clearThreadSessionState('global:u2:\0global:u2');
+    });
+    expect(latestSession.getSessionModelPatchRev(t3.id)).toBe(0);
+
+    act(() => {
+      latestSession.applySessionModelFieldsToThread(t3.id, { model: 'gpt-5.4' }, { authoritative: true });
+      latestSession.clearThreadSessionState('global:u2:\0global:u2');
+    });
+    expect(latestSession.getSessionModelPatchRev(t3.id)).toBeGreaterThan(t3PatchRev);
+
+    act(() => {
+      latestSession.clearThreadSessionState('global:u2:\0global:u2', { force: true });
+    });
+    expect(latestSession.getSessionModelPatchRev(t3.id)).toBe(0);
+  });
+
+  it('defers purging an active in-flight thread until its load settles, rejecting stale phases and clearing afterwards', async () => {
+    const page = {
+      ...makeThread('dev-1::s-page-removed'),
+      source: 'plugin-page',
+      pluginPageActivityPhase: 'idle' as const,
+    };
+    const { shared } = makeRoutingSharedState();
+    shared.deepLinkThreadRef.current = page;
+    shared.activeThreadRef = { current: page };
+    shared.authRef = { current: { authenticated: true } } as AppSharedState['authRef'];
+    shared.controllerStatusRef = { current: 'online' };
+    shared.appendLog = vi.fn();
+    shared.setSyncDiag = vi.fn();
+    const store = new ThreadSessionStore();
+    store.setThreadId(page.id);
+    let resolveMessages!: (value: unknown) => void;
+    apiMocks.getThreadInputProjection.mockResolvedValue(null);
+    apiMocks.getThreadMessages.mockReset().mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveMessages = resolve;
+        }),
+    );
+    const setPluginPageAttentionPhase = vi.fn();
+    let latestSession!: ReturnType<typeof useActiveThreadSession>;
+    function Harness() {
+      latestSession = useActiveThreadSession({
+        store,
+        shared,
+        threads: [],
+        deepLinkThread: page,
+        route: { kind: 'threads', statusMode: 'active', threadId: page.id },
+        routeRef: { current: { kind: 'threads', statusMode: 'active', threadId: page.id } },
+        threadTabsByThread: {},
+        threadTabsRef: { current: {} },
+        navigate: vi.fn(),
+        getViewedThreadId: () => store.getTargetThreadId(),
+        setThreadActiveAttention: vi.fn(),
+        setPluginPageAttentionPhase,
+        tRef: { current: (key: string) => key },
+        readReceiptGateRef: {
+          current: { resetRetries: vi.fn(), markViewed: vi.fn() } as unknown as ReadReceiptGate,
+        },
+        pendingCreationsRef: { current: {} },
+        updatePendingCreations: vi.fn(),
+      });
+      return null;
+    }
+    act(() => {
+      root!.render(<Harness />);
+    });
+    let loadPromise!: Promise<void>;
+    act(() => {
+      loadPromise = latestSession.loadMessagesForThread(page.id, 'open');
+    });
+    expect(store.getSnapshot().loadingMessages).toBe(true);
+    const intentRevBeforeForget = latestSession.modelIntentRevisionRef.current;
+    act(() => {
+      latestSession.applySessionModelFieldsToThread(
+        page.id,
+        { pluginPageActivityPhase: 'idle' },
+        { authoritative: true },
+      );
+      latestSession.forgetDeviceSessionState('dev-1');
+    });
+    expect(latestSession.modelIntentRevisionRef.current).toBe(intentRevBeforeForget + 1);
+    await act(async () => {
+      resolveMessages({
+        threadId: page.id,
+        executorId: 'dev-1',
+        sessionId: 's-page-removed',
+        session: {
+          id: 's-page-removed',
+          source: 'plugin-page',
+          pluginPageActivityPhase: 'needs-interaction',
+        },
+        sessionKnown: true,
+        messages: [],
+        pendingInteractions: [],
+        inTurn: false,
+      });
+      await loadPromise;
+    });
+    expect(store.getSnapshot().loadingMessages).toBe(false);
+    expect(shared.deepLinkThreadRef.current?.pluginPageActivityPhase).toBe('idle');
+    expect(setPluginPageAttentionPhase).toHaveBeenLastCalledWith(page.id, undefined);
+    expect(latestSession.getSessionModelPatchRev(page.id)).toBe(0);
+
+    const deepLinkId = 'dev-1::s-deep-inflight';
+    shared.deepLinkInFlightRef.current.add(deepLinkId);
+    act(() => {
+      latestSession.applySessionModelFieldsToThread(
+        deepLinkId,
+        { pluginPageActivityPhase: 'idle' },
+        { authoritative: true },
+      );
+      latestSession.forgetDeviceSessionState('dev-1');
+    });
+    expect(latestSession.getSessionModelPatchRev(deepLinkId)).toBeGreaterThan(0);
+    shared.deepLinkInFlightRef.current.delete(deepLinkId);
+    act(() => {
+      latestSession.flushDeferredThreadSessionForget(deepLinkId);
+    });
+    expect(latestSession.getSessionModelPatchRev(deepLinkId)).toBe(0);
+  });
+
   it('keeps the active thread open when session lookup is unconfirmed', async () => {
     const liveThread = makeThread('dev-1::s-legacy');
     const { shared, setDeepLinkUnavailableId } = makeRoutingSharedState();
