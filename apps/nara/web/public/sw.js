@@ -614,8 +614,8 @@ self.addEventListener('push', (event) => {
             : undefined;
       const options = {
         body: payload.body,
-        icon: sanitizeSameOriginUrl(payload.icon, '/app-icon-192.png?v=3'),
-        badge: sanitizeSameOriginUrl(payload.badge, '/app-icon-monochrome-512.png?v=1'),
+        icon: sanitizeSameOriginUrl(payload.icon, '/app-icon-192.png?v=4'),
+        badge: sanitizeSameOriginUrl(payload.badge, '/app-icon-monochrome-512.png?v=2'),
         tag,
         ...(tag ? { renotify: true } : {}),
         requireInteraction: Boolean(payload.requireInteraction),
