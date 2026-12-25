@@ -324,7 +324,9 @@ describe('ThreadView withdrawn questions', () => {
     await withdraw('q-1', [question('q-2', 'Who receives it?')]);
     expect(textarea().value).toBe('CSV');
     expect(container.querySelector('.nara-icard-queue-count')?.textContent).toBe('2/2');
+    expect(composer().hidden).toBe(false);
     act(() => button('Previous request').click());
+    expect(composer().hidden).toBe(true);
     expect(container.textContent).toContain('Who receives it?');
     expect(container.textContent).toContain('Submit answer');
   });

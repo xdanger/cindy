@@ -5,6 +5,7 @@ import {
   INPUT_RETAINED_UNSENT_ERROR_CODE,
   INTERACTION_NOT_ACCEPTED_ERROR_CODE,
 } from '../runtimeErrorCodes';
+import { resetThrottledWarningsForTest } from '../throttledWarning';
 import { BrowserNaraRuntime } from './browserRuntime';
 
 const THREAD = 'dev-1::s-1';
@@ -140,6 +141,40 @@ describe('question answers the computer no longer waits for', () => {
       code: 'ACCOUNT_SCOPE_CHANGED',
     });
     expect(sent('maker:input:enqueue')).toHaveLength(0);
+  });
+
+  it('does not send when the account changes while a plugin form is saved', async () => {
+    let saved: (ok: boolean) => void = () => {};
+    const delivery = vi
+      .spyOn(cardForm, 'pendingGhostCardFormDelivery')
+      .mockReturnValue(new Promise((resolve) => (saved = resolve)));
+    const sending = runtime.sendQuestionSupplement(THREAD, supplement);
+    runtime.state.scopeGeneration += 1;
+    saved(true);
+    await expect(sending).rejects.toMatchObject({ code: 'ACCOUNT_SCOPE_CHANGED' });
+    delivery.mockRestore();
+    expect(calls).toEqual([]);
+  });
+
+  it('records which stage failed without the answer text', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    resetThrottledWarningsForTest();
+    replies['maker:input:enqueue'] = new Error('timeout sending CSV');
+    await expect(runtime.sendQuestionSupplement(THREAD, supplement)).rejects.toThrow();
+    replies['maker:input:enqueue'] = { ...emptyQueue, queuePaused: true };
+    replies['maker:input:resume'] = new Error('offline');
+    setLive({ inTurn: false, queuePaused: true });
+    await runtime.sendQuestionSupplement(THREAD, supplement);
+    const logged = warn.mock.calls.filter(([label]) => label === '[nara-question] request failed');
+    expect(logged.map(([, detail]) => (detail as { stage: string }).stage)).toEqual(['send', 'resume']);
+    expect(JSON.stringify(logged)).not.toContain('CSV');
+    warn.mockRestore();
+  });
+
+  it('reports a refused answer even when the question is no longer tracked here', async () => {
+    await expect(
+      runtime.resolveInteraction('dev-1', 'q-1', { kind: 'ask_user_question', answers: { 'q-1': 'CSV' } }),
+    ).rejects.toMatchObject({ code: INTERACTION_NOT_ACCEPTED_ERROR_CODE });
   });
 
   it('leaves the queue paused when Stop is pressed while sending', async () => {

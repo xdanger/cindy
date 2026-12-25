@@ -24,6 +24,7 @@ import {
 import { isExecutionPausedLocks, isQueueMoveAnchorStaleError } from '@cindy/maker-shared/queue';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
+import { warnQuestionFailure, type QuestionFailureStage } from '../../questionDiagnostics';
 import type { NaraSerializedAttachment } from '../../attachments';
 import {
   QUEUE_MOVE_UNSUPPORTED_ERROR_CODE,
@@ -527,20 +528,24 @@ export async function sendQuestionSupplement(
   supplement: QuestionSupplement,
 ): Promise<void> {
   const stopGenBeforeSend = runtime.threadStopGeneration?.get(threadId) ?? 0;
+  const scopeGeneration = runtime.scopeGeneration;
+  const assertSameAccount = () => {
+    if (runtime.scopeGeneration !== scopeGeneration) {
+      throw createRuntimeError('Account changed while sending', { code: 'ACCOUNT_SCOPE_CHANGED' });
+    }
+  };
   const formDelivery = pendingFormDelivery(threadId);
-  if (formDelivery) await assertFormDelivered(runtime, threadId, formDelivery, stopGenBeforeSend);
+  if (formDelivery) {
+    await assertFormDelivered(runtime, threadId, formDelivery, stopGenBeforeSend);
+    assertSameAccount();
+  }
   return runtime.runOrProxy(
     'sendQuestionSupplement',
     [threadId, supplement],
     async () => {
       const { executorId, sessionId } = runtime.requireThreadKey(threadId);
       const { requestId, persistId, questions, answers } = supplement;
-      const scopeGeneration = runtime.scopeGeneration;
-      const assertSameAccount = () => {
-        if (runtime.scopeGeneration !== scopeGeneration) {
-          throw createRuntimeError('Account changed while sending', { code: 'ACCOUNT_SCOPE_CHANGED' });
-        }
-      };
+      let stage: QuestionFailureStage = 'resolve';
       const needsSupplement = await asyncQuestionNeedsSupplement(
         () =>
           runtime.controller.invoke<{ accepted: boolean } | void>(
@@ -550,6 +555,7 @@ export async function sendQuestionSupplement(
           ),
         async () => {
           assertSameAccount();
+          stage = 'history';
           if (!persistId) return undefined;
           const rows = await runtime.controller.invoke(
             executorId,
@@ -561,7 +567,10 @@ export async function sendQuestionSupplement(
           )?.content;
         },
         requestId,
-      );
+      ).catch((err: unknown) => {
+        warnQuestionFailure('question_supplement', stage, err);
+        throw err;
+      });
       assertSameAccount();
       if (!needsSupplement) return;
       const live = runtime.liveThreads.getSnapshot(threadId);
@@ -588,6 +597,7 @@ export async function sendQuestionSupplement(
         );
       } catch (err) {
         if ((err as { code?: unknown } | null)?.code === INPUT_RETAINED_UNSENT_ERROR_CODE) return;
+        warnQuestionFailure('question_supplement', 'send', err);
         throw err;
       }
       if (runtime.scopeGeneration !== scopeGeneration) return;
@@ -608,7 +618,10 @@ export async function sendQuestionSupplement(
               }
             },
           })
-          .catch(() => null);
+          .catch((err: unknown) => {
+            warnQuestionFailure('question_supplement', 'resume', err);
+            return null;
+          });
         if (runtime.scopeGeneration !== scopeGeneration) return;
         projection = normalizeInputProjection(resumed) ?? projection;
       }

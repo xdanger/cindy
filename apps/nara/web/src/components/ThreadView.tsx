@@ -117,6 +117,7 @@ import { useFileDropZone } from './useFileDropZone';
 import { useIdempotentSend } from './useIdempotentSend';
 import { runnerRouteKind } from './deviceVisuals';
 import { FeatureTabIcon } from './thread/FeatureTabIcon';
+import { useWithdrawnQuestionRecovery } from './thread/useWithdrawnQuestionRecovery';
 import { ChangesPane, FilesPane, workspaceToolsFor } from './workspace/WorkspacePanels';
 import {
   hasAlternativeModelForError,
@@ -1651,33 +1652,15 @@ export function ThreadView({
     ],
   );
 
-  const questionLookupsRef = useRef(new Set<string>());
   const shownInteractionIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    const threadId = activeThread.id;
-    withdrawnQuestionStore.syncFromMessages(threadId, messages);
-    if (!activeThread.executorOnline) questionLookupsRef.current.clear();
-    if (!pendingInteractionsKnown || loadingMessages || !activeThread.executorOnline) return;
-    for (const { requestId, persistId } of withdrawnQuestionStore.missingSources(
-      threadId,
-      pendingInteractionsProp,
-    )) {
-      const key = `${threadId}::${requestId}`;
-      if (questionLookupsRef.current.has(key)) continue;
-      questionLookupsRef.current.add(key);
-      void api
-        .getMessagesAroundClientId(threadId, persistId, 0)
-        .then((rows) => withdrawnQuestionStore.syncFromMessages(threadId, rows))
-        .catch(() => undefined);
-    }
-  }, [
-    activeThread.executorOnline,
-    activeThread.id,
-    loadingMessages,
+  useWithdrawnQuestionRecovery({
+    accountScope,
+    threadId: activeThread.id,
+    online: activeThread.executorOnline,
+    ready: Boolean(pendingInteractionsKnown) && !loadingMessages,
     messages,
-    pendingInteractionsKnown,
-    pendingInteractionsProp,
-  ]);
+    pendingInteractions: pendingInteractionsProp,
+  });
   const interactionEntries = useMemo(
     () =>
       withdrawnQuestions.length > 0
@@ -1739,7 +1722,10 @@ export function ThreadView({
   }, [activeInteractionReqId]);
   const canCollapseInteractions = hasAnyBlockingInteraction || withdrawnQuestions.length > 0;
   const activeInteractionCollapsed = canCollapseInteractions && interactionsCollapsed;
-  const hideComposerForInteraction = hasAnyBlockingInteraction && !interactionsCollapsed;
+  const hideComposerForInteraction =
+    hasAnyBlockingInteraction &&
+    !interactionsCollapsed &&
+    activeInteractionEntry?.request?.withdrawalReason === undefined;
   const safetyRefusal = useSafetyRefusalRecovery({
     accountScope,
     activeThread,
