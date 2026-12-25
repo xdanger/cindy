@@ -1,3 +1,4 @@
+import { OPEN_CODE_GO_REGION_GUIDANCE } from '@cindy/maker-shared/agent-input-projection';
 import { describe, expect, it, vi } from 'vitest';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import { unwrapInteractionRequest } from '../interactionQuestionModel';
@@ -113,6 +114,33 @@ describe('ThreadLiveStateStore model retry errors', () => {
 
     expect(snap?.inTurn).toBe(true);
     expect(snap?.modelRetry).toEqual({ recoveryAction: 'retry' });
+  });
+
+  it('carries the provider guidance of a Pi retry until output comes back', () => {
+    const store = new ThreadLiveStateStore();
+    const event = {
+      type: 'error',
+      source: 'pi',
+      data: {
+        message: JSON.stringify({ message: OPEN_CODE_GO_REGION_GUIDANCE }),
+        errorStatus: 400,
+        isTerminal: false,
+        willRetry: true,
+      },
+    };
+    expect(pushEvent(store, event)?.modelRetry).toEqual({
+      recoveryAction: 'retry',
+      providerGuidance: OPEN_CODE_GO_REGION_GUIDANCE,
+    });
+    expect(pushEvent(store, { ...event, source: 'codex' })?.modelRetry).toEqual({ recoveryAction: 'retry' });
+    pushEvent(store, { ...event, data: { ...event.data, retryAttempt: 1, maxRetries: 3 } });
+    expect(store.getSnapshot('device-1::session-1')?.modelRetry).toEqual({
+      recoveryAction: 'retry',
+      attempt: 1,
+      maxAttempts: 3,
+      providerGuidance: OPEN_CODE_GO_REGION_GUIDANCE,
+    });
+    expect(pushText(store, { text: 'Back', isFinal: false })?.modelRetry).toBeNull();
   });
 
   it('ends the turn on a terminal error and drops the retry state', () => {

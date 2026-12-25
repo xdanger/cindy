@@ -21,6 +21,8 @@ import { readNetworkRecoveryWait, readUsageLimitWait } from './autoContinueWait'
 import { readPendingAutoResume } from './autoResume';
 import { readAutoResumeRecovery } from './modelRetry';
 import { asRecord } from './record';
+import { messageSenderDisplay, readMessageSender } from '@cindy/maker-shared/message-sender';
+import { extractMessageAutomationOrigin } from './schedules';
 import { readSharedAuthor } from './sharedAuthor';
 import type { SlashCommandRange } from './slashCommandTypes';
 import type {
@@ -162,9 +164,11 @@ export function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedI
         hasNonRoundTripAttachments;
       const nonSteerable = synthetic || answeredQuestion || autoSent;
       const sharedAuthor = readSharedAuthor(item);
+      const sender = readMessageSender(item.persistedContent, item);
+      const automationName = extractMessageAutomationOrigin(item)?.scheduleName;
       return {
         clientId,
-        text: synthetic ? '' : visible,
+        text: synthetic ? '' : sender ? messageSenderDisplay(sender, visible).text : visible,
         ...(filesCount > 0 ? { filesCount } : {}),
         ...(files.length > 0 ? { files } : {}),
         ...(slashCommandRanges !== undefined ? { slashCommandRanges } : {}),
@@ -173,6 +177,8 @@ export function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedI
         ...(nonSteerable && !synthetic ? { nonSteerable: true } : {}),
         ...(item.held === true ? { held: true } : {}),
         ...(sharedAuthor ? { sharedAuthor } : {}),
+        ...(sender ? { sender } : {}),
+        ...(automationName ? { automationName } : {}),
       };
     })
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null)

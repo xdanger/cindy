@@ -825,6 +825,14 @@ a.nara-pr-detail-check:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+.nara-turn-guidance {
+  margin: 8px 0 0 18px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--nara-fg-secondary);
+  overflow-wrap: anywhere;
+}
+
 @keyframes nara-dot-breathe {
   0%,
   100% {

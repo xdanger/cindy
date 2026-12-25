@@ -146,7 +146,14 @@ describe('another member in a shared task', () => {
 
   it('names the sender on queued and unsent rows', () => {
     const projection = normalizeInputProjection({
-      pendingQueue: [queued('mine'), queued('hers', MEI), queued('ids', authored({}))],
+      pendingQueue: [
+        queued('mine'),
+        queued('hers', MEI),
+        queued('ids', authored({})),
+        { ...queued('letter'), origin: { kind: 'session', senderSessionTitle: 'Artwork', senderBotName: 'Clara' } },
+        { ...queued('worker'), origin: { kind: 'orca', senderLabel: 'tester' } },
+        { ...queued('nightly'), origin: { kind: 'scheduler', scheduleName: 'Nightly check' } },
+      ],
       unsentInputs: [{ generation: 'g', item: queued('unsent', MEI) }],
     })!;
     const noop = async () => undefined;
@@ -189,8 +196,11 @@ describe('another member in a shared task', () => {
       null,
       'Mei Lin',
       null,
+      'Clara · Artwork',
+      'tester',
+      'Nightly check',
     ]);
-    expect(rows.map((row) => row.querySelectorAll('button').length)).toEqual([3, 3, 3]);
+    expect(rows.map((row) => row.querySelectorAll('button').length)).toEqual([3, 3, 3, 1, 2, 1]);
     expect(host.innerHTML).not.toMatch(/synthetic-/);
     expect(unsentTimelineRow(projection.unsentInputs![0]!).item.sharedAuthor?.name).toBe('Mei Lin');
   });

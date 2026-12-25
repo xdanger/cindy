@@ -13,6 +13,7 @@ export interface ModelRetryProgress {
   recoveryAction: ModelRecoveryAction;
   attempt?: number;
   maxAttempts?: number;
+  providerGuidance?: string;
 }
 
 interface MakerEventLike {
@@ -54,14 +55,18 @@ export function settlesMakerTurn(event: MakerEventLike): boolean {
 
 const TAKEOVER_RETRY_SUFFIX = /\((?:auto-retry|rate-limit-retry)\s+(\d+)\s*\/\s*(\d+)\)\s*$/i;
 
-export function readErrorRetryProgress(data: unknown): ModelRetryProgress | null {
-  const retry = readModelRequestRetry(data);
+export function readErrorRetryProgress(data: unknown, source?: unknown): ModelRetryProgress | null {
+  const retry = readModelRequestRetry(data, source);
   if (!retry) return null;
   if (modelRetryCounts(retry.attempt, retry.maxAttempts)) return { recoveryAction: 'retry', ...retry };
   const message = isRecord(data) && typeof data.message === 'string' ? data.message : '';
   const suffix = TAKEOVER_RETRY_SUFFIX.exec(message);
   const counts = suffix ? modelRetryCounts(Number(suffix[1]), Number(suffix[2])) : null;
-  return { recoveryAction: 'retry', ...(counts ?? {}) };
+  return {
+    recoveryAction: 'retry',
+    ...(counts ?? {}),
+    ...(retry.providerGuidance ? { providerGuidance: retry.providerGuidance } : {}),
+  };
 }
 
 const CODEX_RECONNECT_STALLED_REASON = 'codex_reconnect_stalled';
@@ -103,7 +108,12 @@ export function sameModelRetryProgress(
   b: ModelRetryProgress | null | undefined,
 ): boolean {
   if (!a || !b) return !a && !b;
-  return a.recoveryAction === b.recoveryAction && a.attempt === b.attempt && a.maxAttempts === b.maxAttempts;
+  return (
+    a.recoveryAction === b.recoveryAction &&
+    a.attempt === b.attempt &&
+    a.maxAttempts === b.maxAttempts &&
+    a.providerGuidance === b.providerGuidance
+  );
 }
 
 const RECOVERY_LABEL_KEYS: Record<string, MessageKey> = {

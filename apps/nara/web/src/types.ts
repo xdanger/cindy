@@ -12,6 +12,7 @@ import type {
 } from '@cindy/maker-shared/schedule-model';
 import type { NaraSerializedAttachment } from './attachments';
 import type { ModelRetryProgress } from './modelRetry';
+import type { MessageSender } from '@cindy/maker-shared/message-sender';
 import type { SharedAuthor } from './sharedAuthor';
 
 export interface UsageLimitWait {
@@ -626,6 +627,8 @@ export interface QueuedInputItem {
   nonSteerable?: boolean;
   held?: boolean;
   sharedAuthor?: SharedAuthor;
+  sender?: MessageSender;
+  automationName?: string;
 }
 
 export interface UnsentQueuedInput {

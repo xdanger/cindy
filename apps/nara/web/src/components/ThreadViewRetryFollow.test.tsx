@@ -182,6 +182,13 @@ describe('ThreadView retry row follow', () => {
     expect(el.scrollTop).toBe(525);
   });
 
+  it('spells out provider guidance under the retry row', () => {
+    renderView({ ...retrying, providerGuidance: 'Select Global in Privacy settings.' });
+    expect(container.querySelector('.nara-turn-guidance')?.textContent).toBe('Select Global in Privacy settings.');
+    renderView(retrying);
+    expect(container.querySelector('.nara-turn-guidance')).toBeNull();
+  });
+
   it('leaves a reader who scrolled up where they are', () => {
     renderView(null);
     const el = mountScroller(500);

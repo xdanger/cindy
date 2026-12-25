@@ -20,7 +20,7 @@ import {
   sameBackgroundToolWaitStatus,
   type BackgroundToolWaitStatus,
 } from './backgroundToolWait';
-import { settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
+import { sameModelRetryProgress, settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
 import {
   resolveSessionPatchModelSwitchIntent,
   shouldAcceptInputProjection,
@@ -356,9 +356,7 @@ function sameModelRetry(
   return (
     prev !== null &&
     prev.threadId === nextThreadId &&
-    prev.progress.recoveryAction === next.recoveryAction &&
-    prev.progress.attempt === next.attempt &&
-    prev.progress.maxAttempts === next.maxAttempts
+    sameModelRetryProgress(prev.progress, next)
   );
 }
 

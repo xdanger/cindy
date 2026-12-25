@@ -21,6 +21,7 @@ import type { PendingSend } from '../../pendingSends';
 import { syncTruncatedTitle, type QueueMoveDirection } from '../../queueMove';
 import type { resolveQueuePauseState } from '../../queuePauseState';
 import type { QueuedInputItem, ThreadInputProjection } from '../../types';
+import { senderName } from '../AgentMessage';
 import { Spinner } from '../Spinner';
 import { formatErrorMessage, type OpenQueueMenuState } from './types';
 import { PendingSendMarker } from './PendingSendMarker';
@@ -190,7 +191,9 @@ export function ThreadQueuedInputsStrip({
               withdrawingEditClientId !== null ||
               removingClientId !== null ||
               steeringClientId !== null;
-            const memberName = otherMemberName(item.sharedAuthor, viewerAccountId);
+            const memberName = item.sender
+              ? senderName(item.sender, t)
+              : (item.automationName ?? otherMemberName(item.sharedAuthor, viewerAccountId));
             const isMenuOpen = openQueueMenu?.clientId === item.clientId;
             const displayText = item.synthetic
               ? t('thread.queueAutoContinue')
