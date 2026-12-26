@@ -705,6 +705,29 @@ describe('transcript ghost cards', () => {
       expect(splitCard.assistantRenderedMediaUrls).toBeUndefined();
     }
 
+    const draftUrl = `cindy-media://blobs/${'2'.repeat(64)}.png`;
+    const draftCard = buildTranscriptItems(
+      [
+        { id: 'u-draft', role: 'user', content: 'Draft a post', createdAt: 1000 },
+        ...makeToolPair(
+          'draft-call',
+          2000,
+          'mcp__cindy__ghost_call',
+          { ghost_id: 'media', tool: 'render' },
+          { ok: true, xdt_card_id: 'card-draft' },
+        ),
+        {
+          id: 'a-draft',
+          role: 'assistant',
+          content: `\`\`\`cindy-draft title=Post\n![cover](${draftUrl})\n\`\`\``,
+          createdAt: 2500,
+        },
+      ],
+      null,
+      false,
+    ).find((item) => item.kind === 'ghost_card' && item.callId === 'card-draft');
+    expect(draftCard).toMatchObject({ assistantRenderedMediaUrls: [draftUrl] });
+
     const mathUrl = `cindy-media://blobs/${'1'.repeat(64)}.png`;
     const mathMessages: RawMessage[] = [
       { id: 'u-math', role: 'user', content: 'Show formula', createdAt: 1000 },

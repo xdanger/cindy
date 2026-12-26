@@ -18,7 +18,7 @@ const TEXT_NODE = 3;
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 
 /** Controls drawn around the content, never part of what was written. */
-const CHROME_SELECTOR = '.nara-code-head, .nara-svg-note, .nara-msg-action-bar';
+const CHROME_SELECTOR = '.nara-code-head, .nara-draft-head, .nara-svg-note, .nara-msg-action-bar';
 
 /** Formatting that still applies to a selection made entirely inside it. */
 const INLINE_CONTEXT_TAGS = new Set(['STRONG', 'B', 'EM', 'I', 'DEL', 'S', 'CODE', 'A']);

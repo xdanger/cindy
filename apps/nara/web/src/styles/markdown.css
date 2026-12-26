@@ -529,6 +529,73 @@
   gap: 6px;
 }
 
+.rich-answer-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rich-gap, 16px);
+  min-width: 0;
+}
+
+.nara-draft {
+  min-width: 0;
+  border: 1px solid var(--nara-border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--nara-elevated);
+}
+
+.nara-draft-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+}
+
+.nara-draft-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 0;
+  border-radius: 5px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--nara-fg-secondary);
+  text-align: left;
+}
+
+.nara-draft-toggle:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: 1px;
+}
+
+.nara-draft-toggle > svg {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+  transition: transform 0.16s ease;
+}
+
+.nara-draft-toggle[aria-expanded='false'] > svg {
+  transform: rotate(-90deg);
+}
+
+.nara-draft-toggle > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-draft-body {
+  padding: 14px 18px;
+  border-top: 1px solid var(--nara-border);
+}
+
+.nara-draft-text {
+  min-width: 0;
+  margin-inline: auto;
+}
+
 /* A `mermaid` block drawn as its diagram. */
 .nara-code-diagram {
   max-width: 100%;
@@ -1087,6 +1154,7 @@
   }
 
   .nara-code-icon-btn,
+  .nara-draft-toggle > svg,
   .nara-svg-note.is-action,
   .nara-svg-lightbox-btn,
   .nara-svg-lightbox-img,
