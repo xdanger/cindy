@@ -151,7 +151,7 @@ export function isColorPaletteId(value: unknown): value is ColorPaletteId {
 
 function decodeColorPalette(raw: string | null): ColorPaletteId {
   if (isColorPaletteId(raw)) return raw;
-  return raw !== null && Object.hasOwn(RENAMED_COLOR_PALETTES, raw)
+  return raw !== null && Object.prototype.hasOwnProperty.call(RENAMED_COLOR_PALETTES, raw)
     ? RENAMED_COLOR_PALETTES[raw]!
     : DEFAULT_COLOR_PALETTE;
 }

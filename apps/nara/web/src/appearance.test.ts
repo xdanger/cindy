@@ -218,6 +218,20 @@ describe('color palettes and appearance preferences', () => {
     }
   });
 
+  // Basis: Safari 15.3 and Chrome 92 lack Object.hasOwn. The store swallows a throwing decoder, so
+  // the saved palette would silently reset to the default.
+  it('carries saved palettes over in browsers without Object.hasOwn', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Object, 'hasOwn')!;
+    const storage = makeMemoryStorage();
+    storage.setItem(PALETTE_STORAGE_KEY, 'theme-3');
+    try {
+      delete (Object as { hasOwn?: unknown }).hasOwn;
+      expect(readColorPalette(storage)).toBe('wisteria');
+    } finally {
+      Object.defineProperty(Object, 'hasOwn', descriptor);
+    }
+  });
+
   it('persists and restores theme mode, palette, text size, and color-blindness preferences safely', () => {
     const storage = makeMemoryStorage();
 
