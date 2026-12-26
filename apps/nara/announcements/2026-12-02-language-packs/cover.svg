@@ -6,8 +6,8 @@
       <stop offset="100%" stop-color="#16263F"/>
     </linearGradient>
     <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(320 120) scale(230 150)">
-      <stop offset="0%" stop-color="#A28FE1" stop-opacity="0.34"/>
-      <stop offset="100%" stop-color="#A28FE1" stop-opacity="0"/>
+      <stop offset="0%" stop-color="#9BACED" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#9BACED" stop-opacity="0"/>
     </radialGradient>
     <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(520 70) rotate(-14) scale(190 120)">
       <stop offset="0%" stop-color="#E8A16D" stop-opacity="0.2"/>
@@ -69,7 +69,7 @@
     <rect x="500" y="128" width="46" height="46" rx="13" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.22"/>
     <text x="523" y="159" fill="#F2EFF9">한</text>
 
-    <rect x="404" y="178" width="40" height="40" rx="12" fill="#171521" fill-opacity="0.55" stroke="#A28FE1" stroke-opacity="0.5"/>
+    <rect x="404" y="178" width="40" height="40" rx="12" fill="#171521" fill-opacity="0.55" stroke="#9BACED" stroke-opacity="0.5"/>
     <text x="424" y="205" fill="#C9BDF2" font-size="19">Ü</text>
   </g>
 

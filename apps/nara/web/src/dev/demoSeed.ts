@@ -2389,7 +2389,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
       {
         id: 'm-bc-2',
         role: 'assistant',
-        content: '已经帮你整理好了今天的进展：\n\n- 侧边栏与消息流已按 Amp 风格完成精简，工具调用行对齐了流光动画；\n- `Buddy` 入口已经放到左侧最上方，点击头像可直接切换你的日常伙伴对话。',
+        content: '已经帮你整理好了今天的进展：\n\n- 侧边栏与消息流已完成精简，工具调用行对齐了流光动画；\n- `Buddy` 入口已经放到左侧最上方，点击头像可直接切换你的日常伙伴对话。',
         createdAt: now - 12 * 60 * 1000,
       },
       {

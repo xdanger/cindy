@@ -1,4 +1,4 @@
-/* ─── Amp-aligned Mobile Floating Drawer, Bottom Dock & Topbar ────────────── */
+/* ─── Mobile Floating Drawer, Bottom Dock & Topbar ────────────── */
 .nara-mobile-scrim {
   position: fixed;
   inset: 0;
@@ -579,7 +579,7 @@
   }
 }
 
-/* Mobile / Narrow Split-Window (<= 767px, matching Amp) */
+/* Mobile / Narrow Split-Window (<= 767px) */
 @media (max-width: 767px) {
   html,
   body {

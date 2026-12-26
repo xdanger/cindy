@@ -1,4 +1,4 @@
-/* ─── Amp-style Automations UI (Rail, Sidebar, Thread Popover & Detail View) ── */
+/* ─── Automations UI (Rail, Sidebar, Thread Popover & Detail View) ── */
 
 .nara-rail-auto-btn {
   position: relative;
@@ -47,7 +47,7 @@
   color: var(--nara-fg-muted);
 }
 
-/* Amp-style Compact Automation Toggle Switch (scoped so Settings .nara-switch stays untouched) */
+/* Compact Automation Toggle Switch (scoped so Settings .nara-switch stays untouched) */
 .nara-auto-switch {
   position: relative;
   display: inline-flex;
@@ -91,7 +91,7 @@
   transform: translateX(13px);
 }
 
-/* Thread Header Automation Trigger & Amp Popover */
+/* Thread Header Automation Trigger & Popover */
 .nara-sched-pop-wrap {
   position: relative;
   display: inline-flex;
@@ -781,7 +781,7 @@
 
 .nara-sched-confirm-danger {
   background: var(--nara-red);
-  color: #ffffff;
+  color: var(--nara-on-status);
 }
 
 .nara-sched-confirm-danger:disabled {
@@ -1832,7 +1832,7 @@ a.nara-started-task-link:focus-visible {
   }
 }
 
-/* iOS touch tap polish (matching Amp mobile-viewport-lock.css while preserving link long-press menus) */
+/* iOS touch tap polish that keeps link long-press menus */
 @media (hover: none) and (pointer: coarse) {
   @supports (-webkit-touch-callout: none) {
     #root a,

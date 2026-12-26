@@ -1,5 +1,5 @@
 /**
- * Tests for the Amp-style New Thread model picker catalog and selection logic.
+ * Tests for the New Thread model picker catalog and selection logic.
  *
  * 测试价值
  * - 生产入口与可观察结果：通过公开入口 `buildModelPickerCatalog`、`selectionForItem`、

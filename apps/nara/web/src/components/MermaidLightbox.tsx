@@ -33,18 +33,18 @@ const BACKDROP_KEYS: Readonly<Record<Backdrop, MessageKey>> = {
 };
 const BACKDROP_TOKENS: Readonly<Record<Backdrop, Readonly<Record<string, string>>>> = {
   light: {
-    '--nara-elevated': '#fdfdf8',
-    '--nara-fg': '#171428',
-    '--nara-fg-secondary': '#403a51',
-    '--nara-border': 'rgba(96, 81, 136, 0.13)',
-    '--nara-blue': '#286bbd',
+    '--nara-elevated': '#fffffc',
+    '--nara-fg': '#1f1f1e',
+    '--nara-fg-secondary': '#454543',
+    '--nara-border': 'rgba(0, 0, 0, 0.1)',
+    '--nara-blue': '#1d59b9',
   },
   dark: {
-    '--nara-elevated': '#14111f',
-    '--nara-fg': '#d4d2db',
-    '--nara-fg-secondary': '#c4c0ce',
-    '--nara-border': 'rgba(165, 146, 229, 0.14)',
-    '--nara-blue': '#6ca0e0',
+    '--nara-elevated': '#181818',
+    '--nara-fg': '#dcdcdc',
+    '--nara-fg-secondary': '#b8b8b8',
+    '--nara-border': 'rgba(255, 255, 255, 0.11)',
+    '--nara-blue': '#86b6f7',
   },
 };
 

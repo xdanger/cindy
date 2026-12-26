@@ -198,7 +198,7 @@ export function AutomationsSidebar({
         </div>
       )}
 
-      {/* Amp-style status filter strip */}
+      {/* Status filter strip */}
       <div className="nara-status-strip">
         <div
           ref={statusPillsScroll.ref}

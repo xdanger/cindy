@@ -295,7 +295,8 @@
 }
 
 .nara-desk-card.is-offline {
-  opacity: 0.6;
+  --nara-fg: var(--nara-fg-muted);
+  --nara-fg-secondary: var(--nara-fg-muted);
 }
 
 .nara-desk-card-head {
@@ -445,8 +446,9 @@
 }
 
 .nara-desk-device.offline {
+  --nara-fg: var(--nara-fg-muted);
+  --nara-fg-secondary: var(--nara-fg-muted);
   color: var(--nara-fg-muted);
-  opacity: 0.7;
 }
 
 .nara-desk.is-overview {
@@ -618,7 +620,8 @@
 
 .nara-timeline-lane.is-idle,
 .nara-timeline-lane.is-offline {
-  opacity: 0.58;
+  --nara-fg: var(--nara-fg-muted);
+  --nara-fg-secondary: var(--nara-fg-muted);
 }
 
 .nara-timeline-track {

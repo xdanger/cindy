@@ -958,7 +958,7 @@ describe('Thread list keyboard navigation', () => {
     }
   });
 
-  // Basis: Narrow sidebars must scroll the status pills strip horizontally (Amp-style) instead of wrapping pills or pushing the filter button off-screen.
+  // Basis: Narrow sidebars must scroll the status pills strip horizontally instead of wrapping pills or pushing the filter button off-screen.
   // Coverage gap: prior ThreadSidebar tests did not cover status strip horizontal overflow edge tracking, child resize updates, or pixel/line-mode wheel-to-horizontal scroll.
   // Minimal failing input: status pills container narrower than its content width (clientWidth=120 < scrollWidth=200) receiving resize, pixel wheel, and DOM_DELTA_LINE wheel events.
   // Tier: unit

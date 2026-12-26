@@ -1,4 +1,4 @@
-/* ─── Amp-style Composer Pills & Popovers ─────────────────────────────────── */
+/* ─── Composer Pills & Popovers ───────────────────────────────────────────── */
 .nara-composer-picker-anchor {
   position: relative;
   display: inline-flex;
@@ -283,7 +283,7 @@
   color: var(--nara-fg-muted);
 }
 
-/* ─── Amp-style 2-Column Model Popover ────────────────────────────────────── */
+/* ─── 2-Column Model Popover ──────────────────────────────────────────────── */
 .nara-model-subview-head {
   padding: 8px 10px 0;
   display: flex;
@@ -989,18 +989,14 @@
     }
   }
 
-  :root[data-theme='light'][data-palette='theme-1'] .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
-  :root[data-theme='light'][data-palette='theme-6'] .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
-  :root[data-theme='light'][data-palette='theme-1'] .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label,
-  :root[data-theme='light'][data-palette='theme-6'] .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
+  :root[data-theme='light'][data-palette='mono'] .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+  :root[data-theme='light'][data-palette='mono'] .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
     --model-cue-beam: var(--nara-shimmer-base);
   }
 
   @media (prefers-color-scheme: light) {
-    :root:not([data-theme='dark'])[data-palette='theme-1'] .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
-    :root:not([data-theme='dark'])[data-palette='theme-6'] .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
-    :root:not([data-theme='dark'])[data-palette='theme-1'] .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label,
-    :root:not([data-theme='dark'])[data-palette='theme-6'] .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
+    :root:not([data-theme='dark'])[data-palette='mono'] .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+    :root:not([data-theme='dark'])[data-palette='mono'] .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
       --model-cue-beam: var(--nara-shimmer-base);
     }
   }
