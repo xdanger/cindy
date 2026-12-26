@@ -1,7 +1,7 @@
 /**
  * Appearance preferences for RunCindy (Nara):
  * - Color scheme (`system` | `light` | `dark`)
- * - All 7 Amp color palettes (`theme-0` .. `theme-6`)
+ * - Color palettes (base colors in `themes.css`)
  * - Text size scaling (`small` | `default` | `large` | `x-large` | `xx-large`)
  * - Color-blindness accommodation (`color-filters`)
  */
@@ -10,18 +10,31 @@ import type { ThemeMode } from './pwa';
 import { createScopedStore, type StorageReader, type StorageWriter } from './scopedStorage';
 
 export const COLOR_PALETTE_IDS = [
-  'theme-0',
-  'theme-1',
-  'theme-2',
-  'theme-3',
-  'theme-4',
-  'theme-5',
-  'theme-6',
+  'paper',
+  'mono',
+  'black-cat',
+  'rim-light',
+  'moss',
+  'wisteria',
 ] as const;
 
 export type ColorPaletteId = (typeof COLOR_PALETTE_IDS)[number];
 
-export const DEFAULT_COLOR_PALETTE: ColorPaletteId = 'theme-4';
+export const DEFAULT_COLOR_PALETTE: ColorPaletteId = 'paper';
+
+/**
+ * Palette IDs saved by earlier versions, matched to the current palette of the same hue.
+ * `web/index.html` repeats this map so the first paint already uses the right colors.
+ */
+export const RENAMED_COLOR_PALETTES: Readonly<Record<string, ColorPaletteId>> = {
+  'theme-0': 'moss',
+  'theme-1': 'mono',
+  'theme-2': 'black-cat',
+  'theme-3': 'wisteria',
+  'theme-4': 'paper',
+  'theme-5': 'rim-light',
+  'theme-6': 'mono',
+};
 
 export interface ColorPaletteDefinition {
   id: ColorPaletteId;
@@ -38,74 +51,64 @@ export interface ColorPaletteDefinition {
 
 export const COLOR_PALETTES: readonly ColorPaletteDefinition[] = [
   {
-    id: 'theme-0',
-    nameKey: 'settings.appearance.palette.theme0.name',
-    descKey: 'settings.appearance.palette.theme0.desc',
-    swatch: ['#b4d3b8', '#4f8457'],
-    lightShell: '#f0f5ed',
-    darkShell: '#070c0c',
-    lightSurface: '#f9fdf6',
-    darkSurface: '#0c1516',
+    id: 'paper',
+    nameKey: 'settings.appearance.palette.paper.name',
+    descKey: 'settings.appearance.palette.paper.desc',
+    swatch: ['#e4e1d8', '#3c3f43'],
+    lightShell: '#ededea',
+    darkShell: '#111111',
+    lightSurface: '#f9f9f6',
+    darkSurface: '#181818',
   },
   {
-    id: 'theme-1',
-    nameKey: 'settings.appearance.palette.theme1.name',
-    descKey: 'settings.appearance.palette.theme1.desc',
-    swatch: ['#d9d9d9', '#4d4d4d'],
-    lightShell: '#f3f3f3',
-    darkShell: '#0a0a0a',
-    lightSurface: '#fcfcfc',
-    darkSurface: '#121212',
-  },
-  {
-    id: 'theme-2',
-    nameKey: 'settings.appearance.palette.theme2.name',
-    descKey: 'settings.appearance.palette.theme2.desc',
-    swatch: ['#f1cecc', '#da1710'],
-    lightShell: '#faefee',
-    darkShell: '#170a0b',
-    lightSurface: '#fff9f8',
-    darkSurface: '#211112',
-  },
-  {
-    id: 'theme-3',
-    nameKey: 'settings.appearance.palette.theme3.name',
-    descKey: 'settings.appearance.palette.theme3.desc',
-    swatch: ['#a28fe1', '#462b7e'],
-    lightShell: '#f3f1f8',
-    darkShell: '#14111f',
-    lightSurface: '#fbfafe',
-    darkSurface: '#1e1a2e',
-  },
-  {
-    id: 'theme-4',
-    nameKey: 'settings.appearance.palette.theme4.name',
-    descKey: 'settings.appearance.palette.theme4.desc',
-    swatch: ['#ffd54a', '#090d12'],
-    lightShell: '#f3f3ed',
-    darkShell: '#090e14',
-    lightSurface: '#fcfbf6',
-    darkSurface: '#0f161e',
-  },
-  {
-    id: 'theme-5',
-    nameKey: 'settings.appearance.palette.theme5.name',
-    descKey: 'settings.appearance.palette.theme5.desc',
-    swatch: ['#2877aa', '#082a49'],
-    lightShell: '#eef1f5',
-    darkShell: '#090f16',
-    lightSurface: '#f8f9fc',
-    darkSurface: '#111a25',
-  },
-  {
-    id: 'theme-6',
-    nameKey: 'settings.appearance.palette.theme6.name',
-    descKey: 'settings.appearance.palette.theme6.desc',
+    id: 'mono',
+    nameKey: 'settings.appearance.palette.mono.name',
+    descKey: 'settings.appearance.palette.mono.desc',
     swatch: ['#ffffff', '#000000'],
-    lightShell: '#f7f7f7',
+    lightShell: '#f1f1f1',
     darkShell: '#000000',
     lightSurface: '#ffffff',
     darkSurface: '#000000',
+  },
+  {
+    id: 'black-cat',
+    nameKey: 'settings.appearance.palette.blackCat.name',
+    descKey: 'settings.appearance.palette.blackCat.desc',
+    swatch: ['#df0c27', '#1b1919'],
+    lightShell: '#f0eeee',
+    darkShell: '#0c0b0b',
+    lightSurface: '#ffffff',
+    darkSurface: '#161414',
+  },
+  {
+    id: 'rim-light',
+    nameKey: 'settings.appearance.palette.rimLight.name',
+    descKey: 'settings.appearance.palette.rimLight.desc',
+    swatch: ['#8db7ff', '#2259cc'],
+    lightShell: '#e6edf8',
+    darkShell: '#0a0e1b',
+    lightSurface: '#fafcff',
+    darkSurface: '#10172a',
+  },
+  {
+    id: 'moss',
+    nameKey: 'settings.appearance.palette.moss.name',
+    descKey: 'settings.appearance.palette.moss.desc',
+    swatch: ['#b7cfb0', '#3f7a4d'],
+    lightShell: '#e5ebe1',
+    darkShell: '#0a0f0b',
+    lightSurface: '#f7faf4',
+    darkSurface: '#121913',
+  },
+  {
+    id: 'wisteria',
+    nameKey: 'settings.appearance.palette.wisteria.name',
+    descKey: 'settings.appearance.palette.wisteria.desc',
+    swatch: ['#cdb8fa', '#6540ad'],
+    lightShell: '#e9e4f3',
+    darkShell: '#0e0b16',
+    lightSurface: '#faf8fd',
+    darkSurface: '#181326',
   },
 ] as const;
 
@@ -126,11 +129,11 @@ export interface TextSizeDefinition {
 }
 
 export const TEXT_SIZES: readonly TextSizeDefinition[] = [
-  { id: 'small', labelKey: 'settings.appearance.textSize.small', scale: 0.9 },
+  { id: 'small', labelKey: 'settings.appearance.textSize.small', scale: 0.875 },
   { id: 'default', labelKey: 'settings.appearance.textSize.default', scale: 1 },
-  { id: 'large', labelKey: 'settings.appearance.textSize.large', scale: 1.1 },
+  { id: 'large', labelKey: 'settings.appearance.textSize.large', scale: 1.125 },
   { id: 'x-large', labelKey: 'settings.appearance.textSize.xlarge', scale: 1.25 },
-  { id: 'xx-large', labelKey: 'settings.appearance.textSize.xxlarge', scale: 1.4 },
+  { id: 'xx-large', labelKey: 'settings.appearance.textSize.xxlarge', scale: 1.375 },
 ] as const;
 
 export const THEME_STORAGE_KEY = 'nara_theme';
@@ -144,6 +147,13 @@ export function isThemeMode(value: unknown): value is ThemeMode {
 
 export function isColorPaletteId(value: unknown): value is ColorPaletteId {
   return typeof value === 'string' && (COLOR_PALETTE_IDS as readonly string[]).includes(value);
+}
+
+function decodeColorPalette(raw: string | null): ColorPaletteId {
+  if (isColorPaletteId(raw)) return raw;
+  return raw !== null && Object.prototype.hasOwnProperty.call(RENAMED_COLOR_PALETTES, raw)
+    ? RENAMED_COLOR_PALETTES[raw]!
+    : DEFAULT_COLOR_PALETTE;
 }
 
 export function isTextSize(value: unknown): value is TextSize {
@@ -164,7 +174,7 @@ const themeModeStore = createScopedStore<ThemeMode>({
 const colorPaletteStore = createScopedStore<ColorPaletteId>({
   key: PALETTE_STORAGE_KEY,
   defaultValue: DEFAULT_COLOR_PALETTE,
-  decode: (raw) => (isColorPaletteId(raw) ? raw : DEFAULT_COLOR_PALETTE),
+  decode: decodeColorPalette,
   encode: (palette) => (palette === DEFAULT_COLOR_PALETTE ? null : palette),
 });
 
@@ -201,15 +211,6 @@ export const readColorBlind = (storage?: StorageReader | null): boolean =>
 
 export function applyPaletteToRoot(root: HTMLElement, palette: ColorPaletteId): void {
   root.setAttribute('data-palette', palette);
-}
-
-/** Marks Apple devices so CSS can match Amp's full-strength bubble glow on their high-density screens. */
-export function applyAppleDeviceToRoot(root: HTMLElement, isApple: boolean): void {
-  if (isApple) {
-    root.setAttribute('data-apple-device', '');
-  } else {
-    root.removeAttribute('data-apple-device');
-  }
 }
 
 export function applyTextSizeToRoot(root: HTMLElement, textSize: TextSize): void {

@@ -1417,7 +1417,7 @@ export function ThreadSidebar({
           </button>
         )}
 
-        {/* Amp Filters button & popover */}
+        {/* Filters button & popover */}
         <div className="nara-filter-wrap" hidden={!!scopedBuddy} ref={filterWrapRef}>
           <button
             type="button"

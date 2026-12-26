@@ -307,7 +307,7 @@
   overflow-wrap: anywhere;
 }
 
-/* Markdown Prose (matching Amp typography tokens) */
+/* Markdown Prose */
 .nara-prose {
   min-width: 0;
   max-width: 100%;
@@ -966,33 +966,33 @@
 }
 
 .nara-svg-lightbox-stage[data-backdrop='light'] {
-  background-color: #fdfdf8;
-  color: #403a51;
-  --nara-elevated: #fdfdf8;
-  --nara-fg: #171428;
-  --nara-fg-secondary: #403a51;
-  --nara-border: rgba(96, 81, 136, 0.13);
-  --nara-blue: #286bbd;
+  background-color: #fffffc;
+  color: #454543;
+  --nara-elevated: #fffffc;
+  --nara-fg: #1f1f1e;
+  --nara-fg-secondary: #454543;
+  --nara-border: rgba(0, 0, 0, 0.1);
+  --nara-blue: #1d59b9;
 }
 
 .nara-svg-lightbox-stage[data-backdrop='dark'] {
-  background-color: #14111f;
-  color: #c4c0ce;
-  --nara-elevated: #14111f;
-  --nara-fg: #d4d2db;
-  --nara-fg-secondary: #c4c0ce;
-  --nara-border: rgba(165, 146, 229, 0.14);
-  --nara-blue: #6ca0e0;
+  background-color: #181818;
+  color: #b8b8b8;
+  --nara-elevated: #181818;
+  --nara-fg: #dcdcdc;
+  --nara-fg-secondary: #b8b8b8;
+  --nara-border: rgba(255, 255, 255, 0.11);
+  --nara-blue: #86b6f7;
 }
 
 .nara-svg-lightbox-stage[data-backdrop='checker'] {
-  background-color: #fdfdf8;
-  color: #403a51;
+  background-color: #fffffc;
+  color: #454543;
   background-image:
-    linear-gradient(45deg, rgba(20, 17, 31, 0.1) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(20, 17, 31, 0.1) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(20, 17, 31, 0.1) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(20, 17, 31, 0.1) 75%);
+    linear-gradient(45deg, rgba(24, 24, 24, 0.1) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(24, 24, 24, 0.1) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(24, 24, 24, 0.1) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(24, 24, 24, 0.1) 75%);
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
   background-size: 16px 16px;
 }
@@ -1026,7 +1026,7 @@
   padding: 4px 8px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(20, 17, 31, 0.88);
+  background: rgba(24, 24, 24, 0.88);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
 }
 
@@ -1089,26 +1089,26 @@
 }
 
 .nara-svg-lightbox-swatch.is-light {
-  background-color: #fdfdf8;
+  background-color: #fffffc;
 }
 
 .nara-svg-lightbox-swatch.is-dark {
-  background-color: #14111f;
+  background-color: #181818;
 }
 
 .nara-svg-lightbox-swatch.is-checker {
-  background-color: #fdfdf8;
+  background-color: #fffffc;
   background-image:
-    linear-gradient(45deg, rgba(20, 17, 31, 0.28) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(20, 17, 31, 0.28) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(20, 17, 31, 0.28) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(20, 17, 31, 0.28) 75%);
+    linear-gradient(45deg, rgba(24, 24, 24, 0.28) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(24, 24, 24, 0.28) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(24, 24, 24, 0.28) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(24, 24, 24, 0.28) 75%);
   background-position: 0 0, 0 3px, 3px -3px, -3px 0;
   background-size: 6px 6px;
 }
 
 .nara-svg-lightbox-swatch-btn[aria-pressed='true'] .nara-svg-lightbox-swatch {
-  box-shadow: 0 0 0 1.5px #14111f, 0 0 0 3px rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 0 1.5px #181818, 0 0 0 3px rgba(255, 255, 255, 0.9);
 }
 
 .nara-svg-lightbox-divider {

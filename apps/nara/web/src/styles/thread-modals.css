@@ -482,7 +482,7 @@
 
 .nara-toast.error {
   background: var(--nara-red);
-  color: #ffffff;
+  color: var(--nara-on-status);
 }
 
 .nara-toast.pending {

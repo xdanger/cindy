@@ -1,4 +1,4 @@
-/* Sidebar (Amp 268px flat threads sidebar) */
+/* Sidebar (flat threads list) */
 .nara-sidebar {
   width: var(--sidebar-width);
   flex-shrink: 0;
@@ -273,7 +273,7 @@
   }
 }
 
-/* ─── Amp Filters Button, Popover & Flyout Submenus ──────────────────────── */
+/* ─── Filters Button, Popover & Flyout Submenus ──────────────────────── */
 .nara-filter-wrap {
   position: relative;
   flex-shrink: 0;
@@ -498,7 +498,7 @@
   flex-shrink: 0;
 }
 
-/* ─── Amp Collapsible Project Group Headers (`📁 project ──── 3 ⌄`) ───────── */
+/* ─── Collapsible Project Group Headers (`📁 project ──── 3 ⌄`) ───────── */
 .nara-project-group {
   display: flex;
   flex-direction: column;
@@ -706,7 +706,7 @@
   margin-left: 4px;
 }
 
-/* Amp micro-interaction:
+/* Hover states:
    - Expanded idle: action, count & chevron hidden
    - Expanded hover: reveals `[SquarePen] 3 ⌄`
    - Collapsed idle: persistent count `3` visible, action & chevron hidden
@@ -1047,20 +1047,20 @@ a.nara-thread-row {
   --nara-tag-text-c: var(--nara-tag-text-strong-c);
 }
 
-/* Hues follow Amp where it has the color. Coral sits between red and orange,
- * so it drops chroma to stay distinct from both. A cap is the most chroma sRGB
- * holds for that hue at the light-theme lightness: past it browsers clip the
- * color lighter and the title loses contrast on hovered and selected rows. */
-.nara-thread-title[data-tag-color="red"] { --nara-tag-text-hue: 22; }
-.nara-thread-title[data-tag-color="coral"] { --nara-tag-text-hue: 38; --nara-tag-text-chroma: 0.55; }
-.nara-thread-title[data-tag-color="orange"] { --nara-tag-text-hue: 62; --nara-tag-text-cap: 0.105; }
-.nara-thread-title[data-tag-color="yellow"] { --nara-tag-text-hue: 90; --nara-tag-text-cap: 0.09; }
-.nara-thread-title[data-tag-color="green"] { --nara-tag-text-hue: 150; --nara-tag-text-cap: 0.12; }
-.nara-thread-title[data-tag-color="teal"] { --nara-tag-text-hue: 185; --nara-tag-text-cap: 0.078; }
-.nara-thread-title[data-tag-color="blue"] { --nara-tag-text-hue: 250; --nara-tag-text-cap: 0.125; }
-.nara-thread-title[data-tag-color="indigo"] { --nara-tag-text-hue: 275; }
-.nara-thread-title[data-tag-color="purple"] { --nara-tag-text-hue: 300; }
-.nara-thread-title[data-tag-color="pink"] { --nara-tag-text-hue: 345; }
+/* Each hue is the OKLCH hue of that tag's dot (--nara-tag-*). A cap is the most chroma
+ * sRGB holds for that hue at the light-theme lightness: past it browsers clip the color
+ * lighter and the title loses contrast on hovered and selected rows. Coral sits between
+ * red and orange, so it drops chroma to stay distinct from both. */
+.nara-thread-title[data-tag-color="red"] { --nara-tag-text-hue: 24; }
+.nara-thread-title[data-tag-color="coral"] { --nara-tag-text-hue: 37; --nara-tag-text-chroma: 0.55; }
+.nara-thread-title[data-tag-color="orange"] { --nara-tag-text-hue: 67; --nara-tag-text-cap: 0.088; }
+.nara-thread-title[data-tag-color="yellow"] { --nara-tag-text-hue: 96; --nara-tag-text-cap: 0.081; }
+.nara-thread-title[data-tag-color="green"] { --nara-tag-text-hue: 142; --nara-tag-text-cap: 0.134; }
+.nara-thread-title[data-tag-color="teal"] { --nara-tag-text-hue: 184; --nara-tag-text-cap: 0.07; }
+.nara-thread-title[data-tag-color="blue"] { --nara-tag-text-hue: 249; --nara-tag-text-cap: 0.11; }
+.nara-thread-title[data-tag-color="indigo"] { --nara-tag-text-hue: 279; }
+.nara-thread-title[data-tag-color="purple"] { --nara-tag-text-hue: 313; }
+.nara-thread-title[data-tag-color="pink"] { --nara-tag-text-hue: 350; }
 .nara-thread-title[data-tag-color="gray"] { --nara-tag-text-chroma: 0; }
 
 .nara-thread-title[data-tag-color="white"] {

@@ -271,7 +271,7 @@ describe('responsive helpers', () => {
     expect(hasScrollableHorizontalOverflow(320, 180, 'visible')).toBe(false);
   });
 
-  // Basis: Aligns mobile viewport lock with Amp's MobileViewportLock so coarse touch devices
+  // Basis: The mobile viewport lock makes coarse touch devices
   // track visualViewport keyboard/toolbar bounds and never leave the root document panned horizontally.
   // Coverage gap: Previously no viewport lock or keyboard inset tracker existed in Nara.
   // Minimal failing input: Coarse touch viewport with visualViewport shrunk by keyboard (360px vs 844px)

@@ -52,9 +52,12 @@
 }
 
 .nara-plugin-row.is-disabled .nara-plugin-avatar-img,
-.nara-plugin-row.is-disabled .nara-plugin-avatar-fallback,
-.nara-plugin-row.is-disabled .nara-plugin-row-name {
+.nara-plugin-row.is-disabled .nara-plugin-avatar-fallback {
   opacity: 0.6;
+}
+
+.nara-plugin-row.is-disabled .nara-plugin-row-name {
+  color: var(--nara-fg-muted);
 }
 
 .nara-plugin-row-main {

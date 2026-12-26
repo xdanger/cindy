@@ -426,18 +426,18 @@ describe('inlineFlowchartColors', () => {
   });
 
   it('resolves Nara CSS custom properties onto the SVG and replaces var() references in <style>', () => {
-    document.documentElement.style.setProperty('--nara-fg', '#171428');
-    document.documentElement.style.setProperty('--nara-elevated', '#fbfafe');
-    document.documentElement.style.setProperty('--nara-blue', '#286bbd');
-    document.documentElement.style.setProperty('--nara-border', 'rgba(96, 81, 136, 0.13)');
-    document.documentElement.style.setProperty('--nara-fg-secondary', '#403a51');
+    document.documentElement.style.setProperty('--nara-fg', '#1f1f1e');
+    document.documentElement.style.setProperty('--nara-elevated', '#f9f9f6');
+    document.documentElement.style.setProperty('--nara-blue', '#1d59b9');
+    document.documentElement.style.setProperty('--nara-border', 'rgba(0, 0, 0, 0.1)');
+    document.documentElement.style.setProperty('--nara-fg-secondary', '#454543');
 
     const host = document.createElement('div');
-    host.style.setProperty('--nara-fg', '#d4d2db');
-    host.style.setProperty('--nara-elevated', '#14111f');
-    host.style.setProperty('--nara-blue', '#6ca0e0');
-    host.style.setProperty('--nara-border', 'rgba(165, 146, 229, 0.14)');
-    host.style.setProperty('--nara-fg-secondary', '#c4c0ce');
+    host.style.setProperty('--nara-fg', '#dcdcdc');
+    host.style.setProperty('--nara-elevated', '#181818');
+    host.style.setProperty('--nara-blue', '#86b6f7');
+    host.style.setProperty('--nara-border', 'rgba(255, 255, 255, 0.11)');
+    host.style.setProperty('--nara-fg-secondary', '#b8b8b8');
     document.body.appendChild(host);
 
     try {
@@ -450,14 +450,14 @@ describe('inlineFlowchartColors', () => {
       host.appendChild(svg);
 
       inlineFlowchartColors(svg, svg);
-      expect(svg.style.getPropertyValue('--nara-fg')).toBe('#d4d2db');
-      expect(svg.style.getPropertyValue('--nara-elevated')).toBe('#14111f');
-      expect(svg.style.getPropertyValue('--nara-blue')).toBe('#6ca0e0');
+      expect(svg.style.getPropertyValue('--nara-fg')).toBe('#dcdcdc');
+      expect(svg.style.getPropertyValue('--nara-elevated')).toBe('#181818');
+      expect(svg.style.getPropertyValue('--nara-blue')).toBe('#86b6f7');
       expect(style.textContent).not.toContain('var(--nara-');
-      expect(style.textContent).toContain('#d4d2db');
-      expect(style.textContent).toContain('#14111f');
-      expect(style.textContent).toContain('#6ca0e0');
-      expect(style.textContent).toContain('#c4c0ce');
+      expect(style.textContent).toContain('#dcdcdc');
+      expect(style.textContent).toContain('#181818');
+      expect(style.textContent).toContain('#86b6f7');
+      expect(style.textContent).toContain('#b8b8b8');
 
       const other = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       const otherStyle = document.createElementNS('http://www.w3.org/2000/svg', 'style');

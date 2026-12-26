@@ -12,8 +12,8 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="theme-color" content="#f3f3ed" media="(prefers-color-scheme: light)" data-nara-theme-color="light" />
-    <meta name="theme-color" content="#090e14" media="(prefers-color-scheme: dark)" data-nara-theme-color="dark" />
+    <meta name="theme-color" content="#ededea" media="(prefers-color-scheme: light)" data-nara-theme-color="light" />
+    <meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)" data-nara-theme-color="dark" />
     <script>
       (function () {
         try {
@@ -58,16 +58,27 @@
             }
           }
           var palettes = {
-            'theme-0': { l: '#f0f5ed', d: '#070c0c', ls: '#f9fdf6', ds: '#0c1516' },
-            'theme-1': { l: '#f3f3f3', d: '#0a0a0a', ls: '#fcfcfc', ds: '#121212' },
-            'theme-2': { l: '#faefee', d: '#170a0b', ls: '#fff9f8', ds: '#211112' },
-            'theme-3': { l: '#f3f1f8', d: '#14111f', ls: '#fbfafe', ds: '#1e1a2e' },
-            'theme-4': { l: '#f3f3ed', d: '#090e14', ls: '#fcfbf6', ds: '#0f161e' },
-            'theme-5': { l: '#eef1f5', d: '#090f16', ls: '#f8f9fc', ds: '#111a25' },
-            'theme-6': { l: '#f7f7f7', d: '#000000', ls: '#ffffff', ds: '#000000' }
+            'paper': { l: '#ededea', d: '#111111', ls: '#f9f9f6', ds: '#181818' },
+            'mono': { l: '#f1f1f1', d: '#000000', ls: '#ffffff', ds: '#000000' },
+            'black-cat': { l: '#f0eeee', d: '#0c0b0b', ls: '#ffffff', ds: '#161414' },
+            'rim-light': { l: '#e6edf8', d: '#0a0e1b', ls: '#fafcff', ds: '#10172a' },
+            'moss': { l: '#e5ebe1', d: '#0a0f0b', ls: '#f7faf4', ds: '#121913' },
+            'wisteria': { l: '#e9e4f3', d: '#0e0b16', ls: '#faf8fd', ds: '#181326' }
+          };
+          var renamedPalettes = {
+            'theme-0': 'moss',
+            'theme-1': 'mono',
+            'theme-2': 'black-cat',
+            'theme-3': 'wisteria',
+            'theme-4': 'paper',
+            'theme-5': 'rim-light',
+            'theme-6': 'mono'
           };
           var savedPalette = localStorage.getItem('nara_palette');
-          var paletteId = savedPalette && Object.prototype.hasOwnProperty.call(palettes, savedPalette) ? savedPalette : 'theme-4';
+          if (savedPalette && Object.prototype.hasOwnProperty.call(renamedPalettes, savedPalette)) {
+            savedPalette = renamedPalettes[savedPalette];
+          }
+          var paletteId = savedPalette && Object.prototype.hasOwnProperty.call(palettes, savedPalette) ? savedPalette : 'paper';
           var pal = palettes[paletteId];
           root.setAttribute('data-palette', paletteId);
 
@@ -187,8 +198,8 @@
     <style>
       :root {
         color-scheme: light dark;
-        --boot-shell: #f3f3ed;
-        --boot-surface: #fcfbf6;
+        --boot-shell: #ededea;
+        --boot-surface: #f9f9f6;
         --boot-border: rgba(0, 0, 0, 0.06);
         --boot-pill: rgba(0, 0, 0, 0.06);
         --rail-width: 52px;
@@ -199,15 +210,15 @@
       }
       :root[data-theme="dark"] {
         color-scheme: dark;
-        --boot-shell: #090e14;
-        --boot-surface: #0f161e;
+        --boot-shell: #111111;
+        --boot-surface: #181818;
         --boot-border: rgba(255, 255, 255, 0.07);
         --boot-pill: rgba(255, 255, 255, 0.09);
       }
       @media (prefers-color-scheme: dark) {
         :root:not([data-theme="light"]) {
-          --boot-shell: #090e14;
-          --boot-surface: #0f161e;
+          --boot-shell: #111111;
+          --boot-surface: #181818;
           --boot-border: rgba(255, 255, 255, 0.07);
           --boot-pill: rgba(255, 255, 255, 0.09);
         }

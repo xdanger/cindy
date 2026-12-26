@@ -217,8 +217,8 @@ describe('Markdown SVG preview and RichVectorSvg', () => {
     await flush();
     const canvas = canvasOf(container);
     expect(canvas?.getAttribute('data-svg-canvas')).toBe('light');
-    expect(canvas?.style.backgroundColor).toBe('rgb(253, 253, 248)');
-    expect(SVG_LIGHT_CANVAS).toBe('#fdfdf8');
+    expect(canvas?.style.backgroundColor).toBe('rgb(255, 255, 252)');
+    expect(SVG_LIGHT_CANVAS).toBe('#fffffc');
 
     await renderWithI18n(root, <MarkdownProse text={`\`\`\`svg\n${ICON}\n\`\`\``} />);
     expect(canvasOf(container)).toBeNull();

@@ -98,10 +98,10 @@ export function followMailPreviewTheme(
     const surface =
       theme?.getPropertyValue('--nara-elevated').trim() ||
       theme?.getPropertyValue('--nara-surface').trim() ||
-      (dark ? '#1c1a27' : '#fbfafe');
+      (dark ? '#1f1f1f' : '#fffffc');
     const text =
       theme?.getPropertyValue('--nara-fg').trim() ||
-      (dark ? '#f0edf7' : '#171428');
+      (dark ? '#dcdcdc' : '#1f1f1e');
     const border =
       theme?.getPropertyValue('--nara-border').trim() || '';
     const key = JSON.stringify([dark, surface, text, border]);

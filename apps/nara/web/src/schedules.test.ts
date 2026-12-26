@@ -54,7 +54,7 @@ function makeThread(overrides: Partial<UnifiedThread> & { id: string; sessionId:
   };
 }
 
-describe('Nara schedules model & Amp-style formatting', () => {
+describe('Nara schedules model & formatting', () => {
   beforeAll(async () => {
     await loadLocaleCatalog('zh-CN');
   });

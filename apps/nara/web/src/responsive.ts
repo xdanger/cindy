@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { NaraRoute } from './router';
 
 /**
- * Matches Amp's responsive layout breakpoint:
+ * Responsive layout breakpoint:
  * - `<= 767px`: mobile / narrow split-window layout (floating slide-over drawer, no left rail, full-bleed canvas)
  * - `>= 768px`: desktop / tablet layout (left rail + collapsible resizable sidebar + inset rounded card)
  */
@@ -400,7 +400,7 @@ export function isEditableElement(el: Element | null | undefined): boolean {
 
 /**
  * Computes mobile shell viewport bounds and software-keyboard state from `visualViewport`,
- * mirroring Amp's `MobileViewportLock` so fixed mobile layouts track keyboard/toolbar insets
+ * so fixed mobile layouts track keyboard/toolbar insets
  * without leaking stray root scroll.
  */
 export function computeMobileViewportMetrics(
@@ -483,7 +483,7 @@ const SHELL_HEIGHT_VAR = '--nara-shell-height';
 const MOBILE_KEYBOARD_ATTR = 'data-nara-mobile-keyboard';
 
 /**
- * Installs Amp-aligned mobile viewport locking:
+ * Installs mobile viewport locking:
  * - Syncs `--nara-shell-top` / `--nara-shell-height` with `visualViewport` (including touch devices
  *   that report `pointer: fine` or `hover: hover`)
  * - Toggles `data-nara-mobile-keyboard="open"|"closed"` so bottom safe-area collapses while typing

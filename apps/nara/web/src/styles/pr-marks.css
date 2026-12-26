@@ -1,9 +1,10 @@
-body {
+body,
+.nara-msg-user-bubble {
   --pr-bad: var(--nara-red);
   --pr-act: var(--nara-amber);
   --pr-busy: var(--nara-blue);
   --pr-good: var(--nara-green);
-  --pr-done: var(--nara-tag-purple);
+  --pr-done: var(--nara-purple);
 }
 
 :is([class*='nara-pr-'], .nara-pr-detail-reviewers > li, .nara-gcard-pr-glyph-wrap)[data-tone] {

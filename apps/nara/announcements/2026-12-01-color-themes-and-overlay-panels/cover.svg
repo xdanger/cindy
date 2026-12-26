@@ -6,12 +6,12 @@
       <stop offset="100%" stop-color="#16263F"/>
     </linearGradient>
     <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(185 130) rotate(12) scale(220 135)">
-      <stop offset="0%" stop-color="#A28FE1" stop-opacity="0.34"/>
-      <stop offset="100%" stop-color="#A28FE1" stop-opacity="0"/>
+      <stop offset="0%" stop-color="#9BACED" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#9BACED" stop-opacity="0"/>
     </radialGradient>
     <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(475 110) rotate(-14) scale(205 135)">
-      <stop offset="0%" stop-color="#FFD54A" stop-opacity="0.22"/>
-      <stop offset="100%" stop-color="#FFD54A" stop-opacity="0"/>
+      <stop offset="0%" stop-color="#F6B734" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#F6B734" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.17"/>
@@ -33,49 +33,49 @@
     <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
   </g>
 
-  <!-- Left: Frosted palette card showcasing Nara's 7 real diagonal-split color themes -->
+  <!-- Left: Frosted palette card showcasing diagonal-split color themes -->
   <rect x="64" y="44" width="286" height="152" rx="18" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.25"/>
 
   <!-- Top row: 4 swatches -->
   <g transform="translate(88 68)">
-    <!-- theme-0 Daydream -->
+    <!-- swatch 1 -->
     <g transform="translate(0 0)">
       <g clip-path="url(#swatchClip)">
-        <rect width="34" height="34" fill="#B4D3B8"/>
-        <polygon points="34,0 34,34 0,34" fill="#4F8457"/>
+        <rect width="34" height="34" fill="#B7CFB0"/>
+        <polygon points="34,0 34,34 0,34" fill="#3F7A4D"/>
       </g>
       <rect width="34" height="34" rx="10" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.1"/>
     </g>
-    <!-- theme-1 Deadpan -->
+    <!-- swatch 2 -->
     <g transform="translate(52 0)">
       <g clip-path="url(#swatchClip)">
-        <rect width="34" height="34" fill="#D9D9D9"/>
-        <polygon points="34,0 34,34 0,34" fill="#4D4D4D"/>
+        <rect width="34" height="34" fill="#E4E1D8"/>
+        <polygon points="34,0 34,34 0,34" fill="#3C3F43"/>
       </g>
       <rect width="34" height="34" rx="10" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.1"/>
     </g>
-    <!-- theme-2 Reibey Red -->
+    <!-- swatch 3 -->
     <g transform="translate(104 0)">
       <g clip-path="url(#swatchClip)">
-        <rect width="34" height="34" fill="#F1CECC"/>
-        <polygon points="34,0 34,34 0,34" fill="#DA1710"/>
+        <rect width="34" height="34" fill="#DF0C27"/>
+        <polygon points="34,0 34,34 0,34" fill="#1B1919"/>
       </g>
       <rect width="34" height="34" rx="10" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.1"/>
     </g>
-    <!-- theme-3 Remarkable Dusk (active highlight ring) -->
+    <!-- swatch 4 -->
     <g transform="translate(156 0)">
       <rect x="-4" y="-4" width="42" height="42" rx="13" stroke="#E8A16D" stroke-width="1.8"/>
       <g clip-path="url(#swatchClip)">
-        <rect width="34" height="34" fill="#A28FE1"/>
-        <polygon points="34,0 34,34 0,34" fill="#462B7E"/>
+        <rect width="34" height="34" fill="#CDB8FA"/>
+        <polygon points="34,0 34,34 0,34" fill="#6540AD"/>
       </g>
       <rect width="34" height="34" rx="10" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="1.1"/>
     </g>
-    <!-- theme-4 Downtown -->
+    <!-- swatch 5 -->
     <g transform="translate(208 0)">
       <g clip-path="url(#swatchClip)">
-        <rect width="34" height="34" fill="#FFD54A"/>
-        <polygon points="34,0 34,34 0,34" fill="#090D12"/>
+        <rect width="34" height="34" fill="#F9CF9F"/>
+        <polygon points="34,0 34,34 0,34" fill="#EF9C3E"/>
       </g>
       <rect width="34" height="34" rx="10" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.1"/>
     </g>
@@ -83,15 +83,15 @@
 
   <!-- Second row: remaining 2 swatches + Light/Dark toggle pill -->
   <g transform="translate(88 124)">
-    <!-- theme-5 Glass-Steagall Blue -->
+    <!-- swatch 6 -->
     <g transform="translate(0 0)">
       <g clip-path="url(#swatchClip)">
-        <rect width="34" height="34" fill="#2877AA"/>
-        <polygon points="34,0 34,34 0,34" fill="#082A49"/>
+        <rect width="34" height="34" fill="#8DB7FF"/>
+        <polygon points="34,0 34,34 0,34" fill="#2259CC"/>
       </g>
       <rect width="34" height="34" rx="10" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.1"/>
     </g>
-    <!-- theme-6 Lights Out -->
+    <!-- swatch 7 -->
     <g transform="translate(52 0)">
       <g clip-path="url(#swatchClip)">
         <rect width="34" height="34" fill="#FFFFFF"/>
@@ -106,7 +106,7 @@
     <circle cx="131" cy="17" r="4.5" stroke="#B6B0CA" stroke-width="1.5"/>
     <path d="M131 9.5V10.5M131 23.5V24.5M123.5 17H124.5M137.5 17H138.5" stroke="#B6B0CA" stroke-width="1.4" stroke-linecap="round"/>
     <!-- Active dark moon pill -->
-    <rect x="155" y="5" width="38" height="24" rx="12" fill="#A28FE1" fill-opacity="0.28" stroke="#A28FE1" stroke-opacity="0.65"/>
+    <rect x="155" y="5" width="38" height="24" rx="12" fill="#9BACED" fill-opacity="0.28" stroke="#9BACED" stroke-opacity="0.65"/>
     <path d="M177.5 19.6A5.6 5.6 0 0 1 171.4 12.2A5.6 5.6 0 1 0 177.5 19.6Z" fill="#E8A16D"/>
     <!-- Monitor icon -->
     <rect x="208" y="12" width="13" height="9" rx="2" stroke="#B6B0CA" stroke-width="1.4"/>
@@ -117,7 +117,7 @@
   <!-- Background floating overlay panel -->
   <rect x="380" y="38" width="164" height="118" rx="15" fill="#171521" fill-opacity="0.5" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.2"/>
   <rect x="394" y="54" width="34" height="86" rx="8" fill="#FFFFFF" fill-opacity="0.06"/>
-  <rect x="401" y="64" width="20" height="5" rx="2.5" fill="#A28FE1" fill-opacity="0.85"/>
+  <rect x="401" y="64" width="20" height="5" rx="2.5" fill="#9BACED" fill-opacity="0.85"/>
   <rect x="401" y="77" width="16" height="5" rx="2.5" fill="#FFFFFF" fill-opacity="0.24"/>
   <rect x="401" y="90" width="18" height="5" rx="2.5" fill="#FFFFFF" fill-opacity="0.24"/>
   <rect x="440" y="56" width="66" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.72"/>
@@ -134,7 +134,7 @@
   <circle cx="468" cy="140" r="3.2" fill="#8EC7E4" fill-opacity="0.8"/>
   <rect x="479" y="137" width="72" height="5.5" rx="2.75" fill="#DFDAEE" fill-opacity="0.58"/>
   <!-- Row 3 -->
-  <circle cx="468" cy="160" r="3.2" fill="#A28FE1" fill-opacity="0.8"/>
+  <circle cx="468" cy="160" r="3.2" fill="#9BACED" fill-opacity="0.8"/>
   <rect x="479" y="157" width="54" height="5.5" rx="2.75" fill="#DFDAEE" fill-opacity="0.52"/>
   <!-- Divider + destructive row -->
   <path d="M458 172H568" stroke="#FFFFFF" stroke-opacity="0.14"/>

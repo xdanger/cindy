@@ -27,7 +27,7 @@
     <rect x="410" y="169" width="44" height="14" rx="7" fill="#2b2d3a" opacity="0.18"/>
     <rect x="456" y="169" width="44" height="14" rx="7" fill="#e6e9f2"/>
   </g>
-  <g fill="#d6a038">
+  <g fill="#F0AD3A">
     <circle cx="300" cy="140" r="3"/>
     <circle cx="310" cy="140" r="3"/>
     <circle cx="320" cy="140" r="3"/>

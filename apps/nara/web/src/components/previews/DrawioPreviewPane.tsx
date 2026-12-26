@@ -110,7 +110,7 @@ export function buildDrawioPreviewSrcDoc(
   cspNonce: string,
   toolbarLabels?: Readonly<Record<string, string>>,
 ): string {
-  const surfaceBg = dark ? '#1e1a2e' : '#fbfafe';
+  const surfaceBg = dark ? '#181818' : '#f9f9f6';
   const csp = `default-src 'none'; script-src 'nonce-${cspNonce}'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; frame-src 'none'; base-uri 'none'`;
   const optionsJson = JSON.stringify({
     xml,

@@ -22,7 +22,6 @@ import {
   PALETTE_STORAGE_KEY,
   TEXT_SIZE_STORAGE_KEY,
   THEME_STORAGE_KEY,
-  applyAppleDeviceToRoot,
   applyColorBlindToRoot,
   applyPaletteToRoot,
   applyTextSizeToRoot,
@@ -529,10 +528,6 @@ export function useAppPreferences({
   useEffect(() => {
     applyPaletteToRoot(document.documentElement, palette);
   }, [palette]);
-
-  useEffect(() => {
-    applyAppleDeviceToRoot(document.documentElement, isMac);
-  }, [isMac]);
 
   useEffect(() => {
     applyTextSizeToRoot(document.documentElement, textSize);
