@@ -1,4 +1,10 @@
-export const PRODUCTION_SANDBOX_ORIGIN = 'https://sandbox.runcindy.com';
+interface SandboxDeployment {
+  publicHost: string;
+  sandboxOrigin: string;
+}
+
+const BUILD_DEPLOYMENT: SandboxDeployment | null =
+  typeof __NARA_DEPLOYMENT__ === 'undefined' ? null : __NARA_DEPLOYMENT__;
 
 export interface SandboxLocationLike {
   protocol: string;
@@ -21,7 +27,10 @@ function parseExplicitOrigin(raw: unknown): string | null {
   }
 }
 
-export function resolveSandboxOrigin(currentLocation?: SandboxLocationLike | null): string | null {
+export function resolveSandboxOrigin(
+  currentLocation?: SandboxLocationLike | null,
+  deployment: SandboxDeployment | null = BUILD_DEPLOYMENT,
+): string | null {
   const loc =
     currentLocation ??
     (typeof window !== 'undefined' && window.location ? window.location : null);
@@ -44,8 +53,8 @@ export function resolveSandboxOrigin(currentLocation?: SandboxLocationLike | nul
   const protocol = loc.protocol === 'https:' ? 'https:' : 'http:';
   const portSuffix = loc.port ? `:${loc.port}` : '';
 
-  if (host === 'runcindy.com') {
-    return PRODUCTION_SANDBOX_ORIGIN;
+  if (deployment && host === deployment.publicHost) {
+    return deployment.sandboxOrigin;
   }
   if (host === 'localhost') {
     return `${protocol}//127.0.0.1${portSuffix}`;

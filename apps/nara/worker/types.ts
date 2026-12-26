@@ -1,3 +1,5 @@
+import type { DeploymentVars } from './deployment';
+
 export type ProxyRegion = 'cn' | 'global';
 export type ProxyService = 'auth' | 'device-link' | 'agent-net';
 export type WsTicketService = 'device-link' | 'agent-net' | 'draft-sync';
@@ -79,7 +81,7 @@ export interface DraftSyncHubNamespace {
   get(id: unknown): DraftSyncHubStub;
 }
 
-export interface WorkerEnv {
+export interface WorkerEnv extends DeploymentVars {
   ASSETS?: {
     fetch(request: Request): Promise<Response>;
   };

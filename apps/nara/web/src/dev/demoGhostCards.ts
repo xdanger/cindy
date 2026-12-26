@@ -326,7 +326,7 @@ export function createDemoGhostCardController(
       rev: 1,
       settingsOpen: false,
       autoArchive: false,
-      reviewers: ['xdanger'],
+      reviewers: ['alex'],
       status: {
         ok: true,
         owner: 'makecindy',

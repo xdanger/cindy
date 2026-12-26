@@ -82,12 +82,13 @@ export function defaultBuildWsUrl(
   ticketId: string,
   clientId: string,
 ): string {
-  const query = `region=${encodeURIComponent(region)}&ws_ticket=${encodeURIComponent(ticketId)}&clientId=${encodeURIComponent(clientId)}&snapshotV=2`;
-  if (typeof window === 'undefined' || !window.location?.host) {
-    return `wss://runcindy.com/proxy/drafts/ws?${query}`;
+  const page = globalThis.location;
+  if (!page?.host) {
+    throw new Error('Draft sync needs the page address to build its WebSocket URL');
   }
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${window.location.host}/proxy/drafts/ws?${query}`;
+  const query = `region=${encodeURIComponent(region)}&ws_ticket=${encodeURIComponent(ticketId)}&clientId=${encodeURIComponent(clientId)}&snapshotV=2`;
+  const proto = page.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${page.host}/proxy/drafts/ws?${query}`;
 }
 
 export function defaultWebSocketFactory(url: string): DraftCloudWebSocketLike {

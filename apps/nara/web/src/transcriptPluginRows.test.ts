@@ -389,7 +389,7 @@ describe('plugin call edge cases', () => {
         ...call('pr', 1, 'mcp__cindy__ghost_call', {
           ghost_id: 'cindy-github',
           tool: 'pr_card',
-          args: { repo: 'xdanger/cindy', pr: '129' },
+          args: { repo: 'acme/cindy', pr: '129' },
         }, '{"ok":true}'),
       ]),
     );
@@ -398,7 +398,7 @@ describe('plugin call edge cases', () => {
       buildTranscriptItems([
         ...base,
         say('app', 1, {
-          content: { mcpAppHistory: { version: 1, title: 'PRs', text: 'Opened https://github.com/xdanger/cindy/pull/7' } },
+          content: { mcpAppHistory: { version: 1, title: 'PRs', text: 'Opened https://github.com/acme/cindy/pull/7' } },
           agentMeta: { mcpApp: true },
         }),
       ]),

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import pako from 'pako';
 import { ChevronLeft, ChevronRight, Code2, Download, Maximize2, Minus, Plus, RotateCcw } from 'lucide-react';
-import drawioCgzUrl from '../../assets/drawio.cgz?url';
+import drawioCgzUrl from '../../assets/drawio/viewer.cgz?url';
 import { useI18n } from '../../i18n';
 import { useDarkTheme } from '../../mermaidDiagram';
 import { FileGlyph } from '../FileGlyph';

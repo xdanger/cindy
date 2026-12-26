@@ -516,6 +516,7 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
   beforeEach(() => {
     FakeBroadcastChannel.reset();
     vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel);
+    vi.stubGlobal('location', new URL('https://runcindy.com'));
     vi.stubGlobal('localStorage', new MemoryStorage());
   });
 

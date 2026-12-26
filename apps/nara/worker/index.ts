@@ -1,4 +1,5 @@
-import { applyResponseHeaders, isSameOrigin, jsonResponse } from './http';
+import { resolveDeployment, type DeploymentResult } from './deployment';
+import { applyResponseHeaders, isLocalhost, isSameOrigin, jsonResponse } from './http';
 import {
   defaultDiagnosticsLimiter,
   defaultDraftsLimiter,
@@ -75,6 +76,24 @@ function warmDeployedVersion(env: WorkerEnv, origin: string): Promise<string | n
   })();
 }
 
+const IP_LITERAL_HOST_RE = /^(?:\d+(?:\.\d+){3}|\[.*\])$/;
+
+function isLocalDevelopmentHost(hostname: string): boolean {
+  return isLocalhost(hostname) || IP_LITERAL_HOST_RE.test(hostname);
+}
+
+function misconfiguredResponse(url: URL, result: DeploymentResult): Response | null {
+  if (result.ok || isLocalDevelopmentHost(url.hostname)) return null;
+  if (url.pathname === '/proxy/health') {
+    return jsonResponse(503, { ok: false, service: 'nara', error: result.error });
+  }
+  if (url.pathname.startsWith('/proxy/')) return null;
+  return new Response(`This deployment is not configured. ${result.error}`, {
+    status: 503,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
 async function routeRequest(
   request: Request,
   url: URL,
@@ -126,18 +145,29 @@ export async function handleProxyRequest(
   ctx?: WorkerExecutionContext,
 ): Promise<Response> {
   const url = new URL(request.url);
-  if (isSandboxRequest(url)) {
-    return handleSandboxRequest(request, url);
+  const deploymentResult = resolveDeployment(env);
+  const deployment = deploymentResult.ok ? deploymentResult.deployment : null;
+  const sandboxOrigin = deployment?.sandboxOrigin ?? null;
+  if (isSandboxRequest(url, deployment)) {
+    return handleSandboxRequest(request, url, deployment);
   }
-  if (isBlockedSandboxPathOnMainHost(url)) {
+  if (isBlockedSandboxPathOnMainHost(url, deployment)) {
     return applyResponseHeaders(
       new Response('Not found', {
         status: 404,
         headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
       }),
       url,
-      { isProxyPath: true, deployedVersion: null },
+      { isProxyPath: true, deployedVersion: null, sandboxOrigin },
     );
+  }
+  const misconfigured = misconfiguredResponse(url, deploymentResult);
+  if (misconfigured) {
+    return applyResponseHeaders(misconfigured, url, {
+      isProxyPath: true,
+      deployedVersion: null,
+      sandboxOrigin,
+    });
   }
   const isProxyPath = url.pathname.startsWith('/proxy/');
   const isWebSocketUpgrade = request.headers.get('upgrade')?.toLowerCase() === 'websocket';
@@ -161,7 +191,7 @@ export async function handleProxyRequest(
   }
   const deployedVersion =
     isProxyPath && !isWebSocketUpgrade && env.ASSETS ? (deployedVersionByAssets.get(env.ASSETS) ?? null) : null;
-  return applyResponseHeaders(response, url, { isProxyPath, deployedVersion });
+  return applyResponseHeaders(response, url, { isProxyPath, deployedVersion, sandboxOrigin });
 }
 
 export default {

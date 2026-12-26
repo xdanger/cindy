@@ -57,7 +57,7 @@ describe('diagnosticsReporter redaction & sanitization', () => {
       'Authorization: AgentNet signed-payload-1234567890',
       `jwt=${jwt}`,
       'https://runcindy.com/proxy/cn/device-link/ws?ws_ticket=abc12345&foo=bar',
-      'user alice@example.com failed at /Users/xdanger/Work/secret/file.ts and C:\\Users\\alice\\docs\\a.txt',
+      'user alice@example.com failed at /Users/alice/Work/secret/file.ts and C:\\Users\\alice\\docs\\a.txt',
     ].join('\n');
 
     const redacted = redactDiagnosticText(raw, 2000);
@@ -77,7 +77,7 @@ describe('diagnosticsReporter redaction & sanitization', () => {
     expect(redacted).not.toContain(jwt);
     expect(redacted).not.toContain('abc12345');
     expect(redacted).not.toContain('alice@example.com');
-    expect(redacted).not.toContain('/Users/xdanger/');
+    expect(redacted).not.toContain('/Users/alice/');
     expect(redacted).not.toContain('C:\\Users\\alice\\');
     expect(redacted).toContain('foo=bar');
     expect(redacted).toContain('/Users/[REDACTED]/');

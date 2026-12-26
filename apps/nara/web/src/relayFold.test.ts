@@ -231,7 +231,7 @@ describe('foldRelayRounds', () => {
       reply('a1'),
       report('w2', worker('a')),
       reply('a2', 'Saved as [notes][n].\n\n[n]: ./notes.md'),
-      report('w3', worker('a'), 'Merged: [#393](https://github.com/rukhub/ruk.ai/pull/393), see [above](#top).'),
+      report('w3', worker('a'), 'Merged: [#393](https://github.com/acme/notes/pull/393), see [above](#top).'),
       reply('a3'),
       report('w4', worker('a'), 'Wrote [the spec](spec.md).'),
       reply('a4'),
