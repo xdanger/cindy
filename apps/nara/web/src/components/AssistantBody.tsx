@@ -1,6 +1,7 @@
 import { Component, Suspense, useMemo, type ReactNode } from 'react';
 import { richAnswerText, splitRichAnswer, type RichPart } from '@cindy/maker-shared/rich-answer';
 import { lazyPart } from '../lazyView';
+import { DraftFrameCard } from './DraftFrameCard';
 import { MarkdownProse, type MarkdownMediaContext } from './MarkdownProse';
 
 // Most replies hold no component block, so the component renderer loads as its own chunk the
@@ -14,8 +15,8 @@ const RichAnswer = lazyPart(
 export const preloadRichAnswer = RichAnswer.preload;
 export const isRichAnswerLoaded = RichAnswer.isLoaded;
 
-// A reply without the fence name cannot hold a component block, so it skips the line scan.
-const mayHoldComponents = (text: string): boolean => /cindy-ui/i.test(text);
+// A reply without a fence name cannot hold a component block or a draft, so it skips the line scan.
+const mayHoldComponents = (text: string): boolean => /cindy-(?:ui|draft)/i.test(text);
 
 /** What copy and other text-only surfaces get: components read as text, never as operations. */
 export function assistantPlainText(text: string): string {
@@ -34,7 +35,8 @@ class ComponentFallback extends Component<{ fallback: ReactNode; children: React
 }
 
 /**
- * An assistant reply: Markdown, with `cindy-ui` blocks drawn as components. Only assistant
+ * An assistant reply: Markdown, with `cindy-ui` blocks drawn as components and
+ * `cindy-draft` blocks framed as drafts. Only assistant
  * replies go through here; user messages, plans and prompts keep showing such a block as code.
  */
 export function AssistantBody({ text, streaming, messageKey, mediaContext }: {
@@ -46,35 +48,47 @@ export function AssistantBody({ text, streaming, messageKey, mediaContext }: {
   mediaContext?: MarkdownMediaContext;
 }) {
   const parts = useMemo<RichPart[]>(() => (mayHoldComponents(text) ? splitRichAnswer(text) : []), [text]);
-  if (!parts.some((part) => part.kind === 'rich')) {
+  if (parts.every((part) => part.kind === 'markdown')) {
     return <MarkdownProse text={text} streaming={streaming} mediaContext={mediaContext} />;
   }
+  const body = (
+    <div className="rich-answer-body">
+      {parts.map((part, index) => {
+        if (part.kind === 'rich') {
+          return (
+            <RichAnswer
+              key={part.key}
+              source={part.source}
+              complete={part.complete || !streaming}
+              stateKey={`${messageKey}:${part.key}`}
+              mediaContext={mediaContext}
+            />
+          );
+        }
+        const prose = part.source.trim() ? (
+          <MarkdownProse
+            key={part.key}
+            text={part.source}
+            streaming={streaming && index === parts.length - 1}
+            mediaContext={mediaContext}
+          />
+        ) : null;
+        return part.kind === 'draft' ? (
+          <DraftFrameCard key={part.key} draft={part.draft} source={part.source}>
+            {prose}
+          </DraftFrameCard>
+        ) : (
+          prose
+        );
+      })}
+    </div>
+  );
+  if (!parts.some((part) => part.kind === 'rich')) return body;
   // The readable text also stands in while the renderer chunk is on its way.
   const readable = <MarkdownProse text={richAnswerText(text)} mediaContext={mediaContext} />;
   return (
     <ComponentFallback fallback={readable}>
-      <Suspense fallback={readable}>
-        <div className="rich-answer-body">
-          {parts.map((part, index) =>
-            part.kind === 'rich' ? (
-              <RichAnswer
-                key={part.key}
-                source={part.source}
-                complete={part.complete || !streaming}
-                stateKey={`${messageKey}:${part.key}`}
-                mediaContext={mediaContext}
-              />
-            ) : part.source.trim() ? (
-              <MarkdownProse
-                key={part.key}
-                text={part.source}
-                streaming={streaming && index === parts.length - 1}
-                mediaContext={mediaContext}
-              />
-            ) : null,
-          )}
-        </div>
-      </Suspense>
+      <Suspense fallback={readable}>{body}</Suspense>
     </ComponentFallback>
   );
 }

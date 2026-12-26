@@ -167,6 +167,39 @@ describe('Answer components in assistant replies', () => {
     return button;
   };
 
+  it('frames a draft with its title, folds it, and copies only the draft itself', async () => {
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const draft = 'Hello **team**,\n\nSee you Friday.';
+    const row = (text: string): TranscriptItem => ({ kind: 'assistant', key: 'm-draft', text });
+    renderRow(row(`Here it is:\n\n\`\`\`cindy-draft title="Invite" width=narrow align=center\n${draft}\n\`\`\`\n\nShorter?`));
+
+    const card = container.querySelector<HTMLElement>('.nara-draft')!;
+    const [toggle, copy] = card.querySelectorAll('button');
+    const body = card.querySelector<HTMLElement>('.nara-draft-body')!;
+    expect(toggle!.textContent).toBe('Invite');
+    expect(body.querySelector('strong')?.textContent).toBe('team');
+    expect(card.querySelector<HTMLElement>('.nara-draft-text')!.style.textAlign).toBe('center');
+    expect(container.textContent).not.toContain('cindy-draft');
+    expect(container.textContent).toContain('Shorter?');
+
+    act(() => toggle!.click());
+    expect(toggle!.getAttribute('aria-expanded')).toBe('false');
+    expect(body.hidden).toBe(true);
+    await act(async () => {
+      copy!.click();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledWith(draft);
+
+    renderRow(row(`\`\`\`cindy-draft\nStill writing\n\`\`\`\n\n${fence([{ id: 'n', kind: 'stat', props: { label: 'Words', value: 2 } }])}`));
+    expect(container.querySelector('.nara-draft-toggle')?.textContent).toBe('Draft');
+    expect(container.querySelector('.rich-answer-stat output')?.textContent).toBe('2');
+
+    renderRow(row('```cindy-draft title=Note\nStill wri'), { streaming: true });
+    expect(container.querySelector('.nara-draft-body')?.textContent).toContain('Still wri');
+  });
+
   it('draws a finished block as components between its Markdown, and copies it as readable text', async () => {
     const writeText = vi.fn(async (_text: string) => undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });

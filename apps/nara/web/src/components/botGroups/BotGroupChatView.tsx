@@ -711,6 +711,7 @@ export function BotGroupChatView({
         ? named
         : botGroupRichAnswerMentions({
             direct: group.conversationKind === 'direct',
+            assistantEnabled: group.assistantEnabled !== false,
             ...source,
             members: mentionRoster,
           });

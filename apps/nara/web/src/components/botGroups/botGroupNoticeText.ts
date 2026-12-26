@@ -63,6 +63,7 @@ const CAPABILITY_KEYS: Readonly<Record<BotGroupCapabilityNoticeCode, MessageKey>
   GROUP_ASSISTANT_DEVICE_REQUIRED: 'botGroup.notice.assistantDeviceRequired',
   GROUP_ASSISTANT_DEVICE_OFFLINE: 'botGroup.notice.assistantDeviceOffline',
   READ_ONLY_ENGINE_UNSUPPORTED: 'botGroup.notice.readOnlyUnsupported',
+  CHAT_ONLY_ENGINE_UNSUPPORTED: 'botGroup.notice.chatOnlyUnsupported',
 };
 
 export function isBotGroupRuntimeFailureNotice(

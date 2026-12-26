@@ -611,13 +611,13 @@ export function extractAssistantRenderedMediaUrls(
     }
     return new Set(urls);
   };
-  if (/cindy-ui/i.test(markdown)) {
+  if (/cindy-(?:ui|draft)/i.test(markdown)) {
     const parts = splitRichAnswer(markdown);
-    if (parts.some((part) => part.kind === 'rich')) {
+    if (parts.some((part) => part.kind !== 'markdown')) {
       const urls = new Set<string>();
       for (let index = 0; index < parts.length; index += 1) {
         const part = parts[index]!;
-        if (part.kind !== 'markdown' || !part.source.trim()) continue;
+        if (part.kind === 'rich' || !part.source.trim()) continue;
         const isTrailingPart = index === parts.length - 1;
         const partUrls =
           streaming && isTrailingPart && streamKey
