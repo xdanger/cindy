@@ -2025,7 +2025,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       vi.spyOn(rt1.controller, 'subscribe').mockResolvedValue(undefined);
       let aliasCalls = 0;
       let hostAliases: Array<{ projectKey: string; alias: string }> = [
-        { projectKey: 'local:/Users/dev/Work/xdanger/cindy', alias: 'Cindy Custom' },
+        { projectKey: 'local:/Users/dev/Work/acme/cindy', alias: 'Cindy Custom' },
       ];
       let failAliasRead = false;
       vi.spyOn(rt1.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
@@ -2040,7 +2040,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           };
         }
         if (channel === 'local-db:recent-workdirs:list') {
-          return [{ path: '/Users/dev/Work/xdanger/cindy', exists: true }];
+          return [{ path: '/Users/dev/Work/acme/cindy', exists: true }];
         }
         if (channel === 'local-db:sessions:list') return [];
         if (channel === 'local-db:bots:list') return [];
@@ -2056,7 +2056,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       await rt1.listThreads('active');
       expect(aliasCalls).toBe(1);
       expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([
-        ['local:/Users/dev/Work/xdanger/cindy', 'Cindy Custom'],
+        ['local:/Users/dev/Work/acme/cindy', 'Cindy Custom'],
       ]);
 
       // Opening NewThreadModal (`onlyStale: true`) reuses live aliases with 0 duplicate RPCs
@@ -2064,17 +2064,17 @@ describe('BrowserNaraRuntime & review regressions', () => {
       const meta = await rt1.getRunnerMeta('dev-1', { onlyStale: true });
       expect(aliasCalls).toBe(1);
       expect(meta.projectAliases?.aliases).toEqual([
-        ['local:/Users/dev/Work/xdanger/cindy', 'Cindy Custom'],
+        ['local:/Users/dev/Work/acme/cindy', 'Cindy Custom'],
       ]);
 
       // Desktop rename push while modal is open + overlapping listThreads shares ONE alias RPC
-      hostAliases = [{ projectKey: 'local:/Users/dev/Work/xdanger/cindy', alias: 'Cindy v2' }];
+      hostAliases = [{ projectKey: 'local:/Users/dev/Work/acme/cindy', alias: 'Cindy v2' }];
       rt1.deviceConfigs.handleRemotePush('dev-1', 'local-db:project-aliases:changed', {});
       rt1.aggregator.applyRemotePush('dev-1', 'local-db:project-aliases:changed', {});
       await rt1.listThreads('active');
       expect(aliasCalls).toBe(2);
       expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([
-        ['local:/Users/dev/Work/xdanger/cindy', 'Cindy v2'],
+        ['local:/Users/dev/Work/acme/cindy', 'Cindy v2'],
       ]);
 
       // Transient timeout during a later refresh preserves `Cindy v2` and keeps domain stale
@@ -2083,7 +2083,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt1.aggregator.applyRemotePush('dev-1', 'local-db:project-aliases:changed', {});
       await rt1.listThreads('active');
       expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([
-        ['local:/Users/dev/Work/xdanger/cindy', 'Cindy v2'],
+        ['local:/Users/dev/Work/acme/cindy', 'Cindy v2'],
       ]);
       expect(rt1.getDeviceConfigSnapshot('dev-1')?.hasStaleProjectAliases).toBe(true);
 
@@ -2096,18 +2096,18 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       // Cross-writer A (empty via listThreads) -> B (via modal/picker) -> A (empty via listThreads)
       // MUST NOT skip writing A back to IndexedDB even when workdirs/buddies are unchanged.
-      hostAliases = [{ projectKey: 'local:/Users/dev/Work/xdanger/cindy', alias: 'Transient B' }];
+      hostAliases = [{ projectKey: 'local:/Users/dev/Work/acme/cindy', alias: 'Transient B' }];
       await rt1.getRunnerProjectAliases('dev-1');
       await rt1.flushCache();
       expect(rt1.peekCachedRunnerProjectAliases('dev-1')?.aliases).toEqual([
-        ['local:/Users/dev/Work/xdanger/cindy', 'Transient B'],
+        ['local:/Users/dev/Work/acme/cindy', 'Transient B'],
       ]);
       // Timeout during listThreads MUST preserve the config store's latest `Transient B` (not revert to aggregator's earlier `[]`)
       failAliasRead = true;
       const timedOutSync = await rt1.listThreads('active', 80, null, true);
       expect(timedOutSync.authoritative).toBe(true);
       expect(rt1.aggregator.peekRunnerProjectAliases('dev-1')?.aliases).toEqual([
-        ['local:/Users/dev/Work/xdanger/cindy', 'Transient B'],
+        ['local:/Users/dev/Work/acme/cindy', 'Transient B'],
       ]);
 
       // Now delete again via listThreads (A -> B -> A) and confirm cold reload stays empty

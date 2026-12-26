@@ -33,12 +33,12 @@ describe('pull-diagnostics helpers', () => {
   });
 
   it('filters R2 object keys strictly by layout, region, and user', () => {
-    const valid = 'v1/2026-12-01/cn/pp_xdanger/1700000000-abc123.ndjson';
+    const valid = 'v1/2026-12-01/cn/pp_example/1700000000-abc123.ndjson';
     expect(matchesKeyFilters(valid, { region: '', user: '' })).toBe(true);
-    expect(matchesKeyFilters(valid, { region: 'cn', user: 'pp_xdanger' })).toBe(true);
-    expect(matchesKeyFilters(valid, { region: 'global', user: 'pp_xdanger' })).toBe(false);
+    expect(matchesKeyFilters(valid, { region: 'cn', user: 'pp_example' })).toBe(true);
+    expect(matchesKeyFilters(valid, { region: 'global', user: 'pp_example' })).toBe(false);
     expect(matchesKeyFilters(valid, { region: 'cn', user: 'other' })).toBe(false);
-    expect(matchesKeyFilters('v1/2026-12-01/cn/pp_xdanger/not-ndjson.txt', { region: '', user: '' })).toBe(false);
+    expect(matchesKeyFilters('v1/2026-12-01/cn/pp_example/not-ndjson.txt', { region: '', user: '' })).toBe(false);
   });
 
   it('clusters similar errors, tolerates invalid timestamps, and escapes terminal control sequences', () => {

@@ -85,14 +85,14 @@ const FINISHED_PHASES: Phase[] = [
     say: '本地检查全部通过（624 个测试、类型检查、构建）。现在推送分支并开 PR。',
     tools: [
       bash('git push -u origin feat/nara-provider-usage'),
-      bash('gh pr create --base nara --title "feat(nara): show provider quotas and usage in settings"', 'https://github.com/xdanger/cindy/pull/129'),
-      ['ghost_call', { ghost_id: 'cindy-github', tool: 'pr_card', args: { repo: 'xdanger/cindy', pr: '129' } }, '{"ok":true}'],
+      bash('gh pr create --base nara --title "feat(nara): show provider quotas and usage in settings"', 'https://github.com/acme/cindy/pull/129'),
+      ['ghost_call', { ghost_id: 'cindy-github', tool: 'pr_card', args: { repo: 'acme/cindy', pr: '129' } }, '{"ok":true}'],
     ],
   },
 ];
 
 const FINISHED_ANSWER =
-  'PR #129 已创建：https://github.com/xdanger/cindy/pull/129 。Copilot 审查已请求，`nara-ci` 和 Greptile 正在跑，等检查结束后处理审查意见。';
+  'PR #129 已创建：https://github.com/acme/cindy/pull/129 。Copilot 审查已请求，`nara-ci` 和 Greptile 正在跑，等检查结束后处理审查意见。';
 
 function phaseMessages(
   phases: readonly Phase[],
@@ -326,7 +326,7 @@ const SCRIPT_PHASES: Phase[] = [
   {
     say: 'Copilot 留了三条意见，其中两条是真问题：刷新计时器在页面隐藏后没有停，另一条是百分比取整。逐条修。',
     tools: [
-      bash('gh api repos/xdanger/cindy/pulls/129/comments', '3 comments'),
+      bash('gh api repos/acme/cindy/pulls/129/comments', '3 comments'),
       read('apps/nara/web/src/providerUsageStore.ts'),
       edit('apps/nara/web/src/providerUsageStore.ts'),
       edit('apps/nara/web/src/providerUsage.ts'),
@@ -499,12 +499,12 @@ export function demoThreadPrEntries(sessionId: string, read: number, now: number
     );
     const status: PrStatusResult = {
       ok: true,
-      owner: 'xdanger',
+      owner: 'acme',
       repo: 'cindy',
       prNumber: pr.number,
       status: 'open',
       title: pr.title,
-      htmlUrl: `https://github.com/xdanger/cindy/pull/${pr.number}`,
+      htmlUrl: `https://github.com/acme/cindy/pull/${pr.number}`,
       branch: pr.branch,
       baseBranch: 'nara',
       unresolvedCount: 0,
@@ -513,10 +513,10 @@ export function demoThreadPrEntries(sessionId: string, read: number, now: number
     const ref = {
       id: `${sessionId}-pr-${pr.number}`,
       sessionId,
-      owner: 'xdanger',
+      owner: 'acme',
       repo: 'cindy',
       prNumber: pr.number,
-      url: `https://github.com/xdanger/cindy/pull/${pr.number}`,
+      url: `https://github.com/acme/cindy/pull/${pr.number}`,
       firstSeenAt: now - 2 * 60 * 60 * 1000,
       lastSeenAt: now - pr.seenMinutesAgo * 60 * 1000,
     } as SessionPrRef;
@@ -552,7 +552,7 @@ export function demoPrDetailAnswer(prNumber: number, kind: string, read: number,
     (acc, [fromRead, change]) => (read >= fromRead ? { ...acc, ...change } : acc),
     pr.status,
   );
-  const repo = 'https://github.com/xdanger/cindy';
+  const repo = 'https://github.com/acme/cindy';
   if (kind === 'checks') {
     const counts = status.checks ?? checks(0, 0);
     const states = [
