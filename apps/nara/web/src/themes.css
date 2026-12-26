@@ -55,6 +55,8 @@
   --nara-code-header: rgb(var(--nara-ink) / 0.03);
   --nara-code-border: rgb(var(--nara-ink) / 0.09);
   --nara-inline-code-bg: rgb(var(--nara-ink) / 0.065);
+  /* Drawings pick light or dark by the page, so they keep the page's canvas inside a bubble. */
+  --nara-svg-canvas: var(--nara-code-bg);
 
   /* What a message bubble uses in place of the page's own colors. A palette whose bubble
      inverts the page overrides these. Inline code and quotes are filled toward the page

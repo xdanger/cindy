@@ -401,6 +401,14 @@ describe('color palettes and appearance preferences', () => {
         const color = rgb(t[`user-bubble-${ink}`]!);
         for (const paper of [bubble, filled]) expect(contrast(color, paper), ink).toBeGreaterThanOrEqual(4.5);
       }
+
+      // A message still waiting to send is drawn at 78% opacity, with its links mixed toward the text.
+      const page = rgb(t.surface!);
+      const fg = rgb(t['user-bubble-fg']!);
+      const link = blend(rgb(t['user-bubble-blue']!), 0.45, fg);
+      for (const ink of [fg, link]) {
+        expect(contrast(blend(ink, 0.78, page), blend(bubble, 0.78, page))).toBeGreaterThanOrEqual(4.5);
+      }
     });
 
     it.each(['light', 'dark'] as const)('keeps color-blindness status colors readable in %s mode', (mode) => {

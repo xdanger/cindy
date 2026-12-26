@@ -273,6 +273,8 @@
   opacity: var(--nara-pending-opacity, 0.78);
 }
 
+.nara-pending-send-row:not(.is-acked) .nara-msg-user-bubble a:not(.nara-internal-link),
+.nara-bg-msg.is-pending:not(.is-acked) .nara-bg-self-bubble a:not(.nara-internal-link),
 .nara-bg-msg.is-pending:not(.is-acked) .nara-bg-mention-token {
   color: color-mix(in srgb, var(--nara-blue) 45%, var(--nara-user-bubble-fg));
 }
@@ -483,7 +485,6 @@
   word-break: break-word;
   overflow-wrap: anywhere;
 }
-
 
 .nara-msg-user-bubble a,
 .nara-msg-user-bubble .nara-prose a {

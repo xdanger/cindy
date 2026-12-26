@@ -766,6 +766,7 @@
 }
 
 .nara-code-svg {
+  background: var(--nara-svg-canvas);
   display: flex;
   justify-content: center;
   align-items: center;
