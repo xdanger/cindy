@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin, type Rollup } from 'vite';
 import react from '@vitejs/plugin-react';
 import { naraReleaseArtifactsPlugin, resolveNaraBuildVersion } from './buildPlugins';
+import { readDeploymentFromWranglerConfig } from './deploymentConfig';
+import { resolveWranglerConfigPath } from '../scripts/wranglerConfig.mjs';
 import { mirrorDarkThemeCss } from './mirrorDarkThemeCss';
 import { SHELL_RUNTIME_MODULE_EXPORTS } from './shellRuntimeExports';
 import { handleSandboxRequest, isStrictSandboxHost } from '../worker/routes/sandbox';
@@ -153,12 +155,12 @@ function naraSandboxDevPlugin(): Plugin {
         const pathname = rawUrl.split('?', 1)[0] ?? '';
         const host = req.headers.host || '127.0.0.1';
         const url = new URL(rawUrl, `http://${host}`);
-        if (!pathname.startsWith('/sandbox/') && !isStrictSandboxHost(url.hostname)) {
+        if (!pathname.startsWith('/sandbox/') && !isStrictSandboxHost(url.hostname, null)) {
           next();
           return;
         }
         const webRequest = new Request(url.toString(), { method: req.method ?? 'GET' });
-        const webResponse = handleSandboxRequest(webRequest, url);
+        const webResponse = handleSandboxRequest(webRequest, url, null);
         res.statusCode = webResponse.status;
         webResponse.headers.forEach((value, key) => {
           res.setHeader(key, value);
@@ -402,7 +404,16 @@ function createUiVendorChunks(): Rollup.GetManualChunk {
   };
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
+  const deployment =
+    command === 'build'
+      ? readDeploymentFromWranglerConfig(resolveWranglerConfigPath(), {
+          allowMissing: process.env.NARA_LOCAL_BUILD === '1',
+        })
+      : null;
+  const deploymentDefine = JSON.stringify(
+    deployment && { publicHost: deployment.publicHost, sandboxOrigin: deployment.sandboxOrigin },
+  );
   const buildTarget = process.env.NARA_BUILD_TARGET?.trim() || 'default';
   const buildVersion = resolveNaraBuildVersion(mode, naraDir);
   const coreWasm = resolveCoreWasmAssetInfo(mode);
@@ -418,6 +429,7 @@ export default defineConfig(({ mode }) => {
         __NARA_BUILD_VERSION__: JSON.stringify(''),
         __NARA_CORE_WASM_URL__: JSON.stringify(coreWasm.url),
         __NARA_PDFJS_ASSET_BASE__: JSON.stringify(pdfjsAssets.assetBase),
+        __NARA_DEPLOYMENT__: deploymentDefine,
       },
       plugins: [
         naraMirrorDarkThemePlugin(),
@@ -460,6 +472,7 @@ export default defineConfig(({ mode }) => {
           announcementsDir,
           outDir,
           buildVersion,
+          deployment,
           writeVersionJson: false,
         }),
       ],
@@ -479,6 +492,7 @@ export default defineConfig(({ mode }) => {
       __NARA_BUILD_VERSION__: JSON.stringify(buildVersion),
       __NARA_CORE_WASM_URL__: JSON.stringify(coreWasm.url),
       __NARA_PDFJS_ASSET_BASE__: JSON.stringify(pdfjsAssets.assetBase),
+      __NARA_DEPLOYMENT__: deploymentDefine,
     },
     plugins: [
       naraMirrorDarkThemePlugin(),
@@ -486,7 +500,7 @@ export default defineConfig(({ mode }) => {
       react(),
       agentNetCoreWasmPlugin(coreWasm, outDir),
       naraPdfjsAssetsPlugin(pdfjsAssets, outDir),
-      naraReleaseArtifactsPlugin({ announcementsDir, outDir, buildVersion }),
+      naraReleaseArtifactsPlugin({ announcementsDir, outDir, buildVersion, deployment }),
     ],
     server: {
       port: 5179,

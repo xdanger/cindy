@@ -706,7 +706,7 @@ describe('BrowserAuth social login & multi-region flows', () => {
           membership: {
             id: 'u-cn-sso',
             displayName: 'XD User',
-            email: 'u@xd.com',
+            email: 'u@example.com',
             kind: 'org',
             orgId: 'org-xd',
             orgName: 'XD Inc',

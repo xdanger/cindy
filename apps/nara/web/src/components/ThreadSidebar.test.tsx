@@ -32,7 +32,7 @@ function makeThread(
     preview: null,
     workingDir: '/work/cindy',
     projectDir: '/work/cindy',
-    projectName: 'xdanger/cindy',
+    projectName: 'acme/cindy',
     agentKind: 'codex',
     model: 'gpt-5',
     status: 'active',
@@ -617,7 +617,7 @@ describe('Thread list keyboard navigation', () => {
       navSection: 'threads',
       buddies: [],
       initials: 'XD',
-      accountTitle: 'xdanger',
+      accountTitle: 'alex',
       accountOpen: false,
       accountTriggerRef: { current: null },
       connectionAlert: null,
@@ -1144,7 +1144,7 @@ describe('Thread list keyboard navigation', () => {
         executorId: 'mac-offline',
         executorName: 'office-mac',
         executorOnline: true,
-        projectName: 'xdanger/cindy',
+        projectName: 'acme/cindy',
         projectDir: '/Users/off/cindy',
         workingDir: '/Users/off/cindy',
         updatedAt: 5_000,
@@ -1155,7 +1155,7 @@ describe('Thread list keyboard navigation', () => {
         executorId: 'mac-online',
         executorName: 'home-mac',
         executorOnline: true,
-        projectName: 'xdanger/cindy',
+        projectName: 'acme/cindy',
         projectDir: null,
         workingDir: '/Users/on/cindy/.cindy-worktrees/feat-x',
         updatedAt: 4_000,
@@ -1203,11 +1203,11 @@ describe('Thread list keyboard navigation', () => {
       onNewThreadForProject,
     });
 
-    // Groups: Pinned + 4 project groups (xdanger/cindy, offline-proj, api [SSH-only], No Project)
+    // Groups: Pinned + 4 project groups (acme/cindy, offline-proj, api [SSH-only], No Project)
     const groups = [...container.querySelectorAll<HTMLElement>('.nara-project-group')];
     expect(groups).toHaveLength(5);
 
-    // 1. xdanger/cindy: respects live onlineRunnerIds, collapses worktree path, disambiguates when online path differs from offline header path, and shows focus tooltip
+    // 1. acme/cindy: respects live onlineRunnerIds, collapses worktree path, disambiguates when online path differs from offline header path, and shows focus tooltip
     const cindyGroup = groups[1]!;
     const cindyToggle = cindyGroup.querySelector<HTMLButtonElement>('button.nara-group-header')!;
     const cindyNewBtn = cindyGroup.querySelector<HTMLButtonElement>('button.nara-group-new-thread-btn');
@@ -1295,9 +1295,9 @@ describe('Thread list keyboard navigation', () => {
         makeThread({
           id: 't-recent-running',
           title: 'Web or client version first?',
-          projectName: 'ruk.ai',
-          projectDir: '/work/ruk.ai',
-          workingDir: '/work/ruk.ai',
+          projectName: 'notes',
+          projectDir: '/work/notes',
+          workingDir: '/work/notes',
           running: true,
           updatedAt: now - 1 * HOUR,
         }),
@@ -1314,9 +1314,9 @@ describe('Thread list keyboard navigation', () => {
         makeThread({
           id: 't-recent-schedule',
           title: 'Scheduled digest',
-          projectName: 'ruk.ai',
-          projectDir: '/work/ruk.ai',
-          workingDir: '/work/ruk.ai',
+          projectName: 'notes',
+          projectDir: '/work/notes',
+          workingDir: '/work/notes',
           waitingOn: 'schedule',
           updatedAt: now - 3 * HOUR,
         }),
@@ -1355,8 +1355,8 @@ describe('Thread list keyboard navigation', () => {
           expectedRunning: 1,
         },
         {
-          name: '24h + project ruk.ai (0 needsYou, 1 running)',
-          filters: { ...DEFAULT_THREAD_FILTERS, timeRange: '24h' as const, project: 'ruk.ai' },
+          name: '24h + project notes (0 needsYou, 1 running)',
+          filters: { ...DEFAULT_THREAD_FILTERS, timeRange: '24h' as const, project: 'notes' },
           searchOpen: false,
           searchQuery: '',
           expectedNeeds: 0,
@@ -1371,7 +1371,7 @@ describe('Thread list keyboard navigation', () => {
           expectedRunning: 0,
         },
         {
-          name: 'search query matching only ruk.ai running thread',
+          name: 'search query matching only notes running thread',
           filters: { ...DEFAULT_THREAD_FILTERS },
           searchOpen: true,
           searchQuery: 'client version',
@@ -1445,7 +1445,7 @@ describe('Thread list keyboard navigation', () => {
       ).map((el) => Number(el.textContent));
       expect(waitingSubCounts).toEqual([0, 0, 0]);
 
-      // Open Project submenu under `24h` (ignoring `project=legacy` itself): shows `ruk.ai` (2),
+      // Open Project submenu under `24h` (ignoring `project=legacy` itself): shows `notes` (2),
       // `cindy` (1), selected `legacy` (0) kept ahead of `No Project` (1)
       const projectRow = menuRows.find((btn) => btn.textContent?.includes('Project'))!;
       act(() => {
@@ -1461,7 +1461,7 @@ describe('Thread list keyboard navigation', () => {
           btn.getAttribute('aria-checked'),
         ]),
       ).toEqual([
-        ['ruk.ai', 2, 'false'],
+        ['notes', 2, 'false'],
         ['cindy', 1, 'false'],
         ['legacy', 0, 'true'],
         ['No project', 1, 'false'],

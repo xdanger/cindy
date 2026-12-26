@@ -15,6 +15,7 @@ concurrency:
 
 env:
   WRANGLER_SEND_METRICS: 'false'
+  NARA_WRANGLER_CONFIG: wrangler.runcindy.jsonc
   NARA_SPARSE_PATHS: |
     /package.json
     /pnpm-lock.yaml
@@ -160,7 +161,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: wrangler deploy
+        run: wrangler deploy --config "$NARA_WRANGLER_CONFIG"
 
       - name: Verify live health endpoint
         run: |

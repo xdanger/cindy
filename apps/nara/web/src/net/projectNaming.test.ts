@@ -19,19 +19,19 @@ describe('projectNaming (aligned with Cindy Desktop)', () => {
     const parsed = parseHostProjectAliases({
       platform: 'darwin',
       aliases: [
-        { projectKey: 'local:/workspace/xdanger/cindy', alias: 'xdanger/cindy' },
+        { projectKey: 'local:/workspace/acme/cindy', alias: 'acme/cindy' },
       ],
     });
     const names = resolveRunnerProjectNames({
       platform: parsed.platform,
       aliases: parsed.aliases,
       sessions: [
-        { projectDir: '/workspace/xdanger/cindy/.worktrees/nara-ui-polish', createdAt: 1000 },
+        { projectDir: '/workspace/acme/cindy/.worktrees/nara-ui-polish', createdAt: 1000 },
       ],
     });
 
-    const key = projectComparisonKey(buildHostProjectKey('/workspace/xdanger/cindy'), 'darwin')!;
-    expect(names.get(key)).toBe('xdanger/cindy');
+    const key = projectComparisonKey(buildHostProjectKey('/workspace/acme/cindy'), 'darwin')!;
+    expect(names.get(key)).toBe('acme/cindy');
   });
 
   it('disambiguates same-basename projects: earliest keeps basename, later gets parent/basename', () => {
@@ -39,27 +39,27 @@ describe('projectNaming (aligned with Cindy Desktop)', () => {
       platform: 'darwin',
       sessions: [
         { projectDir: '/workspace/makecindy/cindy', createdAt: 1000 },
-        { projectDir: '/workspace/xdanger/cindy', createdAt: 2000 },
+        { projectDir: '/workspace/acme/cindy', createdAt: 2000 },
       ],
     });
 
     const makeKey = projectComparisonKey(buildHostProjectKey('/workspace/makecindy/cindy'), 'darwin')!;
-    const forkKey = projectComparisonKey(buildHostProjectKey('/workspace/xdanger/cindy'), 'darwin')!;
+    const forkKey = projectComparisonKey(buildHostProjectKey('/workspace/acme/cindy'), 'darwin')!;
     expect(names.get(makeKey)).toBe('cindy');
-    expect(names.get(forkKey)).toBe('xdanger/cindy');
+    expect(names.get(forkKey)).toBe('acme/cindy');
   });
 
   it('uses persistent recent-workdirs to disambiguate even when only one colliding project has active sessions', () => {
     const names = resolveRunnerProjectNames({
       platform: 'darwin',
-      persistentDirs: ['/workspace/makecindy/cindy', '/workspace/xdanger/cindy'],
+      persistentDirs: ['/workspace/makecindy/cindy', '/workspace/acme/cindy'],
       sessions: [
         { projectDir: '/workspace/makecindy/cindy', createdAt: 1000 },
-        { projectDir: '/workspace/xdanger/cindy/.worktrees/nara-ui-polish', createdAt: 2000 },
+        { projectDir: '/workspace/acme/cindy/.worktrees/nara-ui-polish', createdAt: 2000 },
       ],
     });
-    const forkKey = projectComparisonKey(buildHostProjectKey('/workspace/xdanger/cindy'), 'darwin')!;
-    expect(names.get(forkKey)).toBe('xdanger/cindy');
+    const forkKey = projectComparisonKey(buildHostProjectKey('/workspace/acme/cindy'), 'darwin')!;
+    expect(names.get(forkKey)).toBe('acme/cindy');
   });
 
   it('applies host aliases and disambiguation inside BrowserThreadAggregator.syncAll', async () => {
@@ -89,7 +89,7 @@ describe('projectNaming (aligned with Cindy Desktop)', () => {
             {
               id: 's-fork',
               title: 'Check git status',
-              workingDir: '/workspace/xdanger/cindy',
+              workingDir: '/workspace/acme/cindy',
               createdAt: '2026-11-28T22:00:00.000Z',
               updatedAt: '2026-11-28T22:10:00.000Z',
             },
@@ -106,14 +106,14 @@ describe('projectNaming (aligned with Cindy Desktop)', () => {
           return {
             platform: 'darwin',
             aliases: [
-              { projectKey: 'local:/workspace/xdanger/cindy', alias: 'xdanger/cindy' },
+              { projectKey: 'local:/workspace/acme/cindy', alias: 'acme/cindy' },
             ],
           } as T;
         }
         if (channel === 'local-db:recent-workdirs:list') {
           return [
             { path: '/workspace/makecindy/cindy' },
-            { path: '/workspace/xdanger/cindy' },
+            { path: '/workspace/acme/cindy' },
           ] as T;
         }
         return [] as T;
@@ -124,7 +124,7 @@ describe('projectNaming (aligned with Cindy Desktop)', () => {
     const snap = await agg.syncAll();
     const forkThread = snap.threads.find((t) => t.sessionId === 's-fork');
     const docsThread = snap.threads.find((t) => t.sessionId === 's-docs');
-    expect(forkThread?.projectName).toBe('xdanger/cindy');
+    expect(forkThread?.projectName).toBe('acme/cindy');
     expect(docsThread?.projectName).toBe('docs');
   });
 
@@ -138,36 +138,36 @@ describe('projectNaming (aligned with Cindy Desktop)', () => {
     const { platform, aliases } = toProjectAliasMap({
       platform: 'darwin',
       aliases: [
-        ['local:/Users/dev/Work/xdanger/cindy', 'Cindy Personal Fork'],
-        ['/Users/dev/Work/ruk', 'Ruk Backend'],
+        ['local:/Users/dev/Work/acme/cindy', 'Cindy Personal Fork'],
+        ['/Users/dev/Work/notes', 'Notes Backend'],
       ],
     });
     const recentDirs = [
-      '/Users/dev/Work/xdanger/cindy',
+      '/Users/dev/Work/acme/cindy',
       '/Users/dev/Work/cindy/cindy',
-      '/Users/dev/Work/ruk',
+      '/Users/dev/Work/notes',
     ];
     const resolved = resolveRunnerProjectNames({
       platform,
       aliases,
       persistentDirs: recentDirs,
-      sessions: [{ projectDir: '/Users/dev/Work/xdanger/cindy', createdAt: 1000 }],
+      sessions: [{ projectDir: '/Users/dev/Work/acme/cindy', createdAt: 1000 }],
     });
     const resolveDirName = (dir: string) =>
       resolveWorkdirDisplayName(dir, { resolvedNames: resolved, aliases, platform });
 
-    expect(resolveDirName('/Users/dev/Work/xdanger/cindy')).toBe('Cindy Personal Fork');
-    expect(resolveDirName('/Users/dev/Work/xdanger/cindy/.worktrees/fix-aliases')).toBe(
+    expect(resolveDirName('/Users/dev/Work/acme/cindy')).toBe('Cindy Personal Fork');
+    expect(resolveDirName('/Users/dev/Work/acme/cindy/.worktrees/fix-aliases')).toBe(
       'Cindy Personal Fork',
     );
     expect(resolveDirName('/Users/dev/Work/cindy/cindy')).toBe('cindy/cindy');
-    expect(resolveDirName('/Users/dev/Work/ruk')).toBe('Ruk Backend');
+    expect(resolveDirName('/Users/dev/Work/notes')).toBe('Notes Backend');
 
     expect(filterWorkdirDirs(recentDirs, 'Personal Fork', resolveDirName)).toEqual([
-      '/Users/dev/Work/xdanger/cindy',
+      '/Users/dev/Work/acme/cindy',
     ]);
-    expect(filterWorkdirDirs(recentDirs, 'Ruk Backend', resolveDirName)).toEqual([
-      '/Users/dev/Work/ruk',
+    expect(filterWorkdirDirs(recentDirs, 'Notes Backend', resolveDirName)).toEqual([
+      '/Users/dev/Work/notes',
     ]);
     expect(isPathLikeWorkdirQuery('Personal Fork')).toBe(false);
     expect(isPathLikeWorkdirQuery('~/Work/new-repo')).toBe(true);
@@ -186,9 +186,9 @@ describe('projectNaming (aligned with Cindy Desktop)', () => {
     ).toBe('/Users/dev/Work/cindy/cindy');
 
     // Exact label beats an earlier partial match (e.g. `Cindy` vs `Cindy Personal Fork`)
-    const exactLabelDirs = ['/Users/dev/Work/xdanger/cindy', '/Users/dev/Work/cindy/cindy'];
+    const exactLabelDirs = ['/Users/dev/Work/acme/cindy', '/Users/dev/Work/cindy/cindy'];
     const exactLabelResolver = (dir: string) =>
-      dir.endsWith('/xdanger/cindy') ? 'Cindy Personal Fork' : 'Cindy';
+      dir.endsWith('/acme/cindy') ? 'Cindy Personal Fork' : 'Cindy';
     const cindyFiltered = filterWorkdirDirs(exactLabelDirs, 'Cindy', exactLabelResolver);
     expect(cindyFiltered[0]).toBe('/Users/dev/Work/cindy/cindy');
     expect(

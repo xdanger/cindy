@@ -57,7 +57,7 @@ describe('pendingThreadCreation helpers', () => {
       sessionId: 'sess-2',
       executorId: 'dev-1',
       executorName: 'siena',
-      workingDir: '/Users/demo/Work/xdanger/cindy',
+      workingDir: '/Users/demo/Work/acme/cindy',
       projectName: 'Cindy Custom Name',
       prompt: 'Check alias',
       fallbackTitle: 'New thread',

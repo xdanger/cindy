@@ -20,6 +20,8 @@ if (!viteBinRel) {
 }
 const viteCliPath = path.resolve(path.dirname(vitePkgPath), viteBinRel);
 
+const localBuild = process.argv.includes('--local');
+
 function resolveBuildVersion() {
   return resolveNaraBuildVersion('production', naraDir);
 }
@@ -43,6 +45,7 @@ function startViteBuild(target, buildVersion, targetOutDir) {
       NARA_BUILD_TARGET: target,
       NARA_BUILD_VERSION: buildVersion,
       NARA_OUT_DIR: targetOutDir,
+      ...(localBuild ? { NARA_LOCAL_BUILD: '1' } : {}),
     },
   });
   const stdoutChunks = [];
@@ -346,7 +349,7 @@ async function main() {
     const runtimeVersion = hashFiles(
       mergedStageDir,
       `nara-shell-contract:${contractVersion}\n`,
-      ['index.html', ...shellAssets.jsFiles, ...shellAssets.cssFiles, coreWasmRelPath],
+      ['index.html', '_headers', ...shellAssets.jsFiles, ...shellAssets.cssFiles, coreWasmRelPath],
     );
     const uiVersion = hashFiles(
       mergedStageDir,

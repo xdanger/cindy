@@ -15,6 +15,7 @@ concurrency:
 
 env:
   WRANGLER_SEND_METRICS: 'false'
+  NARA_WRANGLER_CONFIG: wrangler.runcindy.jsonc
   NARA_SPARSE_PATHS: |
     /package.json
     /pnpm-lock.yaml
@@ -118,7 +119,7 @@ jobs:
 
       - name: Dry-run Cloudflare Worker bundle
         working-directory: apps/nara
-        run: wrangler deploy --dry-run
+        run: wrangler deploy --config "$NARA_WRANGLER_CONFIG" --dry-run
 
   nara-ci:
     name: nara-ci

@@ -7,13 +7,13 @@
   "scripts": {
     "build": "node scripts/build-web.mjs",
     "dev:web": "vite --config web/vite.config.ts",
-    "dev:worker": "npx --yes wrangler@4.172.0 dev --port 8787 --ip 0.0.0.0",
-    "start": "node scripts/build-web.mjs && npx --yes wrangler@4.172.0 dev --port 3477 --ip 127.0.0.1",
-    "serve": "npx --yes wrangler@4.172.0 dev --port 3477 --ip 127.0.0.1",
-    "cf:dry-run": "npx --yes wrangler@4.172.0 deploy --dry-run",
-    "cf:deploy": "npx --yes wrangler@4.172.0 deploy",
+    "dev:worker": "node scripts/wrangler.mjs wrangler@4.172.0 dev --port 8787 --ip 0.0.0.0",
+    "start": "node scripts/build-web.mjs --local && node scripts/wrangler.mjs wrangler@4.172.0 dev --port 3477 --ip 127.0.0.1",
+    "serve": "node scripts/wrangler.mjs wrangler@4.172.0 dev --port 3477 --ip 127.0.0.1",
+    "cf:dry-run": "node scripts/wrangler.mjs wrangler@4.172.0 deploy --dry-run",
+    "cf:deploy": "node scripts/build-web.mjs && node scripts/wrangler.mjs wrangler@4.172.0 deploy",
     "diagnostics:pull": "node scripts/pull-diagnostics.mjs",
-    "typecheck": "tsc --noEmit -p web/tsconfig.json && tsc --noEmit -p worker/tsconfig.json",
+    "typecheck": "node scripts/typecheck.mjs",
     "test": "vitest run"
   },
   "dependencies": {
@@ -63,6 +63,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "jsdom": "^29.1.1",
     "typescript": "^5.7.0",
+    "typescript-7": "npm:typescript@7.0.2",
     "vite": "^6.4.3",
     "vitest": "^3.2.4"
   }
