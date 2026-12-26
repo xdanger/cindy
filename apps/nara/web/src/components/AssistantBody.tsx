@@ -23,7 +23,8 @@ export function assistantPlainText(text: string): string {
   if (!mayHoldComponents(text)) return text;
   const readable = richAnswerText(text);
   // An excerpt cut to one line reads as an empty draft, since its words follow the fence name.
-  return readable.trim() ? readable : text.replace(/^\s*(?:`{3,}|~{3,})\s*cindy-draft\s*/i, '');
+  if (readable.trim()) return readable;
+  return /^\s*(?:`{3,}|~{3,})\s*cindy-draft\s+(.+)$/i.exec(text)?.[1] ?? readable;
 }
 
 /** A component block that fails to draw falls back to its readable text for that reply only. */

@@ -200,6 +200,7 @@ describe('Answer components in assistant replies', () => {
     expect(copy!.title).toBe('Couldn’t copy');
     expect(assistantPlainText(`\`\`\`cindy-draft title=Invite\n${draft}\n\`\`\``)).toBe(draft);
     expect(assistantPlainText('```cindy-draft Hello team, see you…')).toBe('Hello team, see you…');
+    expect(assistantPlainText('```cindy-ui\n{"version":1,"seq":1,"op":"cre')).toBe('');
 
     renderRow(row(`\`\`\`cindy-draft\nStill writing\n\`\`\`\n\n${fence([{ id: 'n', kind: 'stat', props: { label: 'Words', value: 2 } }])}`));
     expect(container.querySelector('.nara-draft-toggle')?.textContent).toBe('Draft');
