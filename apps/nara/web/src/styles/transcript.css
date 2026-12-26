@@ -497,6 +497,14 @@
   color: var(--nara-fg);
 }
 
+/* Without :has() neither rule above applies, so the bubble keeps the page's text colors. */
+@supports not selector(:has(*)) {
+  .nara-msg-user-bubble {
+    background: var(--nara-subtle);
+    color: var(--nara-fg);
+  }
+}
+
 .nara-msg-user-bubble a,
 .nara-msg-user-bubble .nara-prose a {
   color: var(--nara-blue);
