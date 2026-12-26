@@ -431,16 +431,16 @@ describe('pluginSandboxHtml & URL guard', () => {
 
   it('maps paired --nara-cta-bg/--nara-cta-fg and --nara-background into plugin sandbox themes', () => {
     const hostEl = document.createElement('div');
-    hostEl.style.setProperty('--nara-background', '#fbfafe');
-    hostEl.style.setProperty('--nara-accent', '#edc12d');
+    hostEl.style.setProperty('--nara-background', '#f9f9f6');
+    hostEl.style.setProperty('--nara-accent', '#417cdd');
     hostEl.style.setProperty('--nara-cta-bg', '#1c1917');
     hostEl.style.setProperty('--nara-cta-fg', '#fafaf9');
     document.body.appendChild(hostEl);
     try {
       const theme = readPluginSandboxTheme(hostEl);
-      expect(theme.colors.bg).toBe('#fbfafe');
-      expect(theme.colors['panel-bg']).toBe('#fbfafe');
-      expect(theme.colors.accent).toBe('#edc12d');
+      expect(theme.colors.bg).toBe('#f9f9f6');
+      expect(theme.colors['panel-bg']).toBe('#f9f9f6');
+      expect(theme.colors.accent).toBe('#417cdd');
       expect(theme.colors['accent-cta-bg']).toBe('#1c1917');
       expect(theme.colors['accent-pure-cta-fg']).toBe('#fafaf9');
     } finally {

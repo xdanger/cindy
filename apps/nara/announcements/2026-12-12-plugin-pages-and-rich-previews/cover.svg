@@ -11,7 +11,7 @@
     <rect x="72" y="56" width="20" height="20" rx="6" fill="#3b6fd8" opacity="0.16"/>
     <path d="M78 63 V66 C78 68.5 80 70 82 70 C84 70 86 68.5 86 66 V63 M80 60 V63 M84 60 V63 M82 70 V72.5" fill="none" stroke="#3b6fd8" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
     <rect x="100" y="61" width="84" height="8" rx="4" fill="#2b2d3a" opacity="0.52"/>
-    <rect x="72" y="86" width="190" height="32" rx="9" fill="#f8f9fc" stroke="#2b2d3a" stroke-opacity="0.1"/>
+    <rect x="72" y="86" width="190" height="32" rx="9" fill="#F9F9F6" stroke="#2b2d3a" stroke-opacity="0.1"/>
     <circle cx="88" cy="102" r="7" fill="#2f9e6b" opacity="0.2"/>
     <circle cx="88" cy="102" r="3" fill="#2f9e6b"/>
     <rect x="102" y="96" width="62" height="6" rx="3" fill="#2b2d3a" opacity="0.46"/>
@@ -20,7 +20,7 @@
     <path d="M205 104 L211 99 M207 99 H211 V103" fill="none" stroke="#3b6fd8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
     <rect x="224" y="95.5" width="26" height="13" rx="6.5" fill="#2f9e6b"/>
     <circle cx="243.5" cy="102" r="4.5" fill="#ffffff"/>
-    <rect x="72" y="124" width="190" height="32" rx="9" fill="#f8f9fc" stroke="#2b2d3a" stroke-opacity="0.1"/>
+    <rect x="72" y="124" width="190" height="32" rx="9" fill="#F9F9F6" stroke="#2b2d3a" stroke-opacity="0.1"/>
     <circle cx="88" cy="140" r="7" fill="#7c5cdb" opacity="0.2"/>
     <circle cx="88" cy="140" r="3" fill="#7c5cdb"/>
     <rect x="102" y="134" width="74" height="6" rx="3" fill="#2b2d3a" opacity="0.46"/>
@@ -34,7 +34,7 @@
   </g>
   <g>
     <rect x="302" y="68" width="216" height="68" rx="12" fill="#ffffff" stroke="#2b2d3a" stroke-opacity="0.18"/>
-    <rect x="314" y="79" width="94" height="34" rx="6" fill="#f8f9fc" stroke="#2b2d3a" stroke-opacity="0.12"/>
+    <rect x="314" y="79" width="94" height="34" rx="6" fill="#F9F9F6" stroke="#2b2d3a" stroke-opacity="0.12"/>
     <rect x="314" y="79" width="94" height="10" rx="4" fill="#2f9e6b" opacity="0.2"/>
     <line x1="346" y1="79" x2="346" y2="113" stroke="#2b2d3a" stroke-opacity="0.12"/>
     <line x1="378" y1="79" x2="378" y2="113" stroke="#2b2d3a" stroke-opacity="0.12"/>
@@ -48,11 +48,11 @@
     <rect x="314" y="118" width="28" height="8" rx="4" fill="#2f9e6b" opacity="0.22"/>
     <rect x="346" y="118" width="24" height="8" rx="4" fill="#e6e9f2"/>
     <rect x="374" y="118" width="24" height="8" rx="4" fill="#e6e9f2"/>
-    <rect x="418" y="79" width="88" height="47" rx="8" fill="#f8f9fc" stroke="#2b2d3a" stroke-opacity="0.12"/>
+    <rect x="418" y="79" width="88" height="47" rx="8" fill="#F9F9F6" stroke="#2b2d3a" stroke-opacity="0.12"/>
     <polygon points="444,91 459,84 474,91 459,98" fill="#3b6fd8" opacity="0.22" stroke="#3b6fd8" stroke-width="1.5" stroke-linejoin="round"/>
     <polygon points="444,91 459,98 459,115 444,108" fill="#3b6fd8" opacity="0.12" stroke="#3b6fd8" stroke-width="1.5" stroke-linejoin="round"/>
     <polygon points="474,91 459,98 459,115 474,108" fill="#7c5cdb" opacity="0.18" stroke="#3b6fd8" stroke-width="1.5" stroke-linejoin="round"/>
-    <circle cx="491" cy="92" r="4" fill="#d6a038" opacity="0.85"/>
+    <circle cx="491" cy="92" r="4" fill="#F0AD3A" opacity="0.85"/>
     <circle cx="491" cy="111" r="4" fill="#2f9e6b" opacity="0.85"/>
     <line x1="491" y1="96" x2="491" y2="107" stroke="#2b2d3a" stroke-opacity="0.3" stroke-width="1.5"/>
   </g>

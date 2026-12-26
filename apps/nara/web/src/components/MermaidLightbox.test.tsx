@@ -150,7 +150,7 @@ describe('MermaidLightbox', () => {
 
     document.documentElement.setAttribute('data-theme', 'light');
     document.documentElement.style.setProperty('--nara-fg', '#1f1f1e');
-    document.documentElement.style.setProperty('--nara-elevated', '#fbfafe');
+    document.documentElement.style.setProperty('--nara-elevated', '#f9f9f6');
     document.documentElement.style.setProperty('--nara-blue', '#1d59b9');
     document.documentElement.style.setProperty('--nara-border', 'rgba(0, 0, 0, 0.1)');
     document.documentElement.style.setProperty('--nara-fg-secondary', '#454543');

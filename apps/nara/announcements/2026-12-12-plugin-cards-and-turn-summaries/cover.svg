@@ -21,10 +21,10 @@
     <rect x="132" y="86" width="50" height="16" rx="8" fill="#3b6fd8" opacity="0.14" stroke="#3b6fd8" stroke-opacity="0.3"/>
     <circle cx="142" cy="94" r="3" fill="#3b6fd8"/>
     <rect x="149" y="91.5" width="25" height="5" rx="2.5" fill="#3b6fd8" opacity="0.78"/>
-    <rect x="188" y="86" width="44" height="16" rx="8" fill="#d6a038" opacity="0.16" stroke="#d6a038" stroke-opacity="0.35"/>
-    <circle cx="198" cy="94" r="3" fill="#d6a038"/>
+    <rect x="188" y="86" width="44" height="16" rx="8" fill="#F0AD3A" opacity="0.16" stroke="#F0AD3A" stroke-opacity="0.35"/>
+    <circle cx="198" cy="94" r="3" fill="#F0AD3A"/>
     <rect x="205" y="91.5" width="19" height="5" rx="2.5" fill="#b8821d" opacity="0.75"/>
-    <rect x="72" y="112" width="190" height="42" rx="10" fill="#f8f9fc" stroke="#2b2d3a" stroke-opacity="0.1"/>
+    <rect x="72" y="112" width="190" height="42" rx="10" fill="#F9F9F6" stroke="#2b2d3a" stroke-opacity="0.1"/>
     <rect x="84" y="122" width="76" height="6" rx="3" fill="#2b2d3a" opacity="0.38"/>
     <rect x="224" y="119" width="26" height="13" rx="6.5" fill="#2f9e6b"/>
     <circle cx="243.5" cy="125.5" r="4.5" fill="#ffffff"/>

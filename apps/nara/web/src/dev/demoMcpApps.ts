@@ -137,7 +137,7 @@ const WEATHER_HTML = `<!doctype html>
 <meta name="color-scheme" content="light dark">
 <style>
   * { box-sizing: border-box; }
-  html, body { margin: 0; padding: 0; font-family: var(--font-sans, system-ui, sans-serif); color: var(--color-text-primary, #171428); background: var(--color-background-primary, #fbfafe); }
+  html, body { margin: 0; padding: 0; font-family: var(--font-sans, system-ui, sans-serif); color: var(--color-text-primary, #1f1f1e); background: var(--color-background-primary, #f9f9f6); }
   .wrap { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
   .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .city-tabs { display: inline-flex; gap: 4px; }
@@ -234,7 +234,7 @@ const KANBAN_HTML = `<!doctype html>
 <meta name="color-scheme" content="light dark">
 <style>
   * { box-sizing: border-box; }
-  html, body { margin: 0; padding: 0; font-family: var(--font-sans, system-ui, sans-serif); color: var(--color-text-primary, #171428); background: var(--color-background-primary, #fbfafe); }
+  html, body { margin: 0; padding: 0; font-family: var(--font-sans, system-ui, sans-serif); color: var(--color-text-primary, #1f1f1e); background: var(--color-background-primary, #f9f9f6); }
   .wrap { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
   .cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .col { border: 1px solid var(--color-border-secondary, rgba(0,0,0,0.1)); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
@@ -324,7 +324,7 @@ export function formatGateSummary(checks) {
 `;
 
 const RELEASE_RADAR_CSS = `* { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; height: 100%; font-family: var(--font-sans, system-ui, sans-serif); color: var(--color-text-primary, #171428); background: var(--color-background-primary, #fbfafe); }
+html, body { margin: 0; padding: 0; height: 100%; font-family: var(--font-sans, system-ui, sans-serif); color: var(--color-text-primary, #1f1f1e); background: var(--color-background-primary, #f9f9f6); }
 .page { min-height: 100%; padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; max-width: 860px; margin: 0 auto; }
 .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border-bottom: 1px solid var(--color-border-secondary, rgba(0,0,0,0.1)); padding-bottom: 14px; }
 .title-row { display: flex; align-items: center; gap: 8px; }

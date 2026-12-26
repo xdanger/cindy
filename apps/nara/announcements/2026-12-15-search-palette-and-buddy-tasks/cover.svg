@@ -41,7 +41,7 @@
     <rect x="134" y="130" width="76" height="4" rx="2" fill="#2b2d3a" opacity="0.24"/>
     <path d="M266 124 L271 128 L266 132" fill="none" stroke="#3b6fd8" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
 
-    <rect x="58" y="155" width="228" height="36" rx="9" fill="#f8f9fc" stroke="#2b2d3a" stroke-opacity="0.1"/>
+    <rect x="58" y="155" width="228" height="36" rx="9" fill="#F9F9F6" stroke="#2b2d3a" stroke-opacity="0.1"/>
     <circle cx="76" cy="173" r="6" fill="#7c5cdb" opacity="0.16"/>
     <circle cx="76" cy="173" r="2.5" fill="#7c5cdb"/>
     <rect x="90" y="166" width="84" height="5" rx="2.5" fill="#2b2d3a" opacity="0.42"/>
