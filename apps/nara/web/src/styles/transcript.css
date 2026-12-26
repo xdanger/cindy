@@ -469,7 +469,13 @@
   --nara-border: rgb(var(--nara-ink) / 0.14);
   --nara-border-strong: rgb(var(--nara-ink) / 0.24);
   --nara-hover: rgb(var(--nara-ink) / 0.07);
-  --nara-inline-code-bg: rgb(var(--nara-ink) / 0.07);
+  --nara-selected: rgb(var(--nara-ink) / 0.12);
+  --nara-card: var(--nara-user-bubble-fill);
+  --nara-subtle: var(--nara-user-bubble-fill);
+  --nara-well: var(--nara-user-bubble-fill);
+  --nara-code-header: rgb(var(--nara-ink) / 0.04);
+  --nara-code-border: rgb(var(--nara-ink) / 0.12);
+  --nara-inline-code-bg: var(--nara-user-bubble-fill);
   color: var(--nara-user-bubble-fg);
   font-size: 0.875rem;
   line-height: 1.55;

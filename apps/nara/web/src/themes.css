@@ -57,10 +57,12 @@
   --nara-inline-code-bg: rgb(var(--nara-ink) / 0.065);
 
   /* What a message bubble uses in place of the page's own colors. A palette whose bubble
-     inverts the page overrides these. */
+     inverts the page overrides these. Inline code and quotes are filled toward the page
+     color and quiet text steps up, which keeps both readable on the tint. */
   --nara-user-bubble-ink: var(--nara-ink);
+  --nara-user-bubble-fill: rgb(255 255 255 / 0.4);
   --nara-user-bubble-fg-secondary: var(--nara-fg-secondary);
-  --nara-user-bubble-fg-muted: var(--nara-fg-muted);
+  --nara-user-bubble-fg-muted: var(--nara-fg-secondary);
   --nara-user-bubble-raised: var(--nara-elevated);
   --nara-user-bubble-blue: var(--nara-blue);
   --nara-user-bubble-green: var(--nara-green);
@@ -140,6 +142,8 @@
   --nara-code-header: rgb(var(--nara-ink) / 0.04);
   --nara-code-border: rgb(var(--nara-ink) / 0.1);
   --nara-inline-code-bg: rgb(var(--nara-ink) / 0.1);
+
+  --nara-user-bubble-fill: rgb(0 0 0 / 0.2);
 
   --nara-on-status: #151515;
 
@@ -388,6 +392,7 @@
   --nara-user-bubble-bg: #252222;
   --nara-user-bubble-fg: #f7f4f4;
   --nara-user-bubble-ink: 255 255 255;
+  --nara-user-bubble-fill: rgb(255 255 255 / 0.1);
   --nara-user-bubble-fg-secondary: #dcd7d7;
   --nara-user-bubble-fg-muted: #bab3b3;
   --nara-user-bubble-raised: #343030;
@@ -434,6 +439,7 @@
   --nara-user-bubble-bg: #4d1720;
   --nara-user-bubble-fg: #fdecee;
   --nara-user-bubble-ink: 255 236 236;
+  --nara-user-bubble-fill: rgb(0 0 0 / 0.2);
   --nara-user-bubble-fg-secondary: #e6c9cd;
   --nara-user-bubble-fg-muted: #d0a9af;
   --nara-user-bubble-raised: #38141b;

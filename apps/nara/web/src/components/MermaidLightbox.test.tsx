@@ -149,11 +149,11 @@ describe('MermaidLightbox', () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 
     document.documentElement.setAttribute('data-theme', 'light');
-    document.documentElement.style.setProperty('--nara-fg', '#171428');
+    document.documentElement.style.setProperty('--nara-fg', '#1f1f1e');
     document.documentElement.style.setProperty('--nara-elevated', '#fbfafe');
-    document.documentElement.style.setProperty('--nara-blue', '#286bbd');
-    document.documentElement.style.setProperty('--nara-border', 'rgba(96, 81, 136, 0.13)');
-    document.documentElement.style.setProperty('--nara-fg-secondary', '#403a51');
+    document.documentElement.style.setProperty('--nara-blue', '#1d59b9');
+    document.documentElement.style.setProperty('--nara-border', 'rgba(0, 0, 0, 0.1)');
+    document.documentElement.style.setProperty('--nara-fg-secondary', '#454543');
     document.body.style.fontFamily = 'Inter, sans-serif';
 
     const flowchartSvg =
@@ -177,8 +177,8 @@ describe('MermaidLightbox', () => {
       const lightXml = await blobs[0]!.text();
       expect(new DOMParser().parseFromString(lightXml, 'image/svg+xml').querySelector('parsererror')).toBeNull();
       expect(lightXml).not.toContain('var(--nara-');
-      expect(lightXml).toContain('#171428');
-      expect(lightXml).toContain('#286bbd');
+      expect(lightXml).toContain('#1f1f1e');
+      expect(lightXml).toContain('#1d59b9');
       expect(lightXml).toContain('Inter, sans-serif');
 
       act(() => dialog.querySelector<HTMLButtonElement>('button[aria-label="View source"]')!.click());
@@ -187,7 +187,7 @@ describe('MermaidLightbox', () => {
       const lightSourceXml = await blobs[1]!.text();
       expect(new DOMParser().parseFromString(lightSourceXml, 'image/svg+xml').querySelector('parsererror')).toBeNull();
       expect(lightSourceXml).not.toContain('var(--nara-');
-      expect(lightSourceXml).toContain('#fdfdf8');
+      expect(lightSourceXml).toContain('#fffffc');
       expect(lightSourceXml).toContain('Inter, sans-serif');
 
       act(() => dialog.querySelector<HTMLButtonElement>('button[aria-label="View rendered"]')!.click());
@@ -199,9 +199,9 @@ describe('MermaidLightbox', () => {
       const darkXml = await blobs[2]!.text();
       expect(new DOMParser().parseFromString(darkXml, 'image/svg+xml').querySelector('parsererror')).toBeNull();
       expect(darkXml).not.toContain('var(--nara-');
-      expect(darkXml).toContain('#d4d2db');
-      expect(darkXml).toContain('#14111f');
-      expect(darkXml).toContain('#6ca0e0');
+      expect(darkXml).toContain('#dcdcdc');
+      expect(darkXml).toContain('#181818');
+      expect(darkXml).toContain('#86b6f7');
       expect(darkXml).toContain('Inter, sans-serif');
 
       const customFontSvg =

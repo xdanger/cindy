@@ -71,8 +71,9 @@ const COLOR_BLINDNESS: Record<string, readonly Rgb[]> = {
   deuteranopia: [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.01182, 0.04294, 0.968881]],
 };
 
+const srcDir = path.dirname(fileURLToPath(import.meta.url));
 const themesCss = fs
-  .readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'themes.css'), 'utf8')
+  .readFileSync(path.join(srcDir, 'themes.css'), 'utf8')
   .replace(/\/\*[\s\S]*?\*\//g, '');
 
 /** Every `--nara-*` declaration in blocks whose selector list contains `selector`. */
@@ -86,9 +87,17 @@ function tokensOf(selector: string): Record<string, string> {
 }
 
 function paletteTokens(id: string, mode: 'light' | 'dark'): Record<string, string> {
-  const dark = mode === 'dark' ? '[data-theme="dark"]' : '';
-  const own = tokensOf(`:root${dark}[data-palette="${id}"]`);
-  return { 'on-status': tokensOf(`:root${dark}`)['on-status']!, ...own };
+  const dark = '[data-theme="dark"]';
+  const tokens = {
+    ...tokensOf(':root'),
+    ...(mode === 'dark' ? tokensOf(`:root${dark}`) : {}),
+    ...tokensOf(`:root${mode === 'dark' ? dark : ''}[data-palette="${id}"]`),
+  };
+  const resolve = (value: string): string => {
+    const alias = /^var\(--nara-([\w-]+)\)$/.exec(value);
+    return alias ? resolve(tokens[alias[1]!]!) : value;
+  };
+  return Object.fromEntries(Object.entries(tokens).map(([name, value]) => [name, resolve(value)]));
 }
 
 function filterTokens(mode: 'light' | 'dark'): Record<string, string> {
@@ -112,16 +121,21 @@ function contrast(a: Rgb, b: Rgb): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
+/** An `rgb(r g b / alpha)` fill painted over a solid color. */
+function fillOver(fill: string, under: Rgb): Rgb {
+  const [r, g, b, alpha] = fill.match(/[\d.]+/g)!.map(Number) as [number, number, number, number];
+  return blend([r, g, b], alpha, under);
+}
+
 /** Every backdrop text sits on, including the hovered and selected rows over the shell. */
 function surfacesOf(t: Record<string, string>): Record<string, Rgb> {
-  const [r, g, b, alpha] = t.selected!.match(/[\d.]+/g)!.map(Number) as [number, number, number, number];
   const shell = rgb(t.shell!);
   return {
     ...Object.fromEntries(
       ['shell', 'surface', 'elevated', 'background', 'input-bg', 'subtle', 'code-bg'].map((k) => [k, rgb(t[k]!)]),
     ),
     hovered: blend(triple(t.ink!), 0.06, shell),
-    selected: blend([r, g, b], alpha, shell),
+    selected: fillOver(t.selected!, shell),
   };
 }
 
@@ -374,14 +388,15 @@ describe('color palettes and appearance preferences', () => {
       const bubble = rgb(t['user-bubble-bg']!);
       expect(contrast(bubble, rgb(t.surface!))).toBeGreaterThanOrEqual(1.2);
 
-      const inlineCode = blend(triple(t['user-bubble-ink'] ?? t.ink!), 0.07, bubble);
-      const raised = rgb(t['user-bubble-raised'] ?? t.elevated!);
-      for (const paper of [bubble, inlineCode, raised]) {
+      // Inline code, quotes and tiles inside the bubble share this fill.
+      const filled = fillOver(t['user-bubble-fill']!, bubble);
+      const raised = rgb(t['user-bubble-raised']!);
+      for (const paper of [bubble, filled, raised]) {
         expect(contrast(rgb(t['user-bubble-fg']!), paper)).toBeGreaterThanOrEqual(4.5);
       }
       for (const ink of ['fg-secondary', 'fg-muted', 'blue', 'green', 'amber', 'red', 'purple']) {
-        const color = rgb(t[`user-bubble-${ink}`] ?? t[ink]!);
-        expect(contrast(color, bubble), ink).toBeGreaterThanOrEqual(4.5);
+        const color = rgb(t[`user-bubble-${ink}`]!);
+        for (const paper of [bubble, filled]) expect(contrast(color, paper), ink).toBeGreaterThanOrEqual(4.5);
       }
     });
 
@@ -393,6 +408,17 @@ describe('color palettes and appearance preferences', () => {
         }
       }
     });
+  });
+
+  // Basis: Black Cat's bubble is dark on a light page, so any page fill it inherits hides the text
+  // on top of it. Minimal failing input: a quote (`--nara-card`) inside your own group message.
+  it('re-declares every page fill, border and text color inside a message bubble', () => {
+    const css = fs.readFileSync(path.join(srcDir, 'styles/transcript.css'), 'utf8');
+    const bubble = /\.nara-msg-user-bubble \{([^}]*--nara-ink[^}]*)\}/.exec(css)![1]!;
+    const names = ['fg', 'fg-secondary', 'fg-muted', 'surface', 'elevated', 'raised', 'card', 'subtle', 'well', 'hover'];
+    names.push('selected', 'border', 'border-strong', 'code-bg', 'code-header', 'code-border', 'inline-code-bg');
+    names.push('blue', 'green', 'amber', 'red', 'purple');
+    for (const name of names) expect(bubble).toContain(`--nara-${name}: `);
   });
 
   // Basis: Direct, Relay · TURN and Relay · WS use green, blue and amber, and failures use red, so
