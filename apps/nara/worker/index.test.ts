@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
+import { renderHeadersFile } from '../web/deploymentConfig.ts';
+import { resolveDeployment } from './deployment.ts';
 import { buildDocumentCsp } from './http.ts';
 import { createFakeDoNamespace } from './draftSyncTestHarness.ts';
 import {
@@ -13,10 +15,15 @@ import {
   type DraftsR2Object,
 } from './index.ts';
 
+const DEPLOYMENT_VARS = {
+  PUBLIC_ORIGIN: 'https://runcindy.com',
+  SANDBOX_ORIGIN: 'https://sandbox.runcindy.com',
+};
+
 describe('Nara Cloudflare Worker thin edge proxy', () => {
   it('returns health check without touching upstream', async () => {
     const upstream = vi.fn();
-    const res = await handleProxyRequest(new Request('https://runcindy.com/proxy/health'), {}, upstream);
+    const res = await handleProxyRequest(new Request('https://runcindy.com/proxy/health'), DEPLOYMENT_VARS, upstream);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, service: 'nara', regions: ['cn', 'global'] });
     expect(upstream).not.toHaveBeenCalled();
@@ -553,25 +560,25 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
 
     const versionRes = await handleProxyRequest(
       new Request('https://runcindy.com/version.json'),
-      { ASSETS: { fetch: assetsFetch } },
+      { ...DEPLOYMENT_VARS, ASSETS: { fetch: assetsFetch } },
     );
     expect(versionRes.headers.get('cache-control')).toBe('no-cache, no-store, must-revalidate');
 
     const announcementsRes = await handleProxyRequest(
       new Request('https://runcindy.com/announcements.json'),
-      { ASSETS: { fetch: assetsFetch } },
+      { ...DEPLOYMENT_VARS, ASSETS: { fetch: assetsFetch } },
     );
     expect(announcementsRes.headers.get('cache-control')).toBe('no-cache, must-revalidate');
 
     const localizedAnnouncementsRes = await handleProxyRequest(
       new Request('https://runcindy.com/announcements/zh-CN.json'),
-      { ASSETS: { fetch: assetsFetch } },
+      { ...DEPLOYMENT_VARS, ASSETS: { fetch: assetsFetch } },
     );
     expect(localizedAnnouncementsRes.headers.get('cache-control')).toBe('no-cache, must-revalidate');
 
     const privateUseLocaleRes = await handleProxyRequest(
       new Request('https://runcindy.com/announcements/zh-Hant-x-lzh.json'),
-      { ASSETS: { fetch: assetsFetch } },
+      { ...DEPLOYMENT_VARS, ASSETS: { fetch: assetsFetch } },
     );
     expect(privateUseLocaleRes.headers.get('cache-control')).toBe('no-cache, must-revalidate');
   });
@@ -593,14 +600,14 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
 
     const manifestRes = await handleProxyRequest(
       new Request('https://runcindy.com/site.webmanifest'),
-      { ASSETS: { fetch: assetsFetch } },
+      { ...DEPLOYMENT_VARS, ASSETS: { fetch: assetsFetch } },
     );
     expect(manifestRes.headers.get('content-type')).toBe('application/manifest+json; charset=utf-8');
     expect(manifestRes.headers.get('cache-control')).toBe('no-cache');
 
     const swRes = await handleProxyRequest(
       new Request('https://runcindy.com/sw.js'),
-      { ASSETS: { fetch: assetsFetch } },
+      { ...DEPLOYMENT_VARS, ASSETS: { fetch: assetsFetch } },
     );
     expect(swRes.headers.get('content-type')).toBe('application/javascript; charset=utf-8');
     expect(swRes.headers.get('cache-control')).toBe('no-cache, no-store, must-revalidate');
@@ -724,7 +731,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     };
     const upstream = vi.fn(async (input: RequestInfo | URL) => {
       expect(String(input)).toBe('https://auth.cindy.com.cn/api/me');
-      return new Response(JSON.stringify({ passportId: 'pp_xdanger_01' }), {
+      return new Response(JSON.stringify({ passportId: 'pp_example_01' }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
@@ -780,16 +787,16 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     expect(stored.size).toBe(1);
 
     const [[key, obj]] = [...stored.entries()];
-    expect(key).toMatch(/^v1\/\d{4}-\d{2}-\d{2}\/cn\/pp_xdanger_01\/\d+-[a-z0-9]+\.ndjson$/);
+    expect(key).toMatch(/^v1\/\d{4}-\d{2}-\d{2}\/cn\/pp_example_01\/\d+-[a-z0-9]+\.ndjson$/);
     expect(obj.customMetadata).toMatchObject({
-      accountId: 'pp_xdanger_01',
+      accountId: 'pp_example_01',
       region: 'cn',
       buildVersion: '20261201-test',
       eventCount: '1',
       errorCount: '1',
     });
     const parsedLine = JSON.parse(obj.value.trim()) as Record<string, unknown>;
-    expect(parsedLine.accountId).toBe('pp_xdanger_01');
+    expect(parsedLine.accountId).toBe('pp_example_01');
     expect(parsedLine.cfRay).toBe('ray-123');
     expect(parsedLine.runnerId).toBe('dev_mac_01');
     expect(String(parsedLine.message)).not.toContain('leaked-token-99999999');
@@ -1543,7 +1550,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
 
     const health1 = await handleProxyRequest(
       new Request('https://runcindy.com/proxy/health'),
-      { ASSETS: assets },
+      { ...DEPLOYMENT_VARS, ASSETS: assets },
       undefined,
       undefined,
       undefined,
@@ -1563,7 +1570,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
         },
         body: JSON.stringify({ authorization: 'Bearer tok-1', service: 'device-link' }),
       }),
-      { ASSETS: assets },
+      { ...DEPLOYMENT_VARS, ASSETS: assets },
     );
     expect(ticketRes.status).toBe(200);
     expect(ticketRes.headers.get('x-nara-version')).toBe('abc1234567-1796000000000');
@@ -1577,7 +1584,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     };
     const fastRes = await handleProxyRequest(
       new Request('https://runcindy.com/proxy/health'),
-      { ASSETS: hangingAssets },
+      { ...DEPLOYMENT_VARS, ASSETS: hangingAssets },
     );
     expect(fastRes.status).toBe(200);
     expect(fastRes.headers.get('x-nara-version')).toBeNull();
@@ -1593,7 +1600,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
           cookie: '__Host-nara_ws_ticket=QmVhcmVyIHRvay0x',
         },
       }),
-      { ASSETS: assets },
+      { ...DEPLOYMENT_VARS, ASSETS: assets },
       wsUpstream as unknown as typeof fetch,
     );
     expect(versionReads).toBe(1);
@@ -1609,7 +1616,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     };
     const staleWasm = await handleProxyRequest(
       new Request('https://runcindy.com/assets/core-stale123456.wasm'),
-      { ASSETS: spaFallbackAssets },
+      { ...DEPLOYMENT_VARS, ASSETS: spaFallbackAssets },
     );
     expect(staleWasm.status).toBe(404);
     expect(staleWasm.headers.get('cache-control')).toBe('no-store');
@@ -1656,7 +1663,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     ]) {
       const res = await handleProxyRequest(
         new Request(`https://runcindy.com${missingPath}`),
-        { ASSETS: assets },
+        { ...DEPLOYMENT_VARS, ASSETS: assets },
       );
       expect(res.status).toBe(404);
       expect(res.headers.get('cache-control')).toBe('no-store');
@@ -1664,7 +1671,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
 
     const spaRoute = await handleProxyRequest(
       new Request('https://runcindy.com/threads/exec-1/session-2'),
-      { ASSETS: assets },
+      { ...DEPLOYMENT_VARS, ASSETS: assets },
     );
     expect(spaRoute.status).toBe(200);
     expect(spaRoute.headers.get('content-type')).toContain('text/html');
@@ -1675,21 +1682,21 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
       new Request('https://runcindy.com/threads/exec-1/session-2', {
         headers: { 'if-none-match': '"shell-etag-1"' },
       }),
-      { ASSETS: assets },
+      { ...DEPLOYMENT_VARS, ASSETS: assets },
     );
     expect(conditionalSpa.status).toBe(304);
     expect(conditionalSpa.headers.get('cache-control')).toBe('no-cache');
 
     const headRoute = await handleProxyRequest(
       new Request('https://runcindy.com/settings/sync', { method: 'HEAD' }),
-      { ASSETS: assets },
+      { ...DEPLOYMENT_VARS, ASSETS: assets },
     );
     expect(headRoute.status).toBe(200);
     expect(headRoute.headers.get('cache-control')).toBe('no-cache');
 
     const postMissing = await handleProxyRequest(
       new Request('https://runcindy.com/threads/exec-1', { method: 'POST' }),
-      { ASSETS: assets },
+      { ...DEPLOYMENT_VARS, ASSETS: assets },
     );
     expect(postMissing.status).toBe(404);
     expect(postMissing.headers.get('cache-control')).toBe('no-store');
@@ -2477,7 +2484,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
   });
 
   it('applies baseline security headers and matching CSP across API and HTML responses while omitting HSTS on localhost', async () => {
-    const apiRes = await handleProxyRequest(new Request('https://runcindy.com/proxy/health'), {});
+    const apiRes = await handleProxyRequest(new Request('https://runcindy.com/proxy/health'), DEPLOYMENT_VARS);
     expect(apiRes.headers.get('x-content-type-options')).toBe('nosniff');
     expect(apiRes.headers.get('x-frame-options')).toBe('DENY');
     expect(apiRes.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
@@ -2495,8 +2502,8 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
         }),
       ),
     };
-    const htmlRes = await handleProxyRequest(new Request('https://runcindy.com/'), { ASSETS: htmlAssets });
-    const expectedProdCsp = buildDocumentCsp(false);
+    const htmlRes = await handleProxyRequest(new Request('https://runcindy.com/'), { ...DEPLOYMENT_VARS, ASSETS: htmlAssets });
+    const expectedProdCsp = buildDocumentCsp(false, DEPLOYMENT_VARS.SANDBOX_ORIGIN);
     expect(expectedProdCsp).toContain("script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' data:");
     expect(expectedProdCsp).toContain("style-src 'self' 'unsafe-inline' data:");
     expect(htmlRes.headers.get('content-security-policy')).toBe(expectedProdCsp);
@@ -2517,10 +2524,14 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
       ASSETS: htmlWithHstsAssets,
     });
     expect(localHtmlRes.headers.get('strict-transport-security')).toBeNull();
-    expect(localHtmlRes.headers.get('content-security-policy')).toBe(buildDocumentCsp(true));
+    expect(localHtmlRes.headers.get('content-security-policy')).toBe(buildDocumentCsp(true, null));
 
     const headersFilePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web/public/_headers');
-    const headersFile = fs.readFileSync(headersFilePath, 'utf8');
+    const result = resolveDeployment(DEPLOYMENT_VARS);
+    const headersFile = renderHeadersFile(
+      fs.readFileSync(headersFilePath, 'utf8'),
+      result.ok ? result.deployment : null,
+    );
     expect(headersFile).toContain(`Content-Security-Policy: ${expectedProdCsp}`);
     expect(headersFile).toContain('https://runcindy.com/*\n  Strict-Transport-Security: max-age=31536000');
     const wildcardBlock = headersFile.split('\n\n')[0] ?? '';

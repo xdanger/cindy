@@ -3,6 +3,11 @@ import { buildDocumentCsp } from './http.ts';
 import { handleProxyRequest } from './index.ts';
 import { buildSandboxHostCsp, buildSandboxHostJs } from './routes/sandbox.ts';
 
+const DEPLOYMENT_VARS = {
+  PUBLIC_ORIGIN: 'https://runcindy.com',
+  SANDBOX_ORIGIN: 'https://sandbox.runcindy.com',
+};
+
 describe('Nara dedicated sandbox origin isolation', () => {
   it('serves /sandbox/host.html and /sandbox/host.js on sandbox.runcindy.com with strict frame-src none and zero cookies', async () => {
     const assets = { fetch: vi.fn() };
@@ -12,20 +17,20 @@ describe('Nara dedicated sandbox origin isolation', () => {
       new Request('https://sandbox.runcindy.com/sandbox/host.html', {
         headers: { cookie: 'should-be-ignored=1' },
       }),
-      { ASSETS: assets },
+      { ...DEPLOYMENT_VARS, ASSETS: assets },
       upstream as typeof fetch,
     );
     expect(htmlRes.status).toBe(200);
     expect(htmlRes.headers.get('content-type')).toBe('text/html; charset=utf-8');
-    expect(htmlRes.headers.get('content-security-policy')).toBe(buildSandboxHostCsp(false));
+    expect(htmlRes.headers.get('content-security-policy')).toBe(buildSandboxHostCsp('https://runcindy.com'));
     expect(htmlRes.headers.get('content-security-policy')).toBe(
       "frame-src 'none'; object-src 'none'; form-action 'none'; frame-ancestors https://runcindy.com",
     );
     expect(htmlRes.headers.get('content-security-policy')).not.toContain('script-src');
     expect(htmlRes.headers.get('content-security-policy')).not.toContain('default-src');
-    expect(buildSandboxHostCsp(true)).toContain("frame-src 'none'");
-    expect(buildSandboxHostCsp(true)).not.toContain('[::1]');
-    expect(buildDocumentCsp(true)).not.toContain('[::1]');
+    expect(buildSandboxHostCsp(null)).toContain("frame-src 'none'");
+    expect(buildSandboxHostCsp(null)).not.toContain('[::1]');
+    expect(buildDocumentCsp(true, null)).not.toContain('[::1]');
     expect(htmlRes.headers.get('x-frame-options')).toBeNull();
     expect(htmlRes.headers.get('strict-transport-security')).toBe('max-age=31536000');
     expect(htmlRes.headers.get('set-cookie')).toBeNull();
@@ -34,7 +39,7 @@ describe('Nara dedicated sandbox origin isolation', () => {
 
     const headRes = await handleProxyRequest(
       new Request('https://sandbox.runcindy.com/sandbox/host.html', { method: 'HEAD' }),
-      { ASSETS: assets },
+      { ...DEPLOYMENT_VARS, ASSETS: assets },
       upstream as typeof fetch,
     );
     expect(headRes.status).toBe(200);
@@ -42,7 +47,7 @@ describe('Nara dedicated sandbox origin isolation', () => {
 
     const jsRes = await handleProxyRequest(
       new Request('https://sandbox.runcindy.com/sandbox/host.js'),
-      { ASSETS: assets },
+      { ...DEPLOYMENT_VARS, ASSETS: assets },
       upstream as typeof fetch,
     );
     expect(jsRes.status).toBe(200);
@@ -78,7 +83,7 @@ describe('Nara dedicated sandbox origin isolation', () => {
     ]) {
       const res = await handleProxyRequest(
         new Request(`https://sandbox.runcindy.com${badPath}`),
-        { ASSETS: assets },
+        { ...DEPLOYMENT_VARS, ASSETS: assets },
         upstream as typeof fetch,
       );
       expect(res.status, badPath).toBe(404);
@@ -88,7 +93,7 @@ describe('Nara dedicated sandbox origin isolation', () => {
 
     const postRes = await handleProxyRequest(
       new Request('https://sandbox.runcindy.com/sandbox/host.html', { method: 'POST' }),
-      { ASSETS: assets },
+      { ...DEPLOYMENT_VARS, ASSETS: assets },
       upstream as typeof fetch,
     );
     expect(postRes.status).toBe(404);
@@ -109,16 +114,16 @@ describe('Nara dedicated sandbox origin isolation', () => {
     ]) {
       const res = await handleProxyRequest(
         new Request(`https://runcindy.com${path}`),
-        { ASSETS: assets },
+        { ...DEPLOYMENT_VARS, ASSETS: assets },
       );
       expect(res.status, path).toBe(404);
       expect(res.headers.get('cache-control')).toBe('no-store');
     }
     expect(assets.fetch).not.toHaveBeenCalled();
 
-    expect(buildDocumentCsp(false)).toContain('https://sandbox.runcindy.com');
-    expect(buildDocumentCsp(true)).toContain('http://127.0.0.1:*');
-    expect(buildDocumentCsp(true)).toContain('http://localhost:*');
+    expect(buildDocumentCsp(false, DEPLOYMENT_VARS.SANDBOX_ORIGIN)).toContain('https://sandbox.runcindy.com');
+    expect(buildDocumentCsp(true, null)).toContain('http://127.0.0.1:*');
+    expect(buildDocumentCsp(true, null)).toContain('http://localhost:*');
   });
 
   it('supports local loopback dev sandbox routes without HSTS', async () => {
@@ -139,7 +144,7 @@ describe('Nara dedicated sandbox origin isolation', () => {
   });
 
   it('mounts opaque srcdoc guest without allow-same-origin, emits guest-loaded, and forwards live theme updates to SDK-less guests', async () => {
-    const hostJs = buildSandboxHostJs(false);
+    const hostJs = buildSandboxHostJs('https://runcindy.com');
     const bridgeKey = 'b'.repeat(48);
     const parentOrigin = 'https://runcindy.com';
     const windowListeners = new Map<string, Array<(event: unknown) => void>>();

@@ -19,9 +19,12 @@ describe('sandbox origin resolution, document preparation, and link routing', ()
   });
 
   it('maps production and loopback hosts to distinct cross-origin sandbox origins', () => {
-    expect(resolveSandboxOrigin({ protocol: 'https:', hostname: 'runcindy.com', port: '' })).toBe(
-      'https://sandbox.runcindy.com',
-    );
+    const deployment = { publicHost: 'app.example.com', sandboxOrigin: 'https://sandbox.example.com' };
+    const configured = { protocol: 'https:', hostname: 'app.example.com', port: '' };
+    expect(resolveSandboxOrigin(configured, deployment)).toBe('https://sandbox.example.com');
+    expect(resolveSandboxOrigin({ ...configured, hostname: 'other.example.com' }, deployment)).toBeNull();
+    expect(resolveSandboxOrigin(configured, null)).toBeNull();
+    expect(resolveSandboxOrigin({ protocol: 'https:', hostname: 'runcindy.com', port: '' }, null)).toBeNull();
     expect(resolveSandboxOrigin({ protocol: 'http:', hostname: 'localhost', port: '5179' })).toBe(
       'http://127.0.0.1:5179',
     );

@@ -1,6 +1,6 @@
-export const PRODUCTION_SANDBOX_HOST = 'sandbox.runcindy.com';
+import type { Deployment } from '../deployment';
+
 export const LOCAL_SANDBOX_HOST = 'sandbox.localhost';
-export const PRODUCTION_PARENT_ORIGIN = 'https://runcindy.com';
 
 const SANDBOX_PERMISSIONS_POLICY =
   'camera=(), microphone=(), geolocation=(), payment=(), usb=(), clipboard-write=()';
@@ -15,24 +15,24 @@ function isLoopbackHostname(hostname: string): boolean {
   );
 }
 
-export function isStrictSandboxHost(hostname: string): boolean {
+export function isStrictSandboxHost(hostname: string, deployment: Deployment | null): boolean {
   const normalized = hostname.toLowerCase();
-  return normalized === PRODUCTION_SANDBOX_HOST || normalized === LOCAL_SANDBOX_HOST;
+  return normalized === deployment?.sandboxHost || normalized === LOCAL_SANDBOX_HOST;
 }
 
-export function isSandboxRequest(url: URL): boolean {
-  if (isStrictSandboxHost(url.hostname)) return true;
+export function isSandboxRequest(url: URL, deployment: Deployment | null): boolean {
+  if (isStrictSandboxHost(url.hostname, deployment)) return true;
   if (isLoopbackHostname(url.hostname) && url.pathname.startsWith('/sandbox/')) return true;
   return false;
 }
 
-export function isBlockedSandboxPathOnMainHost(url: URL): boolean {
-  if (isSandboxRequest(url)) return false;
+export function isBlockedSandboxPathOnMainHost(url: URL, deployment: Deployment | null): boolean {
+  if (isSandboxRequest(url, deployment)) return false;
   return url.pathname.startsWith('/sandbox/');
 }
 
-function buildSandboxFrameAncestors(devLoopback: boolean): string {
-  if (!devLoopback) return PRODUCTION_PARENT_ORIGIN;
+function buildSandboxFrameAncestors(parentOrigin: string | null): string {
+  if (parentOrigin !== null) return parentOrigin;
   return [
     'http://localhost:*',
     'http://127.0.0.1:*',
@@ -41,12 +41,12 @@ function buildSandboxFrameAncestors(devLoopback: boolean): string {
   ].join(' ');
 }
 
-export function buildSandboxHostCsp(devLoopback: boolean): string {
+export function buildSandboxHostCsp(parentOrigin: string | null): string {
   return [
     "frame-src 'none'",
     "object-src 'none'",
     "form-action 'none'",
-    `frame-ancestors ${buildSandboxFrameAncestors(devLoopback)}`,
+    `frame-ancestors ${buildSandboxFrameAncestors(parentOrigin)}`,
   ].join('; ');
 }
 
@@ -65,9 +65,9 @@ export function buildSandboxHostHtml(): string {
 </html>`;
 }
 
-export function buildSandboxHostJs(devLoopback: boolean): string {
-  const allowedOrigin = JSON.stringify(PRODUCTION_PARENT_ORIGIN);
-  const devFlag = devLoopback ? 'true' : 'false';
+export function buildSandboxHostJs(parentOrigin: string | null): string {
+  const allowedOrigin = JSON.stringify(parentOrigin);
+  const devFlag = parentOrigin === null ? 'true' : 'false';
   return `(() => {
   'use strict';
   const PRODUCTION_ORIGIN = ${allowedOrigin};
@@ -291,12 +291,18 @@ function sandboxNotFound(url: URL): Response {
   return new Response('Not found', { status: 404, headers });
 }
 
-export function handleSandboxRequest(request: Request, url: URL): Response {
+export function handleSandboxRequest(
+  request: Request,
+  url: URL,
+  deployment: Deployment | null,
+): Response {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return sandboxNotFound(url);
   }
   const devLoopback =
     isLoopbackHostname(url.hostname) || url.hostname.toLowerCase() === LOCAL_SANDBOX_HOST;
+  if (!devLoopback && !deployment) return sandboxNotFound(url);
+  const parentOrigin = devLoopback ? null : (deployment?.publicOrigin ?? null);
   const hsts: Record<string, string> =
     url.protocol === 'https:' && !devLoopback ? { 'strict-transport-security': 'max-age=31536000' } : {};
   const headOnly = request.method === 'HEAD';
@@ -310,14 +316,14 @@ export function handleSandboxRequest(request: Request, url: URL): Response {
         'x-content-type-options': 'nosniff',
         'referrer-policy': 'no-referrer',
         'permissions-policy': SANDBOX_PERMISSIONS_POLICY,
-        'content-security-policy': buildSandboxHostCsp(devLoopback),
+        'content-security-policy': buildSandboxHostCsp(parentOrigin),
         ...hsts,
       },
     });
   }
 
   if (url.pathname === '/sandbox/host.js') {
-    return new Response(headOnly ? null : buildSandboxHostJs(devLoopback), {
+    return new Response(headOnly ? null : buildSandboxHostJs(parentOrigin), {
       status: 200,
       headers: {
         'content-type': 'application/javascript; charset=utf-8',

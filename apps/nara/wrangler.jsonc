@@ -1,7 +1,17 @@
 {
-  "name": "nara-runcindy",
+  "name": "cindy-web",
   "main": "worker/index.ts",
   "compatibility_date": "2026-11-28",
+  // Self-hosting: both origins are required. Use two different hostnames, because the second one
+  // isolates untrusted plugin and MCP app content from your sign-in. Uncomment and edit both blocks.
+  // "vars": {
+  //   "PUBLIC_ORIGIN": "https://app.example.com",
+  //   "SANDBOX_ORIGIN": "https://sandbox.example.com"
+  // },
+  // "routes": [
+  //   { "pattern": "app.example.com", "custom_domain": true },
+  //   { "pattern": "sandbox.example.com", "custom_domain": true }
+  // ],
   "observability": {
     "enabled": true,
     "redact_query_string": true,
@@ -63,16 +73,6 @@
         "limit": 60,
         "period": 60
       }
-    }
-  ],
-  "routes": [
-    {
-      "pattern": "runcindy.com",
-      "custom_domain": true
-    },
-    {
-      "pattern": "sandbox.runcindy.com",
-      "custom_domain": true
     }
   ]
 }

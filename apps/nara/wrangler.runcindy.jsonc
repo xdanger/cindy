@@ -1,0 +1,82 @@
+{
+  "name": "nara-runcindy",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-11-28",
+  "vars": {
+    "PUBLIC_ORIGIN": "https://runcindy.com",
+    "SANDBOX_ORIGIN": "https://sandbox.runcindy.com"
+  },
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "assets": {
+    "directory": "./dist/web",
+    "binding": "ASSETS",
+    "not_found_handling": "none",
+    "run_worker_first": true
+  },
+  "r2_buckets": [
+    {
+      "binding": "DIAGNOSTICS_BUCKET",
+      "bucket_name": "nara-diagnostics"
+    },
+    {
+      "binding": "DRAFTS_BUCKET",
+      "bucket_name": "nara-drafts"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "DRAFT_SYNC_HUB",
+        "class_name": "DraftSyncHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["DraftSyncHub"]
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "TURN_RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 6,
+        "period": 60
+      }
+    },
+    {
+      "name": "DIAGNOSTICS_RATE_LIMITER",
+      "namespace_id": "1002",
+      "simple": {
+        "limit": 30,
+        "period": 60
+      }
+    },
+    {
+      "name": "DRAFTS_RATE_LIMITER",
+      "namespace_id": "1003",
+      "simple": {
+        "limit": 60,
+        "period": 60
+      }
+    }
+  ],
+  "routes": [
+    {
+      "pattern": "runcindy.com",
+      "custom_domain": true
+    },
+    {
+      "pattern": "sandbox.runcindy.com",
+      "custom_domain": true
+    }
+  ]
+}

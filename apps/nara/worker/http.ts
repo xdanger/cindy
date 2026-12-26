@@ -4,8 +4,8 @@ export const TEXT_DECODER = new TextDecoder();
 const EMPTY_BYTES = new Uint8Array(0);
 const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
 const API_CSP = "default-src 'none'; frame-ancestors 'none'";
-const BASE_FRAME_SRC_ORIGINS =
-  "'self' blob: https://sandbox.runcindy.com https://auth.cindy.com.cn https://auth.cindy.app https://challenges.cloudflare.com https://www.youtube.com https://www.youtube-nocookie.com";
+const EXTERNAL_FRAME_SRC_ORIGINS =
+  'https://auth.cindy.com.cn https://auth.cindy.app https://challenges.cloudflare.com https://www.youtube.com https://www.youtube-nocookie.com';
 const LOOPBACK_FRAME_SRC_ORIGINS =
   'http://127.0.0.1:* http://localhost:* http://sandbox.localhost:* https://127.0.0.1:* https://localhost:* https://sandbox.localhost:*';
 const BASE_DOCUMENT_CSP_DIRECTIVES_PREFIX = [
@@ -91,10 +91,15 @@ export function jsonResponse(status: number, body: unknown, extraHeaders?: Recor
   });
 }
 
-export function buildDocumentCsp(allowLoopbackPlaintext: boolean): string {
-  const frameSrc = allowLoopbackPlaintext
-    ? `frame-src ${BASE_FRAME_SRC_ORIGINS} ${LOOPBACK_FRAME_SRC_ORIGINS}`
-    : `frame-src ${BASE_FRAME_SRC_ORIGINS}`;
+export function buildDocumentCsp(allowLoopbackPlaintext: boolean, sandboxOrigin: string | null): string {
+  const frameSrc = [
+    "frame-src 'self' blob:",
+    sandboxOrigin,
+    EXTERNAL_FRAME_SRC_ORIGINS,
+    allowLoopbackPlaintext ? LOOPBACK_FRAME_SRC_ORIGINS : null,
+  ]
+    .filter(Boolean)
+    .join(' ');
   const connectSrc = allowLoopbackPlaintext
     ? "connect-src 'self' blob: data: https: wss: http: ws:"
     : "connect-src 'self' blob: data: https: wss:";
@@ -109,7 +114,7 @@ export function buildDocumentCsp(allowLoopbackPlaintext: boolean): string {
 export function applyResponseHeaders(
   response: Response,
   url: URL,
-  options: { isProxyPath: boolean; deployedVersion: string | null },
+  options: { isProxyPath: boolean; deployedVersion: string | null; sandboxOrigin: string | null },
 ): Response {
   const headers = new Headers(response.headers);
   headers.set('x-content-type-options', 'nosniff');
@@ -129,7 +134,7 @@ export function applyResponseHeaders(
       headers.set('x-nara-version', options.deployedVersion);
     }
   } else if (contentType.startsWith('text/html')) {
-    headers.set('content-security-policy', buildDocumentCsp(localhost));
+    headers.set('content-security-policy', buildDocumentCsp(localhost, options.sandboxOrigin));
   }
   const body =
     response.status === 204 || response.status === 205 || response.status === 304 ? null : response.body;

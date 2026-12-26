@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Plugin } from 'vite';
 import { resolveNaraBuildVersion } from '../scripts/buildVersion.mjs';
+import type { Deployment } from '../worker/deployment';
+import { renderHeadersFile } from './deploymentConfig';
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES, resolveLocaleMatch } from './src/i18n/locales';
 
 export { resolveNaraBuildVersion };
@@ -481,6 +483,7 @@ export function naraReleaseArtifactsPlugin(options: {
   announcementsDir: string;
   outDir: string;
   buildVersion: string;
+  deployment: Deployment | null;
   locales?: readonly string[];
   writeVersionJson?: boolean;
 }): Plugin {
@@ -488,6 +491,7 @@ export function naraReleaseArtifactsPlugin(options: {
     announcementsDir,
     outDir,
     buildVersion,
+    deployment,
     locales = SUPPORTED_LOCALES,
     writeVersionJson = true,
   } = options;
@@ -579,6 +583,11 @@ export function naraReleaseArtifactsPlugin(options: {
     },
     closeBundle() {
       if (!fs.existsSync(outDir)) return;
+
+      const headersFile = path.join(outDir, '_headers');
+      if (fs.existsSync(headersFile)) {
+        fs.writeFileSync(headersFile, renderHeadersFile(fs.readFileSync(headersFile, 'utf8'), deployment), 'utf8');
+      }
 
       // 1. Emit /version.json (unless orchestrated by build-web.mjs with runtimeVersion + ui manifest)
       if (writeVersionJson) {
