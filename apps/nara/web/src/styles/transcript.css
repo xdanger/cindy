@@ -276,7 +276,7 @@
 .nara-pending-send-row:not(.is-acked) .nara-msg-user-bubble a:not(.nara-internal-link),
 .nara-bg-msg.is-pending:not(.is-acked) .nara-bg-self-bubble a:not(.nara-internal-link),
 .nara-bg-msg.is-pending:not(.is-acked) .nara-bg-mention-token {
-  color: color-mix(in srgb, var(--nara-blue) 45%, var(--nara-user-bubble-fg));
+  color: color-mix(in srgb, var(--nara-blue) 45%, var(--nara-fg));
 }
 
 .nara-bg-msg.is-pending .nara-bg-msg-actions {
@@ -455,6 +455,14 @@
   padding: 10px 14px;
   border-radius: 12px;
   background: var(--nara-user-bubble-bg);
+  color: var(--nara-user-bubble-fg);
+  font-size: 0.875rem;
+  line-height: 1.55;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.nara-msg-user-bubble:not(:has(.nara-bg-thread-share, .nara-code-diagram, .nara-code-svg)) {
   --nara-ink: var(--nara-user-bubble-ink);
   --nara-fg: var(--nara-user-bubble-fg);
   --nara-fg-secondary: var(--nara-user-bubble-fg-secondary);
@@ -479,11 +487,14 @@
   --nara-code-header: rgb(var(--nara-ink) / 0.04);
   --nara-code-border: rgb(var(--nara-ink) / 0.12);
   --nara-inline-code-bg: var(--nara-user-bubble-fill);
-  color: var(--nara-user-bubble-fg);
-  font-size: 0.875rem;
-  line-height: 1.55;
-  word-break: break-word;
-  overflow-wrap: anywhere;
+}
+
+/* A shared reply and a drawing are made for the page's light or dark mode, so a bubble that
+   holds one is a plain card and keeps the page's colors. */
+.nara-msg-user-bubble:has(.nara-bg-thread-share, .nara-code-diagram, .nara-code-svg) {
+  background: var(--nara-elevated);
+  box-shadow: inset 0 0 0 1px var(--nara-border-strong);
+  color: var(--nara-fg);
 }
 
 .nara-msg-user-bubble a,

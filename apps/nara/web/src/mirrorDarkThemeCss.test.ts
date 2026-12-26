@@ -108,9 +108,9 @@ describe('mirrorDarkThemeCss', () => {
       ...expanded.matchAll(/@media \(prefers-color-scheme: dark\)\s*\{\s*([^{]+)\{([^{}]+)\}\s*\}/g),
     ];
 
-    // One block per palette, plus derived tokens and the color-blindness filter, each with a
-    // second block for browsers that support color-mix().
-    expect(darkBlocks).toHaveLength(COLOR_PALETTES.length + 4);
+    // One block per palette, plus derived tokens and the color-blindness filter (page and bubble),
+    // plus the two color-mix() refinements.
+    expect(darkBlocks).toHaveLength(COLOR_PALETTES.length + 5);
     expect(mediaBlocks).toHaveLength(darkBlocks.length);
     for (let i = 0; i < darkBlocks.length; i += 1) {
       const darkDecls = normalizeDecls(darkBlocks[i]![3]!);

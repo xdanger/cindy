@@ -55,8 +55,6 @@
   --nara-code-header: rgb(var(--nara-ink) / 0.03);
   --nara-code-border: rgb(var(--nara-ink) / 0.09);
   --nara-inline-code-bg: rgb(var(--nara-ink) / 0.065);
-  /* Drawings pick light or dark by the page, so they keep the page's canvas inside a bubble. */
-  --nara-svg-canvas: var(--nara-code-bg);
 
   /* What a message bubble uses in place of the page's own colors. A palette whose bubble
      inverts the page overrides these. Inline code and quotes are filled toward the page
@@ -710,10 +708,19 @@
   --nara-blue: #65eefd;
 }
 
-/* This palette's bubble is dark in both modes. */
+/* Dark bubbles are lighter than the page, so their colors step up. Black Cat's bubble is
+   dark in both modes. */
+:root[data-theme="dark"][data-color-filters="on"],
+:root[data-theme="dark"][data-palette][data-color-filters="on"] {
+  --nara-user-bubble-green: #a3bfff;
+  --nara-user-bubble-red: #f0ab80;
+  --nara-user-bubble-amber: #fbd530;
+  --nara-user-bubble-blue: #65eefd;
+}
+
 :root[data-palette="black-cat"][data-color-filters="on"] {
-  --nara-user-bubble-green: #6f9bff;
-  --nara-user-bubble-red: #e08e5c;
+  --nara-user-bubble-green: #a3bfff;
+  --nara-user-bubble-red: #f0ab80;
   --nara-user-bubble-amber: #fbd530;
   --nara-user-bubble-blue: #65eefd;
 }

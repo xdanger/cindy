@@ -412,10 +412,20 @@ describe('color palettes and appearance preferences', () => {
     });
 
     it.each(['light', 'dark'] as const)('keeps color-blindness status colors readable in %s mode', (mode) => {
+      const t = paletteTokens(id, mode);
       const filtered = filterTokens(mode);
-      for (const [name, paper] of Object.entries(surfacesOf(paletteTokens(id, mode)))) {
+      for (const [name, paper] of Object.entries(surfacesOf(t))) {
         for (const status of STATUS_COLORS) {
           expect(contrast(rgb(filtered[status]!), paper), `${status} on ${name}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+
+      const inBubble = { ...filtered, ...tokensOf(`:root[data-palette="${id}"][data-color-filters="on"]`) };
+      const bubble = rgb(t['user-bubble-bg']!);
+      for (const paper of [bubble, fillOver(t['user-bubble-fill']!, bubble)]) {
+        for (const status of STATUS_COLORS) {
+          const color = rgb(inBubble[`user-bubble-${status}`] ?? filtered[status]!);
+          expect(contrast(color, paper), `${status} in a bubble`).toBeGreaterThanOrEqual(4.5);
         }
       }
     });
@@ -425,7 +435,7 @@ describe('color palettes and appearance preferences', () => {
   // on top of it. Minimal failing input: a quote (`--nara-card`) inside your own group message.
   it('re-declares every page fill, border and text color inside a message bubble', () => {
     const css = fs.readFileSync(path.join(srcDir, 'styles/transcript.css'), 'utf8');
-    const bubble = /\.nara-msg-user-bubble \{([^}]*--nara-ink[^}]*)\}/.exec(css)![1]!;
+    const bubble = /\.nara-msg-user-bubble:not\([^{]*\{([^}]*--nara-ink[^}]*)\}/.exec(css)![1]!;
     const names = ['fg', 'fg-secondary', 'fg-muted', 'surface', 'elevated', 'raised', 'card', 'subtle', 'well', 'hover'];
     names.push('selected', 'border', 'border-strong', 'code-bg', 'code-header', 'code-border', 'inline-code-bg');
     names.push('blue', 'green', 'amber', 'red', 'purple', 'ring');

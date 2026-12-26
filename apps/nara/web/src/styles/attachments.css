@@ -7,7 +7,7 @@
   gap: 6px;
   padding: 6px;
   --nara-media-radius: 6px;
-  --nara-media-ink: var(--nara-user-bubble-fg);
+  --nara-media-ink: var(--nara-fg);
 }
 
 .nara-msg-user-bubble.has-attachments > .nara-msg-user-text {
@@ -95,7 +95,7 @@
 }
 
 .nara-msg-user-bubble .nara-msg-attachments {
-  --nara-media-ink: var(--nara-user-bubble-fg);
+  --nara-media-ink: var(--nara-fg);
 }
 
 .nara-msg-images-grid {
@@ -675,12 +675,12 @@ a.nara-internal-link,
 .nara-msg-user-bubble a.nara-internal-link,
 .nara-msg-user-bubble .nara-prose a.nara-internal-link {
   --nara-internal-link-bg: color-mix(in srgb, var(--nara-surface) 68%, transparent);
-  --nara-internal-link-border: color-mix(in srgb, var(--nara-user-bubble-fg) 14%, transparent);
-  --nara-internal-link-border-hover: color-mix(in srgb, var(--nara-user-bubble-fg) 30%, transparent);
-  --nara-internal-link-fg: var(--nara-user-bubble-fg);
-  --nara-internal-link-muted: color-mix(in srgb, var(--nara-user-bubble-fg) 62%, transparent);
+  --nara-internal-link-border: color-mix(in srgb, var(--nara-fg) 14%, transparent);
+  --nara-internal-link-border-hover: color-mix(in srgb, var(--nara-fg) 30%, transparent);
+  --nara-internal-link-fg: var(--nara-fg);
+  --nara-internal-link-muted: color-mix(in srgb, var(--nara-fg) 62%, transparent);
   color: var(--nara-internal-link-fg);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--nara-user-bubble-fg) 5%, transparent);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--nara-fg) 5%, transparent);
 }
 
 a.nara-internal-link:hover {
