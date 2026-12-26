@@ -688,7 +688,7 @@ a.nara-internal-link:hover {
 }
 
 a.nara-internal-link:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--nara-ring) 55%, transparent);
+  outline: 2px solid var(--nara-ring);
   outline-offset: 1px;
   border-color: var(--nara-internal-link-border-hover);
 }

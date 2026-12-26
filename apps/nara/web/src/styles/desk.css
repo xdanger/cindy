@@ -297,6 +297,7 @@
 .nara-desk-card.is-offline {
   --nara-fg: var(--nara-fg-muted);
   --nara-fg-secondary: var(--nara-fg-muted);
+  color: var(--nara-fg-muted);
 }
 
 .nara-desk-card-head {
@@ -622,6 +623,7 @@
 .nara-timeline-lane.is-offline {
   --nara-fg: var(--nara-fg-muted);
   --nara-fg-secondary: var(--nara-fg-muted);
+  color: var(--nara-fg-muted);
 }
 
 .nara-timeline-track {

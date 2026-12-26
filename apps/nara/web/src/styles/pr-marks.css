@@ -1,4 +1,5 @@
-body {
+body,
+.nara-msg-user-bubble {
   --pr-bad: var(--nara-red);
   --pr-act: var(--nara-amber);
   --pr-busy: var(--nara-blue);

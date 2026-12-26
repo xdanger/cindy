@@ -374,6 +374,9 @@ describe('color palettes and appearance preferences', () => {
       for (const status of ['blue', 'green', 'amber', 'red']) {
         check(`text on solid ${status}`, rgb(t['on-status']!), rgb(t[status]!));
       }
+      for (const [name, value] of Object.entries(t)) {
+        if (name.startsWith('buddy-hue-')) check(`initials on ${name}`, rgb(t['buddy-ink']!), rgb(value));
+      }
       for (const status of ['green', 'red']) {
         for (const base of ['surface', 'code-bg']) {
           const row = blend(rgb(t[status]!), 0.12, rgb(t[base]!));
@@ -394,7 +397,7 @@ describe('color palettes and appearance preferences', () => {
       for (const paper of [bubble, filled, raised]) {
         expect(contrast(rgb(t['user-bubble-fg']!), paper)).toBeGreaterThanOrEqual(4.5);
       }
-      for (const ink of ['fg-secondary', 'fg-muted', 'blue', 'green', 'amber', 'red', 'purple']) {
+      for (const ink of ['fg-secondary', 'fg-muted', 'blue', 'green', 'amber', 'red', 'purple', 'ring']) {
         const color = rgb(t[`user-bubble-${ink}`]!);
         for (const paper of [bubble, filled]) expect(contrast(color, paper), ink).toBeGreaterThanOrEqual(4.5);
       }
@@ -417,7 +420,7 @@ describe('color palettes and appearance preferences', () => {
     const bubble = /\.nara-msg-user-bubble \{([^}]*--nara-ink[^}]*)\}/.exec(css)![1]!;
     const names = ['fg', 'fg-secondary', 'fg-muted', 'surface', 'elevated', 'raised', 'card', 'subtle', 'well', 'hover'];
     names.push('selected', 'border', 'border-strong', 'code-bg', 'code-header', 'code-border', 'inline-code-bg');
-    names.push('blue', 'green', 'amber', 'red', 'purple');
+    names.push('blue', 'green', 'amber', 'red', 'purple', 'ring');
     for (const name of names) expect(bubble).toContain(`--nara-${name}: `);
   });
 

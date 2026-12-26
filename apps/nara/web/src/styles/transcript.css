@@ -466,6 +466,7 @@
   --nara-amber: var(--nara-user-bubble-amber);
   --nara-red: var(--nara-user-bubble-red);
   --nara-purple: var(--nara-user-bubble-purple);
+  --nara-ring: var(--nara-user-bubble-ring);
   --nara-border: rgb(var(--nara-ink) / 0.14);
   --nara-border-strong: rgb(var(--nara-ink) / 0.24);
   --nara-hover: rgb(var(--nara-ink) / 0.07);

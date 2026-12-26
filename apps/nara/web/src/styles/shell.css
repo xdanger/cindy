@@ -638,7 +638,7 @@
 }
 
 .nara-buddy-avatar[data-hue] {
-  color: var(--nara-fg);
+  color: var(--nara-buddy-ink);
 }
 
 .nara-buddy-avatar.is-loading {

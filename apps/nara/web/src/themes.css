@@ -69,6 +69,7 @@
   --nara-user-bubble-amber: var(--nara-amber);
   --nara-user-bubble-red: var(--nara-red);
   --nara-user-bubble-purple: var(--nara-purple);
+  --nara-user-bubble-ring: var(--nara-ring);
 
   /* Text on a solid status color. */
   --nara-on-status: #ffffff;
@@ -101,7 +102,7 @@
 
   --nara-overlay-nav-bg: color-mix(in srgb, var(--nara-surface) 96%, rgb(var(--nara-ink)));
   --nara-overlay-content-bg: var(--nara-surface);
-  --nara-scrim: color-mix(in srgb, var(--nara-shell) 74%, rgb(var(--nara-ink) / 0.18));
+  --nara-scrim: rgb(236 236 233 / 0.78);
   --nara-new-thread-scrim: rgb(var(--nara-shade) / 0.28);
 
   --nara-news-eyebrow: var(--nara-amber);
@@ -121,6 +122,8 @@
   --nara-tag-text-white: var(--nara-fg);
   --nara-tag-text-white-strong: var(--nara-fg);
 
+  /* Initials sit on their own pastel, so they follow the page and not the bubble around them. */
+  --nara-buddy-ink: var(--nara-fg);
   --nara-buddy-hue-red: #f7ded9;
   --nara-buddy-hue-orange: #f9e3d2;
   --nara-buddy-hue-amber: #f6ebcd;
@@ -169,7 +172,7 @@
 
   --nara-overlay-nav-bg: var(--nara-surface);
   --nara-overlay-content-bg: color-mix(in srgb, var(--nara-surface) 97%, rgb(var(--nara-ink)));
-  --nara-scrim: color-mix(in srgb, color-mix(in srgb, var(--nara-surface) 45%, #000000) 66%, transparent);
+  --nara-scrim: rgb(11 11 11 / 0.66);
   --nara-new-thread-scrim: var(--nara-scrim);
 
   --nara-news-accent: #f9cf9f;
@@ -401,6 +404,7 @@
   --nara-user-bubble-amber: #f2b13f;
   --nara-user-bubble-red: #ff9a7c;
   --nara-user-bubble-purple: #caa2f2;
+  --nara-user-bubble-ring: #9cc6ff;
 
   --nara-blue: #195ec6;
   --nara-green: #137140;
@@ -448,6 +452,7 @@
   --nara-user-bubble-amber: #f6c367;
   --nara-user-bubble-red: #ffab92;
   --nara-user-bubble-purple: #dcbdfa;
+  --nara-user-bubble-ring: #a9cdff;
 
   --nara-blue: #83b8ff;
   --nara-green: #4cc38a;
@@ -693,9 +698,6 @@
   --nara-red: #94420f;
   --nara-amber: #463600;
   --nara-blue: #08636d;
-  --nara-avatar-connected-deep: color-mix(in srgb, var(--nara-green) 70%, #0a1f52);
-  --nara-avatar-connected-mid: color-mix(in srgb, var(--nara-green) 40%, #2f6fe4);
-  --nara-avatar-connected-highlight: color-mix(in srgb, var(--nara-green) 20%, #4b83ea);
 }
 
 :root[data-theme="dark"][data-color-filters="on"],
@@ -704,9 +706,6 @@
   --nara-red: #e08e5c;
   --nara-amber: #fbd530;
   --nara-blue: #65eefd;
-  --nara-avatar-connected-deep: color-mix(in srgb, var(--nara-green) 60%, #2459c4);
-  --nara-avatar-connected-mid: color-mix(in srgb, var(--nara-green) 42%, #9dbcff);
-  --nara-avatar-connected-highlight: color-mix(in srgb, var(--nara-green) 14%, #e3ecff);
 }
 
 /* This palette's bubble is dark in both modes. */
@@ -715,4 +714,28 @@
   --nara-user-bubble-red: #e08e5c;
   --nara-user-bubble-amber: #fbd530;
   --nara-user-bubble-blue: #65eefd;
+}
+
+@supports (color: color-mix(in srgb, white 50%, black)) {
+  :root {
+    --nara-scrim: color-mix(in srgb, var(--nara-shell) 74%, rgb(var(--nara-ink) / 0.18));
+  }
+
+  :root[data-theme="dark"] {
+    --nara-scrim: color-mix(in srgb, color-mix(in srgb, var(--nara-surface) 45%, #000000) 66%, transparent);
+  }
+
+  :root[data-color-filters="on"],
+  :root[data-palette][data-color-filters="on"] {
+    --nara-avatar-connected-deep: color-mix(in srgb, var(--nara-green) 70%, #0a1f52);
+    --nara-avatar-connected-mid: color-mix(in srgb, var(--nara-green) 40%, #2f6fe4);
+    --nara-avatar-connected-highlight: color-mix(in srgb, var(--nara-green) 20%, #4b83ea);
+  }
+
+  :root[data-theme="dark"][data-color-filters="on"],
+  :root[data-theme="dark"][data-palette][data-color-filters="on"] {
+    --nara-avatar-connected-deep: color-mix(in srgb, var(--nara-green) 60%, #2459c4);
+    --nara-avatar-connected-mid: color-mix(in srgb, var(--nara-green) 42%, #9dbcff);
+    --nara-avatar-connected-highlight: color-mix(in srgb, var(--nara-green) 14%, #e3ecff);
+  }
 }
