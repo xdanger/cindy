@@ -1,4 +1,4 @@
-// Basis: Amp-style Filters (Time Range, Project, Waiting On, Group by Project) organize threads across all runners without runner buckets, always in reverse chronological order.
+// Basis: Filters (Time Range, Project, Waiting On, Group by Project) organize threads across all runners without runner buckets, always in reverse chronological order.
 // Coverage gap: verifies project facet sorting, cross-runner project merging, time-range & waiting-on filtering, flat recency sorting, and recency-ordered project grouping (both across groups and within each group, ignoring pinned).
 // Minimal failing input: unsorted threads across runners sharing a project name plus an older pinned thread, a projectless thread, and stale/scheduled threads.
 // Tier: unit
@@ -62,7 +62,7 @@ function makeThread(overrides: Partial<UnifiedThread> & { id: string; title: str
   };
 }
 
-describe('threadFilters (Amp-style Filters & Group by Project)', () => {
+describe('threadFilters (Filters & Group by Project)', () => {
   const sampleThreads: UnifiedThread[] = [
     makeThread({
       id: 'dev-a::t1',
@@ -216,7 +216,7 @@ describe('threadFilters (Amp-style Filters & Group by Project)', () => {
     ).toEqual(['dev-a::t3']);
   });
 
-  it('produces Amp-style active filter pill badges', () => {
+  it('produces active filter pill badges', () => {
     expect(getActiveFilterBadge(DEFAULT_THREAD_FILTERS)).toEqual({ active: false, kind: 'none', label: '' });
     expect(getActiveFilterBadge({ ...DEFAULT_THREAD_FILTERS, project: 'dotfiles' })).toEqual({
       active: true,

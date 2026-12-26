@@ -253,7 +253,7 @@
   height: 30px;
   border-radius: 999px;
   background: var(--nara-red);
-  color: #ffffff;
+  color: var(--nara-on-status);
   display: inline-flex;
   align-items: center;
   justify-content: center;

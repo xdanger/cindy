@@ -1,7 +1,7 @@
 /**
  * Self-healing recovery for stale dynamic ESM / CSS chunk load failures after deploys
- * (inspired by Amp's `module-load.retry` backoff, enhanced to prefer zero-disconnect
- * Thin Shell UI hot-swap before falling back to a full page reload).
+ * Retries with backoff and prefers a Thin Shell UI hot-swap, which keeps connections
+ * open, before falling back to a full page reload.
  */
 import { SingleFlight } from './asyncPrimitives';
 import { getNaraBootConfig, isSafeUiBundleManifest, type NaraShellHost } from './shellHost';

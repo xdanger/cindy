@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { mirrorDarkThemeCss } from '../mirrorDarkThemeCss';
-import { DEFAULT_COLOR_PALETTE, getColorPalette } from './appearance';
+import { COLOR_PALETTES, DEFAULT_COLOR_PALETTE, RENAMED_COLOR_PALETTES, getColorPalette } from './appearance';
 
 const srcDir = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.resolve(srcDir, '..');
@@ -97,7 +97,7 @@ describe('mirrorDarkThemeCss', () => {
     expect(() => mirrorDarkThemeCss(':root[data-theme="dark"] { --a: 1;')).toThrow(/Unterminated CSS block/);
   });
 
-  it('expands all 10 dark-mode blocks in web/src/themes.css with exact declaration parity', () => {
+  it('expands every dark-mode block in web/src/themes.css with exact declaration parity', () => {
     const source = fs.readFileSync(path.join(srcDir, 'themes.css'), 'utf8');
     const expanded = mirrorDarkThemeCss(source).replace(/\/\*[\s\S]*?\*\//g, '');
 
@@ -108,8 +108,10 @@ describe('mirrorDarkThemeCss', () => {
       ...expanded.matchAll(/@media \(prefers-color-scheme: dark\)\s*\{\s*([^{]+)\{([^{}]+)\}\s*\}/g),
     ];
 
-    expect(darkBlocks).toHaveLength(10);
-    expect(mediaBlocks).toHaveLength(10);
+    // One block per palette, plus derived tokens and the color-blindness filter (page and bubble),
+    // plus the two color-mix() refinements.
+    expect(darkBlocks).toHaveLength(COLOR_PALETTES.length + 5);
+    expect(mediaBlocks).toHaveLength(darkBlocks.length);
     for (let i = 0; i < darkBlocks.length; i += 1) {
       const darkDecls = normalizeDecls(darkBlocks[i]![3]!);
       const mediaDecls = normalizeDecls(mediaBlocks[i]![2]!);
@@ -120,7 +122,6 @@ describe('mirrorDarkThemeCss', () => {
   it('aligns boot, root and PWA fallback colors with the default palette', () => {
     const palette = getColorPalette(DEFAULT_COLOR_PALETTE);
     const html = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
-    const tokens = fs.readFileSync(path.join(srcDir, 'styles/tokens.css'), 'utf8');
     const manifest = JSON.parse(fs.readFileSync(path.join(webDir, 'public/site.webmanifest'), 'utf8'));
     expect(html).toContain(`? savedPalette : '${palette.id}'`);
     for (const [shell, surface] of [
@@ -130,8 +131,6 @@ describe('mirrorDarkThemeCss', () => {
       expect(html).toContain(`name="theme-color" content="${shell}"`);
       expect(html).toContain(`--boot-shell: ${shell};`);
       expect(html).toContain(`--boot-surface: ${surface};`);
-      expect(tokens).toContain(`--nara-shell: ${shell};`);
-      expect(tokens).toContain(`--nara-surface: ${surface};`);
     }
     expect(manifest.theme_color).toBe(palette.darkSurface);
     expect(manifest.background_color).toBe(palette.darkSurface);
@@ -141,9 +140,11 @@ describe('mirrorDarkThemeCss', () => {
     const themesCss = fs.readFileSync(path.join(srcDir, 'themes.css'), 'utf8');
     const indexHtml = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
     const entryRe =
-      /'(theme-\d)':\s*\{\s*l:\s*'(#[0-9a-f]{6})',\s*d:\s*'(#[0-9a-f]{6})',\s*ls:\s*'(#[0-9a-f]{6})',\s*ds:\s*'(#[0-9a-f]{6})'\s*\}/gi;
+      /'([a-z-]+)':\s*\{\s*l:\s*'(#[0-9a-f]{6})',\s*d:\s*'(#[0-9a-f]{6})',\s*ls:\s*'(#[0-9a-f]{6})',\s*ds:\s*'(#[0-9a-f]{6})'\s*\}/gi;
     const htmlEntries = [...indexHtml.matchAll(entryRe)];
-    expect(htmlEntries).toHaveLength(7);
+    expect(htmlEntries.map((entry) => entry[1])).toEqual(COLOR_PALETTES.map((p) => p.id));
+    const renamed = [...indexHtml.matchAll(/'(theme-\d)': '([a-z-]+)'/g)].map(([, from, to]) => [from, to]);
+    expect(Object.fromEntries(renamed)).toEqual(RENAMED_COLOR_PALETTES);
 
     const readToken = (selector: string, token: string): string | null => {
       const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

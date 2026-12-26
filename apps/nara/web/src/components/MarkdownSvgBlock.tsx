@@ -6,7 +6,7 @@ import { useSvgVector } from '../svgDiagram';
 import { RichVectorSvg } from './RichVectorSvg';
 import { SvgOriginalLightbox } from './SvgOriginalLightbox';
 
-export const SVG_LIGHT_CANVAS = '#fdfdf8';
+export const SVG_LIGHT_CANVAS = '#fffffc';
 
 export const MarkdownSvgBlock = memo(function MarkdownSvgBlock({
   lang,

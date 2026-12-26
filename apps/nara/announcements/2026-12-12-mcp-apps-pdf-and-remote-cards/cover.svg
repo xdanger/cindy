@@ -11,7 +11,7 @@
     <path d="M80 57 L88 60 V66 C88 71 84.5 74.5 80 76 C75.5 74.5 72 71 72 66 V60 Z" fill="#2f9e6b" opacity="0.2" stroke="#2f9e6b" stroke-width="1.8" stroke-linejoin="round"/>
     <rect x="96" y="62" width="68" height="8" rx="4" fill="#2b2d3a" opacity="0.5"/>
     <path d="M250 61 H257 V68 M245 72 H238 V65" fill="none" stroke="#2b2d3a" stroke-opacity="0.45" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-    <rect x="72" y="84" width="186" height="98" rx="10" fill="#f8f9fc" stroke="#2b2d3a" stroke-opacity="0.1"/>
+    <rect x="72" y="84" width="186" height="98" rx="10" fill="#F9F9F6" stroke="#2b2d3a" stroke-opacity="0.1"/>
     <rect x="84" y="96" width="48" height="16" rx="8" fill="#3b6fd8" opacity="0.16" stroke="#3b6fd8" stroke-opacity="0.35"/>
     <rect x="94" y="101.5" width="28" height="5" rx="2.5" fill="#3b6fd8"/>
     <rect x="138" y="96" width="44" height="16" rx="8" fill="#ffffff" stroke="#2b2d3a" stroke-opacity="0.14"/>
@@ -19,7 +19,7 @@
     <rect x="86" y="150" width="14" height="20" rx="3" fill="#3b6fd8" opacity="0.45"/>
     <rect x="106" y="138" width="14" height="32" rx="3" fill="#3b6fd8" opacity="0.7"/>
     <rect x="126" y="128" width="14" height="42" rx="3" fill="#2f9e6b"/>
-    <rect x="146" y="142" width="14" height="28" rx="3" fill="#d6a038" opacity="0.85"/>
+    <rect x="146" y="142" width="14" height="28" rx="3" fill="#F0AD3A" opacity="0.85"/>
     <rect x="176" y="132" width="68" height="10" rx="5" fill="#2b2d3a" opacity="0.18"/>
     <rect x="176" y="150" width="68" height="20" rx="10" fill="#2f9e6b"/>
     <rect x="194" y="157.5" width="32" height="5" rx="2.5" fill="#ffffff" opacity="0.92"/>

@@ -1,5 +1,5 @@
 /**
- * Schedule / Automation data normalization, Amp-style cadence formatting,
+ * Schedule / Automation data normalization, cadence formatting,
  * reverse thread binding index, and device-agnostic sorting for Nara.
  */
 import { normalizeUsageCostMoney } from '@cindy/maker-shared/usage-cost-details';

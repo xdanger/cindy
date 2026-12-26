@@ -82,7 +82,7 @@
   background: var(--nara-red);
 }
 
-/* Left Icon Rail (Amp 52px rail) */
+/* Left Icon Rail */
 .nara-rail {
   width: var(--rail-width);
   flex-shrink: 0;
@@ -638,7 +638,7 @@
 }
 
 .nara-buddy-avatar[data-hue] {
-  color: var(--nara-fg);
+  color: var(--nara-buddy-ink);
 }
 
 .nara-buddy-avatar.is-loading {
@@ -677,7 +677,7 @@
   user-select: none;
 }
 
-/* Amp-style Bottom-Left Account, Appearance & Diagnostics Menu */
+/* Bottom-Left Account, Appearance & Diagnostics Menu */
 .nara-account-menu {
   position: fixed;
   left: 58px;

@@ -1,4 +1,4 @@
-/* ─── Floating Rounded Composer (Amp style) ──────────────────────────────── */
+/* ─── Floating Rounded Composer ──────────────────────────────────────────── */
 .nara-composer-outer {
   width: 100%;
   min-width: 0;
@@ -503,7 +503,7 @@
   --queue-rail-x: 11px;
   --queue-node: color-mix(in srgb, var(--nara-fg-muted) 60%, transparent);
   --queue-node-lit: var(--nara-fg-muted);
-  --queue-next: rgb(var(--nara-user-bubble-glow-1));
+  --queue-next: rgb(var(--nara-glow));
   position: relative;
   margin-bottom: 8px;
   padding: 5px 6px 6px;
@@ -1348,7 +1348,7 @@
    one of its pickers is open. Nothing inside it moves between those states, and
    its surface keeps one color throughout. */
 .nara-dock {
-  --nara-dock-tint: var(--nara-user-bubble-glow-1);
+  --nara-dock-tint: var(--nara-glow);
   --nara-dock-x: 50%;
   --nara-dock-y: 100%;
   --nara-dock-control: 30px;

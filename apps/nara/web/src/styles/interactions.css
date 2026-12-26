@@ -1531,7 +1531,7 @@
 
 .nara-icard-btn.is-danger-solid {
   background: var(--nara-red);
-  color: #ffffff;
+  color: var(--nara-on-status);
 }
 
 .nara-icard-btn.is-danger-solid:hover:not(:disabled) {

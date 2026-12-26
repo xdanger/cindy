@@ -830,7 +830,7 @@ export function AutomationDetailView({
             </div>
           )}
 
-          {/* Amp-style visual metadata cards */}
+          {/* Metadata cards */}
           <section className="nara-auto-summary-grid" aria-label={t('automations.field.schedule')}>
             <div className="nara-auto-metric-card">
               <div className="nara-auto-metric-label">{t('automations.field.schedule')}</div>

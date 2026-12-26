@@ -123,7 +123,7 @@
 
 .nara-bg-unread-pill.is-mention {
   background: var(--nara-blue);
-  color: #ffffff;
+  color: var(--nara-on-status);
 }
 
 @keyframes nara-bg-dot-breathe {
@@ -1247,7 +1247,7 @@ button.nara-bg-thread-toggle:focus-visible {
 .nara-bg-btn-primary {
   border: none;
   background: var(--nara-blue);
-  color: #ffffff;
+  color: var(--nara-on-status);
 }
 
 .nara-bg-btn-primary:disabled,

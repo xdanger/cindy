@@ -8,7 +8,7 @@
   <rect width="640" height="240" fill="url(#bg)"/>
   <g>
     <rect x="56" y="42" width="212" height="156" rx="14" fill="#ffffff" stroke="#2b2d3a" stroke-opacity="0.18"/>
-    <circle cx="90" cy="74" r="14" fill="#d6a038" opacity="0.88" stroke="#ffffff" stroke-width="2.5"/>
+    <circle cx="90" cy="74" r="14" fill="#F0AD3A" opacity="0.88" stroke="#ffffff" stroke-width="2.5"/>
     <circle cx="108" cy="74" r="14" fill="#3b6fd8" opacity="0.9" stroke="#ffffff" stroke-width="2.5"/>
     <circle cx="108" cy="70" r="4.2" fill="#ffffff" opacity="0.92"/>
     <path d="M100 82 a8 6.5 0 0 1 16 0" fill="#ffffff" opacity="0.92"/>
@@ -26,7 +26,7 @@
     <circle cx="88" cy="145" r="5.5" fill="#3b6fd8"/>
     <rect x="100" y="141.5" width="82" height="7" rx="3.5" fill="#2b2d3a" opacity="0.34"/>
     <rect x="74" y="164" width="176" height="22" rx="8" fill="#ffffff" stroke="#2b2d3a" stroke-opacity="0.08"/>
-    <circle cx="88" cy="175" r="5.5" fill="#d6a038"/>
+    <circle cx="88" cy="175" r="5.5" fill="#F0AD3A"/>
     <rect x="100" y="171.5" width="68" height="7" rx="3.5" fill="#2b2d3a" opacity="0.28"/>
   </g>
   <g>
@@ -46,7 +46,7 @@
     <circle cx="310" cy="151" r="4" fill="#2f9e6b"/>
     <rect x="320" y="148" width="88" height="6" rx="3" fill="#2b2d3a" opacity="0.32"/>
     <rect x="308" y="162" width="66" height="26" rx="6" fill="#f4f1ec" stroke="#2b2d3a" stroke-opacity="0.12"/>
-    <circle cx="323" cy="171" r="4" fill="#d6a038" opacity="0.85"/>
+    <circle cx="323" cy="171" r="4" fill="#F0AD3A" opacity="0.85"/>
     <path d="M314 185 L328 174 L338 181 L348 171 L366 185 Z" fill="#3b6fd8" opacity="0.38"/>
     <rect x="384" y="166" width="114" height="6" rx="3" fill="#2b2d3a" opacity="0.35"/>
     <rect x="384" y="178" width="82" height="6" rx="3" fill="#2b2d3a" opacity="0.2"/>

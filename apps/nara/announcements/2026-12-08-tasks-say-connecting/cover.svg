@@ -7,12 +7,12 @@
   </defs>
   <rect width="640" height="240" fill="url(#bg)"/>
   <g>
-    <circle cx="132" cy="64" r="6" fill="#d6a038"/>
-    <circle cx="132" cy="64" r="11" fill="none" stroke="#d6a038" stroke-opacity="0.35" stroke-width="2"/>
+    <circle cx="132" cy="64" r="6" fill="#F0AD3A"/>
+    <circle cx="132" cy="64" r="11" fill="none" stroke="#F0AD3A" stroke-opacity="0.35" stroke-width="2"/>
     <rect x="150" y="58" width="120" height="12" rx="6" fill="#2b2d3a" opacity="0.8"/>
     <rect x="150" y="76" width="84" height="8" rx="4" fill="#2b2d3a" opacity="0.3"/>
-    <circle cx="132" cy="118" r="6" fill="#d6a038"/>
-    <circle cx="132" cy="118" r="11" fill="none" stroke="#d6a038" stroke-opacity="0.35" stroke-width="2"/>
+    <circle cx="132" cy="118" r="6" fill="#F0AD3A"/>
+    <circle cx="132" cy="118" r="11" fill="none" stroke="#F0AD3A" stroke-opacity="0.35" stroke-width="2"/>
     <rect x="150" y="112" width="96" height="12" rx="6" fill="#2b2d3a" opacity="0.8"/>
     <rect x="150" y="130" width="110" height="8" rx="4" fill="#2b2d3a" opacity="0.3"/>
     <circle cx="132" cy="172" r="6" fill="#2f9e6b"/>
@@ -26,7 +26,7 @@
     <rect x="330" y="102" width="170" height="10" rx="5"/>
   </g>
   <rect x="310" y="174" width="220" height="30" rx="15" fill="#ffffff" stroke="#2b2d3a" stroke-opacity="0.18"/>
-  <g fill="#d6a038">
+  <g fill="#F0AD3A">
     <circle cx="334" cy="189" r="4"/>
     <circle cx="348" cy="189" r="4" opacity="0.65"/>
     <circle cx="362" cy="189" r="4" opacity="0.35"/>

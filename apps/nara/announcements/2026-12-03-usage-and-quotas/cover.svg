@@ -45,8 +45,8 @@
     <rect x="66" y="144" width="118" height="8" rx="4" fill="#F2EFF9" fill-opacity="0.9"/>
     <rect x="150" y="139" width="3" height="18" rx="1.5" fill="#FFFFFF"/>
 
-    <rect x="66" y="172" width="266" height="8" rx="4" fill="#D6A038" fill-opacity="0.22"/>
-    <rect x="66" y="172" width="34" height="8" rx="4" fill="#D6A038"/>
+    <rect x="66" y="172" width="266" height="8" rx="4" fill="#F0AD3A" fill-opacity="0.22"/>
+    <rect x="66" y="172" width="34" height="8" rx="4" fill="#F0AD3A"/>
     <rect x="168" y="167" width="3" height="18" rx="1.5" fill="#FFFFFF"/>
   </g>
 

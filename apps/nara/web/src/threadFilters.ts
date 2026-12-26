@@ -428,7 +428,7 @@ export function countWaitingOnFacets(
 
 /**
  * Project facets for the Filters -> Project submenu.
- * Sorted by thread count descending, then alphabetically (matching Amp).
+ * Sorted by thread count descending, then alphabetically.
  * Merges threads across ALL runners sharing the same project name.
  */
 export function listProjectFacets(

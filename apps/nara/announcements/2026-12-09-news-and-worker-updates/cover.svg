@@ -29,7 +29,7 @@
   <rect x="312" y="94" width="212" height="22" rx="11" fill="#f4f1ec" stroke="#2b2d3a" stroke-opacity="0.12"/>
   <g>
     <circle cx="326" cy="105" r="5" fill="#2f9e6b"/>
-    <circle cx="336" cy="105" r="5" fill="#d6a038"/>
+    <circle cx="336" cy="105" r="5" fill="#F0AD3A"/>
     <circle cx="346" cy="105" r="5" fill="#3b6fd8"/>
     <rect x="358" y="101" width="110" height="8" rx="4" fill="#2b2d3a" opacity="0.35"/>
     <path d="M508 102 L512 107 L516 102" fill="none" stroke="#2b2d3a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.5"/>
@@ -37,7 +37,7 @@
   <g>
     <circle cx="318" cy="138" r="4" fill="#2f9e6b"/>
     <rect x="330" y="134" width="96" height="8" rx="4" fill="#565869"/>
-    <circle cx="318" cy="164" r="4" fill="#d6a038"/>
+    <circle cx="318" cy="164" r="4" fill="#F0AD3A"/>
     <rect x="330" y="160" width="76" height="8" rx="4" fill="#565869"/>
   </g>
   <g fill="#2b2d3a" opacity="0.3">

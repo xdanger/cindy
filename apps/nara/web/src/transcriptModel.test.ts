@@ -36,7 +36,7 @@ import { extractToolOutputText } from './transcript/contentParsing';
 import { upsertPushedMessage } from './pendingThreadCreation';
 import { buildTranscriptRows, collectWorkMedia } from './turnFold';
 
-describe('transcriptModel (Amp-style tool activity grouping)', () => {
+describe('transcriptModel (tool activity grouping)', () => {
   beforeAll(async () => {
     await loadLocaleCatalog('zh-CN');
   });
@@ -264,7 +264,7 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     expect(derivePrSignal(failedPrItems)).toBe('#1');
   });
 
-  it('produces Amp-style multi-category summaries like "Ran 3 commands, ran 1 search, read 2 files"', () => {
+  it('produces multi-category summaries like "Ran 3 commands, ran 1 search, read 2 files"', () => {
     const steps = [
       describeToolCall({ id: '1', toolName: 'Bash', input: { command: 'eza -l drafts | tail -15' } }),
       describeToolCall({ id: '2', toolName: 'Grep', input: { path: 'drafts', pattern: 'foo|bar' } }),

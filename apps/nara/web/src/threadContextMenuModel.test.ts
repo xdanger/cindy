@@ -1,4 +1,4 @@
-// Basis: Amp-style thread right-click menu positioning, capability matrix, URL building, tag localization, and worktree preflight classification mirror Desktop SessionTaskMenu semantics.
+// Basis: Thread right-click menu positioning, capability matrix, URL building, tag localization, and worktree preflight classification mirror Desktop SessionTaskMenu semantics.
 // Coverage gap: no prior unit tests covered viewport clamping/submenu flipping, capability gating for archived/offline/buddy/SSH/worker threads, or worktree discardability classification.
 // Minimal failing input: context menu opened near bottom-right viewport corner, archived pinned thread, offline runner, Buddy main thread, and unmerged-discardable worktree preflight.
 // Tier: unit

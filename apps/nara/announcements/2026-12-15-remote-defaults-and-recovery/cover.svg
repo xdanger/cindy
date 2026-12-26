@@ -15,7 +15,7 @@
     <rect x="46" y="38" width="238" height="164" rx="14" fill="#ffffff" stroke="#2b2d3a" stroke-opacity="0.18"/>
     <rect x="62" y="53" width="84" height="6.5" rx="3.25" fill="#2b2d3a" opacity="0.46"/>
 
-    <rect x="62" y="70" width="206" height="32" rx="8" fill="#f8f9fc" stroke="#2b2d3a" stroke-opacity="0.12"/>
+    <rect x="62" y="70" width="206" height="32" rx="8" fill="#F9F9F6" stroke="#2b2d3a" stroke-opacity="0.12"/>
     <rect x="73" y="79" width="16" height="12" rx="2.5" fill="none" stroke="#3b6fd8" stroke-width="1.45"/>
     <line x1="77" y1="94" x2="85" y2="94" stroke="#3b6fd8" stroke-width="1.45" stroke-linecap="round"/>
     <circle cx="98" cy="86" r="2.8" fill="#2f9e6b"/>
@@ -30,7 +30,7 @@
     <rect x="179" y="126" width="26" height="4" rx="2" fill="#7c5cdb" opacity="0.72"/>
     <path d="M250 126 L254 130 L258 126" fill="none" stroke="#3b6fd8" stroke-opacity="0.6" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
 
-    <rect x="62" y="158" width="94" height="28" rx="9" fill="#f8f9fc" stroke="#2b2d3a" stroke-opacity="0.1"/>
+    <rect x="62" y="158" width="94" height="28" rx="9" fill="#F9F9F6" stroke="#2b2d3a" stroke-opacity="0.1"/>
     <rect x="74" y="169.5" width="48" height="5" rx="2.5" fill="#2b2d3a" opacity="0.26"/>
     <rect x="174" y="158" width="94" height="28" rx="9" fill="#3b6fd8"/>
     <rect x="196" y="169.5" width="50" height="5" rx="2.5" fill="#ffffff" opacity="0.9"/>
@@ -38,7 +38,7 @@
 
   <g>
     <rect x="304" y="54" width="228" height="68" rx="12" fill="#ffffff" stroke="#2b2d3a" stroke-opacity="0.18"/>
-    <rect x="318" y="68" width="200" height="40" rx="9" fill="#f8f9fc" stroke="#2b2d3a" stroke-opacity="0.1"/>
+    <rect x="318" y="68" width="200" height="40" rx="9" fill="#F9F9F6" stroke="#2b2d3a" stroke-opacity="0.1"/>
 
     <rect x="331" y="85" width="13" height="10" rx="2.5" fill="none" stroke="#2f9e6b" stroke-width="1.5"/>
     <path d="M334 85 V82 C334 79.8 335.6 78.2 337.8 78.2 C339.7 78.2 341.1 79.4 341.4 81" fill="none" stroke="#2f9e6b" stroke-width="1.5" stroke-linecap="round"/>

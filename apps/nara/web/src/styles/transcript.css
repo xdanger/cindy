@@ -1,4 +1,4 @@
-/* ─── Home Empty State (Amp style) ────────────────────────────────────────── */
+/* ─── Home Empty State ────────────────────────────────────────────────────── */
 .nara-home-shell {
   flex: 1;
   min-height: 0;
@@ -273,8 +273,10 @@
   opacity: var(--nara-pending-opacity, 0.78);
 }
 
+.nara-pending-send-row:not(.is-acked) .nara-msg-user-bubble a:not(.nara-internal-link),
+.nara-bg-msg.is-pending:not(.is-acked) .nara-bg-self-bubble a:not(.nara-internal-link),
 .nara-bg-msg.is-pending:not(.is-acked) .nara-bg-mention-token {
-  color: color-mix(in srgb, var(--nara-blue) 45%, var(--nara-user-bubble-fg));
+  color: color-mix(in srgb, var(--nara-blue) 45%, var(--nara-fg));
 }
 
 .nara-bg-msg.is-pending .nara-bg-msg-actions {
@@ -345,7 +347,7 @@
 .nara-outbox-marker.is-failed {
   --nara-outbox-tone: var(--nara-red);
   background: var(--nara-red);
-  color: #fff;
+  color: var(--nara-on-status);
   animation: nara-outbox-enter 180ms ease-out;
 }
 
@@ -452,42 +454,7 @@
   min-width: 0;
   padding: 10px 14px;
   border-radius: 12px;
-  background-color: var(--nara-user-bubble-bg);
-  /* Amp's `.alchemy-glow`: three glows on one falloff curve; the second peaks slightly lower. */
-  --nara-user-bubble-glow-alpha: calc(var(--nara-user-bubble-glow-peak) * var(--nara-user-bubble-glow-strength));
-  --nara-user-bubble-glow-alpha-2: calc(var(--nara-user-bubble-glow-alpha) * 0.89);
-  background-image:
-    var(--nara-user-bubble-grain),
-    radial-gradient(
-      ellipse 70% 400px at 25% 20% var(--nara-user-bubble-glow-interp,),
-      rgb(var(--nara-user-bubble-glow-1) / var(--nara-user-bubble-glow-alpha)) 0%,
-      rgb(var(--nara-user-bubble-glow-1) / calc(var(--nara-user-bubble-glow-alpha) * 0.87)) 25%,
-      rgb(var(--nara-user-bubble-glow-1) / calc(var(--nara-user-bubble-glow-alpha) * 0.6)) 50%,
-      rgb(var(--nara-user-bubble-glow-1) / calc(var(--nara-user-bubble-glow-alpha) * 0.3)) 70%,
-      rgb(var(--nara-user-bubble-glow-1) / calc(var(--nara-user-bubble-glow-alpha) * 0.1)) 85%,
-      rgb(var(--nara-user-bubble-glow-1) / 0) 100%
-    ),
-    radial-gradient(
-      ellipse 70% 400px at var(--nara-user-bubble-pos-2) var(--nara-user-bubble-glow-interp,),
-      rgb(var(--nara-user-bubble-glow-2) / var(--nara-user-bubble-glow-alpha-2)) 0%,
-      rgb(var(--nara-user-bubble-glow-2) / calc(var(--nara-user-bubble-glow-alpha-2) * 0.87)) 25%,
-      rgb(var(--nara-user-bubble-glow-2) / calc(var(--nara-user-bubble-glow-alpha-2) * 0.6)) 50%,
-      rgb(var(--nara-user-bubble-glow-2) / calc(var(--nara-user-bubble-glow-alpha-2) * 0.3)) 70%,
-      rgb(var(--nara-user-bubble-glow-2) / calc(var(--nara-user-bubble-glow-alpha-2) * 0.1)) 85%,
-      rgb(var(--nara-user-bubble-glow-2) / 0) 100%
-    ),
-    radial-gradient(
-      ellipse 70% 400px at var(--nara-user-bubble-pos-3) var(--nara-user-bubble-glow-interp,),
-      rgb(var(--nara-user-bubble-glow-3) / var(--nara-user-bubble-glow-alpha)) 0%,
-      rgb(var(--nara-user-bubble-glow-3) / calc(var(--nara-user-bubble-glow-alpha) * 0.87)) 25%,
-      rgb(var(--nara-user-bubble-glow-3) / calc(var(--nara-user-bubble-glow-alpha) * 0.6)) 50%,
-      rgb(var(--nara-user-bubble-glow-3) / calc(var(--nara-user-bubble-glow-alpha) * 0.3)) 70%,
-      rgb(var(--nara-user-bubble-glow-3) / calc(var(--nara-user-bubble-glow-alpha) * 0.1)) 85%,
-      rgb(var(--nara-user-bubble-glow-3) / 0) 100%
-    );
-  background-blend-mode: soft-light, normal, normal, normal;
-  background-size: 120px 120px, auto, auto, auto;
-  box-shadow: inset 0 0 0 1px var(--nara-user-bubble-border);
+  background: var(--nara-user-bubble-bg);
   color: var(--nara-user-bubble-fg);
   font-size: 0.875rem;
   line-height: 1.55;
@@ -495,8 +462,50 @@
   overflow-wrap: anywhere;
 }
 
+.nara-msg-user-bubble:not(:has(.nara-bg-thread-share, .nara-code-diagram, .nara-code-svg)) {
+  --nara-ink: var(--nara-user-bubble-ink);
+  --nara-fg: var(--nara-user-bubble-fg);
+  --nara-fg-secondary: var(--nara-user-bubble-fg-secondary);
+  --nara-fg-muted: var(--nara-user-bubble-fg-muted);
+  --nara-surface: var(--nara-user-bubble-raised);
+  --nara-elevated: var(--nara-user-bubble-raised);
+  --nara-raised: var(--nara-user-bubble-raised);
+  --nara-code-bg: var(--nara-user-bubble-raised);
+  --nara-blue: var(--nara-user-bubble-blue);
+  --nara-green: var(--nara-user-bubble-green);
+  --nara-amber: var(--nara-user-bubble-amber);
+  --nara-red: var(--nara-user-bubble-red);
+  --nara-purple: var(--nara-user-bubble-purple);
+  --nara-ring: var(--nara-user-bubble-ring);
+  --nara-border: rgb(var(--nara-ink) / 0.14);
+  --nara-border-strong: rgb(var(--nara-ink) / 0.24);
+  --nara-hover: rgb(var(--nara-ink) / 0.07);
+  --nara-selected: rgb(var(--nara-ink) / 0.12);
+  --nara-card: var(--nara-user-bubble-fill);
+  --nara-subtle: var(--nara-user-bubble-fill);
+  --nara-well: var(--nara-user-bubble-fill);
+  --nara-code-header: rgb(var(--nara-ink) / 0.04);
+  --nara-code-border: rgb(var(--nara-ink) / 0.12);
+  --nara-inline-code-bg: var(--nara-user-bubble-fill);
+}
+
+/* A shared reply and a drawing are made for the page's light or dark mode, so a bubble that
+   holds one is a plain card and keeps the page's colors. */
+.nara-msg-user-bubble:has(.nara-bg-thread-share, .nara-code-diagram, .nara-code-svg) {
+  background: var(--nara-elevated);
+  box-shadow: inset 0 0 0 1px var(--nara-border-strong);
+  color: var(--nara-fg);
+}
+
+/* Without :has() neither rule above applies, so the bubble keeps the page's text colors. */
+@supports not selector(:has(*)) {
+  .nara-msg-user-bubble {
+    background: var(--nara-subtle);
+    color: var(--nara-fg);
+  }
+}
 
 .nara-msg-user-bubble a,
 .nara-msg-user-bubble .nara-prose a {
-  color: color-mix(in srgb, var(--nara-blue) var(--nara-user-bubble-link-tint), var(--nara-user-bubble-fg));
+  color: var(--nara-blue);
 }
