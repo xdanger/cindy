@@ -20,7 +20,10 @@ const mayHoldComponents = (text: string): boolean => /cindy-(?:ui|draft)/i.test(
 
 /** What copy and other text-only surfaces get: components read as text, never as operations. */
 export function assistantPlainText(text: string): string {
-  return mayHoldComponents(text) ? richAnswerText(text) : text;
+  if (!mayHoldComponents(text)) return text;
+  const readable = richAnswerText(text);
+  // An excerpt cut to one line reads as an empty draft, since its words follow the fence name.
+  return readable.trim() ? readable : text.replace(/^\s*(?:`{3,}|~{3,})\s*cindy-draft\s*/i, '');
 }
 
 /** A component block that fails to draw falls back to its readable text for that reply only. */
@@ -83,7 +86,6 @@ export function AssistantBody({ text, streaming, messageKey, mediaContext }: {
       })}
     </div>
   );
-  if (!parts.some((part) => part.kind === 'rich')) return body;
   // The readable text also stands in while the renderer chunk is on its way.
   const readable = <MarkdownProse text={richAnswerText(text)} mediaContext={mediaContext} />;
   return (

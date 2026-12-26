@@ -13,7 +13,7 @@ import { I18nProvider } from '../i18n';
 import { clearRichAnswerViewState, mergeRichAnswerViewState } from '../richAnswerHost';
 import { buildTranscriptItems, type TranscriptItem } from '../transcriptModel';
 import type { RawMessage, StreamingState, UnifiedThread } from '../types';
-import { preloadRichAnswer } from './AssistantBody';
+import { assistantPlainText, preloadRichAnswer } from './AssistantBody';
 import { NaraLinkNavigationProvider } from './NaraLink';
 import { ThreadView, TranscriptItemRow } from './ThreadView';
 
@@ -191,13 +191,27 @@ describe('Answer components in assistant replies', () => {
       await Promise.resolve();
     });
     expect(writeText).toHaveBeenCalledWith(draft);
+    expect(copy!.title).toBe('Copied');
+    writeText.mockRejectedValueOnce(new Error('denied'));
+    await act(async () => {
+      copy!.click();
+      await Promise.resolve();
+    });
+    expect(copy!.title).toBe('Couldn’t copy');
+    expect(assistantPlainText(`\`\`\`cindy-draft title=Invite\n${draft}\n\`\`\``)).toBe(draft);
+    expect(assistantPlainText('```cindy-draft Hello team, see you…')).toBe('Hello team, see you…');
 
     renderRow(row(`\`\`\`cindy-draft\nStill writing\n\`\`\`\n\n${fence([{ id: 'n', kind: 'stat', props: { label: 'Words', value: 2 } }])}`));
     expect(container.querySelector('.nara-draft-toggle')?.textContent).toBe('Draft');
     expect(container.querySelector('.rich-answer-stat output')?.textContent).toBe('2');
 
-    renderRow(row('```cindy-draft title=Note\nStill wri'), { streaming: true });
+    const growing = '```cindy-draft title=Note\nStill wri';
+    renderRow(row(growing), { streaming: true });
     expect(container.querySelector('.nara-draft-body')?.textContent).toContain('Still wri');
+    act(() => container.querySelector<HTMLButtonElement>('.nara-draft-toggle')!.click());
+    renderRow(row(`${growing}ting\n\`\`\`\n\n${fence([{ id: 'n', kind: 'stat', props: { label: 'Words', value: 2 } }])}`), { streaming: true });
+    expect(container.querySelector('.rich-answer-stat')).not.toBeNull();
+    expect(container.querySelector('.nara-draft-toggle')?.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('draws a finished block as components between its Markdown, and copies it as readable text', async () => {
